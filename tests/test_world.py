@@ -629,7 +629,7 @@ def _proposals(g: Graph) -> dict[str, Any]:
 
 def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_are() -> None:
     """A rate or a margin of totals is a number of its relation's grain, never summed; an extreme,
-    a median and a running total are not proposed."""
+    a median, a running total and a label chosen by a count are not proposed."""
     g = _shop()
     customers = g.nodes['model.shop.customers']
     for name, expression in (
@@ -639,6 +639,7 @@ def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_
         ('revenue_per_order', 'SUM(db.main.payments.amount) / COUNT(db.main.orders.order_id)'),
         ('gross_margin_amount', 'SUM(db.main.payments.amount) - SUM(db.main.payments.amount) * 0.2'),
         ('running_total', 'SUM(db.main.payments.amount) OVER (ORDER BY db.main.payments.payment_id)'),
+        ('customer_type', "CASE WHEN COUNT(db.main.orders.order_id) > 1 THEN 'returning' ELSE 'new' END"),
     ):
         column = g.add_column(customers, name, data_type='DOUBLE')
         column.attrs['expression'] = expression
@@ -646,7 +647,8 @@ def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_
     proposed = _proposals(g)
     columns = {c.column for m in proposed.values() for c in m.columns}
     assert not columns & {
-        f'customers.{n}' for n in ('largest_payment', 'smallest_amount', 'typical_spend', 'running_total')
+        f'customers.{n}'
+        for n in ('largest_payment', 'smallest_amount', 'typical_spend', 'running_total', 'customer_type')
     }
     ratios = [m for m in proposed.values() if m.source == 'aggregate' and m.aggregation is None]
     assert sorted((m.name, m.aggregation, m.additive) for m in ratios) == [
