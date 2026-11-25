@@ -1072,6 +1072,31 @@ def test_a_renamed_measure_is_one_number_renamed(tmp_path: Path) -> None:
     assert 'rows' in change.fields
 
 
+def test_a_comment_or_a_description_changes_no_number(tmp_path: Path) -> None:
+    """A comment moved inside a condition, and a proposed measure renamed with its description
+    reworded, leave every number's meaning as it was."""
+    sql = (
+        "select status, sum(amount) as net_revenue from {{ ref('raw_orders') }}\n"
+        "where status <> 'refunded' /* refunds are netted elsewhere */\ngroup by status\n"
+    )
+    schema = (
+        'version: 2\nmodels:\n  - name: revenue\n    columns:\n      - name: {}\n        description: {}\n'
+    )
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/revenue.sql': sql,
+        'models/schema.yml': schema.format('net_revenue', 'Revenue.'),
+    }
+    change = {
+        'models/revenue.sql': sql.replace('net_revenue', 'net_sales').replace(
+            '/* refunds are netted elsewhere */', '/* refunds are\n   netted elsewhere */'
+        ),
+        'models/schema.yml': schema.format('net_sales', 'Sales net of nothing.'),
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert result.changes == [], [(c.name, c.fields) for c in result.changes]
+
+
 # Rewrites that keep the value, and new columns, are not formula changes.
 
 

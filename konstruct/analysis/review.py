@@ -883,12 +883,13 @@ def _meaning(
         # new number, not a new meaning for one.
         return None
     if change.status != 'removed':
-        fields = [f for f in fields if not _kept(f, was, now, dialect)]
+        fields = [f for f in fields if not _kept(f, was, now, dialect, bool(facts.get('proposed')))]
         if not fields:
             return None  # renamed, or read differently, with the same meaning
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
-    old_rows, new_rows = [str(r) for r in was.get('rows') or []], [str(r) for r in now.get('rows') or []]
+    old_rows = [_uncommented(str(r)) for r in was.get('rows') or []]
+    new_rows = [_uncommented(str(r)) for r in now.get('rows') or []]
     removed = list(dict.fromkeys(plain.sql(_plain(r)) for r in old_rows if r not in new_rows))
     added = list(dict.fromkeys(plain.sql(_plain(r)) for r in new_rows if r not in old_rows))
     # A condition that reads alike on both sides once readings are not named has moved to
@@ -940,20 +941,36 @@ def _meaning(
     return result
 
 
-def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | None) -> bool:
-    """Whether a fact that reads differently keeps the number's meaning: its columns, when the
-    change only adds columns that hold it too, or its formula, when the two compute the same thing
-    (:func:`konstruct.analysis.identity.equivalent`), as ``amount / 100`` and ``amount * 0.01`` do."""
+def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | None, proposed: bool) -> bool:
+    """Whether a fact that reads differently keeps the number's meaning: its rows or formula, when
+    they differ only in comments; its formula, when the two compute the same thing
+    (:func:`konstruct.analysis.identity.equivalent`), as ``amount / 100`` and ``amount * 0.01`` do;
+    its columns, when the change only adds columns that hold it too. A number Konstruct proposes
+    is its SQL: the description of its column, and the columns it is held in, are not its meaning."""
+    if proposed and fact in ('definition', 'columns'):
+        return True
     if fact == 'columns':
         return set(was.get('columns') or []) <= set(now.get('columns') or [])
+    if fact == 'rows':
+        return {_uncommented(str(r)) for r in was.get('rows') or []} == {
+            _uncommented(str(r)) for r in now.get('rows') or []
+        }
     if fact != 'formula' or not was.get('formula') or not now.get('formula'):
         return False
+    before, after = _uncommented(_plain(str(was['formula']))), _uncommented(_plain(str(now['formula'])))
+    if before == after:
+        return True
     from konstruct.analysis.identity import equivalent
 
     try:
-        return equivalent(_plain(str(was['formula'])), _plain(str(now['formula'])), dialect=dialect).equal
+        return equivalent(before, after, dialect=dialect).equal
     except ValueError:
         return False
+
+
+def _uncommented(sql: str) -> str:
+    """``sql`` without its block comments, which sqlglot keeps, and with its spaces collapsed."""
+    return ' '.join(re.sub(r'/\*.*?\*/', ' ', sql, flags=re.DOTALL).split())
 
 
 def _definition(graph: Graph, change: WorldChange) -> Definition | None:
