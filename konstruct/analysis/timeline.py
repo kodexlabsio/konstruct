@@ -562,7 +562,9 @@ def compare(
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip())
     prefix = root.resolve().relative_to(top.resolve())
     notes: list[str] = []
-    worlds = _Worlds(root, top, prefix, graph, cache, notes)
+    # Both sides rendered the same way, by the sandbox from their own files, so a model the change
+    # does not touch reads alike at both.
+    worlds = _Worlds(root, top, prefix, graph, cache, notes, rendered=True)
     try:
         built = []
         for ref in (base, head):
@@ -636,8 +638,19 @@ class _Worlds:
     """The world at each commit, built once each and kept in the user's cache by commit."""
 
     def __init__(
-        self, root: Path, top: Path, prefix: Path, graph: Graph | None, cache: bool, notes: list[str]
+        self,
+        root: Path,
+        top: Path,
+        prefix: Path,
+        graph: Graph | None,
+        cache: bool,
+        notes: list[str],
+        rendered: bool = False,
     ) -> None:
+        """With ``rendered``, every dbt model at every commit is rendered by Konstruct's sandbox from
+        that commit's files, none kept as dbt compiled it today, so two commits whose files are the
+        same read the same."""
+        self.rendered = rendered
 
         self.root = root
         self.top = top
@@ -651,6 +664,7 @@ class _Worlds:
         self.manifests = self._manifests(graph)
         self.extra = [
             str(FORMAT_VERSION),
+            'rendered' if rendered else 'compiled',
             _digest([(where, _lasting(m), _lasting(c), i, p) for where, m, c, i, p in self.manifests]),
             _digest(self.integrity),
         ]
@@ -688,7 +702,10 @@ class _Worlds:
             try:
                 manifest = jsonio.loads(project.manifest_path.read_bytes())
             except (OSError, ValueError):
-                continue
+                if project.manifest_path.exists():
+                    continue
+                # No manifest: each commit's models are read from its files alone.
+                manifest = {'metadata': {'project_name': project.name}, 'nodes': {}, 'sources': {}}
             catalog: dict[str, Any] | None
             try:
                 catalog = jsonio.loads(project.catalog_path.read_bytes())
@@ -877,7 +894,12 @@ class _Worlds:
                 )
                 continue
             at = manifest_at(
-                manifest, catalog, project, keep=config.inside, compiled_from=inputs, packages=packages
+                manifest,
+                catalog,
+                project,
+                keep=config.inside,
+                compiled_from=None if self.rendered else inputs,
+                packages=packages,
             )
             written.append(project.manifest_path)
             jsonio.write_text(project.manifest_path, jsonio.dumps(at.manifest))

@@ -931,9 +931,12 @@ sources:
     assert at.catalog == {'nodes': {'model.shop.same': {'columns': {}}}}
     assert at.uncatalogued == ['orders']
     assert 'model.shop.secret' not in nodes
-    # With no model to take a database and schema from, no new model can be named.
+    # With no model to take a database and schema from, a new model goes in a database named
+    # after the project, the same at every commit.
     empty = manifest_at({'nodes': {}}, None, project).manifest['nodes']
-    assert [i['resource_type'] for i in empty.values()] == ['test']
+    assert 'test' in [i['resource_type'] for i in empty.values()]
+    models = [i for i in empty.values() if i['resource_type'] == 'model']
+    assert models and all(i['relation_name'] == f'"shop"."main"."{i["name"]}"' for i in models)
 
 
 def test_a_renamed_project_keeps_todays_package(tmp_path: Path) -> None:
