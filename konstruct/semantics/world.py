@@ -13,11 +13,13 @@ Metrics come from three places:
 - the metrics of dbt's semantic layer (MetricFlow), and the measures of Looker views and Power BI
   semantic models, which people define there;
 - **proposals** that Konstruct reads from the code itself where nothing defines a metric: a column
-  whose SQL aggregates with ``SUM``, ``COUNT`` or ``AVG`` in a relation with a grain, a numeric
-  column of an entity's relation, named as a measure, that holds one value per row rather than an
-  aggregate or a value repeated from a coarser grain, and the count of each entity. A proposal is
-  always ``inferred`` and has no status: nothing has defined, agreed or approved it. A minimum, a
-  maximum, a median, a rate, a share and a key are never proposed.
+  whose SQL aggregates with ``SUM``, ``COUNT`` or ``AVG``, or is a ratio of such aggregates; a
+  numeric column named as a measure, in an entity's relation or computed by a model's SQL, that
+  holds one value per row rather than an aggregate or a value repeated from a coarser grain; a 0/1
+  or true/false flag a model computes; and the count of each entity. Its grain is the entity its
+  relation holds, else what its relation is grouped by, so a daily or status rollup is a metric
+  too. A proposal is always ``inferred`` and has no status: nothing has defined, agreed or
+  approved it. A minimum, a maximum, a median, a window and a key are never proposed.
 
 A metric's grain and entity are read from the relation that holds it unless its definition states
 the grain, and ``grain_confidence`` says which.
@@ -62,7 +64,8 @@ if TYPE_CHECKING:
 _MEASURE_WORDS = re.compile(
     r'(?:^|_)(?:amount|amt|revenue|sales|price|cost|costs|total|subtotal|quantity|qty|value|balance|fee|'
     r'fees|tax|discount|spend|profit|margin|income|payment|payments|count|number|num|units|weight|'
-    r'duration|minutes|seconds|hours|days|points|score)(?:_|$)',
+    r'duration|minutes|seconds|hours|days|points|score|mrr|arr|gmv|volume|refund|refunds|shipping|'
+    r'tokens|cogs|charge|charges|earnings|cents)(?:_|$)',
     re.IGNORECASE,
 )
 # Values that are not added up: a rate, a share, a ratio, an average or an extreme.
@@ -74,6 +77,10 @@ _NOT_ADDED = re.compile(
 )
 # Values that summing across rows does not give: a price is per unit, a balance is a snapshot.
 _NOT_SUMMED = re.compile(r'(?:^|_)(?:price|prices|balance|balances|per|unit)(?:_|$)', re.IGNORECASE)
+_PASSED_ON = re.compile(
+    r'^\s*(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[\w$]+)(?:\.(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[\w$]+))*\s*$'
+)
+"""SQL that is a column and nothing more (``shop.main."raw_orders#1/1".amount``)."""
 STAGED = re.compile(r'^(?:stg|staging|base|src|raw|int)_', re.IGNORECASE)
 _NUMERIC = re.compile(
     r'^(?:tiny|small|big|huge|u)?int|^integer|^decimal|^numeric|^number|^float|^double|^real|^money|^bigint',
@@ -628,8 +635,14 @@ def _proposals(
         if relation.kind not in RELATION_KINDS:
             continue
         grain = grain_of(relation)
-        if grain is None or not keep(None, [], [], grain):
+        if not keep(None, [], [], grain):
             continue
+        # A relation with no entity's grain has the grain of its grouping: a daily, monthly,
+        # cohort or status rollup is a business number as much as a customer's lifetime value.
+        grouping = None if grain is not None else _grouping(graph, relation)
+        # Columns of one entity's grain may compute one metric across relations; at any other
+        # grain a metric is its relation's own.
+        scope = grain if grain is not None else relation.id
         for column in graph.columns_of(relation.id):
             if (
                 column.id in taken
@@ -637,29 +650,40 @@ def _proposals(
                 or id_like(column.name)
                 or '.' in column.name
                 or column.attrs.get('documented_only')  # in the YAML, not in the model's SQL
+                or (grouping is not None and _grouped_by(graph, relation, column))
             ):
                 continue
-            name = _proposed_name(column.name, grain)
+            name = _proposed_name(column.name, grain) if grain is not None else _rollup_name(column, grouping)
             if not keep(name, [], [graph.label(column)], grain):
                 continue  # before reading its SQL, so a question about one metric reads little
             expression = column.attrs.get('expression')
+            # A column that only passes another on is that column's number, proposed where it is
+            # computed; an entity's relation is where its measures are read, so it keeps them.
+            sql = expression if isinstance(expression, str) and not _PASSED_ON.match(expression) else None
             # The build inlines CTEs and subqueries, so the column's own SQL shows its aggregate.
             aggregation, additive = _aggregation(expression if isinstance(expression, str) else None, graph)
             note = None
             if aggregation is not None:
                 source = 'aggregate'
                 # Columns of one grain whose SQL, with CTEs inlined, is the same compute one metric.
-                key = (source, grain, str(expression))
+                key = (source, scope, str(expression))
+            elif sql is not None and _of_aggregates(sql, graph):
+                # A rate or a share of aggregates (``SUM(paid) / COUNT(*)``): a number, never summed.
+                source, key, additive = 'aggregate', ('aggregate', scope, sql), False
+                note = 'a ratio of aggregates: a sum of it over rows is not a total'
             elif (
-                relation.id in holders
+                (relation.id in holders or sql is not None)
                 and _named_as_measure(column)
                 and _row_level(expression, graph)
-                and _repeated(graph, column, grain, grain_of) is None
+                and (grain is None or _repeated(graph, column, grain, grain_of) is None)
             ):
-                source, key = 'measure column', ('measure column', grain, column.name.lower())
+                source, key = 'measure column', ('measure column', scope, column.name.lower())
                 additive = None if _NOT_SUMMED.search(column.name) else True
                 if additive is None:
                     note = 'a price or a balance: a sum of it over rows is not a total'
+            elif sql is not None and _flag(column, sql, graph):
+                # A 0/1 or true/false flag, one value per row: which rows it marks is a number.
+                source, key, additive = 'flag', ('flag', scope, column.name.lower()), True
             else:
                 continue
             candidate = found.get(key)
@@ -672,8 +696,12 @@ def _proposals(
                         proposed=True,
                         definition=column.description,
                         entity=grain,
-                        grain=f'one row per {grain}',
-                        grain_confidence='inferred',
+                        grain=f'one row per {grain}'
+                        if grain is not None
+                        else f'one row per {" and ".join(grouping)}'
+                        if grouping
+                        else None,
+                        grain_confidence='inferred' if grain is not None or grouping else None,
                         aggregation=aggregation,
                         additive=additive,
                         evidence=[note] if note else [],
@@ -715,14 +743,20 @@ def _proposals(
         if not candidate.columns:
             continue
         how = {
-            'aggregate': f'aggregates with {(metric.aggregation or "").upper()} in',
+            'aggregate': f'aggregates with {(metric.aggregation or "").upper()} in'
+            if metric.aggregation
+            else 'a ratio of aggregates in',
             'measure column': 'a numeric column named as a measure, one value per row:',
+            'flag': 'a flag, one value per row:',
         }[metric.source]
-        metric.evidence = [
-            f'proposed from the code: {how} {", ".join(labels)}',
-            f'grain from the relation that holds {metric.entity!r}',
-            *metric.evidence,
-        ]
+        grained = (
+            f'grain from the relation that holds {metric.entity!r}'
+            if metric.entity
+            else 'grain from its GROUP BY'
+            if metric.grain
+            else 'one value per row of its relation, or one total'
+        )
+        metric.evidence = [f'proposed from the code: {how} {", ".join(labels)}', grained, *metric.evidence]
         if named:
             continue
         metric.columns = sorted((column_of(c) for c in candidate.columns), key=lambda c: c.column)
@@ -734,6 +768,105 @@ def _bare(graph: Graph, column: Node) -> MeasureColumn:
     """``column`` as a column holding a measure, by label and graph id only: no formula is
     composed, so none is claimed complete."""
     return MeasureColumn(column=graph.label(column), formula=None, complete=False, id=column.id)
+
+
+def _grouping(graph: Graph, relation: Node) -> list[str] | None:
+    """What a relation is grouped by, when its GROUP BY groups by its own columns alone, each by
+    its name, or by its entity's for a key: the grouping with the most of them, if several queries
+    in it group. None when it is not grouped by its own columns."""
+    conditions = [str(c) for c in relation.attrs.get('conditions') or [] if str(c).startswith('GROUP BY: ')]
+    if not conditions:
+        return None
+    own = {
+        str(c.attrs['expression']): c.name
+        for c in graph.columns_of(relation.id)
+        if isinstance(c.attrs.get('expression'), str)
+    }
+    found: list[list[str]] = []
+    for condition in conditions:
+        parts = _split(condition.split(': ', 1)[1])
+        names = [own.get(part) for part in parts]
+        if parts and all(names):
+            # A key's column names its entity: grouped by customer_id, one row per customer.
+            found.append(sorted({entity_name(str(n)) if id_like(str(n)) else str(n) for n in names}))
+    return max(found, key=lambda g: (len(g), g)) if found else None
+
+
+def _grouped_by(graph: Graph, relation: Node, column: Node) -> bool:
+    """Whether ``column`` is one of what its relation is grouped by."""
+    expression = column.attrs.get('expression')
+    return isinstance(expression, str) and any(
+        expression in _split(str(c).split(': ', 1)[1])
+        for c in relation.attrs.get('conditions') or []
+        if str(c).startswith('GROUP BY: ')
+    )
+
+
+def _split(text: str) -> list[str]:
+    """``text`` split at its commas outside brackets and quotes."""
+    parts, depth, quote, start = [], 0, '', 0
+    for at, char in enumerate(text):
+        if quote:
+            quote = '' if char == quote else quote
+        elif char in '\'"':
+            quote = char
+        elif char in '([':
+            depth += 1
+        elif char in ')]':
+            depth -= 1
+        elif char == ',' and depth == 0:
+            parts.append(text[start:at].strip())
+            start = at + 1
+    parts.append(text[start:].strip())
+    return [p for p in parts if p]
+
+
+def _rollup_name(column: Node, grouping: list[str] | None) -> str:
+    """A proposal's name at a grain no entity has: ``revenue by order date``, ``total revenue``."""
+    words = _proposed_name(column.name, None)
+    if grouping:
+        return f'{words} by {" and ".join(g.lower().replace("_", " ") for g in grouping)}'
+    return words
+
+
+def _of_aggregates(expression: str, graph: Graph) -> bool:
+    """Whether a column's SQL is arithmetic of aggregates with no window: a rate, a share or a
+    ratio of totals, which is a number of its relation's grain."""
+    dialect = graph.meta.get('dialect')
+    try:
+        tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
+    except PARSE_ERRORS:
+        return False
+    return tree.find(exp.Window) is None and any(
+        type(node) in _AGGREGATES for node in tree.find_all(exp.AggFunc)
+    )
+
+
+def _flag(column: Node, expression: str, graph: Graph) -> bool:
+    """Whether a column's own SQL marks rows one by one: a CASE or IF whose every result is 0, 1,
+    true or false, or a condition (``status = 'paid'``) in a column named as one (``is_paid``)."""
+    dialect = graph.meta.get('dialect')
+    try:
+        tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
+    except PARSE_ERRORS:
+        return False
+    if tree.find(exp.AggFunc, exp.Window) is not None:
+        return False
+    while isinstance(tree, exp.Paren | exp.Cast | exp.Coalesce):
+        tree = tree.this
+    if isinstance(tree, exp.Case | exp.If):
+        results = (
+            [i.args.get('true') for i in tree.args.get('ifs') or []]
+            if isinstance(tree, exp.Case)
+            else [tree.args.get('true')]
+        )
+        results.append(tree.args.get('default') if isinstance(tree, exp.Case) else tree.args.get('false'))
+        return all(
+            r is None or isinstance(r, exp.Boolean) or (isinstance(r, exp.Literal) and r.this in ('0', '1'))
+            for r in results
+        ) and any(r is not None for r in results)
+    named = re.match(r'(?:is|has|was|did|can)_', column.name, re.IGNORECASE) is not None
+    return named and isinstance(tree, exp.Predicate | exp.Not | exp.And | exp.Or | exp.Boolean)
 
 
 def _named_as_measure(column: Node) -> bool:

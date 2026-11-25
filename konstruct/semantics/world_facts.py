@@ -474,6 +474,40 @@ def _fields(kind: str, before: dict[str, Any], after: dict[str, Any]) -> dict[st
     }
 
 
+def _renamed_in_place(
+    old: dict[str, dict[str, Any]],
+    new: dict[str, dict[str, Any]],
+    removed: list[str],
+    added: list[str],
+    renames: dict[str, str],
+) -> dict[str, str]:
+    """Proposed metrics renamed in their relation, perhaps changed besides, so their signatures
+    differ: where one proposal is gone from a relation and one is new in it, and their names share
+    a word, the new one is the old one renamed (``net_revenue`` as ``net_revenue_settled``)."""
+    by_relation: dict[str, tuple[list[str], list[str]]] = {}
+    taken = set(renames.values())
+    sides = (
+        (0, [n for n in removed if n not in taken], old),
+        (1, [n for n in added if n not in renames], new),
+    )
+    for side, names, facts in sides:
+        for name in names:
+            if not facts[name].get('proposed'):
+                continue
+            relations = {str(c).rpartition('.')[0] for c in facts[name].get('columns') or []}
+            if len(relations) == 1:
+                by_relation.setdefault(relations.pop(), ([], []))[side].append(name)
+    found = {}
+    for gone, came in by_relation.values():
+        if len(gone) == len(came) == 1 and _words(gone[0]) & _words(came[0]):
+            found[came[0]] = gone[0]
+    return found
+
+
+def _words(name: str) -> set[str]:
+    return {w for w in re.split(r'\W+', name.lower()) if len(w) > 2 and w not in ('and', 'the')} - {'by'}
+
+
 def world_diff(a: World, b: World) -> list[WorldChange]:
     """What changed from world ``a`` to world ``b``, by kind and then by name. Something that is
     gone and something new with the same signature (see :func:`_signature`), where exactly one of
@@ -491,6 +525,8 @@ def world_diff(a: World, b: World) -> list[WorldChange]:
                 if signature is not None:
                     by_signature.setdefault(signature, ([], []))[side].append(name)
         renames = {came[0]: gone[0] for gone, came in by_signature.values() if len(gone) == len(came) == 1}
+        if kind == 'metric':
+            renames.update(_renamed_in_place(old, new, removed, added, renames))
         found: list[WorldChange] = []
         for name in sorted(set(old) & set(new)):
             fields = _fields(kind, old[name], new[name])
