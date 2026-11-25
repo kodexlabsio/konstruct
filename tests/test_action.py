@@ -293,3 +293,16 @@ def test_only_a_comment_this_token_wrote_is_updated(tmp_path: Path) -> None:
     assert [line.split(' -f ')[0] for line in log if '--method' in line] == [
         'api --method POST repos/acme/data/issues/7/comments'
     ]
+
+
+@pytest.mark.parametrize('workflow', ['action.yml', 'docs/examples/pull-request.yml'])
+def test_neither_the_action_nor_the_example_runs_dbt(workflow: str) -> None:
+    """A pull request's macros are its author's code: neither workflow installs or runs dbt, and
+    each builds with ``--no-dbt``, so the models are read from their files by the sandbox."""
+    data = yaml.safe_load((ROOT / workflow).read_text(encoding='utf-8'))
+    steps = data['runs']['steps'] if 'runs' in data else data['jobs']['diff']['steps']
+    commands = '\n'.join(str(s.get('run') or '') for s in steps)
+    lines = [line.strip() for line in commands.splitlines()]
+    assert not [line for line in lines if line.startswith('dbt ') or 'dbt-core' in line or 'dbt-' in line]
+    built = data['inputs']['build-args']['default'] if 'inputs' in data else commands
+    assert '--no-dbt' in built

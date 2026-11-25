@@ -506,6 +506,10 @@ class Review:
     there: no number they compute was checked."""
     notes: list[str] = field(default_factory=list)
     """What could not be read, and why."""
+    unreadable: list[dict[str, Any]] = field(default_factory=list)
+    """The models the change alters whose file Konstruct could not read at a side, so none of their
+    numbers was checked: ``path``, ``relation``, ``side`` (``base``, ``head`` or ``base and head``)
+    and ``reason``."""
     warehouse: str | None = None
     """What the data effect ran on, once it ran."""
     command: str = ''
@@ -520,8 +524,8 @@ class Review:
     @property
     def quiet(self) -> bool:
         """Whether there is nothing for a reviewer here: no number changes meaning, nothing breaks,
-        and every model was read."""
-        return not self.changes and not self.breaking and not self.unread
+        and every model, and every model the change alters, was read."""
+        return not self.changes and not self.breaking and not self.unread and not self.unreadable
 
     def summary(self) -> str:
         counted = [c for c in self.changes if c.counted]
@@ -538,6 +542,8 @@ class Review:
             found += f', and {len(self.breaking)} breaking change{"s" if len(self.breaking) != 1 else ""}'
         if self.unread:
             found += '; the dbt models could not be read'
+        if self.unreadable:
+            found += f'; {_models(len(self.unreadable))} could not be read'
         return found + '.'
 
     def to_dict(self) -> dict[str, Any]:
@@ -549,6 +555,7 @@ class Review:
             'changes': [c.to_dict() for c in self.changes],
             'breaking': self.breaking,
             'unread': self.unread,
+            'unreadable': self.unreadable,
             'warehouse': self.warehouse,
             'command': self.command,
             'diff': (
@@ -573,6 +580,12 @@ class Review:
             found = 'no business number changes meaning'
             if self.breaking:
                 found += f', and {len(self.breaking)} breaking change{"s" if len(self.breaking) != 1 else ""}'
+            if self.unreadable:
+                count = len(self.unreadable)
+                found = (
+                    f'{_models(count)} could not be read, so {"its" if count == 1 else "their"} numbers '
+                    f'were not checked{found.removeprefix("no business number changes meaning")}'
+                )
             if self.unread:
                 found = self._unread()
             return found[:1].upper() + found[1:]
@@ -599,6 +612,13 @@ class Review:
         lines = [f'### Konstruct: {self.title()}', '']
         if self.unread and self.changes:
             lines += [f'**Not checked:** {self._unread()}.', '']
+        for item in self.unreadable:
+            lines.append(
+                f'- **Not checked:** Konstruct could not read {code(item["path"])} at the {item["side"]} '
+                f'({prose(item["reason"])}), so its numbers were not checked.'
+            )
+        if self.unreadable:
+            lines.append('')
         for item in self.breaking:
             readers = ', '.join(code(b) for b in item['breaks'])
             lines.append(
@@ -708,6 +728,10 @@ class Review:
         return self.text()
 
 
+def _models(count: int) -> str:
+    return f'{count} changed model{"s" if count != 1 else ""}'
+
+
 def _unmark(line: str) -> str:
     """A markdown line as plain text."""
     line = line.replace('**', '').replace('&lt;', '<').replace('&gt;', '>').replace('&#64;', '@')
@@ -766,6 +790,16 @@ def review(
         if not project.manifest_path.is_file() and not models:
             where = project.root.resolve()
             unread.append(where.relative_to(root.resolve()).as_posix() if where != root.resolve() else '.')
+    unreadable = [
+        {
+            'path': r.path,
+            'relation': r.label,
+            'side': ' and '.join(side for side in ('base', 'head') if side in r.unread),
+            'reason': _reason(next(iter(r.unread.values()))),
+        }
+        for r in changed.relations
+        if r.unread
+    ]
     result = Review(
         base=changed.base,
         head=changed.shown_head,
@@ -773,6 +807,7 @@ def review(
             {'relation': label, 'column': c.column, 'breaks': c.breaks} for label, c in changed.breaking
         ],
         unread=unread,
+        unreadable=unreadable,
         notes=notes,
         base_commit=resolve_ref(root, base_ref),
         head_commit=resolve_ref(root, head) if head else None,
@@ -783,12 +818,21 @@ def review(
     result.command = f'konstruct verify --effect --base {result.base} {data}'
     altered = _altered(graph, changed.paths)
     dialect = graph.meta.get('dialect')
+    # A number of a model that could not be read is not compared: the comment says it was not checked.
+    unchecked = {r['relation'] for r in unreadable}
     for item in world:
         meaning = _meaning(graph, item, altered, dialect if isinstance(dialect, str) else None)
-        if meaning is not None:
+        if meaning is not None and not any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             result.changes.append(meaning)
     result.changes.sort(key=MeaningChange.rank)
     return result
+
+
+def _reason(error: str) -> str:
+    """Why a model could not be read, in one short line: the parser's message without the
+    class it names."""
+    found = ' '.join(re.sub(r"\s*(for\s+)?<class '[^']*'>", '', error).split())
+    return found if len(found) <= 200 else found[:199].rstrip() + '...'
 
 
 def _altered(graph: Graph, paths: list[str]) -> dict[str, Node]:

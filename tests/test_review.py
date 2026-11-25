@@ -800,3 +800,157 @@ def test_the_review_of_a_generated_project(tmp_path: Path, monkeypatch: pytest.M
     )
     assert seeded < 60, f'the review on the seeds took {seeded:.1f} s of CPU'
     print(f'\n{MODELS} models: the review {spent:.1f} s, on the seeds {seeded:.1f} s of CPU')
+
+
+# Small dbt projects in git, built as the Action builds them: no manifest, and dbt never run.
+
+ORDERS = (
+    'id,customer_id,status,amount,order_date\n'
+    '1,1,paid,10,2026-01-01\n2,1,refunded,20,2026-01-01\n3,2,paid,30,2026-01-02\n'
+    '4,2,paid,40,2026-02-02\n5,3,pending,50,2026-02-03\n'
+)
+UNIQUE_CUSTOMER = (
+    'version: 2\nmodels:\n  - name: customers\n    description: Customers.\n    columns:\n'
+    '      - name: customer_id\n        data_tests: [unique]\n'
+)
+
+
+def _shop(root: Path, files: dict[str, str], change: dict[str, str], *, parse: bool = False) -> Project:
+    """A dbt project in git with ``files`` on main and ``change`` on a branch, built as the Action
+    builds it, or after ``dbt parse`` with ``parse``."""
+    root.mkdir(parents=True, exist_ok=True)
+    base = {
+        '.gitignore': 'target/\nkonstruct-out/\n*.duckdb\n*.wal\nlogs/\n',
+        'dbt_project.yml': "name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\n",
+        'profiles.yml': 'shop:\n  target: dev\n  outputs:\n    dev: {type: duckdb, path: shop.duckdb}\n',
+        **files,
+    }
+    for path, text in base.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(root, 'checkout', '-q', '-b', 'change')
+    for path, edited in change.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(edited)
+    commit(root, 'Change the shop', 'Sam', '2026-02-01T10:00:00+00:00')
+    if parse:
+        run_dbt(root, 'parse')
+    project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    return project
+
+
+EXTERNAL = (
+    'version: 2\nsources:\n  - name: raw\n    meta:\n      external_location: "read_csv_auto(\'data/{name}.csv\')"\n'
+    '    tables:\n      - name: orders\n'
+)
+FROM_SOURCE = "select customer_id, sum(amount) as lifetime_value from {{ source('raw', 'orders') }} group by customer_id\n"
+
+
+@pytest.mark.parametrize('parse', [False, pytest.param(True, marks=pytest.mark.dbt)])
+def test_a_docs_change_over_sources_read_from_files_changes_no_number(tmp_path: Path, parse: bool) -> None:
+    """dbt-duckdb reads a source with an ``external_location`` from a file: both commits name it
+    the same way, so a pull request that only rewords a description changes no number."""
+    files = {
+        'data/orders.csv': ORDERS,
+        'models/sources.yml': EXTERNAL,
+        'models/customers.sql': FROM_SOURCE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    change = {'models/schema.yml': UNIQUE_CUSTOMER.replace('Customers.', 'One row per customer.')}
+    result = _shop(tmp_path / 'shop', files, change, parse=parse).review('main')
+    assert result.quiet and result.changes == [], [c.plain for c in result.changes]
+
+
+DEV_ONLY = (
+    'select customer_id, sum(amount) as lifetime_value from {{ ref("raw_orders") }}\n'
+    "{% if target.name == 'dev' %}where order_date >= date '2026-01-01'{% endif %}\n"
+    'group by customer_id\n'
+)
+
+
+def test_a_change_to_what_only_a_dev_target_builds_changes_no_number(tmp_path: Path) -> None:
+    """The numbers the business reads are built by production, so a model is read as a production
+    target builds it: a change to a branch only a ``dev`` target takes changes no number."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': DEV_ONLY,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    change = {'models/customers.sql': DEV_ONLY.replace('2026-01-01', '2026-02-01')}
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert result.changes == [], [c.plain for c in result.changes]
+
+
+UNRENDERED = (
+    "select customer_id, {{ dbt_utils.generate_surrogate_key(['customer_id']) }} as customer_key,\n"
+    "    sum(amount) as lifetime_value from {{ ref('raw_orders') }} group by customer_id\n"
+)
+
+
+def test_a_macro_that_cannot_be_rendered_reads_alike_at_both_sides(tmp_path: Path) -> None:
+    """A package macro that is not installed renders the same placeholder at both commits, so a
+    change elsewhere changes no number that reads it; on the seeds such a model is not built, and
+    the reason says why."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': UNRENDERED,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    change = {'models/schema.yml': UNIQUE_CUSTOMER.replace('Customers.', 'One row per customer.')}
+    project = _shop(tmp_path / 'shop', files, change)
+    assert project.review('main').changes == []
+    git(project.root, 'checkout', '-q', '-b', 'filtered')
+    (project.root / 'models' / 'customers.sql').write_text(
+        UNRENDERED.replace('group by', "where status = 'paid' group by")
+    )
+    commit(project.root, 'Count paid orders', 'Sam', '2026-02-02T10:00:00+00:00')
+    project.build(run_dbt=False, warehouses=False)
+    result = project.review_effect('change', seeds=True)
+    assert [c.name for c in result.changes if c.fields == ['rows']]
+    assert (
+        'customers could not be built from the seeds at the base: its SQL calls a macro that Konstruct '
+        'could not render (from a package that is not installed, or one that reads the warehouse)'
+    ) in result.notes
+
+
+UNREADABLE = (
+    "select\n    customer_id,\n    sum(case when status = 'paid' then amount end) as lifetime_value,\n"
+    "    cast( as text) as note,\n    count(id) as number_of_orders\nfrom {{ ref('raw_orders') }}\n"
+    "where status <> 'refunded'\ngroup by customer_id\n"
+)
+READABLE = (
+    'select\n    customer_id,\n    sum(amount) as lifetime_value,\n    count(id) as number_of_orders\n'
+    "from {{ ref('raw_orders') }}\ngroup by customer_id\n"
+)
+
+
+def test_a_changed_model_that_cannot_be_read_is_named_first_and_loses_no_columns(tmp_path: Path) -> None:
+    """A model the change alters and Konstruct cannot read is said first, with the reason, and is
+    never an all clear: its columns are unknown, not removed, so nothing breaks."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    project = _shop(tmp_path / 'shop', files, {'models/customers.sql': UNREADABLE})
+    result = project.review('main')
+    assert not result.quiet and result.breaking == []
+    assert result.diff is not None and result.diff.counts()['removed'] == 0
+    (unread,) = result.unreadable
+    assert unread['path'] == 'models/customers.sql' and unread['relation'] == 'customers'
+    assert (
+        unread['side'] == 'head' and unread['reason'] == "Required keyword: 'this' missing. Line 4, Col: 18."
+    )
+    text = result.markdown()
+    assert text.startswith(
+        '### Konstruct: 1 changed model could not be read, so its numbers were not checked\n\n'
+        '- **Not checked:** Konstruct could not read `models/customers.sql` at the head (Required keyword: '
+        "'this' missing. Line 4, Col: 18.), so its numbers were not checked.\n"
+    ), text
+    assert 'no business number changes meaning' not in text.lower()
+    assert 'dbt build --select customers' in text
+    assert result.summary() == 'No business number changes meaning; 1 changed model could not be read.'
+    assert result.to_dict()['unreadable'] == result.unreadable

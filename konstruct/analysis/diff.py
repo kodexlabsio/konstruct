@@ -307,6 +307,9 @@ class RelationChange:
     """What is downstream of a relation whose rows changed."""
     note: str | None = None
     """Why the relation could not be compared, when it could not."""
+    unread: dict[str, str] = field(default_factory=dict)
+    """The sides (``base``, ``head``) whose version of the file could not be read, each with why.
+    Its columns are then unknown, never removed or added."""
 
     @property
     def changed(self) -> bool:
@@ -691,7 +694,8 @@ class Diff:
 
     def summary(self) -> str:
         c = self.counts()
-        if not c['relations'] and not c['dags'] and not self.yaml and not self.definitions:
+        unread = sum(1 for r in self.relations if r.unread)
+        if not c['relations'] and not unread and not c['dags'] and not self.yaml and not self.definitions:
             return 'No change to models, SQL or DAGs.'
         parts = []
         if c['breaking']:
@@ -713,6 +717,8 @@ class Diff:
             parts.append(f'{c["exposures"]} exposure{"s" if c["exposures"] != 1 else ""} affected')
         if c['terms']:
             parts.append(f'{c["terms"]} business term{"s" if c["terms"] != 1 else ""} changed')
+        if unread:
+            parts.append(f'{unread} model{"s" if unread != 1 else ""} could not be read')
         uncompared = sum(1 for y in self.yaml if y.note)
         if uncompared:
             parts.append(f'{uncompared} YAML file{"s" if uncompared != 1 else ""} could not be compared')
@@ -865,7 +871,12 @@ class Context:
             try:
                 manifest = json.loads(project.manifest_path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
-                continue
+                if project.manifest_path.exists():
+                    continue
+                # No manifest: the models are read from their files, as the build reads them.
+                from konstruct.inputs.dbt_commit import files_manifest
+
+                manifest = files_manifest(project)
             macro_paths = [p for p in project.source_paths if p.name == 'macros' or 'macro' in p.name]
             renderer = Renderer(project.root, manifest, macro_paths=macro_paths or None)
             for node_id, item in manifest.get('nodes', {}).items():
@@ -1119,7 +1130,8 @@ def select_for(graph: Graph, result: Diff, touched_nodes: list[Node]) -> Selecti
         node = graph.nodes.get(relation.node_id or '')
         if node is None or not is_dbt(node) or relation.status == 'removed':
             continue
-        rows_changed = bool(relation.conditions_added or relation.conditions_removed)
+        # A model that could not be read may have changed anything, so it and what reads it build.
+        rows_changed = bool(relation.conditions_added or relation.conditions_removed or relation.unread)
         if rows_changed:
             models.add(node.id)
             take(graph.impact(node))
@@ -1166,8 +1178,13 @@ def compare_model(
         ]
         if selects and not selects[-1].errors:
             statements[side] = selects[-1]
-        elif selects:
-            change.note = f'could not compare the {side} version: {selects[-1].errors[0]}'
+            continue
+        reason = selects[-1].errors[0] if selects else 'it holds no query'
+        change.note = f'could not compare the {side} version: {reason}'
+        change.unread['base' if side == 'before' else 'head'] = reason
+    if change.unread:
+        # A version that cannot be read has unknown columns, not none: nothing is removed or added.
+        return change
     _compare_statements(
         context, change, node, statements.get('before'), statements.get('after'), before, after
     )
