@@ -415,7 +415,7 @@ def _keyed_example(
     compared = [n for n in names if n in before[0] and n in after[0]]
 
     def ordered(keys: Iterable[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-        return sorted(keys, key=lambda k: tuple(repr(_value(v)) for v in k))
+        return sorted(keys, key=lambda k: tuple(_order(v) for v in k))
 
     def shown(found: tuple[Any, ...]) -> dict[str, Any]:
         return {k: _plain(v) for k, v in zip(key, found, strict=True)}
@@ -435,6 +435,19 @@ def _keyed_example(
     return None
 
 
+def _order(value: Any) -> tuple[int, Any]:
+    """A sort key that puts numbers in their order, before every other value in that of its text."""
+    found = _value(value)
+    if (
+        isinstance(found, tuple)
+        and len(found) == 2
+        and found[0] == 'number'
+        and isinstance(found[1], Fraction)
+    ):
+        return (0, found[1])
+    return (1, repr(found))
+
+
 def _unkeyed_example(before: Output, after: Output) -> dict[str, Any] | None:
     """A row, over the columns both versions return, that only one of them gives: the first in
     sorted order of those only after the change, else of those only before it."""
@@ -446,9 +459,7 @@ def _unkeyed_example(before: Output, after: Output) -> dict[str, Any] | None:
         return Counter(tuple(_value(r[output[0].index(n)]) for n in shared) for r in output[1])
 
     def first(output: Output, extra: Counter[tuple[Any, ...]]) -> dict[str, Any] | None:
-        for row in sorted(
-            output[1], key=lambda r: tuple(repr(_value(r[output[0].index(n)])) for n in shared)
-        ):
+        for row in sorted(output[1], key=lambda r: tuple(_order(r[output[0].index(n)]) for n in shared)):
             if tuple(_value(row[output[0].index(n)]) for n in shared) in extra:
                 return {n: _plain(row[output[0].index(n)]) for n in shared}
         return None

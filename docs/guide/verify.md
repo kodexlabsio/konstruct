@@ -97,24 +97,22 @@ Pairs are run in the order `konstruct conflicts` ranks them; `-n/--limit` takes 
 
 ## The Effect of a Pull Request
 
-`konstruct verify --effect --base REF` reviews the change from `REF` to the working tree as [`konstruct review`](github-action.md#what-the-comment-shows) does, metric by metric, and runs each change of meaning on the same data at both: the relation it is measured at, as its file is at the base and as it is now. It reports the rows each side returns, the rows of the same key whose value changes, the keys that appear or disappear, the total of the measured column before and after, and one example row, and ranks the changes again with what the data shows. `--warehouse` says where it runs, as for the other modes; `--seeds` runs it instead on a DuckDB file made in a temporary directory from the project's dbt seeds, with every dbt model built on them from its files as Konstruct's sandboxed rendering reads them, so no connection is needed. A seed that is a symbolic link, or reached through one, or outside the project, is not loaded, and a model that cannot be built that way is named in the notes. `--format markdown` prints the pull request comment, `--format json` the document, and `--json-file FILE` keeps the JSON as well.
+`konstruct verify --effect --base REF` reviews the change from `REF` to the working tree as [`konstruct review`](github-action.md#what-the-comment-shows) does, metric by metric, and works out what each change of meaning does on the data: the rows and keys that change, the total before and after, and one example row, then ranks the changes again with what the data shows. `--format markdown` prints the pull request comment, `--format json` the document, and `--json-file FILE` keeps the JSON as well.
+
+With `--seeds`, it runs on the project's own dbt seeds, so no connection is needed. It builds two DuckDB files in a private temporary directory, one for the base and one for the working tree, each with the seeds and the measured model with every dbt model on its way, from their files as they are on that side, and compares the measured model in the two: the effect includes every change on the number's way. A seed is copied into that directory before it is read, and only when it is a regular file inside the project, outside `.git`, with no symbolic link on its path; DuckDB may then read that directory alone, with its settings locked, a memory limit, two threads, a cap on what it writes to disk and a time limit. A model that cannot be built so is named in the notes.
+
+With `--warehouse`, or the warehouse the build read, the models upstream are as the warehouse holds them now: each number is measured at the nearest model the change alters, run as it is at the base and as it is now on the same rows, and an altered model further up its way is named as not included, so the number is not cleared.
 
 ```text
 $ konstruct verify --effect --base main --seeds
-2 business numbers change meaning, 1 departing from an approved definition.
+Konstruct: Customer lifetime value now includes orders whose status is 'return_pending' or 'returned', against its approved definition
 
-Customer lifetime value (approved, owner Priya Shah (Head of Finance)): the rows it is computed over changed
-  - no longer: on the side a left join may find no match in, rows are joined only where [status] has a value that is not one of ('return_pending', 'returned')
-  - SQL: SUM(raw_payments.amount / 100), no longer LEFT JOIN WHERE: NOT raw_orders.status IN ('return_pending', 'returned')
-  - definition: "Total value of every payment a customer has made, across all orders and payment methods, in Australian dollars." Exceptions: Returned orders, and orders waiting to be returned, are left out. Approved on 2026-10-30. The change departs from it: Priya Shah (Head of Finance) needs to approve it again.
-  - data: On the project's seeds: 100 rows in both; the sum of customer_lifetime_value rises from 1,585 to 1,672 (+5.5%); 6 of 100 rows with the same customer_id change customer_lifetime_value (measured at customers.customer_lifetime_value). Example: customer_id 1: customer_lifetime_value 23 before, 33 after
-  - read by: Customer dashboard (dbt dashboard, owner Analytics)
+Customer lifetime value no longer leaves out payments on orders whose status is 'return_pending' or 'returned'.
 
-number of orders (proposed by Konstruct from the SQL): the rows it is computed over changed
-  - no longer: on the side a left join may find no match in, rows are joined only where [status] has a value that is not one of ('return_pending', 'returned')
-  - SQL: COUNT(raw_orders.id), no longer LEFT JOIN WHERE: NOT raw_orders.status IN ('return_pending', 'returned')
-  - data: On the project's seeds: 100 rows in both; the sum of number_of_orders is 99 in both; 0 of 100 rows with the same customer_id change number_of_orders (measured at customers.number_of_orders)
-  - read by: Customer dashboard (dbt dashboard, owner Analytics)
+- Effect on the repository's sample data (dbt seeds, not production): the total rises from 1,585 to 1,672 AUD (+5.5%), and 6 of 100 customers get a new value. For example, customer 1 goes from 23 to 33.
+- Sign-off needed: the approved definition (Priya Shah, Head of Finance, 30 Oct 2026) says "Returned orders, and orders waiting to be returned, are left out." This change alters what it computes since that approval, so Priya Shah needs to approve it again, or the definition must be updated.
+- Shown on: Customer dashboard (owner: Analytics).
+- The change: In models/customers.sql, the filter NOT orders.status IN ('return_pending', 'returned') was removed. The formula SUM(payments.amount / 100) is unchanged.
 ```
 
 ## Data Laws

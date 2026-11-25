@@ -1,26 +1,42 @@
 """Data made from a project's own dbt seeds, for ``konstruct verify --effect --base REF --seeds``.
 
 A pull request's data effect needs data, and a warehouse needs secrets that a pull request should
-not reach. The seeds are already in the repository: this module loads each dbt seed into a new
-DuckDB file in a temporary directory and builds every dbt model on them, in the order they read
-each other, from the model's files as they are now, rendered by Konstruct's own sandbox rather
-than by dbt. The models then run on that file as they run on any warehouse, through verify's
-engines.
+not reach. The seeds are already in the repository. This module builds two DuckDB files in a
+temporary directory, one for the base and one for the head: each holds the dbt seeds and the dbt
+models that the measured models are built from, every one from its files as they are on that side
+(a file the change does not touch is the same on both), rendered by Konstruct's own sandbox rather
+than by dbt. Comparing the measured model in the two files then includes every change on its way,
+not only the change to the model itself.
 
-Nothing outside the project is read: a seed is loaded only when it is a regular file inside the
-project reached through no symbolic link, so a change cannot point a seed at a file elsewhere on
-the machine and have its text shown in the review. Each model is built from one query that only
-reads (:func:`konstruct.analysis.verify.read_only_query`), run with DuckDB's access to files,
-URLs and extensions turned off once the seeds are loaded. A model that cannot be built so (its
-Jinja renders only with dbt's artefacts, its SQL is not one query) is left out and named in the
-notes, and a change that reads it says the table is missing.
+Nothing outside the project and its git history is read, and nothing outside the temporary directory
+is written:
+
+* a seed is copied, in Python, into the temporary directory before DuckDB reads it, and only when
+  it is a regular file inside the project that no component of its path is a symbolic link to, so
+  a change cannot point a seed at another file on the machine, and no character of its name is
+  read as a pattern;
+* DuckDB may then reach that directory alone (``allowed_directories``), with access to files, URLs
+  and extensions otherwise off and its configuration locked, so neither a seed read nor a model's
+  SQL reaches anything else;
+* each model is one query that only reads (:func:`konstruct.analysis.verify.read_only_query`), and
+  the database file has a fixed name, attached under the project's database name, which must be a
+  plain name;
+* the build runs with a memory limit, a few threads and a time limit.
+
+A model that cannot be built so (its Jinja renders only with dbt's artefacts, its SQL is not one
+query) is left out and named in the notes, and a change that reads it says the table is missing.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import stat
+import threading
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from konstruct.core.graph import Graph, Node
 
@@ -29,98 +45,123 @@ if TYPE_CHECKING:
 
     from konstruct.analysis.diff import Context
 
-__all__ = ['seed_warehouse']
+__all__ = ['SeedData', 'inside', 'lock', 'read_seed', 'seed_data']
+
+MEMORY_LIMIT = '2GB'
+"""The most memory one side's build may use."""
+THREADS = 2
+"""The threads it may use."""
+SPILL_LIMIT = '1GB'
+"""The most it may write to disk past its memory limit."""
+SECONDS = 300.0
+"""How long one side's build may take before it is stopped."""
+_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*')
+"""A database or schema name used as it is: a plain name, never a path."""
+_SAFE_DIRECTORY = re.compile(r'[A-Za-z0-9_./-]+')
+"""A directory DuckDB is given: no character it reads as a pattern."""
 
 
-def seed_warehouse(graph: Graph, root: Path, directory: Path) -> tuple[Path, list[str]]:
-    """A DuckDB file in ``directory`` holding the project's dbt seeds and every dbt model built on
-    them, and what could not be built.
+@dataclass
+class SeedData:
+    """The two DuckDB files of a change, made from the project's seeds."""
+
+    base: Path
+    """The data as the base builds it."""
+    head: Path
+    """The data as the head builds it."""
+    catalog: str
+    """The database name the models' SQL names, under which each file is attached."""
+    notes: list[str] = field(default_factory=list)
+    """What could not be loaded or built, and why."""
+    built: dict[str, set[str]] = field(default_factory=dict)
+    """For each side (``base``, ``head``), the relations it holds, by relation name."""
+
+    def read(self, side: str, relation: str) -> tuple[list[str], list[tuple[Any, ...]]]:
+        """Every row of ``relation`` (``catalog.schema.table``) as ``side`` built it."""
+        import duckdb
+
+        parts = relation.split('.')
+        if relation not in self.built.get(side, set()) or len(parts) != 3:
+            raise LookupError(f'{relation} could not be built at the {side} from the seeds')
+        con = duckdb.connect()
+        try:
+            con.execute(f'ATTACH {_literal(str(getattr(self, side)))} AS {_name(self.catalog)} (READ_ONLY)')
+            lock(con, Path(getattr(self, side)).parent)
+            cursor = con.execute(f'SELECT * FROM {".".join(_name(p) for p in parts)}')
+            return [d[0].lower() for d in cursor.description], cursor.fetchall()
+        finally:
+            con.close()
+
+
+def seed_data(
+    graph: Graph,
+    root: Path,
+    directory: Path,
+    measured: Iterable[Node],
+    texts: Callable[[Node, str], str | None],
+) -> SeedData:
+    """The base's and the head's data for the relations ``measured``, in ``directory``: each built
+    from the project's dbt seeds and the dbt models upstream of them, with ``texts(node, side)``
+    giving a seed's or model's file as it is on ``side`` (``base`` or ``head``), or None where it
+    does not exist there.
 
     Raises:
-        LookupError: The project has no dbt seed to start from.
+        LookupError: The project has no dbt seed to start from, or its database name is not a
+            plain name.
     """
-    import duckdb
-
     from konstruct.analysis.diff import Context
-    from konstruct.analysis.verify import _literal, _sandbox
 
-    seeds = sorted(
-        (n for n in graph.relations() if n.kind == 'seed' and 'dbt' in n.origins and n.relation and n.path),
-        key=lambda n: n.id,
-    )
-    if not seeds:
+    directory = directory.resolve()
+    if not _SAFE_DIRECTORY.fullmatch(str(directory)):
+        raise LookupError(f'the temporary directory {directory} has characters DuckDB reads as a pattern')
+    needed = _upstream(graph, measured)
+    seeds = sorted((n for n in needed if n.kind == 'seed'), key=lambda n: n.id)
+    if not any(n.kind == 'seed' and 'dbt' in n.origins for n in graph.relations()):
         raise LookupError('the project has no dbt seeds to build the data from')
-    catalog = str(seeds[0].relation).split('.')[0]
-    notes: list[str] = []
-    path = directory / f'{catalog}.duckdb'
-    con = duckdb.connect(str(path))
-    try:
-        for seed in seeds:
-            parts = str(seed.relation).split('.')
-            if len(parts) != 3 or parts[0] != catalog:
-                notes.append(f'the seed {graph.label(seed)} is in another database, so it is not loaded')
-                continue
-            file = _inside(Path(root), str(seed.path))
-            if file is None:
-                notes.append(
-                    f'the seed {graph.label(seed)} is not a file inside the project reached through no '
-                    'link, so it is not loaded'
-                )
-                continue
-            con.execute(f'CREATE SCHEMA IF NOT EXISTS {_name(parts[1])}')
-            con.execute(
-                f'CREATE TABLE {_name(parts[1])}.{_name(parts[2])} AS '
-                f'SELECT * FROM read_csv({_literal(str(file))}, header = true, auto_detect = true)'
-            )
-        _sandbox(con)
-        context = Context(graph, Path(root))
-        for model in _ordered(graph, catalog):
-            problem = _build(con, context, model)
-            if problem is not None:
-                notes.append(f'{graph.label(model)} could not be built from the seeds: {problem}')
-    finally:
-        con.close()
-    return path, notes
+    names = {str(n.relation).split('.')[0] for n in needed if n.relation}
+    catalog = sorted(names)[0] if names else str(graph.meta.get('default_catalog') or 'main')
+    if not _NAME.fullmatch(catalog):
+        raise LookupError(f'the database name {catalog!r} is not a plain name, so no seed data is built')
+    result = SeedData(directory / 'base.duckdb', directory / 'head.duckdb', catalog)
+    context = Context(graph, Path(root))
+    models = [m for m in _ordered(graph, needed) if m.kind != 'seed']
+    for side in ('base', 'head'):
+        result.built[side] = _build(result, side, context, seeds, models, texts)
+    return result
 
 
-def _name(part: str) -> str:
-    return '"' + part.replace('"', '""') + '"'
+def _upstream(graph: Graph, measured: Iterable[Node]) -> list[Node]:
+    """The dbt seeds and models ``measured`` are built from, themselves included."""
+    found: dict[str, Node] = {}
+    pending = list(measured)
+    while pending:
+        node = pending.pop()
+        if node.id in found or 'dbt' not in node.origins or node.kind not in ('seed', 'model', 'snapshot'):
+            continue
+        found[node.id] = node
+        for edge in graph.in_edges(node.id, 'feeds'):
+            source = graph.nodes.get(edge.source)
+            if source is not None and source.kind == 'column':
+                source = graph.parent_of(source)
+            if source is not None:
+                pending.append(source)
+    return list(found.values())
 
 
-def _inside(root: Path, relative: str) -> Path | None:
-    """``root / relative`` when it is a regular file inside ``root`` that no symbolic link on the
-    way leads to, and not in ``.git``, else None."""
-    top = root.resolve()
-    candidate = Path(os.path.normpath(top / relative))
-    if not candidate.is_relative_to(top):
-        return None
-    parts = candidate.relative_to(top).parts
-    if '.git' in parts or any(top.joinpath(*parts[: i + 1]).is_symlink() for i in range(len(parts))):
-        return None
-    return candidate if candidate.is_file() else None
-
-
-def _ordered(graph: Graph, catalog: str) -> list[Node]:
-    """The project's dbt models in ``catalog``, each after the models it reads."""
-    models = {
-        n.id: n
-        for n in graph.relations()
-        if n.kind in ('model', 'snapshot')
-        and 'dbt' in n.origins
-        and n.path
-        and str(n.relation or '').split('.')[0] == catalog
-    }
+def _ordered(graph: Graph, nodes: list[Node]) -> list[Node]:
+    """``nodes``, each after those of them it reads."""
+    wanted = {n.id: n for n in nodes}
     done: set[str] = set()
     seen: set[str] = set()
     ordered: list[Node] = []
     # Depth first without recursion: a model is placed once every model it reads is.
-    pending = [(node_id, False) for node_id in sorted(models, reverse=True)]
+    pending = [(node_id, False) for node_id in sorted(wanted, reverse=True)]
     while pending:
         node_id, ready = pending.pop()
         if ready:
             if node_id not in done:
                 done.add(node_id)
-                ordered.append(models[node_id])
+                ordered.append(wanted[node_id])
             continue
         if node_id in seen:
             continue
@@ -130,34 +171,173 @@ def _ordered(graph: Graph, catalog: str) -> list[Node]:
             source = graph.nodes.get(edge.source)
             if source is not None and source.kind == 'column':
                 source = graph.parent_of(source)
-            if source is not None and source.id in models and source.id not in seen:
+            if source is not None and source.id in wanted and source.id not in seen:
                 pending.append((source.id, False))
     return ordered
 
 
-def _build(con: duckdb.DuckDBPyConnection, context: Context, model: Node) -> str | None:
-    """Build ``model`` as a table from its file as it is now; what stopped it, or None."""
+def inside(root: Path, relative: str) -> Path | None:
+    """``root / relative`` when it is a regular file inside ``root`` that no symbolic link on the
+    way leads to, and not in ``.git``, else None."""
+    top = root.resolve()
+    candidate = Path(os.path.normpath(top / relative))
+    if not candidate.is_relative_to(top):
+        return None
+    parts = candidate.relative_to(top).parts
+    if not parts or any(part.lower() == '.git' for part in parts):
+        return None
+    for index in range(len(parts)):
+        try:
+            mode = os.lstat(top.joinpath(*parts[: index + 1])).st_mode
+        except OSError:
+            return None
+        if stat.S_ISLNK(mode):
+            return None
+    return candidate if stat.S_ISREG(os.lstat(candidate).st_mode) else None
+
+
+def read_seed(root: Path, relative: str) -> bytes | None:
+    """The bytes of the seed at ``relative`` when :func:`inside` takes it, opened so that a link
+    put in its place after the check is not followed."""
+    path = inside(root, relative)
+    if path is None:
+        return None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        return None
+    with os.fdopen(descriptor, 'rb') as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return None
+        return file.read()
+
+
+def _literal(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _name(part: str) -> str:
+    return '"' + part.replace('"', '""') + '"'
+
+
+def lock(con: duckdb.DuckDBPyConnection, directory: Path) -> None:
+    """Let ``con`` reach ``directory`` alone, with a memory limit and a few threads, and lock its
+    configuration, so no SQL run on it reaches a file, URL or extension elsewhere or changes that.
+    Call it before ``con`` reads anything."""
+    con.execute(f'SET memory_limit = {_literal(MEMORY_LIMIT)}')
+    con.execute(f'SET threads = {THREADS}')
+    # What spills past the memory limit goes into the directory, and only so far: a join that
+    # multiplies rows stops the build rather than fill the disk.
+    con.execute(f'SET temp_directory = {_literal(str(directory / "spill"))}')
+    con.execute(f'SET max_temp_directory_size = {_literal(SPILL_LIMIT)}')
+    con.execute(f'SET allowed_directories = [{_literal(str(directory) + "/")}]')
+    for setting in ('autoinstall_known_extensions', 'autoload_known_extensions', 'enable_external_access'):
+        con.execute(f'SET {setting} = false')
+    con.execute('SET lock_configuration = true')
+
+
+def _build(
+    result: SeedData,
+    side: str,
+    context: Context,
+    seeds: list[Node],
+    models: list[Node],
+    texts: Callable[[Node, str], str | None],
+) -> set[str]:
+    import duckdb
+
+    graph = context.graph
+    path = getattr(result, side)
+    directory = path.parent
+    copies: list[tuple[Node, Path]] = []
+    for index, seed in enumerate(seeds):
+        text = texts(seed, side)
+        if text is None:
+            if side == 'head':
+                result.notes.append(
+                    f'the seed {graph.label(seed)} is not a file inside the project reached through no '
+                    'link, so it is not loaded'
+                )
+            continue
+        copy = directory / f'{side}_seed_{index}.csv'
+        copy.write_text(text, encoding='utf-8')
+        copies.append((seed, copy))
+    built: set[str] = set()
+    con = duckdb.connect()
+    timer = threading.Timer(SECONDS, con.interrupt)
+    timer.start()
+    try:
+        con.execute(f'ATTACH {_literal(str(path))} AS {_name(result.catalog)}')
+        con.execute(f'USE {_name(result.catalog)}')
+        lock(con, directory)
+        for seed, copy in copies:
+            parts = str(seed.relation).split('.')
+            if len(parts) != 3 or parts[0] != result.catalog or not _NAME.fullmatch(parts[1]):
+                result.notes.append(
+                    f'the seed {graph.label(seed)} is in another database, so it is not loaded'
+                )
+                continue
+            options = _seed_options(context, seed)
+            con.execute(f'CREATE SCHEMA IF NOT EXISTS {_name(parts[1])}')
+            con.execute(
+                f'CREATE TABLE {_name(parts[1])}.{_name(parts[2])} AS '
+                f'SELECT * FROM read_csv({_literal(str(copy))}, header = true{options})'
+            )
+            built.add(str(seed.relation))
+        for model in models:
+            problem = _model(con, context, model, texts(model, side), result.catalog)
+            if problem is None:
+                built.add(str(model.relation))
+            elif side == 'head' or problem != 'its file does not exist on this side':
+                note = f'{graph.label(model)} could not be built from the seeds at the {side}: {problem}'
+                if note not in result.notes:
+                    result.notes.append(note)
+    except duckdb.InterruptException:
+        result.notes.append(f'building the seed data at the {side} was stopped after {SECONDS:.0f} s')
+    finally:
+        timer.cancel()
+        con.close()
+    return built
+
+
+def _seed_options(context: Context, seed: Node) -> str:
+    """The ``read_csv`` options for a seed's ``delimiter`` and ``column_types`` in dbt."""
+    config = context.items.get(seed.id, {}).get('config') or {}
+    options = ''
+    delimiter = config.get('delimiter')
+    if isinstance(delimiter, str) and len(delimiter) == 1:
+        options += f', delim = {_literal(delimiter)}'
+    types = config.get('column_types')
+    if isinstance(types, dict) and types:
+        listed = ', '.join(f'{_literal(str(k))}: {_literal(str(v))}' for k, v in sorted(types.items()))
+        options += f', types = {{{listed}}}'
+    return options
+
+
+def _model(
+    con: duckdb.DuckDBPyConnection, context: Context, model: Node, text: str | None, catalog: str
+) -> str | None:
+    """Build ``model`` as a table from ``text``, its file on one side; what stopped it, or None."""
     from konstruct.analysis.verify import rewrite
     from konstruct.core.sql import PLACEHOLDER
 
-    graph = context.graph
-    file = _inside(context.root, str(model.path))
-    if file is None:
-        return 'its file is not inside the project'
-    text = file.read_text(encoding='utf-8', errors='replace')
+    if text is None:
+        return 'its file does not exist on this side'
+    parts = str(model.relation).split('.')
+    if len(parts) != 3 or parts[0] != catalog or not _NAME.fullmatch(parts[1]):
+        return 'it is in another database'
     if context.renderers.get(model.id) is None and any(mark in text for mark in ('{%', '{#')):
         return 'it has Jinja that renders only with the dbt artefacts (target/)'
     try:
-        sql, catalog, schema = context.model_sql(model, text)
+        sql, default_catalog, schema = context.model_sql(model, text)
         if PLACEHOLDER in sql:
             return 'its SQL is templated where only its own runner fills it in'
-        dialect = graph.meta.get('dialect')
+        dialect = context.graph.meta.get('dialect')
         query, _ = rewrite(
-            sql, {}, catalog, schema, dialect if isinstance(dialect, str) else 'duckdb', 'duckdb'
+            sql, {}, default_catalog, schema, dialect if isinstance(dialect, str) else 'duckdb', 'duckdb'
         )
-        parts = str(model.relation).split('.')
         con.execute(f'CREATE SCHEMA IF NOT EXISTS {_name(parts[1])}')
-        con.execute(f'CREATE TABLE {_name(parts[1])}.{_name(parts[2])} AS {query}')
+        con.execute(f'CREATE OR REPLACE TABLE {_name(parts[1])}.{_name(parts[2])} AS {query}')
     except Exception as error:  # a model that will not build is named, not fatal
         first = str(error).strip().splitlines()[0][:160] if str(error).strip() else ''
         return f'{type(error).__name__}: {first}' if first else type(error).__name__

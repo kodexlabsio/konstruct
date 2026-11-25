@@ -14,9 +14,10 @@ import pytest
 from konstruct import Project, QueryError
 from konstruct.analysis.diff import DiffError
 from konstruct.analysis.effect import ColumnEffect, Effect, compare
+from konstruct.analysis.english import Plain
 from konstruct.analysis.release_notes import Change
-from konstruct.analysis.review import Definition, MeaningChange, Reader, Review, _example
-from konstruct.analysis.seeds import _inside, seed_warehouse
+from konstruct.analysis.review import LIMIT, Definition, MeaningChange, Reader, Review, _example, code, prose
+from konstruct.analysis.seeds import inside, read_seed, seed_data
 from konstruct.interfaces.cli import main
 from tests.test_golden import check, normalise
 from tests.test_history import commit, git
@@ -80,6 +81,23 @@ def unchanged(jaffle_built_graph: Path, tmp_path_factory: pytest.TempPathFactory
     return _built(root)
 
 
+@pytest.fixture(scope='module')
+def moved(jaffle_built_graph: Path, tmp_path_factory: pytest.TempPathFactory) -> Project:
+    """A pull request that moves the filter from lifetime value's model to the staging of orders:
+    lifetime value keeps its total, and every number read from orders loses the returned ones."""
+    root = _example_project(jaffle_built_graph, tmp_path_factory.mktemp('moved') / 'jaffle_shop')
+    customers = root / 'models' / 'customers.sql'
+    customers.write_text(customers.read_text().replace(FILTER, ''))
+    staging = root / 'models' / 'staging' / 'stg_orders.sql'
+    staging.write_text(
+        staging.read_text().replace(
+            '    from source\n', "    from source\n\n    where status not in ('returned', 'return_pending')\n"
+        )
+    )
+    commit(root, 'Leave returned orders out of every order', 'Sam', '2026-02-01T10:00:00+00:00')
+    return _built(root)
+
+
 def _by_hand(root: Path) -> tuple[dict[int, float | None], dict[int, float | None]]:
     """Each customer's lifetime value from the seeds, with returned orders left out and with them."""
     seeds = root / 'seeds'
@@ -106,30 +124,35 @@ def _by_hand(root: Path) -> tuple[dict[int, float | None], dict[int, float | Non
 @pytest.mark.dbt
 def test_a_filter_removed_from_an_approved_metric_leads_the_review(planted: Project) -> None:
     result = planted.review('main')
-    first = result.changes[0]
+    (first,) = result.changes
     assert first.name == 'Customer lifetime value' and first.fields == ['rows']
-    assert first.rows_removed == ["LEFT JOIN WHERE: NOT raw_orders.status IN ('return_pending', 'returned')"]
-    assert first.rows_added == [] and first.formula_after == 'SUM(raw_payments.amount / 100)'
-    assert first.english == [
-        'no longer: on the side a left join may find no match in, rows are joined only where [status] has '
-        "a value that is not one of ('return_pending', 'returned')"
+    assert first.rows_removed == ["LEFT JOIN WHERE: NOT orders.status IN ('return_pending', 'returned')"]
+    assert first.rows_added == [] and first.formula_after == 'SUM(payments.amount / 100)'
+    assert first.plain == [
+        "no longer leaves out payments on orders whose status is 'return_pending' or 'returned'"
     ]
+    assert first.headline == "now includes orders whose status is 'return_pending' or 'returned'"
+    assert first.unit == 'AUD' and first.files == ['models/customers.sql']
     definition = first.definition
     assert definition is not None and definition.departs and not definition.reapproved
-    assert (definition.status, definition.approved) == ('approved', '2026-10-30')
+    assert (definition.status, definition.approved, definition.who) == (
+        'approved',
+        '2026-10-30',
+        'Priya Shah, Head of Finance',
+    )
     assert definition.exceptions == 'Returned orders, and orders waiting to be returned, are left out.'
-    assert [r.text() for r in first.readers] == ['Customer dashboard (dbt dashboard, owner Analytics)']
+    assert [r.text() for r in first.readers] == ['Customer dashboard (owner: Analytics)']
     assert first.measured_at == 'customers.customer_lifetime_value' and first.effect is None
-    # A proposal of Konstruct's is ranked below the approved term, and nothing in the SQL computes
-    # customers.total_order_amount, so it is no metric of the review.
-    assert [c.name for c in result.changes] == ['Customer lifetime value', 'number of orders']
+    assert first.missing == []
+    # The filter is in the CTE of payments, which the count of orders beside it never reads.
+    assert [c.name for c in result.changes] == ['Customer lifetime value']
     assert result.command == 'konstruct verify --effect --base main --seeds'
     text = result.markdown()
     assert text.startswith(
-        '### Konstruct: 2 business numbers change meaning, 1 departing from an approved definition.\n'
+        "### Konstruct: Customer lifetime value now includes orders whose status is 'return_pending' or "
+        "'returned', against its approved definition\n"
     )
-    assert 'For the data effect, run `konstruct verify --effect --base main --seeds`.' in text
-    assert '- Data: Not worked out here; it would run customers.customer_lifetime_value as it is' in text
+    assert 'for the data effect, run `konstruct verify --effect --base main --seeds`' in text
     assert not result.quiet and result.breaking == []
 
 
@@ -143,7 +166,10 @@ def test_the_comment_for_the_planted_change(
     assert main([*args, '--format', 'markdown', '--json-file', str(kept)]) == 0
     check('review_planted.md', normalise(capsys.readouterr().out, root))
     data = json.loads(kept.read_text())
-    assert data['format_version'] == 1 and data['warehouse'] == "the project's seeds"
+    assert (
+        data['format_version'] == 1
+        and data['warehouse'] == "the repository's sample data (dbt seeds, not production)"
+    )
     effect = data['changes'][0]['effect']
     before, after = _by_hand(root)
     (column,) = effect['columns']
@@ -153,12 +179,49 @@ def test_the_comment_for_the_planted_change(
     assert (effect['rows_before'], effect['rows_after'], effect['gained'], effect['lost']) == (100, 100, 0, 0)
     example = effect['example']
     customer = example['key']['customer_id']
+    assert customer == min(k for k in before if before[k] != after[k])  # the first by number
     assert (example['before'], example['after']) == (before[customer], after[customer])
-    # The data shows the proposal moving no value: ranked lower, and collapsed.
-    assert (
-        data['changes'][1]['name'] == 'number of orders'
-        and data['changes'][1]['effect']['columns'][0]['changed'] == 0
-    )
+
+
+@pytest.mark.dbt
+def test_a_change_upstream_is_in_the_data_effect_on_the_seeds(
+    moved: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both sides are built with every model on their way, so a filter moved from lifetime value's
+    model to the staging of orders leaves lifetime value as it was, and takes the returned orders
+    out of the count of orders: 99 before and 93 after, which the seeds hold."""
+    result = moved.review_effect('main', seeds=True)
+    by_name = {c.name: c for c in result.changes}
+    count = by_name['number of orders']
+    assert count.effect is not None and count.missing == []
+    (column,) = count.effect.columns
+    assert (column.total_before, column.total_after) == (99, 93)
+    assert count.moved is True and count.files == ['models/customers.sql', 'models/staging/stg_orders.sql']
+    value = by_name['Customer lifetime value']
+    assert value.moved is False and value.departs
+    assert value.plain == [
+        "still leaves out payments on orders whose status is 'return_pending' or 'returned', now in another model"
+    ]
+    assert sorted(value.files) == ['models/customers.sql', 'models/staging/stg_orders.sql']
+    # Departed from, it is shown in full whatever the data says; the count moved, so it is counted.
+    text = result.markdown()
+    assert '**Customer lifetime value** still leaves out payments' in text
+    assert 'number of orders' in result.title() or 'more number' in result.title()
+
+
+@pytest.mark.dbt
+def test_on_a_warehouse_a_change_further_up_is_named_and_clears_nothing(
+    moved: Project, jaffle_built_graph: Path
+) -> None:
+    """A warehouse holds the models upstream as they are now: the change to the staging of orders
+    is not in the effect measured at lifetime value's model, which says so and clears nothing."""
+    result = moved.review_effect('main', warehouse=jaffle_built_graph / 'jaffle_shop.duckdb')
+    value = next(c for c in result.changes if c.name == 'Customer lifetime value')
+    assert value.measured_at == 'customers.customer_lifetime_value' and value.missing == ['stg_orders']
+    assert value.effect is not None and value.moved is None
+    line = value.data(result.warehouse, result.command)
+    assert 'This does not include the change to `stg_orders` upstream' in line
+    assert 'Checked, no change' not in result.markdown().split('Customer lifetime value')[0]
 
 
 @pytest.mark.dbt
@@ -172,7 +235,24 @@ def test_the_comment_for_a_change_with_no_meaning_change(
     check('review_quiet.md', normalise(capsys.readouterr().out, root))
     result = unchanged.review_effect('main', seeds=True)
     assert result.quiet and result.changes == [] and result.warehouse is None
-    assert result.markdown() == '**Konstruct:** no business number changes meaning. 1 column added.\n'
+    assert result.markdown() == (
+        '**Konstruct:** no business number changes meaning (1 column added: `customers.surname`).\n'
+    )
+
+
+@pytest.mark.dbt
+def test_without_the_dbt_manifest_no_all_clear_is_given(planted: Project, tmp_path: Path) -> None:
+    root = tmp_path / 'jaffle_shop'
+    shutil.copytree(planted.root, root)
+    (root / 'target' / 'manifest.json').unlink()
+    project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    result = project.review('main')
+    assert result.unread == ['.'] and not result.quiet
+    assert result.markdown().startswith(
+        '### Konstruct: The dbt models could not be read (no target/manifest.json in `.`), so business '
+        'numbers were not checked\n'
+    )
 
 
 @pytest.mark.dbt
@@ -180,62 +260,147 @@ def test_the_review_as_text_and_json(planted: Project, capsys: pytest.CaptureFix
     root = str(planted.root)
     assert main(['--no-color', '-q', '-C', root, 'review', '--base', 'main']) == 0
     text = capsys.readouterr().out
-    assert text.startswith('2 business numbers change meaning, 1 departing from an approved definition.\n')
-    assert '  - read by: Customer dashboard (dbt dashboard, owner Analytics)' in text
-    assert 'For the data effect: konstruct verify --effect --base main --seeds' in text
+    assert text.startswith('Konstruct: Customer lifetime value now includes orders whose status is')
+    assert '- Shown on: Customer dashboard (owner: Analytics).' in text
+    assert 'for the data effect, run konstruct verify --effect --base main --seeds' in text
+    assert '**' not in text and '`' not in text
     assert main(['-q', '-C', root, 'review', '--base', 'main', '--json']) == 0
     data = json.loads(capsys.readouterr().out)
     assert data['quiet'] is False and data['changes'][0]['departs'] is True
-    assert data['diff']['summary'] and data['changes'][0]['effect'] is None
+    assert data['diff']['summary'] and data['changes'][0]['effect'] is None and data['unread'] == []
 
 
 @pytest.mark.dbt
-def test_a_seed_that_is_a_link_is_not_loaded(planted: Project, tmp_path: Path) -> None:
-    root = tmp_path / 'shop'
-    shutil.copytree(planted.root, root, ignore=shutil.ignore_patterns('.git'))
+def test_a_seed_is_read_as_its_own_file_and_never_through_a_link(
+    jaffle_built_graph: Path, tmp_path: Path
+) -> None:
+    """A seed path DuckDB would read as a pattern (``[s]eeds``) matches another folder, here one
+    holding a link to a secret: the seed is copied as the one file it names, and the link is never
+    followed. A seed that is itself a link is not loaded."""
+    root = tmp_path / 'jaffle_shop'
+    shutil.copytree(
+        jaffle_built_graph, root, ignore=shutil.ignore_patterns('konstruct-out', 'target', '*.duckdb')
+    )
+    (root / 'seeds').rename(root / '[s]eeds')
+    (root / 'seeds').mkdir()
     secret = tmp_path / 'secret.csv'
-    secret.write_text('id,first_name,last_name\n1,token,abc\n')
-    seed = root / 'seeds' / 'raw_customers.csv'
-    seed.unlink()
-    seed.symlink_to(secret)
+    secret.write_text('id,first_name,last_name\n1,GHS_SECRET_TOKEN_0123,x\n')
+    (root / 'seeds' / 'raw_customers.csv').symlink_to(secret)
+    (root / 'seeds' / 'raw_orders.csv').symlink_to(secret)
+    (root / '[s]eeds' / 'raw_orders.csv').unlink()
+    (root / '[s]eeds' / 'raw_orders.csv').symlink_to(secret)
+    project_file = root / 'dbt_project.yml'
+    project_file.write_text(
+        project_file.read_text().replace('seed-paths: ["seeds"]', 'seed-paths: ["[s]eeds"]')
+    )
+    run_dbt(root, 'parse')
     project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    graph = project.graph
+    customers = next(n for n in graph.relations() if n.name == 'customers')
+
+    def texts(node: object, side: str) -> str | None:
+        found = read_seed(root, str(node.path)) if node.kind == 'seed' else None  # type: ignore[attr-defined]
+        if node.kind == 'seed':  # type: ignore[attr-defined]
+            return found.decode() if found is not None else None
+        path = inside(root, str(node.path))  # type: ignore[attr-defined]
+        return path.read_text() if path is not None else None
+
     out = tmp_path / 'data'
     out.mkdir()
-    path, notes = seed_warehouse(project.graph, root, out)
-    assert notes[0] == (
-        'the seed raw_customers is not a file inside the project reached through no link, so it is not loaded'
+    data = seed_data(graph, root, out, [customers], texts)
+    assert (
+        'the seed raw_orders is not a file inside the project reached through no link, so it is not loaded'
+        in data.notes
     )
-    assert any(n.startswith('stg_customers could not be built from the seeds: ') for n in notes)
-    con = duckdb.connect(str(path), read_only=True)
-    tables = {r[0] for r in con.execute('select table_name from information_schema.tables').fetchall()}
-    assert 'raw_customers' not in tables and {'raw_orders', 'stg_payments'} <= tables
+    _, rows = data.read('head', 'jaffle_shop.main.raw_customers')
+    assert 'GHS_SECRET_TOKEN_0123' not in repr(rows) and len(rows) == 100
+    with pytest.raises(LookupError, match='could not be built at the head'):
+        data.read('head', 'jaffle_shop.main.raw_orders')
+    copies = [p for p in out.iterdir() if p.suffix == '.csv']
+    assert {p.name for p in out.iterdir()} - {p.name for p in copies} == {'base.duckdb', 'head.duckdb'}
+    assert len(copies) == 4 and not any('GHS_SECRET' in p.read_text() for p in copies)
 
 
 def test_only_a_regular_file_inside_the_project_is_a_seed(tmp_path: Path) -> None:
     root = tmp_path / 'project'
     (root / 'seeds').mkdir(parents=True)
-    (root / 'seeds' / 'a.csv').write_text('x\n1\n')
+    for name in ('a.csv', '[a].csv', 'a*.csv', 'a?.csv'):
+        (root / 'seeds' / name).write_text('x\n1\n')
     (root / '.git').mkdir()
     (root / '.git' / 'config.csv').write_text('x\n1\n')
-    (tmp_path / 'outside.csv').write_text('x\n1\n')
+    (tmp_path / 'outside.csv').write_text('x\n9\n')
     (root / 'seeds' / 'link.csv').symlink_to(tmp_path / 'outside.csv')
     (root / 'linked').symlink_to(root / 'seeds')
-    assert _inside(root, 'seeds/a.csv') == (root / 'seeds' / 'a.csv').resolve()
-    for refused in (
+    (root / 'folder').mkdir()
+    (root / 'folder' / 'inner.csv').symlink_to(tmp_path / 'outside.csv')
+    for taken in ('seeds/a.csv', 'seeds/[a].csv', 'seeds/a*.csv', 'seeds/a?.csv'):
+        assert inside(root, taken) == (root / taken).resolve(), taken
+        assert read_seed(root, taken) == b'x\n1\n', taken
+    refused = (
         'seeds/link.csv',
         'linked/a.csv',
         '../outside.csv',
         '.git/config.csv',
         'seeds',
         'seeds/none.csv',
+        'folder/inner.csv',
+        '[.]git/config.csv',
+    )
+    for path in refused:
+        assert inside(root, path) is None and read_seed(root, path) is None, path
+
+
+def test_seed_data_reaches_only_its_own_directory(tmp_path: Path) -> None:
+    """Once the seeds are loaded, DuckDB may read the temporary directory alone, and its settings
+    are locked: a model that reads a file elsewhere is refused."""
+    import duckdb
+
+    from konstruct.analysis.seeds import lock
+
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'secret.csv').write_text('x\n1\n')
+    con = duckdb.connect()
+    lock(con, tmp_path / 'data')
+    for sql in (
+        f"select * from read_csv('{tmp_path / 'secret.csv'}')",
+        "select * from read_csv('/etc/passwd')",
     ):
-        assert _inside(root, refused) is None, refused
+        with pytest.raises(duckdb.Error):
+            con.execute(sql)
+    with pytest.raises(duckdb.Error):
+        con.execute('SET enable_external_access = true')
+
+
+def test_a_seed_is_read_with_its_delimiter_and_column_types_in_dbt() -> None:
+    from types import SimpleNamespace
+
+    from konstruct.analysis.seeds import _seed_options
+
+    seed = SimpleNamespace(id='seed.p.s')
+    context = SimpleNamespace(
+        items={'seed.p.s': {'config': {'delimiter': ';', 'column_types': {"o'k": 'varchar'}}}}
+    )
+    assert _seed_options(context, seed) == ", delim = ';', types = {'o''k': 'varchar'}"  # type: ignore[arg-type]
+    assert _seed_options(SimpleNamespace(items={}), seed) == ''  # type: ignore[arg-type]
+
+
+def test_a_database_name_that_is_not_a_plain_name_builds_nothing(tmp_path: Path) -> None:
+    from konstruct.core.graph import Graph, Node
+
+    graph = Graph()
+    seed = Node(
+        id='seed.p.s', kind='seed', name='s', relation='/tmp/x.main.s', path='seeds/s.csv', origins=['dbt']
+    )
+    graph.add_node(seed)
+    with pytest.raises(LookupError, match='not a plain name'):
+        seed_data(graph, tmp_path, tmp_path, [seed], lambda node, side: 'a\n1\n')
 
 
 def test_a_project_without_seeds_has_no_seed_data(tmp_path: Path) -> None:
     shop = make_shop(tmp_path)
     with pytest.raises(LookupError, match='no dbt seeds'):
-        seed_warehouse(shop.graph, tmp_path, tmp_path)
+        seed_data(shop.graph, tmp_path, tmp_path, [], lambda node, side: None)
 
 
 # A SQL project with its own DuckDB warehouse: a formula changed, a filter added, and the term
@@ -247,25 +412,25 @@ def test_a_formula_and_filter_change_on_a_warehouse(tmp_path: Path) -> None:
     result = shop.review('v1')
     (change,) = result.changes
     assert change.name == 'Lifetime value' and change.fields == ['formula', 'rows']
-    assert (change.formula_before, change.formula_after) == (
-        'SUM(orders.amount)',
-        'SUM(orders.amount * 2)',
-    )
-    assert change.english[0] == 'it was the sum of [amount]; it is now the sum of ([amount] times 2)'
-    assert change.rows_added == ["WHERE: raw.orders.status <> 'void'"]
+    assert (change.formula_before, change.formula_after) == ('SUM(orders.amount)', 'SUM(orders.amount * 2)')
+    assert change.plain == [
+        'was the sum of [amount]; it is now the sum of ([amount] times 2)',
+        "now leaves out orders whose status is 'void'",
+    ]
+    assert change.rows_added == ["WHERE: orders.status <> 'void'"]
     assert change.definition is not None and change.definition.reapproved and not change.departs
-    assert change.measured_at == 'ltv.total' and change.readers == []
+    assert change.measured_at == 'ltv.total' and change.readers == [] and change.files == ['ltv.sql']
     assert result.command == 'konstruct verify --effect --base v1 --warehouse FILE'
     effect = shop.review_effect('v1', warehouse=tmp_path / 'shop.duckdb')
     measured = effect.changes[0].effect
     assert measured is not None and measured.skipped is None
     assert measured.columns[0].total_before == 10100 and measured.columns[0].total_after == 17458
     assert effect.warehouse == 'shop.duckdb'
-    assert (
-        '- Data: On shop.duckdb: 20 rows in both; the sum of total rises from 10,100 to 17,458'
-        in effect.markdown()
-    )
-    assert 'the data effect ran on shop.duckdb, read only' in effect.markdown()
+    text = effect.markdown()
+    assert '**Effect on shop.duckdb:** the rows go from 20 to 20' not in text
+    assert 'the total rises from 10,100 to 17,458 (+72.9%)' in text
+    assert 'the data effect ran on shop.duckdb, read only' in text
+    assert '**Signed off:** approved again in this change (Grace, 5 Mar 2026).' in text
 
 
 def test_a_change_before_its_new_approval_departs_from_the_definition(tmp_path: Path) -> None:
@@ -273,9 +438,10 @@ def test_a_change_before_its_new_approval_departs_from_the_definition(tmp_path: 
     result = shop.review('v1', 'HEAD~3')
     (change,) = result.changes
     assert change.departs and change.definition is not None
-    assert change.definition.sentence() == (
-        '"What a customer has paid." Approved on 2026-01-05. **The change departs from it**: Grace needs '
-        'to approve it again.'
+    assert change.definition.line() == (
+        '**Sign-off needed:** the approved definition (Grace, 5 Jan 2026) says "What a customer has paid." '
+        'This change alters what it computes since that approval, so Grace needs to approve it again, or the '
+        'definition must be updated.'
     )
     assert result.head == 'HEAD~3'
 
@@ -348,11 +514,100 @@ def test_verify_effect_keeps_its_json(tmp_path: Path, capsys: pytest.CaptureFixt
     capsys.readouterr()
 
 
-# Ranking, and the rows that show a change
+# The words, ranking, and the rows that show a change
+
+
+def test_what_a_repository_or_the_data_writes_is_not_read_as_markdown() -> None:
+    assert (
+        prose('@team see <details>[a](https://x) & co')
+        == '&#64;team see &lt;details&gt;\\[a\\](https://x) &amp; co'
+    )
+    assert code('a') == '`a`' and code('a`b') == '`` a`b ``' and code('a\nb') == '`a b`'
+    definition = Definition(
+        'A', 'approved', '@ceo <b>', '2026-01-01', text='[click](https://x)', departs=True
+    )
+    line = definition.line()
+    assert '&#64;ceo &lt;b&gt;' in line and '\\[click\\](https://x)' in line and '@ceo' not in line
+
+
+@pytest.mark.parametrize(
+    ('removed', 'added', 'plain', 'headline'),
+    [
+        (
+            ["WHERE: NOT raw.orders.status IN ('returned', 'return_pending')"],
+            [],
+            ["no longer leaves out payments on orders whose status is 'returned' or 'return_pending'"],
+            "now includes orders whose status is 'returned' or 'return_pending'",
+        ),
+        (
+            [],
+            ["WHERE: raw.orders.status = 'completed'"],
+            ["now keeps only payments on orders whose status is 'completed'"],
+            "now keeps only payments on orders whose status is 'completed'",
+        ),
+        (
+            ['WHERE: raw.payments.amount > 0'],
+            [],
+            ['no longer keeps only payments whose amount is greater than 0'],
+            'now includes payments beyond those whose amount is greater than 0',
+        ),
+        (
+            ['WHERE: NOT raw.orders.shipped_at IS NULL'],
+            [],
+            ['no longer leaves out payments on orders with no shipped at'],
+            'now includes orders with no shipped at',
+        ),
+        (
+            ['LEFT JOIN ON: raw.orders.id = raw.payments.order_id'],
+            ['LEFT JOIN ON: raw.orders.id = raw.payments.refund_of'],
+            [
+                'no longer matches orders to payments by id with order id',
+                'now matches orders to payments by id with refund of',
+            ],
+            None,
+        ),
+        (
+            ['GROUP BY: raw.orders.customer_id'],
+            ['GROUP BY: raw.orders.region'],
+            ['no longer gives one value for each customer id', 'now gives one value for each region'],
+            None,
+        ),
+    ],
+)
+def test_a_change_to_the_rows_in_plain_words(
+    removed: list[str], added: list[str], plain: list[str], headline: str | None
+) -> None:
+    words = Plain('duckdb', ['raw.payments'])
+    assert [words.removed(r) for r in removed] + [words.added(a) for a in added] == plain
+    assert words.headline(removed, added) == headline
+
+
+@pytest.mark.parametrize(
+    ('before', 'after', 'said'),
+    [
+        (
+            'SUM(raw.payments.amount)',
+            'AVG(raw.payments.amount)',
+            ('the sum of [amount]', 'the average of [amount]'),
+        ),
+        (
+            'SUM(raw.payments.amount)',
+            'SUM(raw.payments.net_amount)',
+            ('the sum of [amount]', 'the sum of [net amount]'),
+        ),
+    ],
+)
+def test_a_change_to_the_formula_in_plain_words(before: str, after: str, said: tuple[str, str]) -> None:
+    words = Plain('duckdb', ['raw.payments'])
+    assert (words.formula(before), words.formula(after)) == said
+    assert words.sql('SUM(jaffle_shop.main.raw_payments.amount / 100)') == 'SUM(payments.amount / 100)'
+    assert words.sql('LEFT JOIN WHERE: NOT jaffle_shop.main."raw_orders#(stg_orders#1/1)".status IN (1)') == (
+        'LEFT JOIN WHERE: NOT orders.status IN (1)'
+    )
 
 
 def _change(name: str, **facts: object) -> MeaningChange:
-    change = MeaningChange(name, 'changed', ['formula'])
+    change = MeaningChange(name, 'changed', ['formula'], plain=['was a; it is now b'], headline='is now b')
     for key, value in facts.items():
         setattr(change, key, value)
     return change
@@ -360,7 +615,10 @@ def _change(name: str, **facts: object) -> MeaningChange:
 
 def _moved(changed: int, matched: int = 10) -> Effect:
     return Effect(
-        rows_before=matched, rows_after=matched, columns=[ColumnEffect('x', 5, 5, matched, changed)]
+        rows_before=matched,
+        rows_after=matched,
+        key=['id'],
+        columns=[ColumnEffect('x', 5, 5, matched, changed)],
     )
 
 
@@ -375,27 +633,52 @@ def test_changes_are_ranked_by_consequence() -> None:
         _change('read', readers=[Reader('Dash', 'dbt')]),
         _change('agreed', definition=agreed),
         _change('approved', definition=approved, effect=_moved(0)),
+        _change('unmoved', proposed=True, effect=_moved(0)),
     ]
     ranked = sorted(changes, key=MeaningChange.rank)
-    assert [c.name for c in ranked] == ['approved', 'big', 'small', 'read', 'agreed', 'proposal', 'still']
-    review = Review('main', 'HEAD', changes=ranked, command='konstruct verify --effect --base main --seeds')
+    assert [c.name for c in ranked] == [
+        'approved',
+        'big',
+        'small',
+        'read',
+        'agreed',
+        'proposal',
+        'still',
+        'unmoved',
+    ]
+    review = Review(
+        'main', 'working tree', changes=ranked, command='konstruct verify --effect --base main --seeds'
+    )
+    review.warehouse = 'the data'
     text = review.markdown()
     # The approved definition, departed from, is shown whatever the data says; changes the data
-    # shows moving nothing are collapsed with the rest.
+    # shows moving nothing are collapsed, and an unmoved proposal is not counted in the title.
     assert [line.split('**')[1] for line in text.splitlines() if line.startswith('**')] == [
         'approved',
         'big',
         'small',
     ]
-    assert '<details><summary>4 more, ranked lower: read, agreed, proposal, still</summary>' in text
+    assert text.startswith(
+        '### Konstruct: approved is now b, against its approved definition, and 6 more numbers change meaning\n'
+    )
+    assert '<details><summary>Checked, no change on the data: still, unmoved</summary>' in text
+    assert '<details><summary>More numbers whose meaning changes: read, agreed, proposal</summary>' in text
+
+
+def test_the_comment_fits_a_github_comment() -> None:
+    changes = [
+        _change(f'number {i}', plain=['x' * 2000], readers=[Reader('D' * 500, 'dbt')]) for i in range(60)
+    ]
+    text = Review('main', 'working tree', changes=changes, command='c').markdown()
+    assert len(text) <= LIMIT and text.rstrip().endswith('the job summary has it.</sub>')
 
 
 def test_the_rows_that_show_a_change() -> None:
     change = Change(commit=None, path='m.sql', kind='formula', status='changed', column='m.v')  # type: ignore[arg-type]
-    before = (['id', 'v'], [(1, 10), (2, 20), (3, 30)])
-    after = (['id', 'v'], [(1, 10), (2, 25), (4, 40)])
+    before = (['id', 'v'], [(10, 1), (2, 20), (3, 30)])
+    after = (['id', 'v'], [(10, 2), (2, 25), (4, 40)])
     keyed = compare(change, before, after, ['id'], False)
-    assert keyed.example == {'key': {'id': 2}, 'column': 'v', 'before': 20, 'after': 25}
+    assert keyed.example == {'key': {'id': 2}, 'column': 'v', 'before': 20, 'after': 25}  # 2 before 10
     unkeyed = compare(change, before, after, [], False)
     assert unkeyed.example == {'row': {'id': 2, 'v': 25}, 'side': 'after'}
     gained = compare(change, before, (['id', 'v'], [*before[1], (5, 50)]), ['id'], False)
@@ -403,20 +686,58 @@ def test_the_rows_that_show_a_change() -> None:
     lost = compare(change, before, (['id', 'v'], before[1][:2]), ['id'], False)
     assert lost.example == {'key': {'id': 3}, 'column': 'v', 'before': 30, 'after': None}
     removed = compare(change, before, (['id', 'v'], before[1][1:]), [], False)
-    assert removed.example == {'row': {'id': 1, 'v': 10}, 'side': 'before'}
+    assert removed.example == {'row': {'id': 10, 'v': 1}, 'side': 'before'}
     assert compare(change, before, before, ['id'], False).example is None
-    assert _example(keyed.example) == 'id 2: v 20 before, 25 after'
-    assert _example(unkeyed.example) == 'a row only after the change: id 2, v 25'
-    assert _example(gained.example) == 'id 5: v null before, 50 after'
-    assert _example(None) is None
+    assert _example(keyed.example, 'customer') == 'customer 2 goes from 20 to 25'
+    assert _example(unkeyed.example, 'row') == 'a row only after the change has id 2, v 25'
+    assert _example(gained.example, 'customer') == 'customer 5 is new, at 50'
+    assert _example(lost.example, 'customer') == 'customer 3 is gone (it was 30)'
+    assert _example(None, 'row') is None
 
 
-def _generated(root: Path, models: int) -> tuple[Project, str]:
+def add_seeds(root: Path, rows: int) -> None:
+    """Make the tables the first models of a project from tests/test_scale.py's make_project read
+    dbt seeds, of ``rows`` rows each, in its manifest and as CSV files. Also used by
+    .kodex/scripts/review_benchmark.py."""
+    manifest_path = root / 'target' / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    (root / 'seeds').mkdir(exist_ok=True)
+    for index in range(10):
+        name = f'raw_m{index:03}'
+        columns = [f'c{j:02}' for j in range(15)]
+        # c00 is a key, so the models' joins on it match one row to one.
+        lines = [','.join(columns)] + [
+            ','.join(str(r) if j == 0 else str((r * 7 + j) % 97 + 1) for j in range(15)) for r in range(rows)
+        ]
+        (root / 'seeds' / f'{name}.csv').write_text('\n'.join(lines) + '\n')
+        manifest['nodes'][f'seed.big.{name}'] = {
+            'unique_id': f'seed.big.{name}',
+            'resource_type': 'seed',
+            'name': name,
+            'alias': name,
+            'package_name': 'big',
+            'database': 'wh',
+            'schema': 'analytics',
+            'relation_name': f'"wh"."analytics"."{name}"',
+            'original_file_path': f'seeds/{name}.csv',
+            'fqn': ['big', name],
+            'config': {'materialized': 'seed'},
+            'depends_on': {'nodes': [], 'macros': []},
+            'columns': {},
+            'checksum': {'checksum': name},
+        }
+        manifest['nodes'][f'model.big.m{index:03}']['depends_on']['nodes'] = [f'seed.big.{name}']
+    manifest_path.write_text(json.dumps(manifest))
+
+
+def _generated(root: Path, models: int, rows: int = 0) -> tuple[Project, str]:
     """The generated project (tests/test_scale.py) with a measure defined on main, and a change
     that triples the formula under it."""
     from tests.test_scale import make_project
 
     make_project(root, models)
+    if rows:
+        add_seeds(root, rows)
     middle = f'm{models * 3 // 4:03}'
     (root / '.gitignore').write_text('target/\nkonstruct-out/\n')
     (root / 'definitions.yml').write_text(
@@ -433,12 +754,14 @@ def _generated(root: Path, models: int) -> tuple[Project, str]:
 
 
 def test_the_review_of_a_generated_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both worlds of the generated project built as CI builds them, with no cache."""
+    """Both worlds of the generated project built as CI builds them, with no cache, and the data
+    effect on its seeds, each within a budget of CPU time (docs/performance.md has the numbers on
+    2,000 models)."""
     from tests.test_scale import MODELS
 
     from .conftest import cpu_seconds
 
-    project, middle = _generated(tmp_path, MODELS)
+    project, middle = _generated(tmp_path, MODELS, rows=200)
     monkeypatch.setenv('CI', 'true')
     started = cpu_seconds()
     result = project.review('HEAD~1')
@@ -447,4 +770,14 @@ def test_the_review_of_a_generated_project(tmp_path: Path, monkeypatch: pytest.M
         ('Middle value', ['formula'], f'{middle}.c01')
     ]
     assert result.changes[0].formula_after is not None and '3' in result.changes[0].formula_after
-    print(f'\n{MODELS} models, two worlds and the diff: {spent:.1f} s of CPU')
+    assert spent < 30, f'the review took {spent:.1f} s of CPU'
+    started = cpu_seconds()
+    effect = project.review_effect('HEAD~1', seeds=True)
+    seeded = cpu_seconds() - started
+    (change,) = effect.changes
+    assert change.effect is not None and change.effect.skipped is None, effect.notes
+    assert (
+        change.moved is True and change.effect.columns[0].total_after != change.effect.columns[0].total_before
+    )
+    assert seeded < 60, f'the review on the seeds took {seeded:.1f} s of CPU'
+    print(f'\n{MODELS} models: the review {spent:.1f} s, on the seeds {seeded:.1f} s of CPU')
