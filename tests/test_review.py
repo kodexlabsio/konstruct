@@ -1200,3 +1200,14 @@ def test_what_can_change_a_number_without_being_on_its_way() -> None:
     assert _indirect(
         diff('models/sources.yml', yaml=[YamlChange('models/sources.yml', sources_added=['raw.x'])]), own
     )
+
+
+def test_a_number_whose_columns_are_not_in_the_graph_is_kept() -> None:
+    """A number Konstruct cannot trace to a column of the graph, as a semantic-layer metric over a
+    model it reads under another name, has no known way: nothing says the change misses it."""
+    from konstruct.analysis.review import _measure
+    from konstruct.core.graph import Graph
+
+    found = MeaningChange('m', 'changed', fields=['rows'], columns=['nowhere.value'])
+    _measure(Graph(), found, {})
+    assert not found.traced and found.files == []
