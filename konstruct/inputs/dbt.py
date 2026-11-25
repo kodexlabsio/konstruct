@@ -531,6 +531,47 @@ def load(
     )
 
 
+def headed_seeds(
+    graph: Graph, project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None = None
+) -> set[str]:
+    """The project's seeds whose columns are all known without a catalog, each given the columns of
+    its CSV header that its YAML does not list: the header names every column dbt loads, so
+    ``select *`` over the seed, and over the models that read it, expands to known columns. Only a
+    regular file inside the project, reached through no link, is read, and only its first line."""
+    import csv
+    import io
+
+    root = project.root.resolve()
+    graph_root = Path(str(graph.meta.get('root', project.root)))
+    found = set()
+    for node in graph.relations():
+        if node.kind != 'seed' or 'dbt' not in node.origins or not node.path:
+            continue
+        if node.attrs.get('package') not in (None, project.name):
+            continue
+        path = (graph_root / node.path).absolute()
+        try:
+            resolved = path.resolve()
+            if resolved != path or not resolved.is_relative_to(root) or not resolved.is_file():
+                continue
+            if keep is not None and not keep([resolved]):
+                continue
+            with resolved.open('rb') as file:
+                first = file.readline(1_000_000).decode('utf-8', errors='replace')
+        except OSError:
+            continue
+        header = [c.strip() for c in next(csv.reader(io.StringIO(first.removeprefix('\ufeff'))), [])]
+        if not header or not all(header):
+            continue
+        names = {c.name.lower() for c in graph.columns_of(node.id)}
+        for name in header:
+            if name.lower() not in names:
+                graph.add_column(node, name, origin='dbt')
+                names.add(name.lower())
+        found.add(node.id)
+    return found
+
+
 def semantic_metrics(
     manifest: dict[str, Any], rel_path: Callable[[dict[str, Any]], str | None]
 ) -> list[dict[str, Any]]:
