@@ -3013,3 +3013,22 @@ def test_a_null_safe_comparison_between_readings_written_the_other_way_round_is_
         for on in (f'a.parent_id {operator} b.parent_id', f'b.parent_id {operator} a.parent_id')
     )
     assert one_way == other_way
+
+
+def test_a_formula_that_doubles_at_each_cte_stays_small_and_quick() -> None:
+    """Each CTE reads the one before twice, so the formula inlined to its source doubles at every
+    level: past a size, a part is named by the digest of its canonical text, so 30 levels take
+    moments and the expression stays small, and the same formula still compares equal."""
+    import time
+
+    parts = ['c0 as (select x as a from db.main.t)']
+    parts += [f'c{i} as (select a * 2 + a as a from c{i - 1})' for i in range(1, 31)]
+    sql = 'create table db.main.out as with ' + ', '.join(parts) + ' select a from c30'
+    started = time.process_time()
+    first = one(sql)
+    assert time.process_time() - started < 10
+    assert len(first.expressions['a']) < 50_000
+    assert 'KONSTRUCT_DIGEST(' in first.expressions['a']
+    assert one(sql).expressions == first.expressions
+    changed = one(sql.replace('select x as a', 'select x + 1 as a'))
+    assert changed.expressions['a'] != first.expressions['a']
