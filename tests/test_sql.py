@@ -1014,6 +1014,35 @@ def test_each_column_lists_the_conditions_on_the_rows_it_is_computed_from() -> N
     assert StatementLineage.from_dict(statement.to_dict()).row_conditions == statement.row_conditions
 
 
+def test_the_filters_that_shape_a_columns_rows_are_those_on_its_way() -> None:
+    """A filter in the CTE a column is computed through shapes its rows, on one of its inputs as
+    much as on all of them; one in a CTE beside it, left joined, does not."""
+    statement = one(
+        """
+        with o as (select customer_id, count(*) as n from db.main.orders group by customer_id),
+             p as (select orders.customer_id, sum(payments.amount) as total
+                   from db.main.payments payments left join db.main.orders orders on payments.order_id = orders.id
+                   where orders.status <> 'returned' group by orders.customer_id)
+        select cu.id, o.n, p.total from db.main.customers cu
+        left join o on o.customer_id = cu.id left join p on p.customer_id = cu.id
+        """
+    )
+
+    def shaped(name: str) -> list[str]:
+        return [_unread(statement.conditions[i]) for i in statement.shaped_by[name]]
+
+    returned = "LEFT JOIN WHERE: db.main.orders.status <> 'returned'"
+    assert returned in shaped('total') and returned not in shaped('n')
+    pairs = one(
+        'select o.id, o.amount + p.amount as total from db.main.orders o left join db.main.orders p '
+        "on true where p.status <> 'void'"
+    )
+    void = next(i for i, c in enumerate(pairs.conditions) if 'void' in c)
+    # The filter holds on one input of two: no condition of every input, but it shapes the rows.
+    assert void not in pairs.row_conditions['total'] and void in pairs.shaped_by['total']
+    assert StatementLineage.from_dict(statement.to_dict()).shaped_by == statement.shaped_by
+
+
 def _unread(condition: str) -> str:
     """A condition with each reading named by its relation."""
     label, _, text = condition.partition(': ')

@@ -78,7 +78,7 @@ _KONSTRUCT_ATTRS = frozenset(
         'nested', 'nullable', 'operator', 'orchestrator', 'ossie_authored', 'ossie_columns',
         'ossie_dataset', 'ossie_expression', 'ossie_key', 'ossie_metric', 'ossie_reads',
         'outside_warehouse', 'owner', 'package', 'partitioned_by', 'parts', 'paths', 'pipeline', 'primary_key',
-        'primary_key_enforced', 'read_before', 'registry', 'related', 'repository', 'role', 'row_conditions', 'row_reading',
+        'primary_key_enforced', 'read_before', 'registry', 'related', 'repository', 'role', 'row_conditions', 'row_reading', 'shaped_by',
         'same_relation', 'schedule', 'sensitivity', 'sensors', 'severity', 'source_name', 'sql_path',
         'star_reads', 'status', 'synonyms', 'table_type', 'tags', 'test', 'transform', 'type', 'unique_key',
         'unit', 'url', 'usage', 'verified', 'via', 'view_sql', 'warehouse_tags', 'where',

@@ -2397,13 +2397,12 @@ class Project:
         """
         import tempfile
 
-        from konstruct.analysis.review import effects
-        from konstruct.analysis.seeds import seed_warehouse
+        from konstruct.analysis.review import effects, seed_effects
 
         if seeds and warehouse:
             raise query.QueryError('give a warehouse or the seeds, not both')
         result = self.review(base, head)
-        if not any(c.target is not None for c in result.changes):
+        if not any(c.target is not None or c.column_id is not None for c in result.changes):
             return result  # nothing to run, so no warehouse is opened
         if not seeds:
             target = self._target(warehouse)
@@ -2412,15 +2411,11 @@ class Project:
             return result
         with tempfile.TemporaryDirectory(prefix='konstruct-seeds-') as directory:
             try:
-                path, notes = seed_warehouse(self.graph, self.root, Path(directory))
+                seed_effects(result, self.graph, self.root, Path(directory), ontology=self.ontology())
             except LookupError as error:
                 # No seeds is no data, as with no warehouse: the review says what to run instead.
                 result.command = f'konstruct verify --effect --base {result.base} --warehouse FILE'
                 result.notes.append(f'{error}, so the data effect was not worked out')
-                return result
-            effects(result, self.graph, self.root, path, max_rows=max_rows, ontology=self.ontology())
-        result.notes += notes
-        result.warehouse = "the project's seeds"
         return result
 
     def gate(

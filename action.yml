@@ -41,11 +41,13 @@ inputs:
     default: "--no-warehouse --no-dbt"
   effect:
     description: >-
-      What the comment's data effect runs on: `seeds` builds a DuckDB file in a temporary
-      directory from the project's dbt seeds, with its models built on them by Konstruct's own
-      sandboxed rendering, and reads nothing outside the repository; a path to a DuckDB file holds a
-      sample without secrets; `none` leaves the data effect out, and the comment gives the command
-      that would work it out. Each change is run read-only, through `konstruct verify`.
+      What the comment's data effect runs on: `seeds` builds, in a private temporary directory, a
+      DuckDB file for the base and one for the head from the project's dbt seeds, with the measured
+      models and every dbt model on their way built on them by Konstruct's own sandboxed rendering;
+      a seed is read only when it is a regular file in the project with no link on its path. A path
+      to a DuckDB file inside the workspace is a sample without secrets; `none` leaves the data
+      effect out, and the comment gives the command that would work it out. Anything else is
+      refused. Each change is run read-only, through `konstruct verify`.
     required: false
     default: "none"
   effect-warehouse:
@@ -53,14 +55,15 @@ inputs:
       A warehouse reached with secrets for the data effect, in place of `effect`: `snowflake`,
       `bigquery`, `databricks` or `trino` for the one the profile names, or a Postgres URL. The
       comment can show values the warehouse holds, and the pull request decides the SQL that
-      reads them, so it is used only with `trusted-warehouse: true`, and never for a pull request
-      from a fork or a `pull_request_target` run.
+      reads them, so it is used only with `trusted-warehouse: true`, and only on push,
+      workflow_dispatch and merge_group runs and on pull requests from this repository's own
+      branches.
     required: false
     default: ""
   trusted-warehouse:
     description: >-
-      Allow `effect-warehouse`. Set it only where everyone who can open a pull request from a
-      branch of this repository may read what the warehouse's credentials reach.
+      Allow `effect-warehouse`. Set it only where everyone who can push a branch to this repository
+      may read what the warehouse's credentials reach.
     required: false
     default: "false"
   extras:
@@ -245,21 +248,27 @@ runs:
         EVENT: ${{ github.event_name }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         REPO: ${{ github.repository }}
+        REPORT: ${{ steps.diff.outputs.report }}
       run: |
         base="$INPUT_BASE"
         if [ -z "$base" ] && [ -n "$BASE_REF" ]; then
           base="origin/${BASE_REF}"
         fi
         # The pull request writes the SQL the data effect runs, and the comment shows what it
-        # returns: a warehouse with secrets is for branches whose authors may read it all.
+        # returns: a warehouse with secrets is for runs on branches whose authors may read it all.
         data=()
         if [ -n "$EFFECT_WAREHOUSE" ]; then
           if [ "$TRUSTED" != "true" ]; then
             echo "::error::effect-warehouse needs trusted-warehouse: true, as the comment can show what it holds"
             exit 1
           fi
-          if [ "$EVENT" = "pull_request_target" ] || { [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$REPO" ]; }; then
-            echo "::error::effect-warehouse is never used for a pull request from a fork or a pull_request_target run"
+          case "$EVENT" in
+            push | workflow_dispatch | merge_group) trusted=true ;;
+            pull_request) trusted=$([ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" = "$REPO" ] && echo true || echo false) ;;
+            *) trusted=false ;;
+          esac
+          if [ "$trusted" != "true" ]; then
+            echo "::error::effect-warehouse is used only on push, workflow_dispatch and merge_group runs and on pull requests from this repository's own branches, not on a ${EVENT} run from ${HEAD_REPO:-elsewhere}"
             exit 1
           fi
           data=(--warehouse "$EFFECT_WAREHOUSE")
@@ -267,7 +276,18 @@ runs:
           case "$EFFECT" in
             none | "") ;;
             seeds) data=(--seeds) ;;
-            *) data=(--warehouse "$EFFECT") ;;
+            *.duckdb)
+              # A sample in the workspace, never a link or a file elsewhere on the runner.
+              workspace="$(realpath "${GITHUB_WORKSPACE:-$PWD}")"
+              found="$(realpath -e -- "$EFFECT" 2>/dev/null || true)"
+              if [ -L "$EFFECT" ] || [ ! -f "$EFFECT" ] || [ "${found#"$workspace"/}" = "$found" ]; then
+                echo "::error::effect must be seeds, none or a DuckDB file inside the workspace; ${EFFECT} is not"
+                exit 1
+              fi
+              data=(--warehouse "$found") ;;
+            *)
+              echo "::error::effect must be seeds, none or a DuckDB file inside the workspace; a warehouse with secrets goes in effect-warehouse"
+              exit 1 ;;
           esac
         fi
         comment="${RUNNER_TEMP}/konstruct-review.md"
@@ -282,12 +302,18 @@ runs:
         status=$?
         set -e
         if [ ! -f "$json" ]; then
-          echo "::error::konstruct review failed (exit status ${status})"
-          cat "$comment"
-          exit 1
+          # The column-level review still stands: a review that fails does not fail the check.
+          echo "::warning::konstruct review failed (exit status ${status}); the comment shows the column-level review"
+          { cat "$comment"; echo; } >&2
+          {
+            echo "**Konstruct could not review what this change does to business numbers** (exit status ${status}); the column-level review follows."
+            echo
+            cat "$REPORT"
+          } > "$comment"
+          echo '{"quiet": false, "changes": [], "failed": true}' > "$json"
         fi
         {
-          echo "meaning=$(jq '.changes | length' "$json")"
+          echo "meaning=$(jq '[.changes[]] | length' "$json")"
           echo "departs=$(jq '[.changes[] | select(.departs)] | length' "$json")"
           echo "comment=${comment}"
           echo "json=${json}"
@@ -314,8 +340,12 @@ runs:
           quiet=false
           text="$(printf '%s\n\n%s' "$text" "$(cat "$GATE_REPORT")")"
         fi
+        # Only a comment this token wrote is ours: anyone can start a comment with the marker.
+        login="$(gh api user --jq .login 2>/dev/null || true)"
+        login="${login:-github-actions[bot]}"
         existing=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
-          --jq "[.[] | select(.body | startswith(\"${marker}\"))][0].id // empty")
+          --jq "[.[] | select(.user.login == \"${login}\" and (.body | startswith(\"${marker}\")))] | first | .id // empty" \
+          | head -n 1)
         if [ "$quiet" = "true" ] && [ -z "$existing" ]; then
           exit 0  # nothing changes meaning and nothing breaks: no comment
         fi

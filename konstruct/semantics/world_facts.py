@@ -193,7 +193,7 @@ def world_of(
                         c
                         for column in metric.columns
                         if column.id in graph.nodes
-                        for c in pinner.pin(graph.nodes[column.id]).conditions
+                        for c in _rows(graph, pinner, graph.nodes[column.id])
                     }
                 ),
                 'evidence': _evidence(metric.evidence),
@@ -202,6 +202,32 @@ def world_of(
     for name, same in by_name.items():
         world.metrics.update(zip(unique_keys(name, same), same, strict=True))
     return world
+
+
+_FILTERS = ('WHERE', 'HAVING', 'QUALIFY')
+"""The clauses that keep some rows and leave out the rest."""
+
+
+def _rows(graph: Graph, pinner: Any, column: Node) -> set[str]:
+    """The conditions on the rows ``column`` is computed over: those the pin composes for its
+    relation and every relation on its way, less the filters of its own relation that sit on no
+    query it is computed through (``shaped_by``), such as a CTE beside the one it reads. A join or
+    a grouping is kept whichever query it is in, as which rows it matches or merges can change any
+    column of the relation."""
+    found = set(pinner.pin(column).conditions)
+    relation = graph.parent_of(column)
+    positions = column.attrs.get('shaped_by')
+    conditions = relation.attrs.get('conditions') if relation is not None else None
+    if relation is None or not isinstance(positions, list) or not conditions:
+        return found
+    kept: set[str] = set()
+    dropped: set[str] = set()
+    for index, text in enumerate(map(str, conditions)):
+        label = text.partition(': ')[0].partition(' BEFORE ')[0]
+        shaping = label in _FILTERS or label.endswith(' JOIN WHERE')
+        composed = pinner.condition(relation, text)[0]
+        (dropped if shaping and index not in positions else kept).update(composed)
+    return found - (dropped - kept)
 
 
 def unique_keys(name: str, metrics: list[dict[str, Any]]) -> list[str]:
