@@ -204,6 +204,8 @@ class _Shape:
     held: dict[str, set[str]]
     readings: dict[str, str | None]
     aggregates: set[str] = field(default_factory=set)
+    shaped: dict[str, set[str]] = field(default_factory=dict)
+    """For each column, the filters that shape its rows in any of the statements."""
     # Where each statement reads the relations it reads, as every statement writes some rows: a
     # relation read on the nullable side of an outer join or before a window or LIMIT in one
     # statement is read there, and one a star passes on whole in one passes on every column but
@@ -573,6 +575,10 @@ class Builder:
             name: {statement.conditions[i] for i in positions}
             for name, positions in statement.row_conditions.items()
         }
+        shaped = {
+            name: {statement.conditions[i] for i in positions}
+            for name, positions in statement.shaped_by.items()
+        }
         readings = {name: statement.readings.get(name) for name in statement.columns}
         shape = self.written.get(target.id)
         if shape is None:
@@ -586,6 +592,8 @@ class Builder:
                 for n in {*shape.readings, *readings}
             }
         shape.aggregates |= set(statement.aggregated)
+        for name, found in shaped.items():
+            shape.shaped.setdefault(name, set()).update(found)
         shape.read(statement)
         # Where the relations it reads sit, which decides where their own conditions apply.
         for key, value in (
@@ -603,7 +611,7 @@ class Builder:
         else:
             target.attrs.pop('conditions', None)
         for column in self.graph.columns_of(target.id):
-            for attr in ('row_conditions', 'row_reading', 'aggregates_rows'):
+            for attr in ('row_conditions', 'shaped_by', 'row_reading', 'aggregates_rows'):
                 column.attrs.pop(attr, None)
             reading = shape.readings.get(column.name)
             if reading:
@@ -613,6 +621,9 @@ class Builder:
             if conditions and column.name in shape.held:
                 found = shape.held[column.name]
                 column.attrs['row_conditions'] = [i for i, text in enumerate(conditions) if text in found]
+            if conditions and column.name in shape.shaped:
+                found = shape.shaped[column.name]
+                column.attrs['shaped_by'] = [i for i, text in enumerate(conditions) if text in found]
 
     def apply(
         self,

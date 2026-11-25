@@ -38,7 +38,18 @@ echo "**Konstruct:** the review"
 
 FAKE_GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$LOG"
-if [ "$2" != "--method" ]; then printf '%s' "$EXISTING"; fi
+if [ "$2" = "user" ]; then
+  [ -n "$LOGIN" ] || exit 1  # the workflow's own token reads no user
+  printf '%s\\n' "$LOGIN"
+  exit 0
+fi
+if [ "$2" = "--method" ]; then exit 0; fi
+filter=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--jq" ]; then filter="$2"; fi
+  shift
+done
+printf '%s' "$COMMENTS" | jq -r "$filter"
 """
 
 
@@ -52,7 +63,7 @@ def _bin(tmp_path: Path) -> Path:
 
 
 def _run(
-    step: str, tmp_path: Path, env: dict[str, str]
+    step: str, tmp_path: Path, env: dict[str, str], cwd: Path | None = None
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     log = tmp_path / 'log.txt'
     temp = tmp_path / 'runner'
@@ -70,7 +81,7 @@ def _run(
     done = subprocess.run(
         ['bash', '-e', '-o', 'pipefail', '-c', script],
         env=full,
-        cwd=tmp_path,
+        cwd=cwd or tmp_path,
         capture_output=True,
         text=True,
         check=False,
@@ -110,13 +121,34 @@ def test_the_data_effect_runs_on_the_seeds_by_default(tmp_path: Path) -> None:
     [
         ('none', 'review --base origin/main --format markdown'),
         ('', 'review --base origin/main --format markdown'),
-        ('sample.duckdb', 'verify --effect --base origin/main --warehouse sample.duckdb --format markdown'),
+        (
+            'sample.duckdb',
+            'verify --effect --base origin/main --warehouse {root}/sample.duckdb --format markdown',
+        ),
     ],
 )
 def test_what_the_data_effect_runs_on(tmp_path: Path, effect: str, expected: str) -> None:
+    (tmp_path / 'sample.duckdb').write_bytes(b'')
     done, log = _run('Review the meaning', tmp_path, {**REVIEW_ENV, 'EFFECT': effect})
     assert done.returncode == 0, done.stderr
-    assert log[0].startswith(expected)
+    assert log[0].startswith(expected.format(root=tmp_path.resolve()))
+
+
+@pytest.mark.parametrize(
+    'effect',
+    ['snowflake', 'postgresql://user:secret@host/db', 'missing.duckdb', 'link.duckdb', '../outside.duckdb'],
+)
+def test_effect_takes_only_the_seeds_or_a_sample_in_the_workspace(tmp_path: Path, effect: str) -> None:
+    """A warehouse reached with secrets is never ``effect``, which has no trust check: only
+    ``effect-warehouse`` names one."""
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (tmp_path / 'outside.duckdb').write_bytes(b'')
+    (workspace / 'link.duckdb').symlink_to(tmp_path / 'outside.duckdb')
+    env = {**REVIEW_ENV, 'EFFECT': effect, 'GITHUB_WORKSPACE': str(workspace)}
+    done, log = _run('Review the meaning', tmp_path, env, cwd=workspace)
+    assert done.returncode == 1 and log == []
+    assert 'effect must be seeds, none or a DuckDB file inside the workspace' in done.stdout
 
 
 def test_without_a_base_the_review_runs_no_sql(tmp_path: Path) -> None:
@@ -133,7 +165,14 @@ def test_a_warehouse_with_secrets_needs_the_explicit_input(tmp_path: Path) -> No
 
 @pytest.mark.parametrize(
     ('event', 'head'),
-    [('pull_request', 'someone/fork'), ('pull_request_target', 'acme/data')],
+    [
+        ('pull_request', 'someone/fork'),
+        ('pull_request', ''),
+        ('pull_request_target', 'acme/data'),
+        ('workflow_run', ''),
+        ('issue_comment', ''),
+        ('repository_dispatch', ''),
+    ],
 )
 def test_a_warehouse_with_secrets_is_never_used_for_a_fork(tmp_path: Path, event: str, head: str) -> None:
     env = {
@@ -145,28 +184,48 @@ def test_a_warehouse_with_secrets_is_never_used_for_a_fork(tmp_path: Path, event
     }
     done, log = _run('Review the meaning', tmp_path, env)
     assert done.returncode == 1 and log == []
-    assert 'never used for a pull request from a fork' in done.stdout
+    assert 'effect-warehouse is used only on push, workflow_dispatch and merge_group runs' in done.stdout
 
 
-def test_a_trusted_branch_may_use_the_warehouse(tmp_path: Path) -> None:
-    env = {**REVIEW_ENV, 'EFFECT_WAREHOUSE': 'snowflake', 'TRUSTED': 'true'}
+@pytest.mark.parametrize('event', ['pull_request', 'push', 'workflow_dispatch', 'merge_group'])
+def test_a_trusted_branch_may_use_the_warehouse(tmp_path: Path, event: str) -> None:
+    env = {**REVIEW_ENV, 'EFFECT_WAREHOUSE': 'snowflake', 'TRUSTED': 'true', 'EVENT': event}
     done, log = _run('Review the meaning', tmp_path, env)
     assert done.returncode == 0, done.stderr
     assert log[0].startswith('verify --effect --base origin/main --warehouse snowflake ')
 
 
-def test_a_review_that_fails_fails_the_step(tmp_path: Path) -> None:
+def test_a_review_that_fails_leaves_the_column_level_review(tmp_path: Path) -> None:
+    """A review that cannot run does not fail a check the column-level review passed: the comment
+    says so and shows that review."""
     (tmp_path / 'bin').mkdir()
     (tmp_path / 'bin' / 'konstruct').write_text(
         '#!/usr/bin/env bash\necho "konstruct: error: no graph"\nexit 2\n'
     )
     (tmp_path / 'bin' / 'konstruct').chmod(0o755)
-    done, _ = _run('Review the meaning', tmp_path, REVIEW_ENV)
-    assert done.returncode == 1
-    assert 'konstruct review failed (exit status 2)' in done.stdout
+    (tmp_path / 'report.md').write_text('### Konstruct: 1 column added.\n')
+    done, _ = _run('Review the meaning', tmp_path, {**REVIEW_ENV, 'REPORT': str(tmp_path / 'report.md')})
+    assert done.returncode == 0, done.stderr
+    assert '::warning::konstruct review failed (exit status 2)' in done.stdout
+    comment = (tmp_path / 'runner' / 'konstruct-review.md').read_text()
+    assert comment.startswith('**Konstruct could not review what this change does to business numbers**')
+    assert '### Konstruct: 1 column added.' in comment
+    assert json.loads((tmp_path / 'runner' / 'konstruct-review.json').read_text())['quiet'] is False
+    assert 'meaning=0\n' in (tmp_path / 'output.txt').read_text()
 
 
-def _comment(tmp_path: Path, *, quiet: bool, existing: str = '', gate: str = '') -> list[str]:
+def _comments(*found: tuple[int, str, str]) -> str:
+    return json.dumps([{'id': i, 'user': {'login': who}, 'body': body} for i, who, body in found])
+
+
+MARKER = '<!-- konstruct-lineage-review -->'
+OURS = _comments((42, 'github-actions[bot]', f'{MARKER}\n\nold'))
+
+
+def _comment(
+    tmp_path: Path, *, quiet: bool, existing: str = '[]', gate: str = '', login: str = ''
+) -> list[str]:
+    tmp_path.mkdir(exist_ok=True)
     (tmp_path / 'review.md').write_text('### Konstruct: 1 business number changes meaning.\n')
     (tmp_path / 'review.json').write_text(json.dumps({'quiet': quiet}))
     (tmp_path / 'gate.md').write_text('**Gate failed: 1 finding.**\n')
@@ -178,7 +237,8 @@ def _comment(tmp_path: Path, *, quiet: bool, existing: str = '', gate: str = '')
         'GATE_REPORT': str(tmp_path / 'gate.md'),
         'PR': '7',
         'REPO': 'acme/data',
-        'EXISTING': existing,
+        'COMMENTS': existing,
+        'LOGIN': login,
     }
     done, log = _run('Comment on the pull request', tmp_path, env)
     assert done.returncode == 0, done.stderr
@@ -187,13 +247,15 @@ def _comment(tmp_path: Path, *, quiet: bool, existing: str = '', gate: str = '')
 
 def test_the_first_review_with_something_to_say_posts_one_comment(tmp_path: Path) -> None:
     log = _comment(tmp_path, quiet=False)
-    assert log[0].startswith('api repos/acme/data/issues/7/comments --paginate')
-    assert log[1].startswith('api --method POST repos/acme/data/issues/7/comments -f body=')
-    assert '<!-- konstruct-lineage-review -->' in log[1] and len(log) > 2
+    calls = [line for line in log if line.startswith('api ')]
+    assert calls[0] == 'api user --jq .login'
+    assert calls[1].startswith('api repos/acme/data/issues/7/comments --paginate')
+    assert calls[2].startswith('api --method POST repos/acme/data/issues/7/comments -f body=')
+    assert MARKER in calls[2]
 
 
 def test_a_new_push_updates_the_comment_in_place(tmp_path: Path) -> None:
-    log = _comment(tmp_path, quiet=False, existing='42')
+    log = _comment(tmp_path, quiet=False, existing=OURS)
     assert [line.split(' -f ')[0] for line in log if '--method' in line] == [
         'api --method PATCH repos/acme/data/issues/comments/42'
     ]
@@ -201,12 +263,12 @@ def test_a_new_push_updates_the_comment_in_place(tmp_path: Path) -> None:
 
 def test_nothing_to_say_posts_no_comment(tmp_path: Path) -> None:
     log = _comment(tmp_path, quiet=True)
-    assert len(log) == 1 and '--method' not in log[0]
+    assert not any('--method' in line for line in log)
 
 
 def test_nothing_to_say_after_a_comment_updates_it(tmp_path: Path) -> None:
-    log = _comment(tmp_path, quiet=True, existing='42')
-    assert log[1].startswith('api --method PATCH repos/acme/data/issues/comments/42')
+    log = _comment(tmp_path, quiet=True, existing=OURS)
+    assert any(line.startswith('api --method PATCH repos/acme/data/issues/comments/42') for line in log)
     assert not any('Gate failed' in line for line in log)
 
 
@@ -214,3 +276,20 @@ def test_a_failed_gate_is_always_in_the_comment(tmp_path: Path) -> None:
     log = _comment(tmp_path, quiet=True, gate='failed')
     posted = '\n'.join(log)
     assert '--method POST' in posted and 'Gate failed: 1 finding.' in posted
+
+
+def test_only_a_comment_this_token_wrote_is_updated(tmp_path: Path) -> None:
+    """Anyone can start a comment with the marker: the one updated is this token's own, the
+    first it wrote, and a comment someone else wrote is never edited."""
+    found = _comments(
+        (7, 'mallory', f'{MARKER}\n\nmine'),
+        (8, 'konstruct-bot', f'{MARKER}\n\nours'),
+        (9, 'konstruct-bot', f'{MARKER}\n\nlater'),
+    )
+    log = _comment(tmp_path, quiet=False, existing=found, login='konstruct-bot')
+    edits = [line.split(' -f ')[0] for line in log if '--method' in line]
+    assert edits == ['api --method PATCH repos/acme/data/issues/comments/8']
+    log = _comment(tmp_path / 'again', quiet=False, existing=_comments((7, 'mallory', f'{MARKER}\n\nmine')))
+    assert [line.split(' -f ')[0] for line in log if '--method' in line] == [
+        'api --method POST repos/acme/data/issues/7/comments'
+    ]

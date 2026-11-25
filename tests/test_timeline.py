@@ -20,7 +20,7 @@ from konstruct.analysis.timeline import Timeline, effects, timeline
 from konstruct.core.graph import Graph
 from konstruct.inputs import dbt
 from konstruct.inputs.dbt_commit import manifest_at
-from konstruct.semantics.world_facts import KINDS, World, WorldChange, world_diff
+from konstruct.semantics.world_facts import KINDS, World, WorldChange, world_diff, world_of
 from tests.test_history import commit, git
 from tests.test_release_notes import make_pairs
 from tests.test_release_notes import make_shop as make_sql_shop
@@ -1803,3 +1803,33 @@ def test_a_dbt_run_that_changes_only_when_the_manifest_was_made_keeps_the_cache(
     path.write_text(json.dumps(manifest))
     timeline(shop, since='HEAD~2')
     assert built  # what the manifest says is part of every world
+
+
+def test_a_filter_in_a_cte_a_column_never_reads_is_not_among_its_rows(tmp_path: Path) -> None:
+    """A metric's rows are those its own column is computed over: the filter inside the payments
+    CTE shapes the paid total, and not the count of orders that a second CTE beside it gives."""
+    from konstruct import Project
+
+    (tmp_path / 'konstruct.toml').write_text('dialect = "duckdb"\n')
+    (tmp_path / 'c.sql').write_text(
+        'create table main.c as\n'
+        'with o as (select customer_id, count(*) as n from raw.orders group by customer_id),\n'
+        'p as (\n'
+        '  select orders.customer_id, sum(payments.amount) as total\n'
+        '  from raw.payments payments left join raw.orders orders on payments.order_id = orders.id\n'
+        "  where orders.status <> 'returned'\n"
+        '  group by orders.customer_id\n'
+        ')\n'
+        'select cu.id, o.n, p.total from raw.customers cu\n'
+        'left join o on o.customer_id = cu.id left join p on p.customer_id = cu.id\n'
+    )
+    (tmp_path / 'definitions.yml').write_text(
+        'terms:\n  - name: Order count\n    kind: measure\n    columns: [main.c.n]\n'
+        '  - name: Paid total\n    kind: measure\n    columns: [main.c.total]\n'
+    )
+    project = Project(tmp_path)
+    project.build()
+    world = world_of(project.graph, root=tmp_path)
+    filtered = 'LEFT JOIN WHERE: raw."orders#1".status <> \'returned\''
+    assert filtered in world.metrics['Paid total']['rows']
+    assert filtered not in world.metrics['Order count']['rows']

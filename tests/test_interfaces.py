@@ -990,6 +990,12 @@ EMPTY.update(
 )
 EMPTY.update(
     {
+        'json review .changes[].rows_moved': 'only a filter moved to another model fills it (tests/test_review.py)',
+        'json review .unread': 'the projects have their dbt manifests; tests/test_review.py reviews one without',
+    }
+)
+EMPTY.update(
+    {
         'json timeline .entries[].changes[].before.synonyms': 'synonyms are added, as .after.synonyms shows',
         'json timeline .entries[].changes[].effect.key': _EFFECT,
         'json timeline .notes': 'the projects build at every commit with nothing to note (tests/test_timeline.py)',

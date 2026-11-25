@@ -118,6 +118,17 @@ A build writes `graph.json` once, and every command that changes the graph (`kon
 
 CPU time counts Konstruct's process and the worker processes the builds start; the wall times were taken on a shared machine of four cores. The first commit the timeline builds analyses every model; each commit after it is analysed only where its SQL differs, and a property's formula is composed only where what it is computed from changed. `uv run .kodex/scripts/timeline_benchmark.py` measures both on your machine, and `--models` sets the size.
 
+## The Pull Request Review
+
+`konstruct review` builds the project at the base and at the head, as the timeline builds a commit, and compares their worlds; `konstruct verify --effect --base REF --seeds` then builds, at both sides, the measured model and every model on its way from the project's seeds. On the 2,000-model project, with the tables its first ten models read as seeds of 500 rows each and a change to the formula of a model three quarters of the way down, run once each with no cache, as in CI, on a four-core Intel Xeon cloud machine shared with other work:
+
+| Run | CPU time | Wall time |
+|---|---:|---:|
+| `Project.review` against the commit before | 20.8 s | 13.4 s |
+| `Project.review_effect(seeds=True)`: the review and the data effect | 18.9 s | 11.0 s |
+
+`uv run .kodex/scripts/review_benchmark.py` measures both on your machine; `--models` and `--rows` set the size.
+
 ## Checking Semantic Layers
 
 `konstruct conform` on a Snowflake semantic view with a table, a primary key, two dimensions and a metric for each model of the generated projects (a `SUM` of one column per model, each model reading the one before): reading the statement, composing every metric through the graph and giving every verdict. The ontology is derived once and is not in the time. The gate rule is `platform-definition-differs` on the `conform.json` of two such views, whose metrics each conform to the other's, so it reads both files and checks twice as many metrics again, deriving the ontology and the formulas afresh; it does this only when the recorded document lists a metric that conformed.

@@ -25,46 +25,42 @@ jobs:
 | `fail-on-breaking` | `true` | Fail the check on a breaking change |
 | `gate` | `false` | Run [`konstruct gate`](#the-gate) and fail the check when it fails |
 | `build-args` | `--no-warehouse --no-dbt` | Arguments for `konstruct build`. The default needs no credentials and never runs the pull request's dbt macros. Without `--no-warehouse`, see [Reading a Warehouse](#reading-a-warehouse) |
-| `effect` | `seeds` | What the comment's data effect runs on: `seeds`, a DuckDB file holding a sample without secrets, or `none` (see [The Data Effect](#the-data-effect)) |
+| `effect` | `seeds` | What the comment's data effect runs on: `seeds`, a DuckDB file inside the workspace holding a sample without secrets, or `none` (see [The Data Effect](#the-data-effect)) |
 | `effect-warehouse` | none | A warehouse reached with secrets for the data effect, in place of `effect`: `snowflake`, `bigquery`, `databricks`, `trino` or a Postgres URL. Used only with `trusted-warehouse` |
-| `trusted-warehouse` | `false` | Allow `effect-warehouse`, never for a pull request from a fork or a `pull_request_target` run |
+| `trusted-warehouse` | `false` | Allow `effect-warehouse`, on `push`, `workflow_dispatch` and `merge_group` runs and pull requests from the repository's own branches only |
 | `extras` | none | Konstruct extras, such as `snowflake` |
 
 The outputs `breaking`, `gate`, `summary`, `report` (the column-level review, markdown) and `json`, and `meaning` (how many business numbers change meaning), `departs` (how many of them depart from an approved definition), `comment` (the comment, markdown) and `comment-json` (the meaning review as JSON) let later steps act on the result. The Action installs Konstruct from its own checkout, which compiles it: it sets up a toolchain (`dtolnay/rust-toolchain`) for that, and later steps in the job see it. Pin a release (`@v0.7.0`) for a fixed version; `@v0` moves to each new 0.x release. [`docs/examples/pull-request.yml`](../examples/pull-request.yml) shows the same steps written out, for adding a `dbt parse` or other setup first.
 
 ## What the Comment Shows
 
-The comment leads with meaning. For each metric or business term whose meaning the change alters (its formula composed down to the sources, the rows it is computed over, its required filters, its definition, grain, columns, unit or currency, as [`konstruct timeline`](timeline.md) compares them, but between the base and the head as one change), it shows:
+The comment leads with meaning, written for the people who own the numbers. Its first line names the number whose meaning changes most, which way it moves, and whether that departs from its approved definition. For each metric or business term whose meaning the change alters (its formula composed down to the sources, the rows it is computed over, its required filters, its definition, grain, columns, unit or currency, as [`konstruct timeline`](timeline.md) compares them, but between the base and the head as one change), it shows:
 
-- the change in plain English, and as SQL;
-- the written definition from `definitions.yml`, when there is one, and whether the change departs from it: the term was approved before the change and the change gives it a new meaning without a new approval, so its owner needs to approve it again;
-- the data effect: the relation the number is measured at, run as it is at the base and as it is in the pull request on the same rows, with the rows each returns, the rows of the same key whose value changes, the keys that appear or disappear, the total of the measured column before and after, and one example row. Without data, the comment says what would run and gives the command;
-- the dashboards and other exposures (dbt exposures, Looker views, Power BI tables) downstream of what the change alters that read the number.
+- the change in plain words, with tables by the names their readers use (`orders` for `raw_orders` or `stg_orders`): a filter is what it leaves out or keeps, as in "no longer leaves out payments on orders whose status is 'returned'";
+- the effect on the data: the rows and keys that change, the total before and after, in the term's currency, and one example row (see [The Data Effect](#the-data-effect)). Without data, the comment gives the command that works it out;
+- the sign-off: when an approved definition in `definitions.yml` covers the number and the change gives it a new meaning without a new approval, what the definition says and that its owner needs to approve it again;
+- the dashboards and other exposures (dbt exposures, Looker views, Power BI tables) downstream of what the change alters that read the number;
+- the change as SQL, and the files of the change on the number's way: the models it is computed from, through their columns or through the filters and joins of their rows.
 
-A number is measured at its own column when the change alters that column's model, and otherwise at the nearest model upstream of it that the change alters. The changes are ranked by consequence: a departure from an approved definition first, then a change the data shows moving values, then one with readers, then one with a written definition, then by how much the data moved. The first three are shown in full and the rest in one line each, collapsed; a number the data shows not moving is always collapsed. The column-level review of [`konstruct diff`](reviewing-changes.md) follows, collapsed, and the gate's findings after it when `gate` is on.
+The changes are ranked by consequence: a departure from an approved definition first, then a change the data shows moving values, then one with readers, then one with a written definition, then by how much the data moved. The first three are shown in full. A number the data shows not moving is listed under "Checked, no change", unless it departs from its definition, and a number Konstruct proposes from the SQL that the data shows not moving is not counted in the first line. The rest are listed in one line each, collapsed, and the column-level review of [`konstruct diff`](reviewing-changes.md), with the dbt build command and Konstruct's notes, is collapsed under "For engineers". The gate's findings follow when `gate` is on. Values the repository or the data holds are shown as text or code, never as markdown, so a mention, a link or HTML in them does nothing, and the comment stays within the size GitHub allows.
 
-A pull request that changes no number's meaning and breaks nothing gets no comment, or, after an earlier one, a single line in its place. There is one comment per pull request: each push updates it.
+A pull request that changes no number's meaning and breaks nothing gets no comment, or, after an earlier one, a single line in its place. There is one comment per pull request, the first that the Action's token wrote with its marker: each push updates it, and a comment anyone else wrote is never edited. A dbt project whose `target/manifest.json` is not there is never given an all clear: the comment says its models could not be read, so its numbers were not checked. Commit the manifest, or run `dbt parse` in a step before the Action, which renders the pull request's own macros with dbt ([`docs/examples/pull-request.yml`](../examples/pull-request.yml) shows the step). If the review itself cannot run, the comment says so and shows the column-level review, and the check passes or fails on that as before.
 
 For a pull request that removes the filter leaving returned orders out of the example's approved customer lifetime value, the comment is:
 
 ````markdown
-### Konstruct: 2 business numbers change meaning, 1 departing from an approved definition.
+### Konstruct: Customer lifetime value now includes orders whose status is 'return_pending' or 'returned', against its approved definition
 
-**Customer lifetime value** (approved, owner Priya Shah (Head of Finance)): the rows it is computed over changed.
+**Customer lifetime value** no longer leaves out payments on orders whose status is 'return_pending' or 'returned'.
 
-- No longer: on the side a left join may find no match in, rows are joined only where [status] has a value that is not one of ('return_pending', 'returned').
-- SQL: `SUM(raw_payments.amount / 100)`, no longer `LEFT JOIN WHERE: NOT raw_orders.status IN ('return_pending', 'returned')`
-- Definition: "Total value of every payment a customer has made, across all orders and payment methods, in Australian dollars." Exceptions: Returned orders, and orders waiting to be returned, are left out. Approved on 2026-10-30. **The change departs from it**: Priya Shah (Head of Finance) needs to approve it again.
-- Data: On the project's seeds: 100 rows in both; the sum of customer_lifetime_value rises from 1,585 to 1,672 (+5.5%); 6 of 100 rows with the same customer_id change customer_lifetime_value (measured at customers.customer_lifetime_value). Example: customer_id 1: customer_lifetime_value 23 before, 33 after.
-- Read by: Customer dashboard (dbt dashboard, owner Analytics).
+- **Effect on the repository's sample data (dbt seeds, not production):** the total rises from 1,585 to 1,672 AUD (+5.5%), and 6 of 100 customers get a new value. For example, customer 1 goes from 23 to 33.
+- **Sign-off needed:** the approved definition (Priya Shah, Head of Finance, 30 Oct 2026) says "Returned orders, and orders waiting to be returned, are left out." This change alters what it computes since that approval, so Priya Shah needs to approve it again, or the definition must be updated.
+- **Shown on:** Customer dashboard (owner: Analytics).
+- **The change:** In `models/customers.sql`, the filter `NOT orders.status IN ('return_pending', 'returned')` was removed. The formula `SUM(payments.amount / 100)` is unchanged.
 
-<details><summary>1 more, ranked lower: number of orders</summary>
+<details><summary>For engineers: column-level changes, dbt build command, notes</summary>
 
-- **number of orders** (proposed by Konstruct from the SQL): the rows it is computed over changed. On the project's seeds: 100 rows in both; the sum of number_of_orders is 99 in both; 0 of 100 rows with the same customer_id change number_of_orders (measured at customers.number_of_orders). Read by Customer dashboard.
-
-</details>
-
-<details><summary>Column-level changes: Row logic changed in 1 relation, 1 exposure affected.</summary>
+**Column-level changes:** Row logic changed in 1 relation, 1 exposure affected.
 
 | Column | Change | Detail | Downstream |
 |--------|--------|--------|------------|
@@ -78,36 +74,41 @@ dbt build --select customers not_null_customers_customer_id relationships_orders
 
 <sub>1 file compared between `main` and `working tree` by Konstruct. Expressions are compared with CTEs and aliases inlined, so formatting and renames do not count.</sub>
 
-</details>
+**Customer lifetime value**, composed down to its sources:
+- no longer: on the side a left join may find no match in, rows are joined only where \[status (jaffle_shop.main.raw_orders, as read through the first reading of jaffle_shop.main.stg_orders, through the first reference to its CTE)\] has a value that is not one of ('return_pending', 'returned')
 
-<details><summary>Notes</summary>
+Notes:
 
 - the columns of models whose files differ from today's are read from their SQL, not dbt's catalog: customers
 
 </details>
 
-<sub>Meaning compared between `main` and `HEAD` by Konstruct; the data effect ran on the project's seeds, read only.</sub>
+<sub>Konstruct compared `main` with `working tree`; the data effect ran on the repository's sample data (dbt seeds, not production), read only.</sub>
 ````
 
 and for one that only adds a column:
 
 ```markdown
-**Konstruct:** no business number changes meaning. 1 column added.
+**Konstruct:** no business number changes meaning (1 column added: `customers.surname`).
 ```
 
-`konstruct review --base origin/main --format markdown` prints the same comment without the data effect, and `konstruct verify --effect --base origin/main --seeds --format markdown` with it (see [The Effect of a Pull Request](verify.md#the-effect-of-a-pull-request)). A dbt project's models are in the review once `target/manifest.json` is there: commit it, or run `dbt parse` in a step before the Action, which renders the pull request's own macros with dbt ([`docs/examples/pull-request.yml`](../examples/pull-request.yml) shows the step).
+`konstruct review --base origin/main --format markdown` prints the same comment without the data effect, and `konstruct verify --effect --base origin/main --seeds --format markdown` with it (see [The Effect of a Pull Request](verify.md#the-effect-of-a-pull-request)).
 
 ## The Data Effect
 
-`effect` says what the data effect runs on, always through `konstruct verify`: each side of a change must be a single query that only reads, the tables it reads are copied into a scratch DuckDB, and nothing is written anywhere else.
+`effect` says what the data effect runs on, always through `konstruct verify`: each side of a change must be a single query that only reads, and nothing is written to a warehouse.
 
 | `effect` | What it runs on |
 |----------|-----------------|
-| `seeds` (the default) | A DuckDB file in a temporary directory, made from the project's dbt seeds, with every dbt model built on them from its files as Konstruct's sandboxed rendering reads them. dbt is not run, and nothing outside the repository is read: a seed reached through a symbolic link, or outside the project, is not loaded |
-| a path to a DuckDB file | A sample that holds no secrets, committed or made by an earlier step |
+| `seeds` (the default) | Two DuckDB files in a private temporary directory, one for the base and one for the head, each made from the project's dbt seeds with the measured model and every dbt model on its way built on them from its files as they are on that side, by Konstruct's sandboxed rendering. dbt is not run. A number is measured at its own model, so the effect includes every change on its way |
+| a DuckDB file inside the workspace | A sample that holds no secrets, committed or made by an earlier step. A link, or a file outside the workspace, is refused |
 | `none` | Nothing: the comment says what would be checked and gives the command |
 
-A project with no dbt seeds gets the review without the data effect, and the command to run with a warehouse.
+Any other value is refused: a warehouse reached with secrets goes in `effect-warehouse`.
+
+On the seeds, a seed is copied into the temporary directory before DuckDB reads it, and only when it is a regular file inside the project, outside `.git`, with no symbolic link on its path, so a pull request cannot point a seed at another file on the runner. DuckDB may then read that directory alone, with its access to files, URLs and extensions otherwise off and its settings locked, so a model's SQL reaches nothing else; each side runs with a memory limit, two threads, a cap on what it may write to disk and a time limit. A model that cannot be built so is named in the notes, and a number that reads it says why its effect could not be worked out. A project with no dbt seeds gets the review without the data effect, and the command to run with a warehouse.
+
+On a DuckDB sample or a warehouse, the models upstream are as the data holds them now, so a number is measured at the nearest model the change alters, run as it is at the base and at the head. A change to a model further up the number's way is not in that effect: the comment names it, and the number is not cleared, whatever the data shows.
 
 The pull request writes the SQL the data effect runs, and the comment shows what that SQL returns: totals and an example row. On a warehouse reached with secrets, a pull request could therefore put any value those credentials can read into the comment. That is why the default reads only the repository's own seeds, why a sample must hold no secrets, and why a warehouse with secrets needs two inputs:
 
@@ -119,7 +120,7 @@ The pull request writes the SQL the data effect runs, and the comment shows what
           extras: snowflake
 ```
 
-The Action refuses `effect-warehouse` without `trusted-warehouse: true`, and refuses it on a `pull_request_target` run or for a pull request from a fork, whatever the inputs say. Turn it on only where everyone who can push a branch to the repository may read everything the credentials reach, give the warehouse a role that reads only the tables the models read, and keep the credentials in an environment protected to those branches.
+The Action refuses `effect-warehouse` without `trusted-warehouse: true`, and uses it only on `push`, `workflow_dispatch` and `merge_group` runs and on pull requests from the repository's own branches: never on a pull request from a fork, a `pull_request_target` run, or any other event, whatever the inputs say. Turn it on only where everyone who can push a branch to the repository may read everything the credentials reach, give the warehouse a role that reads only the tables the models read, and keep the credentials in an environment protected to those branches.
 
 ## Reading a Warehouse
 

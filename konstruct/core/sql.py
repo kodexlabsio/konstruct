@@ -129,6 +129,11 @@ class StatementLineage:
     # For each output column, the positions in ``conditions`` of those that sit on a query the
     # column is computed through: a filter in a CTE the column never reads does not shape its rows.
     row_conditions: dict[str, list[int]] = field(default_factory=dict)
+    # For each output column, the positions in ``conditions`` of the filters on any query its value
+    # is computed through, on any of its inputs: those that shape which rows it is computed from,
+    # where ``row_conditions`` keeps only those that hold on all of them. A filter in a CTE beside
+    # the one the column reads is in neither.
+    shaped_by: dict[str, list[int]] = field(default_factory=dict)
     # The output columns whose value aggregates rows or computes a window over them: a filter of a
     # query that reads one, here or in another relation, chooses among values made from rows it
     # never saw.
@@ -163,6 +168,7 @@ class StatementLineage:
             'expressions': self.expressions,
             'conditions': self.conditions,
             'row_conditions': self.row_conditions,
+            'shaped_by': self.shaped_by,
             'aggregated': self.aggregated,
             'readings': self.readings,
             'nullable': self.nullable,
@@ -186,6 +192,7 @@ class StatementLineage:
             expressions=dict(data.get('expressions', {})),
             conditions=list(data.get('conditions', [])),
             row_conditions={k: list(v) for k, v in data.get('row_conditions', {}).items()},
+            shaped_by={k: list(v) for k, v in data.get('shaped_by', {}).items()},
             aggregated=list(data.get('aggregated', [])),
             readings=dict(data.get('readings', {})),
             nullable=dict(data.get('nullable', {})),
@@ -851,6 +858,7 @@ def _claims(
     rename = canon.rename if canon.repeated else (lambda text: text)
     position = {text: i for i, text in enumerate(result.conditions)}
     memo: dict[int, tuple[frozenset[str], bool]] = {}
+    shaping: dict[int, frozenset[str]] = {}
     for index, (name, node) in enumerate(nodes.items()):
         if name == '*':
             continue
@@ -859,6 +867,11 @@ def _claims(
         if result.conditions:
             result.row_conditions[out_name] = sorted(
                 i for text in held if (i := position.get(rename(text))) is not None
+            )
+            result.shaped_by[out_name] = sorted(
+                i
+                for text in _shaped_by(node, canon, shaping, frozenset())
+                if (i := position.get(rename(text))) is not None
             )
         if aggregated:
             result.aggregated.append(out_name)
@@ -922,6 +935,28 @@ def _row_conditions(
         result = (own(None), aggregates)
     memo[id(node)] = result
     return result
+
+
+def _shaped_by(
+    node: LineageNode, canon: Canonical, memo: dict[int, frozenset[str]], seen: frozenset[int]
+) -> frozenset[str]:
+    """The filters of every query a column's value is computed through that hold on any of its
+    inputs: each decides some of the rows the value is made from. Unlike
+    :func:`_row_conditions`, a filter on one input of two counts, and one below an aggregate too."""
+    if id(node) in memo:
+        return memo[id(node)]
+    if id(node) in seen:
+        return frozenset()  # a cycle: claim nothing
+    query = node.source if isinstance(node.source, exp.Query) else None
+    found: set[str] = set()
+    children: list[LineageNode | None] = [*node.downstream] or [None]
+    for child in children:
+        if query is not None:
+            found |= canon.held(id(query), child)
+        if child is not None:
+            found |= _shaped_by(child, canon, memo, seen | {id(node)})
+    memo[id(node)] = frozenset(found)
+    return memo[id(node)]
 
 
 def _apart(theirs: Reading, ours: Reading) -> bool:
