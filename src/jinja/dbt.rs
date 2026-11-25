@@ -116,7 +116,9 @@ impl Object for Config {
 }
 
 /// `target`: what a model reads of the profile's target, which no model may change, so that one
-/// model's `target.update(...)` is not another's.
+/// model's `target.update(...)` is not another's. Its name is `prod`: the numbers the business
+/// reads are built by production, so a model is read as a production target builds it, not as a
+/// developer's `dev` target samples it.
 struct Target {
     kind: String,
 }
@@ -125,7 +127,7 @@ impl Target {
     fn entries(&self) -> [(&'static str, Value); 4] {
         [
             ("type", Value::from(self.kind.as_str())),
-            ("name", Value::from("dev")),
+            ("name", Value::from("prod")),
             ("schema", Value::from("")),
             ("database", Value::from("")),
         ]
