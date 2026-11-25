@@ -236,6 +236,8 @@ class MeaningChange:
     """The change :mod:`konstruct.analysis.effect` runs to measure it on a warehouse."""
     column_id: str | None = field(default=None, repr=False, compare=False)
     """Its column whose relation is built at both sides on the seeds."""
+    traced: bool = field(default=False, repr=False, compare=False)
+    """Whether a column that holds it is in the graph, so the models on its way are known."""
     direct: bool = field(default=False, repr=False, compare=False)
     """Whether the change alters the model that computes it, not only models on its way."""
 
@@ -841,7 +843,8 @@ def review(
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
         if (
-            not meaning.files
+            meaning.traced
+            and not meaning.files
             and not reached
             and meaning.status == 'changed'
             and set(meaning.fields) <= {'formula', 'rows'}
@@ -1055,6 +1058,7 @@ def _measure(graph: Graph, result: MeaningChange, altered: dict[str, Node]) -> N
             column = resolve_one(graph, label)
         except QueryError:
             continue
+        result.traced = True
         parent = graph.parent_of(column) if column.kind == 'column' else None
         walk = trace(graph, column.id)
         reached: dict[str, Node] = {parent.id: parent} if parent is not None else {}
