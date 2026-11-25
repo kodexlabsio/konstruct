@@ -548,6 +548,28 @@ def test_dbt_project_without_artefacts_or_dbt(tmp_path: Path, monkeypatch: pytes
     }
 
 
+def test_a_seed_header_lists_all_its_columns_without_a_catalog(tmp_path: Path) -> None:
+    """With no catalog, a seed's CSV header is every column it has, so ``select *`` over it, and
+    over the models reading it, expands to known columns, and lifetime value composes down to the
+    seed as it does with dbt's artefacts."""
+    shutil.copytree(
+        Path(__file__).resolve().parents[1] / 'examples' / 'jaffle_shop',
+        tmp_path / 'shop',
+        ignore=shutil.ignore_patterns('target', '*.duckdb', 'konstruct-out', 'logs'),
+    )
+    config = load_config(tmp_path)
+    config.run_dbt = False
+    graph = build(config).graph
+    assert not [w for w in graph.warnings if 'SELECT * over relations with unknown columns' in w]
+    assert not any(n.attrs.get('columns_guessed') for n in graph.relations() if n.kind in ('seed', 'model'))
+    found = Explainer(graph).explain(graph.nodes['model.jaffle_shop.customers#customer_lifetime_value'])
+    assert (found.composed, found.sources, found.complete) == (
+        'SUM(raw_payments.amount / 100)',
+        ['raw_payments.amount'],
+        True,
+    )
+
+
 def test_relation_index_suffixes_and_placeholders() -> None:
     graph = Graph()
     graph.add_node(Node('a', 'table', 'orders', relation='db.sales.orders'))
