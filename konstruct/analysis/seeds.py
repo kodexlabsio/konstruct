@@ -23,8 +23,9 @@ is written:
   plain name;
 * the build runs with a memory limit, a few threads and a time limit.
 
-A model that cannot be built so (its Jinja renders only with dbt's artefacts, its SQL is not one
-query) is left out and named in the notes, and a change that reads it says the table is missing.
+A model that cannot be built so (its Jinja renders only with dbt's artefacts, it calls a macro the
+sandbox could not render, its SQL is not one query) is left out and named in the notes, and a change
+that reads it says the table is missing.
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ SECONDS = 300.0
 """How long one side's build may take before it is stopped."""
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*')
 """A database or schema name used as it is: a plain name, never a path."""
+_UNRENDERED = re.compile(r'\bkonstruct_macro\s*\(', re.IGNORECASE)
+"""A call the sandbox renders for a macro it could not render (``konstruct_macro(a, b)``)."""
 _SAFE_DIRECTORY = re.compile(r'[A-Za-z0-9_./-]+')
 """A directory DuckDB is given: no character it reads as a pattern."""
 
@@ -332,6 +335,12 @@ def _model(
         sql, default_catalog, schema = context.model_sql(model, text)
         if PLACEHOLDER in sql:
             return 'its SQL is templated where only its own runner fills it in'
+        if _UNRENDERED.search(sql):
+            # What the sandbox writes for a macro it has no body for: DuckDB has no such function.
+            return (
+                'its SQL calls a macro that Konstruct could not render (from a package that is not '
+                'installed, or one that reads the warehouse)'
+            )
         dialect = context.graph.meta.get('dialect')
         query, _ = rewrite(
             sql, {}, default_catalog, schema, dialect if isinstance(dialect, str) else 'duckdb', 'duckdb'

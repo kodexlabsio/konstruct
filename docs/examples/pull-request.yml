@@ -2,9 +2,9 @@
 # numbers and to the data stack, column by column, and fails when it removes a column that
 # something downstream still reads.
 #
-# Copy to .github/workflows/konstruct.yml in a dbt or SQL repository. `dbt parse` gives konstruct the
-# manifest it needs to resolve ref() and source(); it needs a profile but no warehouse connection.
-# Replace dbt-duckdb with your adapter, and drop the dbt step if the repository has no dbt project.
+# Copy to .github/workflows/konstruct.yml in a dbt or SQL repository. Like the Action, it never runs
+# dbt or the pull request's macros: konstruct reads each dbt model from its files at the base and at
+# the head and renders it in its own sandbox, so the job needs no profile and no warehouse.
 name: konstruct
 
 on:
@@ -27,16 +27,11 @@ jobs:
       # Installing konstruct from source compiles it.
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install konstruct and dbt
-        run: |
-          uv tool install git+https://github.com/kodexlabsio/konstruct
-          uv tool install dbt-core --with dbt-duckdb
-
-      - name: Parse the dbt project
-        run: dbt parse --quiet
+      - name: Install konstruct
+        run: uv tool install git+https://github.com/kodexlabsio/konstruct
 
       - name: Build the graph
-        run: konstruct build --no-warehouse
+        run: konstruct build --no-warehouse --no-dbt
 
       # The comment, led by what the change does to the meaning of each business number, with its
       # data effect on the project's dbt seeds; `konstruct review` gives it without the data.
