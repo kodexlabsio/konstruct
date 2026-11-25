@@ -1015,6 +1015,13 @@ UNFILLED: dict[str, str] = {
         f'json timeline .entries[].changes[].effect.{path}': _EFFECT
         for path in ('columns[].changed', 'columns[].matched', 'gained', 'lost', 'skipped')
     },
+    **{
+        f'json review .changes[].effect.{path}': _EFFECT
+        for path in ('columns[].only_after', 'columns[].only_before', 'example', 'only_after', 'only_before')
+    },
+    'json review .changes[].renamed_from': (
+        "no metric is renamed between these projects' commits; the timeline's .renamed_from is the same name"
+    ),
     'json lock --check .consumer': (
         "only the gate checks a consumer's lockfile from its producer; `lock --check` checks the project's own"
     ),
@@ -1187,6 +1194,11 @@ def test_json_documents(
     add('verify', *released, 'verify', '--effect', '--json')
     # verify --effect --timeline prints the timeline's document, with each change's effect.
     add('timeline', *released, 'verify', '--effect', '--timeline', '--json')
+    # verify --effect --base prints the review's document, with each change's effect.
+    add('review', *released, 'review', '--base', 'v1', '--json')
+    add('review', *released, 'verify', '--effect', '--base', 'v1', '--json')
+    add('review', *git, 'review', '--base', 'HEAD~7', '--json')
+    add('review', *git, 'verify', '--effect', '--base', 'HEAD~7', '--seeds', '--json')
     from tests.test_timeline import _definitions, _files
     from tests.test_timeline import make_shop as make_timeline_shop
 

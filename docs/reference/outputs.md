@@ -100,6 +100,7 @@ misread it; `konstruct status` reports such a graph rather than failing.
 | `lock` | 1 |
 | `lock --check` | 1 |
 | `diff` | 1 |
+| `review` | 1 |
 | `gate` | 1 |
 | `conform` and `conform.json` | 1 |
 | `check-sql` | 1 |

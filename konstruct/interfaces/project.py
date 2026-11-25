@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.mutation import MutationTesting
     from konstruct.analysis.receipts import Receipt, ReceiptCheck
     from konstruct.analysis.release_notes import ReleaseNotes
+    from konstruct.analysis.review import Review
     from konstruct.analysis.sensitivity import Sensitivity, Settings
     from konstruct.analysis.timeline import Timeline
     from konstruct.analysis.verify import Engine, Verification
@@ -2319,6 +2320,108 @@ class Project:
         from konstruct.analysis.diff import diff
 
         return diff(self.graph, self.root, base=base, head=head)
+
+    def review(self, base: str | None = None, head: str | None = None) -> Review:
+        """What a change does to the meaning of the business's numbers, for a pull request.
+
+        Builds the world (see :meth:`timeline`) at ``base`` and at ``head`` from each commit's own
+        files and keeps each metric or business term whose meaning changed: its composed formula,
+        the rows it is computed over, its required filters, definition, grain, columns, unit or
+        currency. Each comes with the change in plain English and as SQL, its written definition
+        and whether the change departs from an approved one, the dashboards and other exposures
+        downstream of what the change alters that read it, and where its data effect would be
+        measured. They are ranked by consequence. The column-level :meth:`diff` and its breaking
+        changes come with it. Reads git, the files and the graph, and runs no SQL; see
+        :meth:`review_effect` for the data effect.
+
+        Args:
+            base: The commit to compare with. By default, the merge base with ``main``.
+            head: The commit to compare. By default, the working tree, whose meaning is read at
+                HEAD.
+
+        Returns:
+            The review. ``markdown()`` gives the pull request comment: one line when no number
+            changes meaning and nothing breaks.
+
+        Raises:
+            konstruct.analysis.diff.DiffError: The project is not in a git repository, a commit is
+                unknown, or the project at either could not be built.
+
+        Example::
+
+            result = project.review(base='origin/main')
+            [(c.name, c.what(), c.departs) for c in result.changes]
+            print(result.markdown())
+        """
+        from konstruct.analysis.review import review
+
+        return review(self.graph, self.root, base=base, head=head)
+
+    def review_effect(
+        self,
+        base: str | None = None,
+        *,
+        head: str | None = None,
+        warehouse: str | Path | None = None,
+        seeds: bool = False,
+        max_rows: int = 1_000_000,
+    ) -> Review:
+        """The review, with what each change of meaning does on the data.
+
+        For each change, the relation it is measured at (the metric's own column where the change
+        alters its relation, else the nearest altered relation upstream) is run as its file is at
+        ``base`` and at ``head`` on the same data, as :meth:`effect` runs a commit: read-only in
+        verify's engines, the tables it reads copied, nothing written to the warehouse. The effect
+        gives the rows each side returns, the rows and keys that change, the total of the measured
+        column before and after, and one example row; the changes are ranked again with it.
+
+        Args:
+            base: As for :meth:`review`.
+            head: As for :meth:`review`.
+            warehouse: As for :meth:`verify`.
+            seeds: Run on a DuckDB file made in a temporary directory from the project's dbt seeds,
+                with every dbt model built on them from its files as they are now, instead of a
+                warehouse: no connection and no secret is needed.
+            max_rows: The most rows copied from any table.
+
+        Raises:
+            konstruct.QueryError: Both ``warehouse`` and ``seeds`` are given, or no warehouse is
+                found. With ``seeds`` and no dbt seed in the project, the review comes back without
+                the data effect and its notes say why.
+            konstruct.analysis.diff.DiffError: As for :meth:`review`.
+
+        Example::
+
+            result = project.review_effect('origin/main', seeds=True)
+            [(c.name, c.effect.summary()) for c in result.changes if c.effect]
+        """
+        import tempfile
+
+        from konstruct.analysis.review import effects
+        from konstruct.analysis.seeds import seed_warehouse
+
+        if seeds and warehouse:
+            raise query.QueryError('give a warehouse or the seeds, not both')
+        result = self.review(base, head)
+        if not any(c.target is not None for c in result.changes):
+            return result  # nothing to run, so no warehouse is opened
+        if not seeds:
+            target = self._target(warehouse)
+            effects(result, self.graph, self.root, target, max_rows=max_rows, ontology=self.ontology())
+            result.warehouse = self._shown(target, result.warehouse or '')
+            return result
+        with tempfile.TemporaryDirectory(prefix='konstruct-seeds-') as directory:
+            try:
+                path, notes = seed_warehouse(self.graph, self.root, Path(directory))
+            except LookupError as error:
+                # No seeds is no data, as with no warehouse: the review says what to run instead.
+                result.command = f'konstruct verify --effect --base {result.base} --warehouse FILE'
+                result.notes.append(f'{error}, so the data effect was not worked out')
+                return result
+            effects(result, self.graph, self.root, path, max_rows=max_rows, ontology=self.ontology())
+        result.notes += notes
+        result.warehouse = "the project's seeds"
+        return result
 
     def gate(
         self,
