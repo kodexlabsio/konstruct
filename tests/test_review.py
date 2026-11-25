@@ -1158,3 +1158,45 @@ def test_a_new_column_is_not_a_changed_formula(tmp_path: Path) -> None:
     }
     result = _shop(tmp_path / 'shop', files, change).review('main')
     assert result.changes == [], [(c.name, c.fields) for c in result.changes]
+
+
+def test_a_formula_that_reads_alike_once_tables_have_their_names_is_unchanged() -> None:
+    """Two readings of one table (``"orders#1/1"`` and ``"orders#1/2"``) are one table to the people
+    who read the number: a formula that differs only in which reading it names has not changed."""
+    from konstruct.analysis.review import _meaning
+    from konstruct.core.graph import Graph
+    from konstruct.semantics.world_facts import WorldChange
+
+    was = {'proposed': True, 'formula': 'SUM("orders#1/1".amount)', 'rows': [], 'columns': ['c.total']}
+    now = {**was, 'formula': 'SUM("orders#1/2".amount)'}
+    change = WorldChange(
+        'metric', 'total', 'changed', was, now, {'formula': (was['formula'], now['formula'])}
+    )
+    assert _meaning(Graph(), change, {}, None) is None
+    moved = {**now, 'formula': 'SUM("orders#1/2".amount * 2)'}
+    change = WorldChange(
+        'metric', 'total', 'changed', was, moved, {'formula': (was['formula'], moved['formula'])}
+    )
+    found = _meaning(Graph(), change, {}, None)
+    assert found is not None and found.fields == ['formula']
+
+
+def test_what_can_change_a_number_without_being_on_its_way() -> None:
+    """A macro, the project's configuration and a source's YAML reach models without being their
+    files; a model's own file, a singular test, an analysis and documentation do not."""
+    from konstruct.analysis.diff import Diff, YamlChange
+    from konstruct.analysis.review import _indirect
+
+    def diff(*paths: str, yaml: list[YamlChange] | None = None) -> Diff:
+        return Diff(base='main', head='HEAD', files={}, paths=list(paths), yaml=yaml or [])
+
+    own = {'models/orders.sql'}
+    assert not _indirect(diff('models/orders.sql', 'tests/assert_x.sql', 'analyses/a.sql', 'README.md'), own)
+    assert not _indirect(
+        diff('models/schema.yml', yaml=[YamlChange('models/schema.yml', tests_added=['t'])]), own
+    )
+    assert _indirect(diff('macros/cents.sql'), own)
+    assert _indirect(diff('dbt_project.yml'), own)
+    assert _indirect(
+        diff('models/sources.yml', yaml=[YamlChange('models/sources.yml', sources_added=['raw.x'])]), own
+    )
