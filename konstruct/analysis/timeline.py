@@ -662,8 +662,12 @@ class _Worlds:
                 'what konstruct verify found of keys and relationships in the data now holds at every commit'
             )
         self.manifests = self._manifests(graph)
+        from konstruct import __version__
+
+        # The version that built a world, too: a release may read the same files into another one.
         self.extra = [
             str(FORMAT_VERSION),
+            __version__,
             'rendered' if rendered else 'compiled',
             _digest([(where, _lasting(m), _lasting(c), i, p) for where, m, c, i, p in self.manifests]),
             _digest(self.integrity),

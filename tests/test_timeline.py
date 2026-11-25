@@ -454,11 +454,19 @@ def test_worlds_are_cached_by_commit(
     def refuse(*args: Any, **kwargs: Any) -> None:
         raise AssertionError('a cached world was built again')
 
+    from konstruct.engine.build import Builder
+
+    built = Builder.run
     monkeypatch.setattr('konstruct.engine.build.Builder.run', refuse)
     again = timeline(shop, since='v0')
     assert again.to_dict() == first.to_dict()
     # Nothing is kept in the repository.
     assert not (shop / 'konstruct-out').exists()
+    # Another version of Konstruct builds its own worlds, as it may read the files differently.
+    monkeypatch.setattr('konstruct.engine.build.Builder.run', built)
+    monkeypatch.setattr('konstruct.__version__', '0.0.0-other')
+    timeline(shop, since='v0')
+    assert len(sorted(private_cache.glob('world-*.json'))) == 14
 
 
 def test_a_cache_that_is_not_private_is_not_used(
