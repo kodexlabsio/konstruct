@@ -72,7 +72,7 @@ _MEASURE_WORDS = re.compile(
 _NOT_ADDED = re.compile(
     r'(?:^|_)(?:rate|ratio|pct|percent|percentage|share|avg|average|mean|median|min|max|first|last|'
     r'latest|earliest|rank|score|index|year|month|day|date|time|at|on|flag|is|has|largest|smallest|'
-    r'highest|lowest|typical)(?:_|$)',
+    r'highest|lowest|typical|row|rn|seq|sequence|version)(?:_|$)',
     re.IGNORECASE,
 )
 # Values that summing across rows does not give: a price is per unit, a balance is a snapshot.
