@@ -344,9 +344,9 @@ def test_a_project_without_definitions_uses_the_derived_world(tmp_path: Path) ->
                 ("metric 'customer count': removed", ['the metric is no longer found']),
                 # Without the customer entity, lifetime value is the rollup its GROUP BY makes it.
                 (
-                    "metric 'lifetime value by customer': renamed from 'lifetime value'",
+                    "metric 'lifetime value by customer (customer_value)': renamed from 'lifetime value'",
                     [
-                        "renamed from 'lifetime value' to 'lifetime value by customer'",
+                        "renamed from 'lifetime value' to 'lifetime value by customer (customer_value)'",
                         'entity changed from customer to none',
                         "evidence no longer: grain from the relation that holds 'customer'",
                         'evidence now: grain from its GROUP BY',

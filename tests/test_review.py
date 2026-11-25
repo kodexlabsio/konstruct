@@ -1018,6 +1018,14 @@ def test_a_changed_model_that_reads_a_star_it_cannot_expand_is_still_compared(tm
             ['monthly.paid_rate'],
             ['formula'],
         ),
+        (  # a flag by its name, whatever SQL decides it
+            'order_marks',
+            "select id as order_id, coalesce(customer_id > 1, false) as is_repeat from {{ ref('raw_orders') }}\n",
+            None,
+            ('customer_id > 1', 'customer_id > 2'),
+            ['order_marks.is_repeat'],
+            ['formula'],
+        ),
         (  # a 0/1 flag, one value per order
             'order_flags',
             "select id as order_id, case when status = 'refunded' then 1 else 0 end as is_refunded\n"
@@ -1066,7 +1074,7 @@ def test_a_renamed_measure_is_one_number_renamed(tmp_path: Path) -> None:
     (change,) = result.changes
     assert (change.status, change.renamed_from, change.columns) == (
         'renamed',
-        'net revenue by status',
+        'net revenue by status (revenue)',
         ['revenue.net_revenue_settled'],
     )
     assert 'rows' in change.fields
