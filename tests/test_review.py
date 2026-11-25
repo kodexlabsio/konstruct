@@ -241,17 +241,36 @@ def test_the_comment_for_a_change_with_no_meaning_change(
 
 
 @pytest.mark.dbt
-def test_without_the_dbt_manifest_no_all_clear_is_given(planted: Project, tmp_path: Path) -> None:
+def test_without_the_dbt_manifest_the_models_are_read_from_their_files(
+    planted: Project, tmp_path: Path
+) -> None:
+    """No repository commits dbt's manifest, and the Action never runs dbt: both commits' models are
+    then read from their files by Konstruct's sandbox, the same way, so the filter removed is found
+    and the models the change does not touch compare equal."""
     root = tmp_path / 'jaffle_shop'
-    shutil.copytree(planted.root, root)
-    (root / 'target' / 'manifest.json').unlink()
+    shutil.copytree(planted.root, root, ignore=shutil.ignore_patterns('target', 'konstruct-out'))
     project = Project(root)
     project.build(run_dbt=False, warehouses=False)
     result = project.review('main')
+    assert result.unread == []
+    assert [c.name for c in result.changes] == ['Customer lifetime value']
+    assert result.changes[0].plain == [
+        "no longer leaves out payments on orders whose status is 'return_pending' or 'returned'"
+    ]
+
+
+def test_a_dbt_project_none_of_whose_models_can_be_read_is_never_an_all_clear(tmp_path: Path) -> None:
+    from konstruct.analysis.review import review
+    from konstruct.core.graph import Graph
+
+    git(tmp_path, 'init', '-q', '-b', 'main')
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\n')
+    commit(tmp_path, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    result = review(Graph(), tmp_path, base='HEAD')
     assert result.unread == ['.'] and not result.quiet
     assert result.markdown().startswith(
-        '### Konstruct: The dbt models could not be read (no target/manifest.json in `.`), so business '
-        'numbers were not checked\n'
+        '### Konstruct: The dbt models could not be read (none in `.`, which has no target/manifest.json), '
+        'so business numbers were not checked\n'
     )
 
 

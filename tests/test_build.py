@@ -539,9 +539,13 @@ def test_dbt_project_without_artefacts_or_dbt(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setenv('PATH', str(tmp_path))
     result = build(load_config(tmp_path))
     assert any('dbt is not on PATH' in w for w in result.graph.warnings)
-    # Airflow still parses; dbt tasks cannot be resolved without a manifest.
+    # Without a manifest the models are read from their files, rendered by Konstruct's sandbox,
+    # so the DAG's dbt tasks resolve to them.
     assert result.inputs['airflow_dags'] == 1
-    assert any('matched no dbt nodes' in w for w in result.graph.warnings)
+    assert not any('matched no dbt nodes' in w for w in result.graph.warnings)
+    assert {'customers', 'orders', 'stg_orders'} <= {
+        n.name for n in result.graph.nodes.values() if n.kind == 'model'
+    }
 
 
 def test_relation_index_suffixes_and_placeholders() -> None:

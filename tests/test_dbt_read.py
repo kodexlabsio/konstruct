@@ -326,12 +326,13 @@ def test_an_empty_catalog_is_a_catalog_that_lists_nothing(tmp_path: Path) -> Non
     load_both(root, out)
 
 
-@pytest.mark.parametrize('content', [None, '', 'not json', '[1, 2]', '{"nodes": '])
-def test_an_unreadable_manifest_is_a_warning_and_no_load(tmp_path: Path, content: str | None) -> None:
+@pytest.mark.parametrize('content', ['', 'not json', '[1, 2]', '{"nodes": '])
+def test_an_unreadable_manifest_is_a_warning_and_no_load(tmp_path: Path, content: str) -> None:
+    """A manifest that is there and cannot be read is not replaced by the project's files: what
+    dbt wrote may say what they do not. With none at all, the files are read (tests/test_dbt.py)."""
     (tmp_path / 'target').mkdir()
     (tmp_path / 'dbt_project.yml').write_text('name: p\n')
-    if content is not None:
-        (tmp_path / 'target' / 'manifest.json').write_text(content)
+    (tmp_path / 'target' / 'manifest.json').write_text(content)
     graph = Graph()
     assert dbt.load(dbt.find_projects(tmp_path)[0], graph, dialect=None) is None
     assert graph.warnings == [f'dbt: p: no readable manifest at {tmp_path / "target" / "manifest.json"}']

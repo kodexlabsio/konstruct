@@ -163,9 +163,8 @@ def manifest_at(
             macros = (item.get('depends_on') or {}).get('macros') or []
             if any(str(m).split('.')[1:2] and str(m).split('.')[1] in packages for m in macros):
                 result.package_macros.append(str(item.get('name')))
-    like = _typical(nodes, own)
-    if like is not None:
-        _new_nodes(nodes, sources, project, files, covered, own, like)
+    like = _typical(nodes, own) or _default(project, own)
+    _new_nodes(nodes, sources, project, files, covered, own, like)
     for node_id in gone.keys() & nodes.keys():
         # The same model in another folder: still the model dbt configured today.
         old, item = gone[node_id], nodes[node_id]
@@ -336,6 +335,33 @@ def _typical(nodes: dict[str, Any], own: str) -> dict[str, Any] | None:
     return found
 
 
+def _default(project: dbt.DbtProject, own: str) -> dict[str, Any]:
+    """Where a new model goes in a manifest that has none of the project's models, as when the
+    project has no manifest at all: a database named after the project and its ``main`` schema,
+    the same at every commit, so two commits read alike."""
+    database = re.sub(r'\W', '_', project.name or own) or 'project'
+    return {'database': database, 'schema': 'main', 'relation_name': f'"{database}"."main"."model"'}
+
+
+FILES_ONLY = 'files only'
+"""What the manifest made from a project's files alone (:func:`files_manifest`) says made it."""
+
+
+def files_manifest(
+    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]] = list
+) -> dict[str, Any]:
+    """A manifest for ``project`` made from its files alone, for a project dbt has not parsed:
+    each model and seed from its file, its dependencies from its refs and sources, the sources and
+    tests its YAML declares, in a database named after the project. Rendered by Konstruct's own
+    sandbox, as each commit's files are (:func:`manifest_at`), so two commits read alike."""
+    empty = {
+        'metadata': {'generated_by': FILES_ONLY, 'project_name': project.name},
+        'nodes': {},
+        'sources': {},
+    }
+    return manifest_at(empty, None, project, keep).manifest
+
+
 def _relation_name(
     like: dict[str, Any], name: str, schema: str | None = None, database: str | None = None
 ) -> str | None:
@@ -367,6 +393,7 @@ def _new_nodes(
 ) -> None:
     """A node for each model SQL file and seed CSV file the manifest has no node for."""
     root = project.root.resolve()
+    added: list[str] = []
     for kind, suffix in (('model', '.sql'), ('seed', '.csv')):
         bases = [b.resolve() for b in project.paths.get(kind, [])]
         for relative, text in sorted(files.items()):
@@ -394,14 +421,15 @@ def _new_nodes(
             }
             if kind == 'model':
                 item.update(
-                    raw_code=text,
-                    language='sql',
-                    depends_on=_depends_on(text, nodes, sources, own, None),
-                    config={'materialized': 'view', **_config_call(text)},
+                    raw_code=text, language='sql', config={'materialized': 'view', **_config_call(text)}
                 )
+                added.append(unique_id)
             else:
                 item['columns'] = _header(text)
             nodes[unique_id] = item
+    # Dependencies once every new node is in, so a model may ref one whose file sorts after its own.
+    for unique_id in added:
+        nodes[unique_id]['depends_on'] = _depends_on(nodes[unique_id]['raw_code'], nodes, sources, own, None)
 
 
 def _header(text: str) -> dict[str, Any]:
