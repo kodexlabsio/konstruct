@@ -1,0 +1,216 @@
+"""The GitHub Action's own steps, run as the runner runs them with ``konstruct`` and ``gh`` stood in
+for: what the meaning review runs on, which warehouses it refuses, and the one comment per pull
+request, posted only when there is something to say and updated in place on each push."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.skipif(shutil.which('bash') is None or shutil.which('jq') is None, reason='needs jq')
+
+
+def _step(name: str) -> dict[str, Any]:
+    action = yaml.safe_load((ROOT / 'action.yml').read_text(encoding='utf-8'))
+    step: dict[str, Any] = next(s for s in action['runs']['steps'] if s.get('name') == name)
+    return step
+
+
+FAKE_KONSTRUCT = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$LOG"
+json=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--json-file" ]; then json="$2"; fi
+  shift
+done
+printf '%s' "$REVIEW_JSON" > "$json"
+echo "**Konstruct:** the review"
+"""
+
+FAKE_GH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$LOG"
+if [ "$2" != "--method" ]; then printf '%s' "$EXISTING"; fi
+"""
+
+
+def _bin(tmp_path: Path) -> Path:
+    directory = tmp_path / 'bin'
+    directory.mkdir()
+    for name, text in (('konstruct', FAKE_KONSTRUCT), ('gh', FAKE_GH)):
+        (directory / name).write_text(text)
+        (directory / name).chmod(0o755)
+    return directory
+
+
+def _run(
+    step: str, tmp_path: Path, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    log = tmp_path / 'log.txt'
+    temp = tmp_path / 'runner'
+    temp.mkdir(exist_ok=True)
+    commands = tmp_path / 'bin' if (tmp_path / 'bin').exists() else _bin(tmp_path)
+    full = {
+        'PATH': f'{commands}{os.pathsep}{os.environ["PATH"]}',
+        'LOG': str(log),
+        'RUNNER_TEMP': str(temp),
+        'GITHUB_OUTPUT': str(tmp_path / 'output.txt'),
+        'GITHUB_STEP_SUMMARY': str(tmp_path / 'summary.md'),
+        **env,
+    }
+    script = _step(step)['run']
+    done = subprocess.run(
+        ['bash', '-e', '-o', 'pipefail', '-c', script],
+        env=full,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done, log.read_text().splitlines() if log.exists() else []
+
+
+REVIEW = {
+    'quiet': False,
+    'changes': [{'name': 'Revenue', 'departs': True}, {'name': 'Orders', 'departs': False}],
+}
+REVIEW_ENV = {
+    'INPUT_BASE': '',
+    'BASE_REF': 'main',
+    'EFFECT': 'seeds',
+    'EFFECT_WAREHOUSE': '',
+    'TRUSTED': 'false',
+    'EVENT': 'pull_request',
+    'HEAD_REPO': 'acme/data',
+    'REPO': 'acme/data',
+    'REVIEW_JSON': json.dumps(REVIEW),
+}
+
+
+def test_the_data_effect_runs_on_the_seeds_by_default(tmp_path: Path) -> None:
+    done, log = _run('Review the meaning', tmp_path, REVIEW_ENV)
+    assert done.returncode == 0, done.stderr
+    (call,) = log
+    assert call.startswith('verify --effect --base origin/main --seeds --format markdown --json-file ')
+    outputs = (tmp_path / 'output.txt').read_text()
+    assert 'meaning=2\n' in outputs and 'departs=1\n' in outputs
+    assert '**Konstruct:** the review' in (tmp_path / 'summary.md').read_text()
+
+
+@pytest.mark.parametrize(
+    ('effect', 'expected'),
+    [
+        ('none', 'review --base origin/main --format markdown'),
+        ('', 'review --base origin/main --format markdown'),
+        ('sample.duckdb', 'verify --effect --base origin/main --warehouse sample.duckdb --format markdown'),
+    ],
+)
+def test_what_the_data_effect_runs_on(tmp_path: Path, effect: str, expected: str) -> None:
+    done, log = _run('Review the meaning', tmp_path, {**REVIEW_ENV, 'EFFECT': effect})
+    assert done.returncode == 0, done.stderr
+    assert log[0].startswith(expected)
+
+
+def test_without_a_base_the_review_runs_no_sql(tmp_path: Path) -> None:
+    done, log = _run('Review the meaning', tmp_path, {**REVIEW_ENV, 'BASE_REF': ''})
+    assert done.returncode == 0, done.stderr
+    assert log[0].startswith('review --format markdown')
+
+
+def test_a_warehouse_with_secrets_needs_the_explicit_input(tmp_path: Path) -> None:
+    done, log = _run('Review the meaning', tmp_path, {**REVIEW_ENV, 'EFFECT_WAREHOUSE': 'snowflake'})
+    assert done.returncode == 1 and log == []
+    assert 'effect-warehouse needs trusted-warehouse: true' in done.stdout
+
+
+@pytest.mark.parametrize(
+    ('event', 'head'),
+    [('pull_request', 'someone/fork'), ('pull_request_target', 'acme/data')],
+)
+def test_a_warehouse_with_secrets_is_never_used_for_a_fork(tmp_path: Path, event: str, head: str) -> None:
+    env = {
+        **REVIEW_ENV,
+        'EFFECT_WAREHOUSE': 'snowflake',
+        'TRUSTED': 'true',
+        'EVENT': event,
+        'HEAD_REPO': head,
+    }
+    done, log = _run('Review the meaning', tmp_path, env)
+    assert done.returncode == 1 and log == []
+    assert 'never used for a pull request from a fork' in done.stdout
+
+
+def test_a_trusted_branch_may_use_the_warehouse(tmp_path: Path) -> None:
+    env = {**REVIEW_ENV, 'EFFECT_WAREHOUSE': 'snowflake', 'TRUSTED': 'true'}
+    done, log = _run('Review the meaning', tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert log[0].startswith('verify --effect --base origin/main --warehouse snowflake ')
+
+
+def test_a_review_that_fails_fails_the_step(tmp_path: Path) -> None:
+    (tmp_path / 'bin').mkdir()
+    (tmp_path / 'bin' / 'konstruct').write_text(
+        '#!/usr/bin/env bash\necho "konstruct: error: no graph"\nexit 2\n'
+    )
+    (tmp_path / 'bin' / 'konstruct').chmod(0o755)
+    done, _ = _run('Review the meaning', tmp_path, REVIEW_ENV)
+    assert done.returncode == 1
+    assert 'konstruct review failed (exit status 2)' in done.stdout
+
+
+def _comment(tmp_path: Path, *, quiet: bool, existing: str = '', gate: str = '') -> list[str]:
+    (tmp_path / 'review.md').write_text('### Konstruct: 1 business number changes meaning.\n')
+    (tmp_path / 'review.json').write_text(json.dumps({'quiet': quiet}))
+    (tmp_path / 'gate.md').write_text('**Gate failed: 1 finding.**\n')
+    env = {
+        'GH_TOKEN': 'token',
+        'COMMENT': str(tmp_path / 'review.md'),
+        'REVIEW': str(tmp_path / 'review.json'),
+        'GATE': gate,
+        'GATE_REPORT': str(tmp_path / 'gate.md'),
+        'PR': '7',
+        'REPO': 'acme/data',
+        'EXISTING': existing,
+    }
+    done, log = _run('Comment on the pull request', tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    return log
+
+
+def test_the_first_review_with_something_to_say_posts_one_comment(tmp_path: Path) -> None:
+    log = _comment(tmp_path, quiet=False)
+    assert log[0].startswith('api repos/acme/data/issues/7/comments --paginate')
+    assert log[1].startswith('api --method POST repos/acme/data/issues/7/comments -f body=')
+    assert '<!-- konstruct-lineage-review -->' in log[1] and len(log) > 2
+
+
+def test_a_new_push_updates_the_comment_in_place(tmp_path: Path) -> None:
+    log = _comment(tmp_path, quiet=False, existing='42')
+    assert [line.split(' -f ')[0] for line in log if '--method' in line] == [
+        'api --method PATCH repos/acme/data/issues/comments/42'
+    ]
+
+
+def test_nothing_to_say_posts_no_comment(tmp_path: Path) -> None:
+    log = _comment(tmp_path, quiet=True)
+    assert len(log) == 1 and '--method' not in log[0]
+
+
+def test_nothing_to_say_after_a_comment_updates_it(tmp_path: Path) -> None:
+    log = _comment(tmp_path, quiet=True, existing='42')
+    assert log[1].startswith('api --method PATCH repos/acme/data/issues/comments/42')
+    assert not any('Gate failed' in line for line in log)
+
+
+def test_a_failed_gate_is_always_in_the_comment(tmp_path: Path) -> None:
+    log = _comment(tmp_path, quiet=True, gate='failed')
+    posted = '\n'.join(log)
+    assert '--method POST' in posted and 'Gate failed: 1 finding.' in posted

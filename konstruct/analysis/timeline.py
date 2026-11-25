@@ -546,6 +546,43 @@ def timeline(
     return result
 
 
+def compare(
+    root: Path, base: str, head: str = 'HEAD', *, graph: Graph | None = None, cache: bool = True
+) -> tuple[list[WorldChange], list[str]]:
+    """What changed in the business's meaning from the commit ``base`` to the commit ``head``, as
+    one change rather than commit by commit: the world at each, built from its own files as
+    :func:`timeline` builds it, compared and worded. Returns the changes and what could not be
+    read.
+
+    Raises:
+        konstruct.analysis.diff.DiffError: The project is not in a git repository, a ref names no
+            commit, or the world at either could not be built.
+    """
+    root = Path(root)
+    top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip())
+    prefix = root.resolve().relative_to(top.resolve())
+    notes: list[str] = []
+    worlds = _Worlds(root, top, prefix, graph, cache, notes)
+    try:
+        built = []
+        for ref in (base, head):
+            sha = resolve_ref(root, ref)
+            world = worlds.at(sha)
+            if world is None:
+                from konstruct.analysis.diff import DiffError
+
+                raise DiffError(f'the project at {ref} ({sha[:7]}) could not be built to compare its meaning')
+            built.append(world)
+        before, after = built
+        changes = world_diff(before, after)
+        for change in changes:
+            change.english = word(change, after.dialect or before.dialect, worlds.texts(before, after))
+    finally:
+        worlds.close()
+    notes += list(dict.fromkeys(n for world in built for n in world.notes))
+    return changes, notes
+
+
 def _parent(repository: Repository, sha: str) -> str | None:
     found = repository.git('rev-parse', '--verify', '--quiet', f'{sha}^').strip()
     return found or None

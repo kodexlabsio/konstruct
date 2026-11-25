@@ -1,5 +1,5 @@
 name: Konstruct lineage review
-description: Review dbt, SQL and DAG changes on pull requests column by column, and fail those that remove a column still read downstream.
+description: Review dbt, SQL and DAG changes on pull requests by what they do to the meaning of business numbers, and fail those that remove a column still read downstream.
 author: Kodex Labs
 branding:
   icon: share-2
@@ -39,6 +39,30 @@ inputs:
       committed dbt artefacts, Konstruct's own sandboxed rendering of dbt models, and the SQL.
     required: false
     default: "--no-warehouse --no-dbt"
+  effect:
+    description: >-
+      What the comment's data effect runs on: `seeds` builds a DuckDB file in a temporary
+      directory from the project's dbt seeds, with its models built on them by Konstruct's own
+      sandboxed rendering, and reads nothing outside the repository; a path to a DuckDB file holds a
+      sample without secrets; `none` leaves the data effect out, and the comment gives the command
+      that would work it out. Each change is run read-only, through `konstruct verify`.
+    required: false
+    default: "none"
+  effect-warehouse:
+    description: >-
+      A warehouse reached with secrets for the data effect, in place of `effect`: `snowflake`,
+      `bigquery`, `databricks` or `trino` for the one the profile names, or a Postgres URL. The
+      comment can show values the warehouse holds, and the pull request decides the SQL that
+      reads them, so it is used only with `trusted-warehouse: true`, and never for a pull request
+      from a fork or a `pull_request_target` run.
+    required: false
+    default: ""
+  trusted-warehouse:
+    description: >-
+      Allow `effect-warehouse`. Set it only where everyone who can open a pull request from a
+      branch of this repository may read what the warehouse's credentials reach.
+    required: false
+    default: "false"
   extras:
     description: Konstruct extras to install, for example `snowflake` or `bigquery,databricks`.
     required: false
@@ -68,6 +92,18 @@ outputs:
   json:
     description: Path to the review as JSON.
     value: ${{ steps.diff.outputs.json }}
+  meaning:
+    description: Number of business numbers whose meaning the change alters.
+    value: ${{ steps.review.outputs.meaning }}
+  departs:
+    description: Number of them whose approved definition the change departs from.
+    value: ${{ steps.review.outputs.departs }}
+  comment:
+    description: Path to the pull request comment, as markdown.
+    value: ${{ steps.review.outputs.comment }}
+  comment-json:
+    description: Path to the meaning review the comment shows, as JSON.
+    value: ${{ steps.review.outputs.json }}
 
 runs:
   using: composite
@@ -196,19 +232,94 @@ runs:
           ' "$json"
         fi
 
+    - name: Review the meaning
+      id: review
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        BASE_REF: ${{ github.base_ref }}
+        EFFECT: ${{ inputs.effect }}
+        EFFECT_WAREHOUSE: ${{ inputs.effect-warehouse }}
+        TRUSTED: ${{ inputs.trusted-warehouse }}
+        EVENT: ${{ github.event_name }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        REPO: ${{ github.repository }}
+      run: |
+        base="$INPUT_BASE"
+        if [ -z "$base" ] && [ -n "$BASE_REF" ]; then
+          base="origin/${BASE_REF}"
+        fi
+        # The pull request writes the SQL the data effect runs, and the comment shows what it
+        # returns: a warehouse with secrets is for branches whose authors may read it all.
+        data=()
+        if [ -n "$EFFECT_WAREHOUSE" ]; then
+          if [ "$TRUSTED" != "true" ]; then
+            echo "::error::effect-warehouse needs trusted-warehouse: true, as the comment can show what it holds"
+            exit 1
+          fi
+          if [ "$EVENT" = "pull_request_target" ] || { [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$REPO" ]; }; then
+            echo "::error::effect-warehouse is never used for a pull request from a fork or a pull_request_target run"
+            exit 1
+          fi
+          data=(--warehouse "$EFFECT_WAREHOUSE")
+        else
+          case "$EFFECT" in
+            none | "") ;;
+            seeds) data=(--seeds) ;;
+            *) data=(--warehouse "$EFFECT") ;;
+          esac
+        fi
+        comment="${RUNNER_TEMP}/konstruct-review.md"
+        json="${RUNNER_TEMP}/konstruct-review.json"
+        rm -f "$json"
+        set +e
+        if [ ${#data[@]} -gt 0 ] && [ -n "$base" ]; then
+          konstruct verify --effect --base "$base" "${data[@]}" --format markdown --json-file "$json" -q > "$comment"
+        else
+          konstruct review ${base:+--base "$base"} --format markdown --json-file "$json" -q > "$comment"
+        fi
+        status=$?
+        set -e
+        if [ ! -f "$json" ]; then
+          echo "::error::konstruct review failed (exit status ${status})"
+          cat "$comment"
+          exit 1
+        fi
+        {
+          echo "meaning=$(jq '.changes | length' "$json")"
+          echo "departs=$(jq '[.changes[] | select(.departs)] | length' "$json")"
+          echo "comment=${comment}"
+          echo "json=${json}"
+        } >> "$GITHUB_OUTPUT"
+        { echo; cat "$comment"; } >> "$GITHUB_STEP_SUMMARY"
+
     - name: Comment on the pull request
       if: inputs.comment == 'true' && github.event_name == 'pull_request'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
-        REPORT: ${{ steps.diff.outputs.report }}
+        COMMENT: ${{ steps.review.outputs.comment }}
+        REVIEW: ${{ steps.review.outputs.json }}
+        GATE: ${{ steps.gate.outputs.gate }}
+        GATE_REPORT: ${{ runner.temp }}/konstruct-gate.md
         PR: ${{ github.event.pull_request.number }}
         REPO: ${{ github.repository }}
       run: |
+        # One comment per pull request, found by its marker and updated in place on each push.
         marker="<!-- konstruct-lineage-review -->"
-        body="$(printf '%s\n\n%s\n' "$marker" "$(cat "$REPORT")")"
+        quiet="$(jq -r '.quiet' "$REVIEW")"
+        text="$(cat "$COMMENT")"
+        if [ "$GATE" = "failed" ] || { [ -n "$GATE" ] && [ "$quiet" != "true" ]; }; then
+          quiet=false
+          text="$(printf '%s\n\n%s' "$text" "$(cat "$GATE_REPORT")")"
+        fi
         existing=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
           --jq "[.[] | select(.body | startswith(\"${marker}\"))][0].id // empty")
+        if [ "$quiet" = "true" ] && [ -z "$existing" ]; then
+          exit 0  # nothing changes meaning and nothing breaks: no comment
+        fi
+        body="$(printf '%s\n\n%s\n' "$marker" "$text")"
         if [ -n "$existing" ]; then
           gh api --method PATCH "repos/${REPO}/issues/comments/${existing}" -f body="$body" > /dev/null
         else

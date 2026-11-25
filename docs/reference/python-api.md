@@ -32,7 +32,7 @@ and a `graph.json` written by a newer Konstruct raises {class}`konstruct.FormatE
 | `konstruct.inputs` | `dbt`, `dbt_commit` (a dbt manifest as a commit's files are), `jinja`, `airflow`, `dagster`, `spark`, `looker`, `powerbi`, `loaders`, `ingestion`, `hcl`, `warehouse`, `usage` |
 | `konstruct.engine` | `build`, `config`, `worker`, `snapshot` (a commit's files, and the user's private cache) |
 | `konstruct.semantics` | `definitions`, `vocabulary`, `ontology`, `world`, `world_facts` (the world as facts to compare), `ossie`, `rows` (whether a composed formula counts its column's rows), `registry` |
-| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure` |
+| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `review`, `seeds`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure` |
 | `konstruct.outputs` | `report`, `html`, `export`, `compiled` (the ontology as tables, relationships and metrics for the platform exports), `owl`, `semantic_view`, `metric_view`, `odcs` |
 | `konstruct.interfaces` | `cli`, `project`, `mcp_server`, `skill`, `console`, `status` |
 | `konstruct.plugins` | `api` (the plugin API: protocols and types), `registry` (finding, enabling and loading plugins) |
@@ -217,6 +217,10 @@ timeline = project.timeline('v1.4')  # how the business's meaning changed, commi
 print([(e.commit.by, [c.headline() for c in e.changes]) for e in timeline.entries])
 print(project.timeline_effect('v1.4').release_notes())
 
+review = project.review_effect('origin/main', seeds=True)  # the pull request comment, with its data effect
+print([(c.name, c.what(), c.departs) for c in review.changes])
+print(review.markdown())
+
 receipt = project.receipt(['customer_ltv.lifetime_value'], question='LTV of customer 3?')
 print(receipt.citation)
 print([(r.id, r.status) for r in project.check_receipts().receipts])
@@ -238,6 +242,8 @@ for finding in checked.findings:
 
 ```{eval-rst}
 .. automethod:: konstruct.Project.diff
+.. automethod:: konstruct.Project.review
+.. automethod:: konstruct.Project.review_effect
 .. automethod:: konstruct.Project.gate
 .. automethod:: konstruct.Project.verify
 .. automethod:: konstruct.Project.mutate
@@ -481,6 +487,18 @@ tables, skipped = load_seeds(con, project.root, seeds)  # into a DuckDB connecti
 
 ```{eval-rst}
 .. autoclass:: konstruct.analysis.diff.Diff
+   :members:
+
+.. autoclass:: konstruct.analysis.review.Review
+   :members:
+
+.. autoclass:: konstruct.analysis.review.MeaningChange
+   :members:
+
+.. autoclass:: konstruct.analysis.review.Definition
+   :members:
+
+.. autoclass:: konstruct.analysis.review.Reader
    :members:
 
 .. autoclass:: konstruct.analysis.diff.RelationChange
