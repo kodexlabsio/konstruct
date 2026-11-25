@@ -328,7 +328,7 @@ class Renderer:
             'is_incremental': lambda: False,
             'env_var': lambda name, default='': default,
             'adapter': _Adapter(self.adapter_type, self._lookup),
-            'target': {'type': self.adapter_type, 'name': 'dev', 'schema': '', 'database': ''},
+            'target': {'type': self.adapter_type, 'name': 'prod', 'schema': '', 'database': ''},
             'execute': False,
             'run_query': lambda *a, **k: empty,
             'load_result': lambda *a, **k: empty,
