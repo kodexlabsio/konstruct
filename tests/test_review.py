@@ -1057,3 +1057,39 @@ def test_a_renamed_measure_is_one_number_renamed(tmp_path: Path) -> None:
         ['revenue.net_revenue_settled'],
     )
     assert 'rows' in change.fields
+
+
+# Rewrites that keep the value, and new columns, are not formula changes.
+
+
+@pytest.mark.parametrize(
+    ('before', 'after'),
+    [
+        ('sum(cast(amount / 100 as decimal(18, 2)))', 'sum(cast(amount * 0.01 as decimal(18, 2)))'),
+        ('sum(amount * 2)', 'sum(2 * amount)'),
+        ('sum(amount) / 2', 'sum(amount * 0.5)'),
+    ],
+)
+def test_a_rewrite_that_keeps_the_value_changes_no_number(tmp_path: Path, before: str, after: str) -> None:
+    """Two formulas that compute the same thing (konstruct.analysis.identity) are the same number."""
+    orders = 'id,customer_id,amount,fee\n1,1,10,1\n2,1,20,2\n3,2,30,3\n'
+    sql = "select customer_id, {} as lifetime_value from {{{{ ref('raw_orders') }}}} group by customer_id\n"
+    files = {
+        'seeds/raw_orders.csv': orders,
+        'models/customers.sql': sql.format(before),
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    project = _shop(tmp_path / 'shop', files, {'models/customers.sql': sql.format(after)})
+    result = project.review('main')
+    assert result.changes == [], [(c.name, c.formula_before, c.formula_after) for c in result.changes]
+
+
+def test_a_new_column_is_not_a_changed_formula(tmp_path: Path) -> None:
+    """A column added that passes a source column on is a new number, not a new formula for one."""
+    staging = "select id as order_id, customer_id, amount from {{ ref('raw_orders') }}\n"
+    files = {'seeds/raw_orders.csv': ORDERS, 'models/stg_orders.sql': staging}
+    change = {
+        'models/stg_orders.sql': staging.replace('amount from', 'amount, amount as expected_amount from')
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert result.changes == [], [(c.name, c.fields) for c in result.changes]
