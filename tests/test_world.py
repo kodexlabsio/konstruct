@@ -627,7 +627,9 @@ def _proposals(g: Graph) -> dict[str, Any]:
     return {m.name: m for m in metrics(g).metrics if m.proposed}
 
 
-def test_extremes_medians_ratios_and_mixed_aggregates_are_not_proposed() -> None:
+def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_are() -> None:
+    """A rate or a margin of totals is a number of its relation's grain, never summed; an extreme,
+    a median and a running total are not proposed."""
     g = _shop()
     customers = g.nodes['model.shop.customers']
     for name, expression in (
@@ -643,12 +645,15 @@ def test_extremes_medians_ratios_and_mixed_aggregates_are_not_proposed() -> None
         g.add_edge(column.id, 'model.shop.payments#amount', 'derived_from', transform='transformed')
     proposed = _proposals(g)
     columns = {c.column for m in proposed.values() for c in m.columns}
-    assert not columns & {f'customers.{n}' for n in ('largest_payment', 'smallest_amount', 'typical_spend')}
     assert not columns & {
-        'customers.revenue_per_order',
-        'customers.gross_margin_amount',
-        'customers.running_total',
+        f'customers.{n}' for n in ('largest_payment', 'smallest_amount', 'typical_spend', 'running_total')
     }
+    ratios = [m for m in proposed.values() if m.source == 'aggregate' and m.aggregation is None]
+    assert sorted((m.name, m.aggregation, m.additive) for m in ratios) == [
+        ('gross margin amount', None, False),
+        ('revenue per order', None, False),
+    ]
+    assert all('a ratio of aggregates: a sum of it over rows is not a total' in m.evidence for m in ratios)
 
 
 def test_a_value_repeated_from_a_coarser_grain_is_not_proposed() -> None:

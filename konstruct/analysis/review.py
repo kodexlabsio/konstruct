@@ -236,6 +236,8 @@ class MeaningChange:
     """The change :mod:`konstruct.analysis.effect` runs to measure it on a warehouse."""
     column_id: str | None = field(default=None, repr=False, compare=False)
     """Its column whose relation is built at both sides on the seeds."""
+    direct: bool = field(default=False, repr=False, compare=False)
+    """Whether the change alters the model that computes it, not only models on its way."""
 
     @property
     def departs(self) -> bool:
@@ -287,7 +289,16 @@ class MeaningChange:
         """The order of consequence, as a sort key: smaller first."""
         moved = {True: 0, None: 1, False: 2}[self.moved]
         governed = self.definition is not None and self.definition.status in ('approved', 'agreed')
-        return (not self.departs, moved, not self.readers, not governed, self.proposed, -self.size, self.name)
+        return (
+            not self.departs,
+            moved,
+            not self.readers,
+            not governed,
+            self.proposed,
+            not self.direct,
+            -self.size,
+            self.name,
+        )
 
     def kind(self) -> str:
         """What kind of number it is, for a reader."""
@@ -1010,6 +1021,7 @@ def _measure(graph: Graph, result: MeaningChange, altered: dict[str, Node]) -> N
     # On a warehouse only one model is run at both sides: its own, when the change alters it,
     # else the nearest one upstream that it does; the others it alters are named as left out.
     if parent is not None and parent.id in altered:
+        result.direct = True
         result.measured_at = graph.label(column)
         result.target = Change(
             commit=commit,

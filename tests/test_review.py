@@ -954,3 +954,106 @@ def test_a_changed_model_that_cannot_be_read_is_named_first_and_loses_no_columns
     assert 'dbt build --select customers' in text
     assert result.summary() == 'No business number changes meaning; 1 changed model could not be read.'
     assert result.to_dict()['unreadable'] == result.unreadable
+
+
+# Rollups and flags are numbers too, whatever their grain.
+
+
+@pytest.mark.parametrize(
+    ('model', 'sql', 'tests', 'edit', 'columns', 'fields'),
+    [
+        (  # revenue by status, status unique-tested
+            'revenue_by_status',
+            "select status, sum(amount) as total_revenue from {{ ref('raw_orders') }} group by status\n",
+            'status',
+            ('group by status', "where status <> 'refunded' group by status"),
+            ['revenue_by_status.total_revenue'],
+            ['rows'],
+        ),
+        (  # a daily rollup, its day unique and not null
+            'daily_revenue',
+            "select cast(order_date as date) as order_date, sum(amount) as revenue from {{ ref('raw_orders') }}"
+            ' group by 1\n',
+            'order_date',
+            ('sum(amount)', 'sum(amount * 2)'),
+            ['daily_revenue.revenue'],
+            ['formula'],
+        ),
+        (  # a rollup with no test at all
+            'daily',
+            "select cast(id as int) as day_id, sum(amount) as revenue from {{ ref('raw_orders') }} group by 1\n",
+            None,
+            ('sum(amount)', 'sum(amount * 2)'),
+            ['daily.revenue'],
+            ['formula'],
+        ),
+        (  # keyed by customer with no test
+            'customers',
+            READABLE,
+            None,
+            ('group by', "where status <> 'refunded'\ngroup by"),
+            ['customers.lifetime_value', 'customers.number_of_orders'],
+            ['rows'],
+        ),
+        (  # a monthly rate of two aggregates
+            'monthly',
+            "select date_trunc('month', cast(order_date as date)) as month,\n"
+            "    sum(case when status = 'paid' then 1 else 0 end) * 1.0 / count(*) as paid_rate\n"
+            "from {{ ref('raw_orders') }} group by 1\n",
+            None,
+            ("status = 'paid'", "status in ('paid', 'pending')"),
+            ['monthly.paid_rate'],
+            ['formula'],
+        ),
+        (  # a 0/1 flag, one value per order
+            'order_flags',
+            "select id as order_id, case when status = 'refunded' then 1 else 0 end as is_refunded\n"
+            "from {{ ref('raw_orders') }}\n",
+            None,
+            ("status = 'refunded'", "status in ('refunded', 'pending')"),
+            ['order_flags.is_refunded'],
+            ['formula'],
+        ),
+    ],
+)
+def test_a_change_to_a_rollup_or_flag_is_a_change_of_meaning(
+    tmp_path: Path,
+    model: str,
+    sql: str,
+    tests: str | None,
+    edit: tuple[str, str],
+    columns: list[str],
+    fields: list[str],
+) -> None:
+    files = {'seeds/raw_orders.csv': ORDERS, f'models/{model}.sql': sql}
+    if tests:
+        files['models/schema.yml'] = (
+            f'version: 2\nmodels:\n  - name: {model}\n    columns:\n      - name: {tests}\n'
+            '        data_tests: [unique, not_null]\n'
+        )
+    project = _shop(tmp_path / 'shop', files, {f'models/{model}.sql': sql.replace(*edit)})
+    result = project.review('main')
+    assert sorted(c for change in result.changes for c in change.columns) == columns, [
+        (c.name, c.columns) for c in result.changes
+    ]
+    assert all(c.fields == fields and c.proposed for c in result.changes)
+    assert all(c.files == [f'models/{model}.sql'] for c in result.changes)
+
+
+def test_a_renamed_measure_is_one_number_renamed(tmp_path: Path) -> None:
+    """A measure renamed in its model, with a filter added, is the same number renamed and changed,
+    not one number gone and another new."""
+    sql = "select status, sum(amount) as net_revenue from {{ ref('raw_orders') }} group by status\n"
+    renamed = (
+        "select status, sum(amount) as net_revenue_settled from {{ ref('raw_orders') }}\n"
+        "where status = 'paid' group by status\n"
+    )
+    files = {'seeds/raw_orders.csv': ORDERS, 'models/revenue.sql': sql}
+    result = _shop(tmp_path / 'shop', files, {'models/revenue.sql': renamed}).review('main')
+    (change,) = result.changes
+    assert (change.status, change.renamed_from, change.columns) == (
+        'renamed',
+        'net revenue by status',
+        ['revenue.net_revenue_settled'],
+    )
+    assert 'rows' in change.fields
