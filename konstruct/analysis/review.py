@@ -888,8 +888,8 @@ def _meaning(
             return None  # renamed, or read differently, with the same meaning
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
-    old_rows = [_uncommented(str(r)) for r in was.get('rows') or []]
-    new_rows = [_uncommented(str(r)) for r in now.get('rows') or []]
+    old_rows = [_condition_key(str(r)) for r in was.get('rows') or []]
+    new_rows = [_condition_key(str(r)) for r in now.get('rows') or []]
     removed = list(dict.fromkeys(plain.sql(_plain(r)) for r in old_rows if r not in new_rows))
     added = list(dict.fromkeys(plain.sql(_plain(r)) for r in new_rows if r not in old_rows))
     # A condition that reads alike on both sides once readings are not named has moved to
@@ -952,8 +952,8 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
     if fact == 'columns':
         return set(was.get('columns') or []) <= set(now.get('columns') or [])
     if fact == 'rows':
-        return {_uncommented(str(r)) for r in was.get('rows') or []} == {
-            _uncommented(str(r)) for r in now.get('rows') or []
+        return {_condition_key(str(r)) for r in was.get('rows') or []} == {
+            _condition_key(str(r)) for r in now.get('rows') or []
         }
     if fact != 'formula' or not was.get('formula') or not now.get('formula'):
         return False
@@ -966,6 +966,14 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
         return equivalent(before, after, dialect=dialect).equal
     except ValueError:
         return False
+
+
+def _condition_key(condition: str) -> str:
+    """A condition on a number's rows as the review compares it: without comments, and with its
+    clause alone, not where it stands against a window (``DISTINCT BEFORE WINDOW`` is ``DISTINCT``),
+    as adding a window to a query keeps the rows its other clauses keep."""
+    label, colon, body = _uncommented(condition).partition(': ')
+    return f'{label.partition(" BEFORE ")[0]}{colon}{body}' if colon else label
 
 
 def _uncommented(sql: str) -> str:

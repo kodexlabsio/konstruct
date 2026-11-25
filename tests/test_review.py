@@ -1105,6 +1105,25 @@ def test_a_comment_or_a_description_changes_no_number(tmp_path: Path) -> None:
     assert result.changes == [], [(c.name, c.fields) for c in result.changes]
 
 
+def test_a_window_added_to_a_query_leaves_its_other_conditions_as_they_were(tmp_path: Path) -> None:
+    """A QUALIFY added to a query makes its other clauses run before a window: the review names the
+    QUALIFY as the change of rows, not the clauses that keep the rows they kept."""
+    dedup = "select distinct customer_id, amount from {{ ref('raw_orders') }} where status <> 'refunded'\n"
+    total = "select customer_id, sum(amount) as total_amount from {{ ref('dedup') }} group by customer_id\n"
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/dedup.sql': dedup,
+        'models/customers.sql': total,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    change = {
+        'models/dedup.sql': dedup
+        + 'qualify row_number() over (partition by customer_id order by amount) = 1\n'
+    }
+    (found,) = _shop(tmp_path / 'shop', files, change).review('main').changes
+    assert found.rows_removed == [] and [r.partition(':')[0] for r in found.rows_added] == ['QUALIFY']
+
+
 # Rewrites that keep the value, and new columns, are not formula changes.
 
 
