@@ -537,7 +537,7 @@ def test_dbt_never_runs_for_an_untrusted_project(
         for w in graph.warnings
     )
     [source] = [s for s in graph.meta['sources'] if s['input'] == 'dbt']
-    assert source['note'] == 'no manifest; dbt is not run until the project is trusted'
+    assert source['note'] == 'no manifest; dbt is not run until the project is trusted; models read from their files'
     Project(root).trust()
     build(load_config(root))
     assert started and marker.exists()
@@ -573,7 +573,7 @@ def test_running_dbt_can_still_be_turned_off_once_trusted(
     assert not marker.exists()
     assert not any(trust.WARNING in w for w in graph.warnings)
     [source] = [s for s in graph.meta['sources'] if s['input'] == 'dbt']
-    assert source['note'] == 'no manifest; running dbt is disabled'
+    assert source['note'] == 'no manifest; running dbt is disabled; models read from their files'
 
 
 # Files that lead outside the project
