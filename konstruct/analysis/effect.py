@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
@@ -119,18 +119,22 @@ class Effect:
     """Keys only before it."""
     sampled: bool = False
     """Whether a copy reached the row limit, so the result may be for a sample."""
+    example: dict[str, Any] | None = None
+    """One row the change moves: with a key, ``key`` (the key's values), the ``column`` compared
+    and its value ``before`` and ``after`` (None on the side the key is missing from); with none,
+    the ``row`` only one version returns and the ``side`` (``before`` or ``after``) it is on."""
     skipped: str | None = None
     """Why the effect could not be worked out, when it could not."""
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.__dict__, 'columns': [c.to_dict() for c in self.columns]}
 
-    def summary(self) -> str:
+    def summary(self, data: str = "today's data") -> str:
         """The effect as one sentence, every number in it from the two runs. For a change to the
-        rows, only the columns that moved are named."""
+        rows, only the columns that moved are named. ``data`` says what the runs read."""
         if self.skipped:
-            return f"effect on today's data not worked out: {self.skipped}"
-        where = "on what may be a sample of today's data" if self.sampled else "on today's data"
+            return f'effect on {data} not worked out: {self.skipped}'
+        where = f'on what may be a sample of {data}' if self.sampled else f'on {data}'
         parts = []
         if self.rows_before != self.rows_after:
             parts.append(f'{_count(self.rows_before or 0, "row")} before and {self.rows_after} after')
@@ -195,9 +199,12 @@ def effects(
     *,
     max_rows: int = 1_000_000,
     ontology: Ontology | None = None,
+    between: tuple[str, str | None] | None = None,
 ) -> ReleaseNotes:
     """``notes`` with the effect of each formula and row change on today's data filled in. With
-    no such change, no engine is opened."""
+    no such change, no engine is opened. With ``between``, a base and a head commit (None for the
+    working tree), each change is run as its file is at the two, as a pull request changes it,
+    rather than either side of its own commit."""
     groups: dict[tuple[str, str, str], list[Change]] = {}
     for change in notes.changes:
         if change.kind in ('formula', 'rows'):
@@ -212,7 +219,7 @@ def effects(
         notes.warehouse = engine.label
         runner = _Runner(graph, root, top, prefix, engine, max_rows, ontology or derive(graph))
         for group in groups.values():
-            runner.run(group)
+            runner.run(group, between)
     finally:
         if engine is not None:
             engine.close()
@@ -245,15 +252,16 @@ class _Runner:
     def _path(self, path: str) -> str:
         return (self.prefix / path).as_posix() if str(self.prefix) != '.' else path
 
-    def run(self, changes: list[Change]) -> None:
+    def run(self, changes: list[Change], between: tuple[str, str | None] | None = None) -> None:
         first = changes[0]
         relation = self._relation(first)
+        before_ref, after_ref = between or (f'{first.commit.sha}^', first.commit.sha)
         try:
             if relation is None:
                 raise LookupError(f'{first.relation} is not in the graph now')
             texts = [
-                file_at(self.top, f'{first.commit.sha}^', self._path(first.previous_path or first.path)),
-                file_at(self.top, first.commit.sha, self._path(first.path)),
+                file_at(self.top, before_ref, self._path(first.previous_path or first.path)),
+                file_at(self.top, after_ref, self._path(first.path)),
             ]
             before, after, sampled = self._outputs(relation, texts)
         except Exception as error:  # a version that will not run is reported, not fatal
@@ -369,6 +377,10 @@ def compare(change: Change, before: Output, after: Output, key: list[str], sampl
             new_rows = Counter(tuple(_value(r[after[0].index(n)]) for n in names) for r in after[1])
             effect.only_before = sum((old_rows - new_rows).values())
             effect.only_after = sum((new_rows - old_rows).values())
+    if by_key is not None:
+        effect.example = _keyed_example(key, names, before, after, by_key)
+    else:
+        effect.example = _unkeyed_example(before, after)
     for name in names:
         column = ColumnEffect(name)
         effect.columns.append(column)
@@ -388,6 +400,81 @@ def compare(change: Change, before: Output, after: Output, key: list[str], sampl
             column.only_before = sum((old_values - new_values).values())
             column.only_after = sum((new_values - old_values).values())
     return effect
+
+
+def _keyed_example(
+    key: list[str],
+    names: list[str],
+    before: Output,
+    after: Output,
+    by_key: tuple[dict[tuple[Any, ...], tuple[Any, ...]], dict[tuple[Any, ...], tuple[Any, ...]]],
+) -> dict[str, Any] | None:
+    """The first row, in the order of its key, whose value of one of ``names`` differs between the
+    versions, or failing that whose key only one version has."""
+    old_rows, new_rows = by_key
+    compared = [n for n in names if n in before[0] and n in after[0]]
+
+    def ordered(keys: Iterable[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        return sorted(keys, key=lambda k: tuple(repr(_value(v)) for v in k))
+
+    def shown(found: tuple[Any, ...]) -> dict[str, Any]:
+        return {k: _plain(v) for k, v in zip(key, found, strict=True)}
+
+    for found in ordered(old_rows.keys() & new_rows.keys()):
+        for name in compared:
+            was, now = old_rows[found][before[0].index(name)], new_rows[found][after[0].index(name)]
+            if not _same(was, now):
+                return {'key': shown(found), 'column': name, 'before': _plain(was), 'after': _plain(now)}
+    column = compared[0] if compared else None
+    for found in ordered(new_rows.keys() - old_rows.keys()):
+        now = new_rows[found][after[0].index(column)] if column else None
+        return {'key': shown(found), 'column': column, 'before': None, 'after': _plain(now)}
+    for found in ordered(old_rows.keys() - new_rows.keys()):
+        was = old_rows[found][before[0].index(column)] if column else None
+        return {'key': shown(found), 'column': column, 'before': _plain(was), 'after': None}
+    return None
+
+
+def _unkeyed_example(before: Output, after: Output) -> dict[str, Any] | None:
+    """A row, over the columns both versions return, that only one of them gives: the first in
+    sorted order of those only after the change, else of those only before it."""
+    shared = [n for n in after[0] if n in before[0]]
+    if not shared:
+        return None
+
+    def rows(output: Output) -> Counter[tuple[Any, ...]]:
+        return Counter(tuple(_value(r[output[0].index(n)]) for n in shared) for r in output[1])
+
+    def first(output: Output, extra: Counter[tuple[Any, ...]]) -> dict[str, Any] | None:
+        for row in sorted(
+            output[1], key=lambda r: tuple(repr(_value(r[output[0].index(n)])) for n in shared)
+        ):
+            if tuple(_value(row[output[0].index(n)]) for n in shared) in extra:
+                return {n: _plain(row[output[0].index(n)]) for n in shared}
+        return None
+
+    old, new = rows(before), rows(after)
+    for side, output, extra in (('after', after, new - old), ('before', before, old - new)):
+        found = first(output, extra)
+        if found is not None:
+            return {'row': found, 'side': side}
+    return None
+
+
+def _plain(value: Any) -> Any:
+    """``value`` as JSON can hold it, for an example row: a decimal as a number, a date or time in
+    ISO 8601, a list item by item, and anything else that is not text, a number, a boolean or
+    null as its text."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    isoformat = getattr(value, 'isoformat', None)
+    return isoformat() if callable(isoformat) else str(value)
 
 
 def _value(value: Any) -> Any:

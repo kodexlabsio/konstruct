@@ -33,6 +33,7 @@ from konstruct.plugins.registry import BUILTINS
 if TYPE_CHECKING:
     from konstruct.analysis.query import SearchMode
     from konstruct.analysis.release_notes import ReleaseNotes
+    from konstruct.analysis.review import Review
     from konstruct.analysis.timeline import Timeline
 
 __all__ = ['OUT_DIR', 'find_out_dir', 'main', 'parser']
@@ -486,6 +487,8 @@ def cmd_timeline(args: argparse.Namespace, console: Console) -> int:
 
 
 def _notes(console: Console, result: ReleaseNotes | Timeline, args: argparse.Namespace) -> None:
+    if getattr(args, 'json_file', None):
+        Path(args.json_file).write_text(json.dumps(document(result), indent=2) + '\n', encoding='utf-8')
     if args.format == 'markdown':
         console.print(result.markdown().rstrip())
     else:
@@ -527,6 +530,24 @@ def cmd_verify(args: argparse.Namespace, console: Console) -> int:
         return 2
     if args.format != 'text' and not args.effect:
         console.error('--format picks how --effect prints the release notes; add --effect, or use --json')
+        return 2
+    for given, what in (
+        (args.base, '--base picks the change --effect reviews'),
+        (args.seeds, '--seeds is the data --effect runs on'),
+        (args.json_file, '--json-file keeps what --effect prints'),
+    ):
+        if given and not args.effect:
+            console.error(f'{what}; add --effect')
+            return 2
+    if args.base and (args.timeline or args.since or args.until or args.model):
+        other = next(f'--{o}' for o in ('timeline', 'since', 'until', 'model') if getattr(args, o))
+        console.error(f'--base reviews one change from its base, and {other} reads the commits; give one')
+        return 2
+    if args.seeds and not args.base:
+        console.error('--seeds runs the change a pull request makes; add --base')
+        return 2
+    if args.seeds and args.warehouse:
+        console.error('--seeds and --warehouse both say what to run on; give one')
         return 2
     if args.laws and (args.mutate or args.why or args.effect):
         other = '--mutate' if args.mutate else '--why' if args.why else '--effect'
@@ -649,6 +670,20 @@ def _effect(project: Project, args: argparse.Namespace, console: Console) -> int
         console.info(
             'running each changed model as it was before and after; this reads the warehouse but never writes to it'
         )
+    if args.base:
+        from konstruct.analysis.diff import DiffError
+
+        data = "the project's seeds" if args.seeds else "today's data"
+        try:
+            with console.progress(f'Running the change from {args.base} on {data}'):
+                reviewed = project.review_effect(
+                    args.base, warehouse=args.warehouse, seeds=args.seeds, max_rows=_rows(args, 1_000_000)
+                )
+        except DiffError as error:
+            console.error(str(error))
+            return 1
+        _reviewed(console, reviewed, args)
+        return 0
     if args.timeline:
         with console.progress(
             f"Running each metric's changes since {args.since or 'the first commit'} on today's data"
@@ -767,6 +802,30 @@ def cmd_diff(args: argparse.Namespace, console: Console) -> int:
     else:
         console.print(result.text(console.ui))
     return 1 if args.fail_on_breaking and result.breaking else 0
+
+
+def cmd_review(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.diff import DiffError
+
+    # Each side's meaning is built from its own files, so changed inputs since the build do not matter.
+    project = _ready(_project(args), args, console, warn_stale=False)
+    try:
+        with console.progress(f'Comparing the meaning with {args.base or "the merge base with main"}'):
+            result = project.review(base=args.base, head=args.head)
+    except DiffError as error:
+        console.error(str(error))
+        return 1
+    _reviewed(console, result, args)
+    return 0
+
+
+def _reviewed(console: Console, result: Review, args: argparse.Namespace) -> None:
+    if args.json_file:
+        Path(args.json_file).write_text(json.dumps(document(result), indent=2) + '\n', encoding='utf-8')
+    if args.format == 'markdown':
+        console.print(result.markdown().rstrip())
+    else:
+        _emit(console, result, args.json or args.format == 'json')
 
 
 def cmd_export(args: argparse.Namespace, console: Console) -> int:
@@ -925,7 +984,7 @@ GROUPS = (
         ),
     ),
     ('Sensitive data', ('sensitivity', 'erasure')),
-    ('Changes', ('diff', 'gate', 'release-notes', 'timeline', 'verify', 'lock')),
+    ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'verify', 'lock')),
     ('Agents', ('install', 'mcp', 'receipts', 'hook')),
     ('Plugins', ('plugins',)),
 )
@@ -1074,6 +1133,14 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct diff', 'this branch against its merge base with main'),
         ('konstruct diff --base origin/main --format markdown', 'for a pull request comment'),
         ('dbt build --select $(konstruct diff --format selector)', 'build only what the change needs'),
+    ),
+    'review': (
+        ('konstruct review --base origin/main', 'which business numbers this branch gives a new meaning'),
+        ('konstruct review --base origin/main --format markdown', 'for a pull request comment'),
+        (
+            'konstruct verify --effect --base origin/main --seeds --format markdown',
+            "the same, with what each change does on the project's seeds",
+        ),
     ),
     'gate': (
         ('konstruct gate', 'the check to pass before opening a pull request'),
@@ -1771,6 +1838,28 @@ def parser() -> argparse.ArgumentParser:
     diff.add_argument('--no-build', action='store_true', help='fail rather than build a missing graph')
     diff.set_defaults(func=cmd_diff)
 
+    reviewing = add(
+        'review', "what a change does to the meaning of the business's numbers, for a pull request (git)"
+    )
+    reviewing.add_argument(
+        '--base', metavar='REF', help='commit or date to compare with (default: the merge base with main)'
+    )
+    reviewing.add_argument(
+        '--head', metavar='REF', help='commit or date to compare (default: the working tree, read at HEAD)'
+    )
+    reviewing.add_argument(
+        '--format',
+        choices=['text', 'markdown', 'json'],
+        metavar='FORMAT',
+        default='text',
+        help='text, markdown or json: markdown is the pull request comment',
+    )
+    reviewing.add_argument('--json', action='store_true', help='print JSON instead of text')
+    reviewing.add_argument(
+        '--json-file', metavar='FILE', help='also write the result as JSON to FILE (for CI)'
+    )
+    reviewing.set_defaults(func=cmd_review, refresh=False, no_build=False)
+
     noting = add(
         'release-notes', 'the changes to formulas, filters and business terms in a range of commits (git)'
     )
@@ -1965,11 +2054,26 @@ def parser() -> argparse.ArgumentParser:
         '--until', metavar='REF', help='commit, tag or date the changes end at (default HEAD)'
     )
     affecting.add_argument(
+        '--base',
+        metavar='REF',
+        help='with --effect: review the change from this commit to the working tree, as a pull request '
+        'makes it, and run each change of meaning at both on the same data',
+    )
+    affecting.add_argument(
+        '--seeds',
+        action='store_true',
+        help="with --effect --base: run on a DuckDB made from the project's dbt seeds, with its models built "
+        'on them, instead of a warehouse',
+    )
+    affecting.add_argument(
         '--format',
         choices=['text', 'markdown', 'json'],
         default='text',
         metavar='FORMAT',
         help='with --effect: text, markdown or json',
+    )
+    affecting.add_argument(
+        '--json-file', metavar='FILE', help='with --effect: also write the result as JSON to FILE (for CI)'
     )
     lawful = verify.add_argument_group(
         'data laws', 'with --laws: the totals the lineage says the data must keep, checked per day'

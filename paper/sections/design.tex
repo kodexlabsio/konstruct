@@ -342,7 +342,9 @@ range, worded in plain English, with what each affects and whether its terms wer
 \cmd{konstruct timeline} builds the ontology at each commit of a range from that commit's own
 files and lists what each commit added, removed, renamed or changed in its entities,
 relationships, properties and metrics, with their trust and approvals;
-\cmd{konstruct diff} and \cmd{konstruct gate} review changes, and \cmd{konstruct lock} pins, in
+\cmd{konstruct diff} and \cmd{konstruct gate} review changes, \cmd{konstruct review} says which
+business numbers a change gives a new meaning, with \cmd{verify --effect --base} what each does
+on the project's seeds or a warehouse, and \cmd{konstruct lock} pins, in
 a lockfile, what each upstream column a project reads means and fails when that changes;
 \cmd{konstruct receipts} records
 what an answer rests on (each column's composed formula, row conditions, sources, bound terms and

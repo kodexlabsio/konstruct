@@ -1,5 +1,6 @@
-# konstruct on pull requests: comments with what the change does to the data stack, column by
-# column, and fails when it removes a column that something downstream still reads.
+# konstruct on pull requests: comments with what the change does to the meaning of the business's
+# numbers and to the data stack, column by column, and fails when it removes a column that
+# something downstream still reads.
 #
 # Copy to .github/workflows/konstruct.yml in a dbt or SQL repository. `dbt parse` gives konstruct the
 # manifest it needs to resolve ref() and source(); it needs a profile but no warehouse connection.
@@ -37,8 +38,12 @@ jobs:
       - name: Build the graph
         run: konstruct build --no-warehouse
 
-      - name: Compare with the base branch
-        run: konstruct diff --base "origin/${{ github.base_ref }}" --format markdown -q > konstruct.md
+      # The comment, led by what the change does to the meaning of each business number, with its
+      # data effect on the project's dbt seeds; `konstruct review` gives it without the data.
+      - name: Review the change
+        run: |
+          konstruct verify --effect --base "origin/${{ github.base_ref }}" --seeds --format markdown -q \
+            > konstruct.md
 
       - name: Comment on the pull request
         env:
