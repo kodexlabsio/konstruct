@@ -1915,7 +1915,7 @@
  "json review .changes[]": "object",
  "json review .changes[].columns": "list",
  "json review .changes[].columns[]": "str",
- "json review .changes[].definition": "null|object",
+ "json review .changes[].definition": "object",
  "json review .changes[].definition.approved": "str",
  "json review .changes[].definition.departs": "bool",
  "json review .changes[].definition.exceptions": "null|str",
