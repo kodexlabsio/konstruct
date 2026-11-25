@@ -690,3 +690,21 @@ def test_a_join_named_for_its_reading_is_shortened_as_other_names_are(
         out = capsys.readouterr().out
         assert 'LEFT JOIN "orders#1" ON' in out, out
         assert 'raw."orders#1" ON' not in out
+
+
+def test_a_relation_named_in_four_parts_is_named_without_error() -> None:
+    """A relation in a project, a catalog and a schema (``proj.cat.sch.orders``) has four parts:
+    its columns are named with every part, the first two as one catalog."""
+    from konstruct.analysis.explain import _Namer
+    from konstruct.core.graph import Graph, Node
+
+    graph = Graph()
+    relation = Node(
+        id='table.proj.cat.sch.orders', kind='table', name='orders', relation='proj.cat.sch.orders'
+    )
+    graph.add_node(relation)
+    namer = _Namer(graph, 'bigquery')
+    namer.qualified = True
+    assert namer.column('amount', relation).sql(dialect='bigquery') == 'proj.cat.sch.orders.amount'
+    namer.qualified = False
+    assert namer.column('amount', relation).sql(dialect='bigquery') == 'orders.amount'

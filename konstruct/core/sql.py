@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import functools
+import hashlib
 import logging
 import posixpath
 import re
@@ -205,6 +206,10 @@ class StatementLineage:
 _JINJA_EXPR = re.compile(r"(['\"]?)\{\{.*?\}\}(['\"]?)", re.DOTALL)
 _JINJA_BLOCK = re.compile(r'\{%.*?%\}|\{#.*?#\}', re.DOTALL)
 PLACEHOLDER = '__konstruct__'
+DIGEST = 'KONSTRUCT_DIGEST'
+"""The function a canonical expression too long to print in full is named by, with its digest."""
+MAX_CANONICAL = 20_000
+"""The longest canonical expression of one column printed in full."""
 
 
 def strip_templating(sql: str) -> str:
@@ -2686,6 +2691,11 @@ class Canonical:
             return cached[1]
         self.memo[key] = (node, '...')  # guards against cycles while this node is expanded
         text = self._expand(node, path)
+        if len(text) > MAX_CANONICAL:
+            # A formula that reads a column more than once doubles at each step it is inlined
+            # through: past a size it is named by its digest, which two equal formulas share, so
+            # the text of every step after it stays bounded.
+            text = f"{DIGEST}('{hashlib.sha256(text.encode()).hexdigest()[:32]}')"
         self.memo[key] = (node, text)
         return text
 
