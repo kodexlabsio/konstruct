@@ -878,8 +878,14 @@ def _meaning(
     elif not fields:
         return None
     was, now = change.before or {}, change.after or {}
-    if facts.get('proposed') and not was.get('formula') and not now.get('formula'):
-        return None  # a column Konstruct proposes as a metric that nothing in the SQL computes
+    if facts.get('proposed') and not was.get('formula'):
+        # A column Konstruct proposes as a metric that nothing in the SQL computed at the base: a
+        # new number, not a new meaning for one.
+        return None
+    if change.status != 'removed':
+        fields = [f for f in fields if not _kept(f, was, now, dialect)]
+        if not fields:
+            return None  # renamed, or read differently, with the same meaning
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
     old_rows, new_rows = [str(r) for r in was.get('rows') or []], [str(r) for r in now.get('rows') or []]
@@ -932,6 +938,22 @@ def _meaning(
     )
     _measure(graph, result, altered)
     return result
+
+
+def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | None) -> bool:
+    """Whether a fact that reads differently keeps the number's meaning: its columns, when the
+    change only adds columns that hold it too, or its formula, when the two compute the same thing
+    (:func:`konstruct.analysis.identity.equivalent`), as ``amount / 100`` and ``amount * 0.01`` do."""
+    if fact == 'columns':
+        return set(was.get('columns') or []) <= set(now.get('columns') or [])
+    if fact != 'formula' or not was.get('formula') or not now.get('formula'):
+        return False
+    from konstruct.analysis.identity import equivalent
+
+    try:
+        return equivalent(_plain(str(was['formula'])), _plain(str(now['formula'])), dialect=dialect).equal
+    except ValueError:
+        return False
 
 
 def _definition(graph: Graph, change: WorldChange) -> Definition | None:
