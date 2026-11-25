@@ -561,7 +561,7 @@ class Review:
 
     def _unread(self) -> str:
         return (
-            f'the dbt models could not be read (no target/manifest.json in {", ".join(code(p) for p in self.unread)}), '
+            f'the dbt models could not be read (none in {", ".join(code(p) for p in self.unread)}, which has no target/manifest.json), '
             'so business numbers were not checked'
         )
 
@@ -760,8 +760,10 @@ def review(
             'the meaning is compared at HEAD: commit the changes in the working tree to include them'
         )
     unread = []
+    models = any(n.kind in ('model', 'snapshot') and 'dbt' in n.origins for n in graph.relations())
     for project in dbt.find_projects(root):
-        if not project.manifest_path.is_file():
+        # Without a manifest the models are read from their files; none read is no all clear.
+        if not project.manifest_path.is_file() and not models:
             where = project.root.resolve()
             unread.append(where.relative_to(root.resolve()).as_posix() if where != root.resolve() else '.')
     result = Review(

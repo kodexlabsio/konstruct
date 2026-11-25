@@ -336,8 +336,11 @@ def ensure_artefacts(
     state = 'missing' if missing else 'older than the project files'
     if not run_dbt:
         if missing:
-            graph.warn(f'dbt: {project.name}: target/manifest.json is missing and {why_not}')
-            return f'no manifest; {why_not}'
+            graph.warn(
+                f'dbt: {project.name}: target/manifest.json is missing and {why_not}; the models are '
+                "read from their files, rendered by Konstruct's own sandbox"
+            )
+            return f'no manifest; {why_not}; models read from their files'
         graph.warn(f'dbt: {project.name}: target/manifest.json is {state}; using it anyway')
         return f'manifest is stale; {why_not}'
     dbt = shutil.which('dbt')
@@ -452,6 +455,20 @@ def _render_refs_in(
     return strip_templating(_SOURCE.sub(source, _REF.sub(ref, raw)))
 
 
+def _from_files(project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None) -> Any:
+    """The manifest of a project dbt has not parsed, made from its files alone
+    (:func:`konstruct.inputs.dbt_commit.files_manifest`), as dbt's own artefacts are read."""
+    import tempfile
+
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    made = files_manifest(project, keep or list)
+    with tempfile.TemporaryDirectory(prefix='konstruct-manifest-') as directory:
+        path = Path(directory) / 'manifest.json'
+        path.write_text(jsonio.dumps(made), encoding='utf-8')
+        return read_artefact(path)
+
+
 def load(
     project: DbtProject,
     graph: Graph,
@@ -464,7 +481,11 @@ def load(
     # The SQL parser, which finding a project and reading its configuration do not need.
     from konstruct.core.sql import dialect_for
 
-    manifest = read_artefact(project.manifest_path)
+    manifest = (
+        read_artefact(project.manifest_path)
+        if project.manifest_path.is_file()
+        else _from_files(project, keep)
+    )
     if manifest is None:
         graph.warn(f'dbt: {project.name}: no readable manifest at {project.manifest_path}')
         return None

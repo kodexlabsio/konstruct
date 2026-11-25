@@ -232,7 +232,9 @@ def test_missing_manifest_without_dbt_is_a_warning(tmp_path: Path, monkeypatch: 
     graph = Graph()
     dbt.ensure_artefacts(project, run_dbt=True, graph=graph)
     assert 'dbt is not on PATH' in graph.warnings[0]
-    assert dbt.load(project, graph, dialect=None) is None
+    # With no manifest the models are read from their files: here there are none.
+    loaded = dbt.load(project, graph, dialect=None)
+    assert loaded is not None and loaded.models == []
 
 
 # A hand-written manifest covers what jaffle_shop does not: sources, uncompiled SQL and packages.
