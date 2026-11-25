@@ -831,12 +831,39 @@ def review(
     dialect = graph.meta.get('dialect')
     # A number of a model that could not be read is not compared: the comment says it was not checked.
     unchecked = {r['relation'] for r in unreadable}
+    # A number's formula or rows change through a file of the change on its way, or through what
+    # reaches every model without being on any way: a macro, the project's configuration, a source's
+    # YAML. With none of those changed, a number with no altered model on its way reads differently
+    # only because of how it was read, and is left out.
+    reached = _indirect(changed, {_path(n) for n in altered.values()})
     for item in world:
         meaning = _meaning(graph, item, altered, dialect if isinstance(dialect, str) else None)
-        if meaning is not None and not any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
-            result.changes.append(meaning)
+        if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
+            continue
+        if (
+            not meaning.files
+            and not reached
+            and meaning.status == 'changed'
+            and set(meaning.fields) <= {'formula', 'rows'}
+        ):
+            continue
+        result.changes.append(meaning)
     result.changes.sort(key=MeaningChange.rank)
     return result
+
+
+def _indirect(changed: Diff, own: set[str]) -> bool:
+    """Whether the change touches what can alter a model without being its file: SQL that builds
+    no relation (a macro), the project's configuration or packages, or the sources its YAML
+    declares."""
+    for path in changed.paths:
+        name = Path(path).name
+        if name in ('dbt_project.yml', 'packages.yml', 'dependencies.yml', 'konstruct.toml'):
+            return True
+        parts = Path(path).parts
+        if path.endswith('.sql') and path not in own and not {'tests', 'analyses', 'analysis'} & set(parts):
+            return True
+    return any(y.sources_added or y.sources_removed for y in changed.yaml)
 
 
 def _reason(error: str) -> str:
@@ -899,6 +926,15 @@ def _meaning(
     added = [r for r in added if r not in moved]
     before = plain.sql(_plain(str(was['formula']))) if was.get('formula') else None
     after = plain.sql(_plain(str(now['formula']))) if now.get('formula') else None
+    # What reads alike to the people who read the number, once tables have their business names,
+    # has not changed for them: two readings of one table, or the same conditions in other places.
+    if change.status != 'removed':
+        if before is not None and before == after:
+            fields = [f for f in fields if f != 'formula']
+        if not removed and not added and not moved:
+            fields = [f for f in fields if f != 'rows']
+        if not fields:
+            return None
     sentences = [plain.removed(r) for r in removed] + [plain.added(r) for r in added]
     sentences += [plain.moved(r) for r in moved]
     headline = plain.headline(removed, added) or ''

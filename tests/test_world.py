@@ -640,6 +640,11 @@ def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_
         ('gross_margin_amount', 'SUM(db.main.payments.amount) - SUM(db.main.payments.amount) * 0.2'),
         ('running_total', 'SUM(db.main.payments.amount) OVER (ORDER BY db.main.payments.payment_id)'),
         ('customer_type', "CASE WHEN COUNT(db.main.orders.order_id) > 1 THEN 'returning' ELSE 'new' END"),
+        (
+            'retention_rate',
+            'CASE WHEN COUNT(db.main.orders.order_id) > 0 THEN SUM(db.main.payments.amount) * 1.0 / '
+            'COUNT(db.main.orders.order_id) END',
+        ),
     ):
         column = g.add_column(customers, name, data_type='DOUBLE')
         column.attrs['expression'] = expression
@@ -653,6 +658,7 @@ def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_
     ratios = [m for m in proposed.values() if m.source == 'aggregate' and m.aggregation is None]
     assert sorted((m.name, m.aggregation, m.additive) for m in ratios) == [
         ('gross margin amount', None, False),
+        ('retention rate', None, False),
         ('revenue per order', None, False),
     ]
     assert all('a ratio of aggregates: a sum of it over rows is not a total' in m.evidence for m in ratios)
