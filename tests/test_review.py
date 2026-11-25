@@ -956,6 +956,19 @@ def test_a_changed_model_that_cannot_be_read_is_named_first_and_loses_no_columns
     assert result.to_dict()['unreadable'] == result.unreadable
 
 
+def test_a_changed_model_that_reads_a_star_it_cannot_expand_is_still_compared(tmp_path: Path) -> None:
+    """A source with no columns known makes ``select *`` over it unexpandable, but the query parses:
+    its named columns are compared, and the model is not said to be unread."""
+    sources = 'version: 2\nsources:\n  - name: raw\n    tables:\n      - name: orders\n'
+    sql = "select *, amount * 2 as doubled_amount from {{ source('raw', 'orders') }}\n"
+    files = {'models/sources.yml': sources, 'models/orders.sql': sql}
+    result = _shop(tmp_path / 'shop', files, {'models/orders.sql': sql.replace('* 2', '* 3')}).review('main')
+    assert result.unreadable == []
+    assert result.diff is not None and [
+        (c.column, c.change) for r in result.diff.relations for c in r.columns
+    ] == [('doubled_amount', 'changed')]
+
+
 # Rollups and flags are numbers too, whatever their grain.
 
 

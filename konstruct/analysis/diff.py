@@ -1176,10 +1176,12 @@ def compare_model(
             for s in context.lineage(sql, catalog, schema, node.relation)
             if s.kind in ('select', 'unparsed')
         ]
-        if selects and not selects[-1].errors:
+        # A query that parses is compared, whatever it warns of (a star it cannot expand): only
+        # SQL that does not parse, or holds no query, leaves the model's columns unknown.
+        if selects and selects[-1].kind == 'select':
             statements[side] = selects[-1]
             continue
-        reason = selects[-1].errors[0] if selects else 'it holds no query'
+        reason = selects[-1].errors[0] if selects and selects[-1].errors else 'it holds no query'
         change.note = f'could not compare the {side} version: {reason}'
         change.unread['base' if side == 'before' else 'head'] = reason
     if change.unread:

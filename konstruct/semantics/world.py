@@ -837,8 +837,13 @@ def _of_aggregates(expression: str, graph: Graph) -> bool:
         tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
     except PARSE_ERRORS:
         return False
-    return tree.find(exp.Window) is None and any(
-        type(node) in _AGGREGATES for node in tree.find_all(exp.AggFunc)
+    while isinstance(tree, exp.Paren | exp.Cast | exp.Round | exp.Coalesce):
+        tree = tree.this
+    # Arithmetic at the top: a CASE over a count (``'returning'`` or ``'new'``) is a label.
+    return (
+        isinstance(tree, exp.Div | exp.Mul | exp.Add | exp.Sub)
+        and tree.find(exp.Window) is None
+        and any(type(node) in _AGGREGATES for node in tree.find_all(exp.AggFunc))
     )
 
 
