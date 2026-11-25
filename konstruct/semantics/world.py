@@ -653,7 +653,7 @@ def _proposals(
                 or (grouping is not None and _grouped_by(graph, relation, column))
             ):
                 continue
-            name = _proposed_name(column.name, grain) if grain is not None else _rollup_name(column, grouping)
+            name = _proposed_name(column.name, grain) if grain is not None else _rollup_name(column, grouping, relation)
             if not keep(name, [], [graph.label(column)], grain):
                 continue  # before reading its SQL, so a question about one metric reads little
             expression = column.attrs.get('expression')
@@ -821,12 +821,13 @@ def _split(text: str) -> list[str]:
     return [p for p in parts if p]
 
 
-def _rollup_name(column: Node, grouping: list[str] | None) -> str:
-    """A proposal's name at a grain no entity has: ``revenue by order date``, ``total revenue``."""
+def _rollup_name(column: Node, grouping: list[str] | None, relation: Node) -> str:
+    """A proposal's name at a grain no entity has, with its relation's, as the same column of two
+    rollups is two numbers: ``revenue by order date (daily_revenue)``, ``total revenue (summary)``."""
     words = _proposed_name(column.name, None)
     if grouping:
-        return f'{words} by {" and ".join(g.lower().replace("_", " ") for g in grouping)}'
-    return words
+        words += f' by {" and ".join(g.lower().replace("_", " ") for g in grouping)}'
+    return f'{words} ({relation.name})'
 
 
 def _of_aggregates(expression: str, graph: Graph) -> bool:
@@ -849,7 +850,7 @@ def _of_aggregates(expression: str, graph: Graph) -> bool:
 
 def _flag(column: Node, expression: str, graph: Graph) -> bool:
     """Whether a column's own SQL marks rows one by one: a CASE or IF whose every result is 0, 1,
-    true or false, or a condition (``status = 'paid'``) in a column named as one (``is_paid``)."""
+    true or false, or any SQL with no aggregate in a column named as a flag (``is_paid``)."""
     dialect = graph.meta.get('dialect')
     try:
         tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
@@ -870,8 +871,8 @@ def _flag(column: Node, expression: str, graph: Graph) -> bool:
             r is None or isinstance(r, exp.Boolean) or (isinstance(r, exp.Literal) and r.this in ('0', '1'))
             for r in results
         ) and any(r is not None for r in results)
-    named = re.match(r'(?:is|has|was|did|can)_', column.name, re.IGNORECASE) is not None
-    return named and isinstance(tree, exp.Predicate | exp.Not | exp.And | exp.Or | exp.Boolean)
+    # A column named as a flag that the model computes is one, whatever SQL decides it.
+    return re.match(r'(?:is|has|was|did|can)_', column.name, re.IGNORECASE) is not None
 
 
 def _named_as_measure(column: Node) -> bool:
