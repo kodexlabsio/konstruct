@@ -653,7 +653,11 @@ def _proposals(
                 or (grouping is not None and _grouped_by(graph, relation, column))
             ):
                 continue
-            name = _proposed_name(column.name, grain) if grain is not None else _rollup_name(column, grouping, relation)
+            name = (
+                _proposed_name(column.name, grain)
+                if grain is not None
+                else _rollup_name(column, grouping, relation)
+            )
             if not keep(name, [], [graph.label(column)], grain):
                 continue  # before reading its SQL, so a question about one metric reads little
             expression = column.attrs.get('expression')
@@ -838,14 +842,28 @@ def _of_aggregates(expression: str, graph: Graph) -> bool:
         tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
     except PARSE_ERRORS:
         return False
-    while isinstance(tree, exp.Paren | exp.Cast | exp.Round | exp.Coalesce):
-        tree = tree.this
-    # Arithmetic at the top: a CASE over a count (``'returning'`` or ``'new'``) is a label.
+    tree = _unwrapped(tree)
+    # Arithmetic at the top, or a CASE choosing between such numbers (a rate where its denominator
+    # is not zero): a CASE over a count that gives ``'returning'`` or ``'new'`` is a label.
+    if isinstance(tree, exp.Case):
+        results = [i.args.get('true') for i in tree.args.get('ifs') or []] + [tree.args.get('default')]
+        numbers = [r for r in results if r is not None and not (isinstance(r, exp.Null))]
+        if not numbers or any(isinstance(r, exp.Literal) and r.is_string for r in numbers):
+            return False
+        arithmetic = any(isinstance(_unwrapped(r), exp.Div | exp.Mul | exp.Add | exp.Sub) for r in numbers)
+    else:
+        arithmetic = isinstance(tree, exp.Div | exp.Mul | exp.Add | exp.Sub)
     return (
-        isinstance(tree, exp.Div | exp.Mul | exp.Add | exp.Sub)
+        arithmetic
         and tree.find(exp.Window) is None
         and any(type(node) in _AGGREGATES for node in tree.find_all(exp.AggFunc))
     )
+
+
+def _unwrapped(tree: exp.Expr) -> exp.Expr:
+    while isinstance(tree, exp.Paren | exp.Cast | exp.Round | exp.Coalesce):
+        tree = tree.this
+    return tree
 
 
 def _flag(column: Node, expression: str, graph: Graph) -> bool:
