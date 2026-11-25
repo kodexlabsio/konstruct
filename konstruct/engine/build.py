@@ -846,7 +846,7 @@ class Builder:
                 f'{count} {kind}{"s" if count != 1 else ""}' for kind, count in loaded.counts.items() if count
             )
             self.loads.append(loaded)
-            self.complete |= loaded.catalogued
+            self.complete |= loaded.catalogued | dbt.headed_seeds(self.graph, project, self.config.inside)
             self.dialect = self.dialect or loaded.dialect
             self.default_catalog = self.default_catalog or loaded.default_catalog
             self.default_schema = self.default_schema or loaded.default_schema
