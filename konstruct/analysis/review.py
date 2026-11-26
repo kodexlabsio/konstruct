@@ -930,8 +930,9 @@ def review(
     result.command = f'konstruct verify --effect --base {result.base} {data}'
     altered = _altered(graph, changed.paths)
     dialect = graph.meta.get('dialect')
-    # A number of a model that could not be read is not compared: the comment says it was not checked.
-    unchecked = {r['relation'] for r in unreadable}
+    # A number of a model that could not be read at one side is not compared: the comment says it
+    # was not checked. Unread at both, the world at each side was built alike from its files.
+    unchecked = {r['relation'] for r in unreadable if r['side'] != 'base and head'}
     # A model unread at one side only: what reads it is composed so far at that side and in full
     # at the other, so its numbers read as changed whether or not they are. Unread at both, they
     # are composed alike at both, and compared.
