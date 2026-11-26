@@ -28,6 +28,7 @@ import hashlib
 import io
 import os
 import re
+import stat
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
@@ -258,7 +259,9 @@ def project_files(
             listed = []
             for folder, directories, names in os.walk(start):
                 directories[:] = [d for d in directories if d not in dbt.SKIP_DIRS]
-                listed += [Path(folder, n) for n in names if not Path(folder, n).is_symlink()]
+                # Only regular files (not a link, nor a pipe that would block a read) whose names
+                # are UTF-8, as every name Konstruct writes or prints must be.
+                listed += [Path(folder, n) for n in names if _readable(folder, n)]
             for file in keep(listed):
                 try:
                     found[file.relative_to(root).as_posix()] = file.read_text(
@@ -267,6 +270,14 @@ def project_files(
                 except (OSError, ValueError):
                     continue
     return found
+
+
+def _readable(folder: str, name: str) -> bool:
+    try:
+        name.encode('utf-8')
+        return stat.S_ISREG(Path(folder, name).lstat().st_mode)
+    except (OSError, UnicodeEncodeError):
+        return False
 
 
 def _snapshot_body(text: str, name: str) -> str | None:

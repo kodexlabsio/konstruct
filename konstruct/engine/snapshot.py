@@ -94,7 +94,11 @@ def write_tree(
         fields = info.split()
         if len(fields) != 4 or fields[1] != b'blob':
             continue
-        name = raw.decode('utf-8', 'surrogateescape')
+        try:
+            # A name that is not UTF-8 is left out, as every name Konstruct writes or prints is.
+            name = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            continue
         if not _safe(name) or not name.startswith(scope):
             continue
         if fields[0] in _REGULAR:
