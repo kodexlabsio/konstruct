@@ -3988,6 +3988,15 @@ def test_a_measure_named_for_a_term_in_its_own_scope_or_within_a_longer_name_is_
     assert findings and {(f.term, f.severity) for f in findings} == {('Food revenue', 'error')}, sql
 
 
+def test_a_cte_of_several_columns_names_none_of_them(siblings: Checker) -> None:
+    """A CTE's name names the CTE: of one column, that column, and of several, none of them."""
+    sql = (
+        'with food_revenue as (select order_id, sum(product_price) as total, count(distinct item_id) as items '
+        'from mart.order_items group by 1) select items from food_revenue'
+    )
+    assert loud(siblings.check(sql)) == []
+
+
 def test_a_measure_two_outputs_read_lacks_its_filter_once(siblings: Checker) -> None:
     sql = (
         'with m as (select order_id, sum(product_price) as food_revenue from mart.order_items group by 1) '

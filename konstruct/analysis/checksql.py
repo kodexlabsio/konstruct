@@ -2899,7 +2899,12 @@ class _Run:
         cte = source.expression.parent
         while isinstance(cte, (exp.SetOperation, exp.Subquery)):
             cte = cte.parent
-        on = (column, cte.alias.lower()) if isinstance(cte, exp.CTE) and cte.alias else (column,)
+        # A CTE's name names its one column; of several, it names none of them.
+        on = (
+            (column, cte.alias.lower())
+            if isinstance(cte, exp.CTE) and cte.alias and len(columns) == 1
+            else (column,)
+        )
         names += tuple(n for n in on if n not in names)
         for branch in _branches(source):
             select = branch.expression
