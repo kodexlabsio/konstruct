@@ -108,36 +108,26 @@ def dialect_for(name: str | None) -> str | None:
 
 
 _KEEPS_TEXT = frozenset({exp.DType.VARCHAR, exp.DType.NVARCHAR, exp.DType.TEXT})
-_KEEPS_DECIMAL = frozenset(
-    {
-        exp.DType.DECIMAL,
-        exp.DType.UDECIMAL,
-        exp.DType.DECIMAL64,
-        exp.DType.DECIMAL128,
-        exp.DType.DECIMAL256,
-    }
-)
 
 
 def keeps_value(to: exp.Expr | None) -> bool:
-    """Whether a cast to the type ``to`` gives back the value it casts, as a number or as text: a
-    double (eight bytes, but for its rounding), a decimal of at least 18 digits with at least two
-    decimal places (``DECIMAL(19, 4)``, which rounds only past the places money is kept to), a
-    BigQuery ``BIGNUMERIC``, or text of no set length. A cast to a whole number, a date, a text of
-    a set length, a ``FLOAT`` or ``REAL`` (four bytes in PostgreSQL and DuckDB), a decimal of fewer
-    digits or places, or of the dialect's own precision and scale (no places in Snowflake and SQL
-    Server) can change the value, so it is part of a formula."""
-    if not isinstance(to, exp.DataType):
-        return False
-    if to.this in _KEEPS_TEXT:
-        return not to.expressions
-    if to.this in (exp.DType.DOUBLE, exp.DType.UDOUBLE, exp.DType.BIGDECIMAL):
-        return True
-    if to.this not in _KEEPS_DECIMAL or len(to.expressions) != 2:
-        return False
-    precision, scale = (p.this for p in to.expressions)
-    whole = all(isinstance(n, exp.Literal) and n.is_int for n in (precision, scale))
-    return whole and int(precision.name) >= 18 and int(scale.name) >= 2
+    """Whether a cast to the type ``to`` gives back the number it casts: a double (eight bytes, but
+    for its rounding) or BigQuery's ``BIGNUMERIC``. A decimal rounds to its places wherever the
+    source has more, which the SQL does not tell (``0.1234`` as ``NUMERIC(38, 2)`` is ``0.12``), a
+    ``FLOAT`` or ``REAL`` is four bytes in PostgreSQL and DuckDB, and a whole number truncates, so
+    a cast to any of them is part of a formula. Text is :func:`keeps_text`."""
+    return isinstance(to, exp.DataType) and to.this in (
+        exp.DType.DOUBLE,
+        exp.DType.UDOUBLE,
+        exp.DType.BIGDECIMAL,
+    )
+
+
+def keeps_text(to: exp.Expr | None) -> bool:
+    """Whether ``to`` is text of no set length, which keeps whether a value is there but not how it
+    orders or compares (``'10' < '9'``), nor, past a dialect's own length (256 in Redshift, 30 in a
+    SQL Server ``CAST``), the whole value."""
+    return isinstance(to, exp.DataType) and to.this in _KEEPS_TEXT and not to.expressions
 
 
 DATE_PARTS = frozenset(
