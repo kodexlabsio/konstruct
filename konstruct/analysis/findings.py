@@ -371,7 +371,7 @@ def _declared(graph: Graph, conflict: Conflict) -> str | None:
 
 
 _TEXT = ('idea', 'a', 'b', 'a_column', 'b_column')
-_OPTIONAL_TEXT = ('a_formula', 'b_formula', 'key', 'skipped')
+_OPTIONAL_TEXT = ('a_formula', 'b_formula', 'key', 'skipped', 'unkeyed')
 _COUNTS = ('rows_a', 'rows_b', 'matched', 'differ', 'only_a', 'only_b')
 _TOTALS = ('total_a', 'total_b')
 _SCALARS = (str, int, float, bool, type(None))
@@ -443,6 +443,10 @@ def _pair(graph: Graph, entry: dict[str, Any], conflict: Conflict) -> PairOnData
     fields = set(PairOnData.__dataclass_fields__) - {'examples'}
     pair = PairOnData(**{k: v for k, v in entry.items() if k in fields})
     pair.a, pair.b = conflict.a.label, conflict.b.label
+    # Why no key matched, kept only as verify writes it, of a column of both and a side's label.
+    said = re.fullmatch(r'(\w{1,200}) (?:is NULL on a row of|repeats in) (.*)', pair.unkeyed or '')
+    if said is None or said[2] not in (pair.a, pair.b) or not _column_of_both(graph, conflict, said[1]):
+        pair.unkeyed = None
     family = _family(graph, conflict, key) if key is not None else None
     for example in entry.get('examples', []):
         if not isinstance(example, dict) or not all(
