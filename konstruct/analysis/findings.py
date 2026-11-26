@@ -10,8 +10,10 @@ more, in this order:
   and the other, bound to no term of its own and named like it or one of its synonyms, a likely
   measure conflict with it (``confident``). Each has a plain explanation of the difference
   and how the two differ on the data when the last ``konstruct verify --conflicts`` ran this same
-  pair. A pair that only a name links is never one: in public projects those are rarely two
-  definitions of one number, and most differ on purpose, by grain or segment;
+  pair. A metric of dbt's semantic layer against a model's column it is a likely measure conflict
+  with comes first, in one sentence that names the metric and the difference. A pair that only
+  a name links is never one: in public projects those are rarely two definitions of one number,
+  and most differ on purpose, by grain or segment;
 * ``definition``: an approved business term the code no longer matches: a column its definition
   names that no model builds any more, or a column ``konstruct.lock`` pins that changed; none when
   a dbt project was found but not read, whose models the graph then lacks;
@@ -238,13 +240,16 @@ def _conflicts(
         run = _pair(graph, entry, conflict) if entry is not None else None
         return run is not None and run.skipped is None and run.agrees is False
 
-    # A metric of dbt's semantic layer is compared only within its own project, and is asked for at
-    # any grain of its semantic model: a pair of one is a finding once the data shows it differs.
-    declared = [(c, said) for c, said in declared if not (c.a.metric or c.b.metric) or disagree(c)]
+    # A metric of dbt's semantic layer against a model column named like it that likely computes
+    # it another way (``confident``) is the project's own definition contradicted, and leads. Any
+    # other pair of a metric is asked for at any grain of its semantic model: a finding once the
+    # data shows it differs.
+    declared = [(c, said) for c, said in declared if not (c.a.metric or c.b.metric) or _led(c) or disagree(c)]
+    declared.sort(key=lambda item: not _led(item[0]))
     found = []
     for index, (conflict, said) in enumerate(declared[:CONFLICTS]):
         subjects = [conflict.a.label, conflict.b.label]
-        text = f'{said}: {conflict.explanation()}'
+        text = _metric_text(graph, conflict) if _led(conflict) else f'{said}: {conflict.explanation()}'
         rest = len(declared) - CONFLICTS
         more = f' ({_phrase(rest, "more such pair")})' if rest > 0 and index == CONFLICTS - 1 else ''
         entry = recorded.get((conflict.a.column, conflict.b.column, conflict.a.composed, conflict.b.composed))
@@ -294,6 +299,35 @@ def _conflicts(
                 )
             )
     return found
+
+
+def _led(conflict: Conflict) -> bool:
+    """Whether the pair is a metric of the project's semantic layer against a model's column that
+    likely computes it another way: a ``confident`` measure pair of which only one side is a
+    metric."""
+    return (
+        conflict.kind == 'measure'
+        and conflict.confident
+        and bool(conflict.a.metric) != bool(conflict.b.metric)
+        and (conflict.b if conflict.a.metric else conflict.a).relation_kind == 'model'
+    )
+
+
+def _metric_text(graph: Graph, conflict: Conflict) -> str:
+    """A metric pair (:func:`_led`) in one sentence: the metric by its name and file, the column,
+    and what tells them apart, the aggregation first, as a sum against a maximum is the
+    difference whatever filters the two have."""
+    metric, other = (conflict.a, conflict.b) if conflict.a.metric else (conflict.b, conflict.a)
+    term = graph.nodes.get(str(metric.metric))
+    name = term.name if term is not None else metric.label
+    kind = 'dbt metric' if term is not None and term.attrs.get('dbt_project') else 'metric'
+    head = f"the {kind} '{name}' ({metric.path}) and {other.label} compute it two ways"
+    for difference in conflict.differences:
+        functions = difference.detail.split(' against ')
+        if difference.kind == 'aggregation' and len(functions) == 2:
+            mine, theirs = functions if metric is conflict.a else reversed(functions)
+            return f'{head}: the metric takes the {mine}, where {other.label} takes the {theirs}'
+    return f'{head}: {conflict.explanation().replace(metric.label, "the metric")}'
 
 
 def _terms(graph: Graph, column_id: str) -> dict[str, Node]:

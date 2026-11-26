@@ -1239,10 +1239,19 @@ def test_verify_conflicts_runs_a_metric_at_the_other_sides_grain(tmp_path: Path)
     assert pair.agrees is False
 
 
-def test_a_metric_pair_is_a_finding_once_the_data_shows_it_differs(tmp_path: Path) -> None:
+def test_a_metric_conflict_leads_the_findings(tmp_path: Path) -> None:
+    # The project's own metric against a model that computes it another way is the first thing a
+    # new user is shown, in one sentence that says what differs, before the data is read.
     project = make_project(tmp_path)
-    before = [f for f in project.findings().findings if f.kind == 'conflict']
-    assert not [f for f in before if any('(Revenue)' in s for s in f.subjects)]
+    [first, *rest] = project.findings().findings
+    assert first.kind == 'conflict'
+    assert first.subjects == ['orders.amount (Revenue)', 'finance.revenue']
+    assert first.text == (
+        "the dbt metric 'Revenue' (models/metrics.yml) and finance.revenue compute it two ways: the "
+        "metric counts only the rows where orders.status = 'completed'; finance.revenue counts only "
+        "the rows where orders.status <> 'returned'"
+    )
+    assert [f.kind for f in rest][-1] == 'reach'
     con = duckdb.connect(str(tmp_path / 'shop.duckdb'))
     con.execute(
         "insert into raw.orders values (1, 10, 'completed', 5, 2, '2024-01-01'), "
@@ -1251,8 +1260,41 @@ def test_a_metric_pair_is_a_finding_once_the_data_shows_it_differs(tmp_path: Pat
     con.close()
     run = project.verify_conflicts(warehouse=tmp_path / 'shop.duckdb', every=True)
     assert any(p.term == 'Revenue' and p.agrees is False for p in run.pairs)
-    after = [f for f in project.findings().findings if f.kind == 'conflict']
-    assert [s for f in after for s in f.subjects if '(Revenue)' in s] == ['orders.amount (Revenue)']
+    [first, *_] = project.findings().findings
+    assert first.subjects == ['orders.amount (Revenue)', 'finance.revenue']
+    assert '; on the data, ' in first.text
+
+
+def test_a_metric_conflict_names_the_aggregation_that_differs(tmp_path: Path) -> None:
+    # A month's MRR as the largest daily value against the metric's sum of every day's: the
+    # aggregation is the difference, whatever else differs.
+    project = make_project(
+        tmp_path,
+        models={
+            'monthly': (
+                'select customer_id, max(price * quantity) as revenue from raw.orders '
+                "where status = 'completed' and ordered_at <= current_date group by customer_id"
+            )
+        },
+    )
+    [first] = [f for f in project.findings().findings if 'monthly.revenue' in f.subjects]
+    assert first.text.endswith(
+        'compute it two ways: the metric takes the SUM, where monthly.revenue takes the MAX'
+    )
+
+
+def test_a_metric_pair_that_differs_only_in_grain_is_no_finding(tmp_path: Path) -> None:
+    project = make_project(
+        tmp_path,
+        # Revenue per customer of the completed orders: the metric at another grain.
+        models={
+            'finance': (
+                'select customer_id, sum(amount) as revenue from main.orders '
+                "where status = 'completed' group by customer_id"
+            )
+        },
+    )
+    assert not [f for f in project.findings().findings if f.kind == 'conflict']
 
 
 def test_a_count_of_a_computed_key_counts_rows(tmp_path: Path) -> None:
@@ -1492,6 +1534,7 @@ def test_check_sql_reads_a_roll_up_through_and_leaves_another_concept_alone(tmp_
     assert project.check_sql('select sum(day_total) as revenue from main.kept').findings == []
     # A relation that shares no source with the metric: a revenue of something else.
     assert project.check_sql('select sum(total) as revenue from main.spend').findings == []
+
 
 def test_a_distinct_count_against_a_count_of_rows_is_a_note(counts: Project) -> None:
     # One customer's completed orders are one row each: the same only where no customer has two.
