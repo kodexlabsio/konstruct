@@ -15,7 +15,8 @@ more, in this order:
   a name links is never one: in public projects those are rarely two definitions of one number,
   and most differ on purpose, by grain or segment;
 * ``definition``: an approved business term the code no longer matches: a column its definition
-  names that no model builds any more, or a column ``konstruct.lock`` pins that changed; none when
+  names that no model builds any more, a metric of dbt's semantic layer whose measure reads a
+  column its model lacks, or a column ``konstruct.lock`` pins that changed; none when
   a dbt project was found but not read, whose models the graph then lacks;
 * ``claim``: a claim of the graph the data contradicted when ``konstruct verify`` last ran (an
   influence the lineage does not record, a key that repeats, a relationship with orphans), or,
@@ -562,6 +563,25 @@ def _definition(graph: Graph, root: Path | None) -> Finding | None:
                 return Finding(
                     'definition', text, 'see its definition and bound columns', command, [term.name]
                 )
+    lacking = sorted(
+        (n for n in graph.nodes.values() if n.kind == 'term' and n.attrs.get('lacking_columns')),
+        key=lambda n: (n.attrs.get('dbt_metric', {}).get('type') == 'measure', n.name),
+    )
+    if lacking:
+        # A metric of the project's own semantic layer that no query can compute: dbt parses it,
+        # and only a query of it fails.
+        term, rest = lacking[0], len(lacking) - 1
+        missing = ', '.join(str(c) for c in term.attrs['lacking_columns'])
+        rows = graph.nodes.get(str(term.attrs.get('metric_rows')))
+        kind = 'measure' if term.attrs.get('dbt_metric', {}).get('type') == 'measure' else 'metric'
+        text = (
+            f"the dbt {kind} '{term.name}' ({term.path}) reads {missing}, which "
+            f'{graph.label(rows) if rows is not None else "its model"} does not have, so it has no formula'
+        )
+        if rest:
+            text += f'; {rest} more term{"s" if rest > 1 else ""} of the semantic layer read{"" if rest > 1 else "s"} a column its model lacks'
+        command = f'konstruct define {shlex.quote(term.name)}'
+        return Finding('definition', text, 'see its definition and what it reads', command, [term.name])
     if root is not None and (root / 'konstruct.lock').is_file():
         from konstruct.analysis.lock import check
 

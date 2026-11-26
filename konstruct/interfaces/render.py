@@ -439,7 +439,14 @@ def term_lines(term: TermDefinition, style: Style, *, indent: int = 0) -> Lines:
         ('approved', term.approved),
         ('also called', ', '.join(term.synonyms)),
         ('declared in', ' '.join(v for v in (term.source, term.metric_type) if v)),
-        ('formula', sql(term.formula) if term.formula else None),
+        (
+            'formula',
+            sql(term.formula)
+            if term.formula
+            else Text((f'none: it reads {", ".join(term.lacking)}, which its model does not have', 'warn'))
+            if term.lacking
+            else None,
+        ),
         ('grain', term.grain),
         ('unit', ' '.join(v for v in (term.unit, term.currency) if v)),
         ('required filters', sql('; '.join(term.filters)) if term.filters else None),
