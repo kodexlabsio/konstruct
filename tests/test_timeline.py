@@ -14,7 +14,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from konstruct import QueryError
+from konstruct import Project, QueryError
 from konstruct.analysis.diff import DiffError
 from konstruct.analysis.timeline import Timeline, effects, timeline
 from konstruct.core.graph import Graph
@@ -1851,5 +1851,52 @@ def test_a_filter_in_a_cte_a_column_never_reads_is_not_among_its_rows(tmp_path: 
     project.build()
     world = world_of(project.graph, root=tmp_path)
     filtered = 'LEFT JOIN WHERE: raw."orders#1".status <> \'returned\''
-    assert filtered in world.metrics['Paid total']['rows']
-    assert filtered not in world.metrics['Order count']['rows']
+    assert filtered in world.resolved(world.metrics['Paid total'])['rows']
+    assert filtered not in world.resolved(world.metrics['Order count'])['rows']
+
+
+def test_a_relations_conditions_are_held_once_and_long_ones_by_their_digest(shop: Path) -> None:
+    """Every metric of a relation shares its conditions: a world holds each once and the metrics
+    list them by id; a condition too long to hold in full is held by its clause and digest. Two
+    worlds are still compared, and worded, by the conditions' texts."""
+    from konstruct.core.sql import DIGEST
+    from konstruct.semantics.world_facts import MAX_CONDITION, _bounded, condition_id
+
+    project = Project(shop)
+    project.build(run_dbt=False, warehouses=False)
+    world = world_of(project.graph, root=shop)
+    listed = [r for m in world.metrics.values() for r in m['rows']]
+    assert listed and set(listed) <= set(world.conditions)
+    assert all(condition_id(t) == k for k, t in world.conditions.items())
+    long = 'WHERE: ' + ' OR '.join(f"x = '{i}'" for i in range(MAX_CONDITION))
+    assert _bounded(long).startswith(f"WHERE: {DIGEST}('") and len(_bounded(long)) < 100
+    assert _bounded('WHERE: x = 1') == 'WHERE: x = 1'
+    other = World.from_dict(world.to_dict())
+    name = next(n for n, m in other.metrics.items() if m['rows'])
+    other.conditions['new'] = "WHERE: raw.orders.status <> 'gone'"
+    other.metrics[name] = {**other.metrics[name], 'rows': [*other.metrics[name]['rows'], 'new']}
+    (change,) = [c for c in world_diff(world, other) if c.kind == 'metric']
+    assert change.fields['rows'][1][-1] == "WHERE: raw.orders.status <> 'gone'"
+    assert "WHERE: raw.orders.status <> 'gone'" in (change.after or {})['rows']
+
+
+def test_a_world_the_cache_cannot_hold_is_not_kept(
+    shop: Path, private_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keeping a world is best effort: one with text JSON cannot write (a file name that is not
+    UTF-8 leaves a lone surrogate), or one past its size, is not kept, and the run goes on."""
+    from konstruct.analysis import timeline as module
+
+    worlds = module._Worlds(shop, shop, Path(), None, True, [])
+    try:
+        sha = _sha(shop, 'HEAD')
+        worlds._save(sha, World(notes=['caf\udce9.sql']))
+        assert not list(private_cache.glob('world-*.json'))
+        monkeypatch.setattr(module, 'WORLD_BYTES', 10)
+        worlds._save(sha, World())
+        assert not list(private_cache.glob('world-*.json'))
+        monkeypatch.setattr(module, 'WORLD_BYTES', 1 << 20)
+        worlds._save(sha, World())
+        assert len(list(private_cache.glob('world-*.json'))) == 1
+    finally:
+        worlds.close()

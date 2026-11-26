@@ -59,6 +59,11 @@ SEEDS = "the repository's sample data (dbt seeds, not production)"
 """What the data effect ran on when it ran on the seeds."""
 _READING = re.compile(r'"([A-Za-z_][\w$]*)#\([^"]*\)"')
 """A table named with the reading it was reached through (``"raw_orders#(stg_orders#1/1)"``)."""
+UPSTREAM = (
+    'its formula changes upstream of what is shown: the formula is too long to compose in full, and '
+    'the part shown reads alike at both sides'
+)
+"""What the review says of a number whose formula changes past where its composed text stops."""
 _TOOLS = {'dbt': 'dbt', 'looker': 'Looker', 'powerbi': 'Power BI'}
 _FILTERS = ('WHERE', 'HAVING', 'QUALIFY')
 _FALLBACK = {
@@ -901,21 +906,33 @@ def _meaning(
     facts = change.facts
     if change.kind != 'metric' or change.status == 'added':
         return None
-    fields = [f for f in MEANING if f in change.fields]
+    was, now = change.before or {}, change.after or {}
+    # A formula composed only so far reads alike past where it stops: the digest of its whole way
+    # to source says whether it changed there, upstream of what is shown.
+    deeper = 'digest' in change.fields and bool(was.get('digest')) and bool(now.get('digest'))
+    fields = [f for f in MEANING if f in change.fields or (f == 'formula' and deeper)]
     if change.status == 'removed':
         if facts.get('proposed'):
             return None  # a column removed, which the column-level review reports
     elif not fields:
         return None
-    was, now = change.before or {}, change.after or {}
     if facts.get('proposed') and not was.get('formula'):
         # A column Konstruct proposes as a metric that nothing in the SQL computed at the base: a
         # new number, not a new meaning for one.
         return None
     if change.status != 'removed':
-        fields = [f for f in fields if not _kept(f, was, now, dialect, bool(facts.get('proposed')))]
+        fields = [
+            f
+            for f in fields
+            if not _kept(f, was, now, dialect, bool(facts.get('proposed'))) or (f == 'formula' and deeper)
+        ]
         if not fields:
             return None  # renamed, or read differently, with the same meaning
+    upstream = (
+        deeper
+        and 'formula' in fields
+        and _uncommented(_plain(str(was.get('formula')))) == _uncommented(_plain(str(now.get('formula'))))
+    )
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
     old_rows = [_condition_key(str(r)) for r in was.get('rows') or []]
@@ -932,7 +949,7 @@ def _meaning(
     # What reads alike to the people who read the number, once tables have their business names,
     # has not changed for them: two readings of one table, or the same conditions in other places.
     if change.status != 'removed':
-        if before is not None and before == after:
+        if before is not None and before == after and not upstream:
             fields = [f for f in fields if f != 'formula']
         if not removed and not added and not moved:
             fields = [f for f in fields if f != 'rows']
@@ -941,7 +958,10 @@ def _meaning(
     sentences = [plain.removed(r) for r in removed] + [plain.added(r) for r in added]
     sentences += [plain.moved(r) for r in moved]
     headline = plain.headline(removed, added) or ''
-    if 'formula' in fields and before and after:
+    if upstream:
+        sentences.insert(0, UPSTREAM)
+        headline = headline or 'has a new formula upstream of what is shown'
+    elif 'formula' in fields and before and after:
         sentences.insert(0, f'was {plain.formula(before)}; it is now {plain.formula(after)}')
         headline = headline or f'is now {plain.formula(after)}, not {plain.formula(before)}'
     other = [f for f in fields if f not in ('formula', 'rows')]

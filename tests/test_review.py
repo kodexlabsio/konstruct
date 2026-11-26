@@ -1291,3 +1291,34 @@ def test_a_double_and_a_decimal_of_one_value_are_the_same_number() -> None:
     assert effect.example == {'key': {'id': 3}, 'column': 'amount', 'before': 10, 'after': 10.01}
     unkeyed = compare(change, (['amount'], [(44.1,)]), (['amount'], [(Decimal('44.1'),)]), [], False)
     assert (unkeyed.columns[0].only_before, unkeyed.columns[0].only_after) == (0, 0)
+
+
+def _doubling(levels: int, first: str) -> dict[str, str]:
+    """Models that each read the one before twice, so the composed formula doubles at each."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'models/m0.sql': "select customer_id, amount as a from {{ ref('raw_orders') }}\n",
+        'models/m1.sql': f"select customer_id, {first} as a from {{{{ ref('m0') }}}}\n",
+    }
+    for i in range(2, levels + 1):
+        files[f'models/m{i}.sql'] = f"select customer_id, a + a * 2 as a from {{{{ ref('m{i - 1}') }}}}\n"
+    files['models/customers.sql'] = (
+        f"select customer_id, sum(a) as lifetime_value from {{{{ ref('m{levels}') }}}} group by customer_id\n"
+    )
+    return files
+
+
+def test_a_change_past_where_a_formula_is_composed_is_still_a_change(tmp_path: Path) -> None:
+    """A formula too long to compose in full is cut, so a change below the cut reads alike in the
+    text: the digest of the whole way to source still tells it, and the review says the change is
+    upstream of what it shows, never that no number changes."""
+    from konstruct.analysis.review import UPSTREAM
+
+    files = _doubling(8, 'a + a * 2')
+    project = _shop(tmp_path / 'shop', files, {'models/m1.sql': files['models/m1.sql'].replace('* 2', '* 3')})
+    result = project.review('main')
+    (change,) = [c for c in result.changes if c.name.startswith('lifetime value')]
+    assert change.fields == ['formula'] and change.plain[0] == UPSTREAM
+    assert change.headline == 'has a new formula upstream of what is shown'
+    assert not result.quiet and 'm1.sql' in ' '.join(change.files)
