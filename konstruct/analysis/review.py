@@ -1473,7 +1473,7 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
         # The join's ON names the relation, or composed down to source, the columns it passes on.
         own = [k for k in ons if prefix in k] or (ons if len(joined) == 1 else [])
         pairs = [
-            part.split(' = ')
+            [_uncast_name(side) for side in part.split(' = ')]
             for k in own
             for part in k.partition(': ')[2].split(' AND ')
             if part.count(' = ') == 1
@@ -1484,7 +1484,11 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
         if not grouped or not grouped <= keys:
             if unique is None:
                 unique = _unique_sources(graph)
+            theirs = _joined_conditions(graph, relation, pairs)
             first = _first_rows(graph, relation, pairs, [*added, *_conditions_of(graph, held or [])])
+            if _first_rows(graph, relation, pairs, theirs, own=True):
+                # The joined model's own first-row QUALIFY, composed down to source, is of that model.
+                first |= {k for k in added if k.partition(': ')[2] in _bodies(theirs)}
             if not first and not all(
                 any(_column_id(graph, side) in unique for side in pair) for pair in pairs
             ):
@@ -1493,8 +1497,8 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
         dropped |= {f'LEFT JOIN: {relation}', *own, *(grouped & set(added))}
         dropped |= {k for k in added if k.startswith('LEFT JOIN WHERE: ') and prefix in k}
         # The joined relation's own filters, composed down to source, leave out rows of it alone.
-        theirs = _bodies(_joined_conditions(graph, relation, pairs))
-        dropped |= {k for k in added if k.partition(': ')[2] in theirs}
+        bodies = _bodies(_joined_conditions(graph, relation, pairs))
+        dropped |= {k for k in added if k.partition(': ')[2] in bodies}
     return [r for r in rows if _condition_key(r, renumbered) not in dropped]
 
 
@@ -1520,24 +1524,42 @@ _FIRST_ROW = re.compile(
 """A QUALIFY that keeps the first row of each value of what it partitions by."""
 
 
-def _first_rows(graph: Graph, relation: str, pairs: list[list[str]], conditions: list[str]) -> set[str]:
+_CAST = re.compile(r'^\(*CAST\((?P<inner>.+) AS [^()]+(?:\([^()]*\))?\)\)*$', re.IGNORECASE)
+
+
+def _uncast_name(side: str) -> str:
+    """A join's side or a partition's column with the cast around it taken off: a key cast to
+    text on both sides is joined by the same column."""
+    side = side.strip()
+    while (match := _CAST.match(side)) is not None:
+        side = match['inner'].strip()
+    return side
+
+
+def _first_rows(
+    graph: Graph, relation: str, pairs: list[list[str]], conditions: list[str], own: bool = False
+) -> set[str]:
     """The conditions among ``conditions`` that keep one row of ``relation`` per value of the
-    columns it is joined by in ``pairs``: a QUALIFY ``ROW_NUMBER() ... = 1`` partitioned by them."""
-    names = {side.rpartition('.')[2].strip('"`').lower() for pair in pairs for side in pair}
+    columns it is joined by in ``pairs``: a ``ROW_NUMBER() ... = 1`` partitioned by them, in a
+    QUALIFY or a filter on it. With ``own``, the conditions are the relation's own, so they are
+    of its reading."""
+    names = {_uncast_name(side).rpartition('.')[2].strip('"`').lower() for pair in pairs for side in pair}
     reading = relation.replace('"', '').partition('#')
     found = set()
     for condition in conditions:
-        match = _FIRST_ROW.match(_condition_key(str(condition), frozenset()) or '')
-        if match is None:
+        key = _condition_key(str(condition), frozenset()) or ''
+        label, _, body = key.partition(': ')
+        match = _FIRST_ROW.match(f'QUALIFY: {body.removeprefix("(").replace(")) = 1", ") = 1")}')
+        if match is None or not (label.startswith('QUALIFY') or label.endswith('WHERE')):
             continue
-        by = [part.strip() for part in match['by'].split(',')]
+        by = [_uncast_name(part) for part in match['by'].split(',')]
         plain = [b.replace('"', '') for b in by]
         # The QUALIFY of this reading of the relation, not of another (the left side's own).
-        mine = all(
+        mine = own or all(
             (f'{reading[0]}#{reading[2]}.' in b) if reading[2] else (f'{reading[0]}.' in b) for b in plain
         )
         if mine and {b.rpartition('.')[2].lower() for b in plain} <= names:
-            found.add(_condition_key(str(condition), frozenset()))
+            found.add(key)
     return found
 
 
