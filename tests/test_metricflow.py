@@ -1900,3 +1900,24 @@ def test_a_metric_conflict_names_an_average_of_averages(tmp_path: Path) -> None:
         'compute it two ways: the metric takes the AVG of orders.amount, where summary.mean_amount '
         'takes the AVG of per_customer.customer_mean, itself an aggregate of other rows'
     )
+
+
+def test_a_count_under_a_condition_of_its_own_is_not_held_to_the_metrics(tmp_path: Path) -> None:
+    """A query that counts under a condition of its own chose its rows: one that keeps the same rows
+    as the metric's by another column (an emergency visit is every visit not an admission, among
+    the two kinds the model keeps) cannot be told from one that does not."""
+    project = make_project(
+        tmp_path,
+        metrics={
+            'completed_orders': {
+                'type': 'simple',
+                'label': 'Completed orders',
+                'type_params': {'measure': {'name': 'done'}},
+            }
+        },
+        measures=[
+            {'name': 'done', 'agg': 'count', 'expr': "case when status = 'completed' then order_id end"}
+        ],
+    )
+    sql = "select sum(case when status <> 'returned' then 1 else 0 end) as completed_orders from main.orders"
+    assert [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter'] == []

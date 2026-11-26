@@ -1293,13 +1293,17 @@ class Checker:
         """``tree`` with short relation names, as the rest of Konstruct shows conditions."""
         return self.explainer.namer.text(tree.sql(dialect=self.sqlglot))
 
-    def required(self, term: _Term) -> list[_Condition]:
+    def required(self, term: _Term, site: _Site | None = None) -> list[_Condition]:
         """The filters a term requires, each resolved against the project, and for a metric whose
         formula is one aggregate of only some rows (``COUNT(CASE WHEN c THEN order_id END)``), the
-        condition ``c``, which a query of every row lacks as it would the filter."""
+        condition ``c``, which a query of every row lacks as it would the filter. A measure
+        ``site`` that counts only some rows by a condition of its own chose them itself, maybe
+        the same rows by another column, so it is not held to ``c``."""
         found = [
             c for text in term.node.attrs.get('filters', []) or [] for c in self._required(term, str(text))
         ]
+        if site is not None and site.form.conditions:
+            return found
         tree = self.parse(term.formula) if term.formula is not None else None
         condition = _formula(tree)[1] if tree is not None else None
         for part in split_conjuncts(condition, between=True) if condition is not None else []:
@@ -3221,7 +3225,7 @@ class _Run:
             if term.measure:
                 # Read as a slice of the term's column, the term is the formula's, not a binding's.
                 severity = _capped(term.severity) if term.name in sliced else term.severity
-                for condition in checker.required(term):
+                for condition in checker.required(term, site):
                     self.missing(condition, term, site, severity, None, sliced.get(term.name))
         # A metric's formula is its own, so a measure named for it is compared with that formula
         # whether or not it reads the column the metric holds.
@@ -3245,7 +3249,7 @@ class _Run:
             if verdict is None and self.conflicting(site, term):
                 continue
             severity = term.severity if verdict == 'same' else _capped(term.severity)
-            for condition in checker.required(term):
+            for condition in checker.required(term, site):
                 self.missing(condition, term, site, severity, None)
         if bound or named:
             return
@@ -3280,7 +3284,7 @@ class _Run:
                     and t.status == 'approved'
                     and t.name not in sliced
                     and self._valued(t) <= read
-                    and all(self.applies(c, site) for c in checker.required(t))
+                    and all(self.applies(c, site) for c in checker.required(t, site))
                 }
             if mine:
                 chosen[column] = mine
@@ -3293,7 +3297,7 @@ class _Run:
             if any(
                 t.measure
                 and t.status == 'approved'
-                and (required := checker.required(t))
+                and (required := checker.required(t, site))
                 and all(self.applies(c, site) for c in required)
                 for t in self._held_by(self.graph.nodes[column])
             ):
