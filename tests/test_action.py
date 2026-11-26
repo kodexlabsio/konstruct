@@ -415,3 +415,32 @@ def test_the_gate_fails_only_on_what_the_change_brings_when_asked(
     action = yaml.safe_load((ROOT / 'action.yml').read_text(encoding='utf-8'))
     assert action['inputs']['gate-only-new']['default'] == 'false'
     assert action['inputs']['gate-name-only-listed']['default'] == 'false'
+
+
+def test_the_example_workflow_posts_the_comment_konstruct_fits(tmp_path: Path) -> None:
+    """The example posts the comment ``konstruct review --comment`` writes, within 10,000
+    characters, as the Action does, never the whole review or an uncut column-level diff: a
+    failed review whose diff is long says where it is instead."""
+    data = yaml.safe_load((ROOT / 'docs/examples/pull-request.yml').read_text(encoding='utf-8'))
+    steps = {s.get('name'): s for s in data['jobs']['diff']['steps']}
+    review = steps['Review the change']['run']
+    assert '--comment konstruct.md' in review and '--summary-url "$SUMMARY"' in review
+    assert '--body-file konstruct.md' in steps['Comment on the pull request']['run']
+    (tmp_path / 'bin').mkdir()
+    (tmp_path / 'bin' / 'konstruct').write_text(
+        '#!/usr/bin/env bash\n[ "$1" = review ] && exit 1\nfor i in $(seq 3000); do echo "| \\`m.c$i\\` | x |"; done\n'
+    )
+    (tmp_path / 'bin' / 'konstruct').chmod(0o755)
+    env = {
+        'PATH': f'{tmp_path / "bin"}:/usr/bin:/bin',
+        'BASE': 'origin/main',
+        'SUMMARY': 'https://github.com/o/r/actions/runs/1',
+        'GITHUB_STEP_SUMMARY': str(tmp_path / 'summary.md'),
+    }
+    done = subprocess.run(['bash', '-e', '-c', review], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    comment = (tmp_path / 'konstruct.md').read_text()
+    assert (
+        len(comment) < 10_000 and 'is in the [job summary](https://github.com/o/r/actions/runs/1)' in comment
+    )
+    assert 'm.c2999' in (tmp_path / 'summary.md').read_text()

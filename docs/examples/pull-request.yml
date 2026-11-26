@@ -33,20 +33,40 @@ jobs:
       - name: Build the graph
         run: konstruct build --no-warehouse --no-dbt
 
-      # The comment, led by what the change does to the meaning of each business number, with its
-      # data effect on the project's dbt seeds; `konstruct review` gives it without the data.
-      # A review that cannot run leaves the column-level diff in the comment, rather than no comment.
-      - name: Review the change
+      # Optional: the stricter check an agent passes before opening a pull request, run first so
+      # the comment can give its findings. --only-new fails only on what the pull request brings,
+      # not on what the base has as well; --name-only-listed lists a pair of columns that share
+      # only a name rather than fail on it. Its exit status fails the job in the last step.
+      - name: Gate
+        id: gate
         env:
           BASE: origin/${{ github.base_ref }}
         run: |
-          if ! konstruct verify --effect --base "$BASE" --seeds --format markdown -q > konstruct.md; then
-            {
-              echo "**Konstruct could not review what this change does to business numbers**; the column-level review follows."
-              echo
-              konstruct diff --base "$BASE" --format markdown -q
-            } > konstruct.md
+          set +e
+          konstruct gate --base "$BASE" --no-update --only-new --name-only-listed --json-file gate.json -q > gate.md
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      # The comment, led by what the change does to the meaning of each business number, within
+      # 10,000 characters with the gate's findings after it; the job summary holds the whole
+      # review. `konstruct verify --effect --seeds`, with the same options, adds the data effect on
+      # the project's dbt seeds. A review that cannot run leaves the column-level diff instead.
+      - name: Review the change
+        env:
+          BASE: origin/${{ github.base_ref }}
+          SUMMARY: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gate=()
+          if [ -f gate.json ]; then gate=(--gate gate.json); fi
+          if ! konstruct review --base "$BASE" --format markdown --comment konstruct.md "${gate[@]}" --summary-url "$SUMMARY" -q > review.md; then
+            failed="**Konstruct could not review what this change does to business numbers**"
+            konstruct diff --base "$BASE" --format markdown -q > review.md || true
+            if [ "$(wc -m < review.md)" -le 9800 ]; then
+              { echo "${failed}; the column-level review follows."; echo; cat review.md; } > konstruct.md
+            else
+              echo "${failed}; the column-level review is in the [job summary](${SUMMARY})." > konstruct.md
+            fi
           fi
+          cat review.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Comment on the pull request
         env:
@@ -60,10 +80,8 @@ jobs:
           BASE: origin/${{ github.base_ref }}
         run: konstruct diff --base "$BASE" --fail-on-breaking -q > /dev/null
 
-      # Optional: the stricter check an agent passes before opening a pull request.
-      # --only-new fails only on what the pull request brings, not on what the base has as well;
-      # --name-only-listed lists a pair of columns that share only a name rather than fail on it.
-      - name: Gate
-        env:
-          BASE: origin/${{ github.base_ref }}
-        run: konstruct gate --base "$BASE" --no-update --only-new --name-only-listed -q
+      - name: Fail on the gate
+        if: steps.gate.outputs.status != '0'
+        run: |
+          cat gate.md
+          exit 1
