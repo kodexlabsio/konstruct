@@ -438,6 +438,8 @@ def term_lines(term: TermDefinition, style: Style, *, indent: int = 0) -> Lines:
         ),
         ('approved', term.approved),
         ('also called', ', '.join(term.synonyms)),
+        ('declared in', ' '.join(v for v in (term.source, term.metric_type) if v)),
+        ('formula', sql(term.formula) if term.formula else None),
         ('grain', term.grain),
         ('unit', ' '.join(v for v in (term.unit, term.currency) if v)),
         ('required filters', sql('; '.join(term.filters)) if term.filters else None),
@@ -521,6 +523,15 @@ def query_lines(result: QueryResult, style: Style) -> Lines:
 def explanation_lines(result: Explanation, style: Style) -> Lines:
     lines = [header('Formula of', result.label, result.data_type)]
     lines += _note(style, result.description)
+    if result.terms:
+        lines += [blank(), section('Business terms', len(result.terms))]
+        lines += table(
+            style,
+            [
+                [t['name'], 'holds it' if t['role'] == 'holds' else 'reads it', t['source'], t['path']]
+                for t in result.terms
+            ],
+        )
     if result.expression is None:
         lines += [
             blank(),

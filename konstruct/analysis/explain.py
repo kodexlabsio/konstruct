@@ -111,6 +111,10 @@ class Explanation:
     """Every column from this one upstream, nearest first."""
     complete: bool = True
     """False when some column on the way has no recorded expression (Python, unparsed SQL)."""
+    terms: list[dict[str, str]] = field(default_factory=list)
+    """The business terms defined on the column, by name: each with ``role`` (``holds`` for a
+    term the column holds, ``input`` for a metric whose formula reads it), ``source`` (where the
+    term comes from: ``definitions``, ``dbt semantic layer``, ...) and ``path``."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -123,6 +127,7 @@ class Explanation:
             'sources': self.sources,
             'complete': self.complete,
             'steps': [s.to_dict() for s in self.steps],
+            **({'terms': self.terms} if self.terms else {}),
         }
 
     def text(self, style: Style | None = None) -> str:
@@ -150,7 +155,12 @@ def same_relation(graph: Graph, node: Node) -> Node | None:
 
 def composed_from(graph: Graph, node: Node) -> list[Node]:
     """The columns a column's formula is composed from. A column a loader lands is a source:
-    its link to the source system's column is lineage, not a formula."""
+    its link to the source system's column is lineage, not a formula. A column made outside the
+    graph, such as a metric's formula, names the columns it reads (``composed_from``), which are
+    the ones its relation names stand for where several relations have one name."""
+    given = node.attrs.get('composed_from')
+    if isinstance(given, list):
+        return [graph.nodes[i] for i in given if isinstance(i, str) and i in graph.nodes]
     return [
         graph.nodes[e.target] for e in graph.out_edges(node.id, 'derived_from') if not e.attrs.get('loaded')
     ]
@@ -1014,6 +1024,7 @@ class Explainer:
             description=column.description,
             expression=self.namer.text(raw) if isinstance(raw, str) else None,
             composed=None,
+            terms=self.terms(column),
         )
         if not isinstance(raw, str):
             return result
@@ -1023,6 +1034,24 @@ class Explainer:
         result.complete = composed.complete
         result.steps = self.steps(column)
         return result
+
+    def terms(self, column: Node) -> list[dict[str, str]]:
+        """The business terms defined on ``column`` (see :attr:`Explanation.terms`)."""
+        found = []
+        for edge in self.graph.in_edges(column.id, 'defines'):
+            term = self.graph.nodes.get(edge.source)
+            if term is None:
+                continue
+            source = term.attrs.get('declared_in') or (term.origins[0] if term.origins else 'definitions')
+            found.append(
+                {
+                    'name': term.name,
+                    'role': 'input' if edge.attrs.get('role') == 'input' else 'holds',
+                    'source': str(source),
+                    'path': term.path or '',
+                }
+            )
+        return sorted(found, key=lambda t: (t['name'].lower(), t['role']))
 
     def fingerprints(self) -> dict[str, str]:
         """A hash per column of everything its summary depends on: its expression, its label and

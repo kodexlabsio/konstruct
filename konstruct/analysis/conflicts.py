@@ -41,7 +41,7 @@ import contextlib
 import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import combinations
@@ -282,6 +282,9 @@ class Side:
     relation it does not read. :attr:`filters` lists every filter of the relations it reads, as
     it always has, so the pairs listed do not change; this decides the kind of a pair and what it
     says each side counts."""
+    metric: str | None = None
+    """For a metric of a semantic layer, the id of its term: the side is the metric's formula over
+    the column it holds, with the metric's filters, and ``path`` is the file that declares it."""
 
     @property
     def weight(self) -> int:
@@ -497,7 +500,8 @@ def _plain(formula: str | None, dialect: str | None) -> str | None:
 
 
 def _grain_key(side: Side) -> frozenset[str] | None:
-    return None if side.grain_sources is None else frozenset(side.grain_sources)
+    # A metric has no grain of its own: it is asked for at any of its semantic model's.
+    return None if side.metric or side.grain_sources is None else frozenset(side.grain_sources)
 
 
 def _per(grain: list[str] | None) -> str:
@@ -898,19 +902,40 @@ class Conflicts:
 
 
 def top_function(formula: str | None, dialect: str | None) -> str | None:
-    """The aggregate a formula applies last (``SUM`` for ``SUM(x / 100)``), or None."""
+    """The aggregate a formula applies last, through value-preserving wrappers (brackets, ``CAST``,
+    ``ROUND``, ``COALESCE(x, 0)``, a constant factor), or None: ``SUM`` for ``SUM(x / 100)`` and
+    for ``ROUND(SUM(x), 2)``. A sum of sums or of counts adds up what they add up, so it is the
+    inner one: ``COUNT`` for ``SUM(COUNT(*))``."""
     if not formula:
         return None
     try:
         tree = sqlglot.parse_one(formula, read=dialect)
     except PARSE_ERRORS:
         return None
-    node = tree
-    while isinstance(node, exp.Paren):
-        node = node.this
-    if isinstance(node, exp.AggFunc):
-        return node.key.upper()
-    return None
+    node = _aggregate(tree)
+    while isinstance(node, exp.Sum) and isinstance(inner := _aggregate(node.this), (exp.Sum, exp.Count)):
+        node = inner
+    return node.key.upper() if node is not None else None
+
+
+def _aggregate(node: exp.Expr | None) -> exp.AggFunc | None:
+    """The aggregate ``node`` is, through value-preserving wrappers, or None."""
+    while node is not None and not isinstance(node, exp.AggFunc):
+        if (
+            isinstance(node, (exp.Paren, exp.Cast, exp.TryCast, exp.Round, exp.Filter))
+            or (
+                isinstance(node, exp.Coalesce)
+                and len(node.expressions) == 1
+                and node.expressions[0].is_number
+            )
+            or (isinstance(node, (exp.Mul, exp.Div)) and node.expression.is_number)
+        ):
+            node = node.this
+        elif isinstance(node, exp.Mul) and node.this.is_number:
+            node = node.expression
+        else:
+            return None
+    return node
 
 
 class _Finder:
@@ -943,6 +968,9 @@ class _Finder:
         self._tables_of: dict[frozenset[str], frozenset[str]] = {}
         self._bound: dict[str, frozenset[str]] = {}
         self._lineage_keys: dict[str, frozenset[str]] = {}
+        self._metrics: dict[str, tuple[Side, Node]] = {}
+        self._project: Callable[[Node], str | None] | None = None
+        self._rolled: dict[str, Explainer] | None = None
 
     def upstream(self, column_id: str) -> set[str]:
         if column_id not in self.ancestors:
@@ -1238,6 +1266,127 @@ class _Finder:
             found = self._ideas[idea, column.id] = replace(self.side(column), carried_into=carried)
         return found
 
+    def node(self, side: Side) -> Node:
+        """The column a side's formula is the formula of: for a metric, one made of its formula."""
+        return self._metrics[side.metric][1] if side.metric else self.graph.nodes[side.column]
+
+    def metrics(self) -> list[tuple[Node, Node]]:
+        """The terms of a semantic layer whose formula composes over the column each holds, with
+        that column: a metric compared as a definition of its own."""
+        found: list[tuple[Node, Node]] = []
+        for term in self.graph.nodes.values():
+            expression = term.attrs.get('metric_expression') if term.kind == 'term' else None
+            if not isinstance(expression, str):
+                continue
+            held = [
+                self.graph.nodes[e.target]
+                for e in self.graph.out_edges(term.id, 'defines')
+                if e.attrs.get('role') != 'input' and e.target in self.graph.nodes
+            ]
+            if len(held) == 1 and held[0].kind == 'column':
+                found.append((term, held[0]))
+        return found
+
+    def project(self, node: Node) -> str | None:
+        """The dbt project a column belongs to (:func:`konstruct.semantics.metricflow.project_of`)."""
+        if self._project is None:
+            from konstruct.semantics.metricflow import project_of
+
+            self._project = project_of(self.graph)
+        return self._project(node)
+
+    def metric_side(self, term: Node, held: Node) -> Side:
+        """The metric ``term`` as one side of a pair: its formula composed through the column it
+        holds, with the filters and joins on that column's route, and the metric's own filters and
+        the joins they read other semantic models through."""
+        found = self._metrics.get(term.id)
+        if found is None:
+            # Not in the graph: a column of the held column's relation made of the metric's formula,
+            # which the explainer and the identity test compose as they compose any column, from
+            # the columns the metric reads, whatever other relation has their relations' names.
+            reads = [e.target for e in self.graph.out_edges(term.id, 'defines')]
+            node = Node(
+                term.id,
+                'column',
+                term.name,
+                parent=held.parent,
+                attrs={'expression': term.attrs['metric_expression'], 'composed_from': reads},
+            )
+            base = self.side(held)
+            owner = self.graph.parent_of(held)
+            label = self.graph.label(owner) if owner is not None else ''
+            own = [
+                (label, short_sql(self.graph, f'WHERE: {text}', condition=True), term.path)
+                for text in term.attrs.get('filters') or []
+            ]
+            # MetricFlow joins a dimension's semantic model outer: a filter that rejects NULL makes it
+            # an inner join, and one that keeps NULL (``tier IS NULL``) leaves it outer.
+            outer = any(_keeps_null(text, self.dialect) for text in term.attrs.get('filters') or [])
+            joined = [
+                (
+                    label,
+                    short_sql(self.graph, f'{"LEFT JOIN" if outer else "JOIN"} ON: {text}', condition=True),
+                    term.path,
+                )
+                for text in term.attrs.get('joins') or []
+            ]
+            for entry, head in [*((c, 'WHERE') for c in own), *((c, 'JOIN ON') for c in joined)]:
+                raw = self.qualified(term, entry[1].split(': ', 1)[-1])
+                if raw is not None:
+                    self._read[entry[0], entry[1]] = self.analysed(f'{head}: {raw}', entry[1])
+            if _aggregates(base.composed, self.dialect):
+                # A sum of a column that is already an aggregate (each account's events) only rolls
+                # it up: the column's own formula is the definition compared.
+                node = held
+            side = replace(
+                base,
+                label=f'{base.label} ({term.name})',
+                expression=str(term.attrs.get('formula') or term.attrs['metric_expression']),
+                composed=self.explainer.composed_text(node),
+                path=term.path,
+                filters=sorted({*base.filters, *own}),
+                joins=sorted({*base.joins, *joined}),
+                # The metric's own filters are on every row it adds up.
+                counted=sorted({*base.counted, *own}),
+                metric=term.id,
+            )
+            found = self._metrics[term.id] = (side, node)
+        return found[0]
+
+    def qualified(self, term: Node, text: str) -> str | None:
+        """A metric's filter or join, written over the short names of the columns it reads, over
+        their relations' warehouse names, as the graph writes conditions; None when it names a
+        column the metric does not read."""
+        reads = {
+            self.graph.label(n): n
+            for e in self.graph.out_edges(term.id, 'defines')
+            if (n := self.graph.nodes.get(e.target)) is not None
+        }
+        try:
+            tree = sqlglot.parse_one(text, read=self.dialect)
+        except PARSE_ERRORS:
+            return None
+        for column in list(tree.find_all(exp.Column)):
+            node = reads.get(f'{column.table}.{column.name}')
+            owner = self.graph.parent_of(node) if node is not None else None
+            if owner is None or not owner.relation:
+                return None
+            *prefix, table = owner.relation.split('.')
+            column.replace(exp.column(column.name, table, *reversed(prefix)))
+        return tree.sql(dialect=self.dialect)
+
+    def rolls_up(self, held: Node, other: Node) -> bool:
+        """Whether ``other`` only adds up ``held`` at another grain (a daily or a monthly sum of an
+        amount), which a sum of ``held`` adds up too: the same measure, not another definition."""
+        if held.id not in self.upstream(other.id):
+            return False
+        if self._rolled is None:
+            self._rolled = {}
+        explainer = self._rolled.get(held.id)
+        if explainer is None:
+            explainer = self._rolled[held.id] = Explainer(self.graph, boundary=[held.id])
+        return _sums_of(explainer.composed_text(other), self.graph.label(held), self.dialect)
+
     def approved(self) -> Counter[str]:
         """How many approved terms have each name."""
         if self._approved is None:
@@ -1371,9 +1520,9 @@ class _Finder:
     def lineage_keys(self, side: Side) -> frozenset[str]:
         """The keys of the side's :attr:`Side.counted` filters, each column read as the source
         column it copies."""
-        found = self._lineage_keys.get(side.column)
+        found = self._lineage_keys.get(side.metric or side.column)
         if found is None:
-            found = self._lineage_keys[side.column] = frozenset(
+            found = self._lineage_keys[side.metric or side.column] = frozenset(
                 known.key if (known := self._read.get((relation, text))) is not None else self.key(text)
                 for relation, text, _ in side.counted
             )
@@ -1388,7 +1537,7 @@ class _Finder:
 
     def keyed(self, side: Side) -> tuple[Keyed, Keyed]:
         """The side's filters and its joins, each condition with its key."""
-        found = self._keyed.get(side.column)
+        found = self._keyed.get(side.metric or side.column)
         if found is None:
             kinds = []
             for items in (side.filters, side.joins):
@@ -1396,7 +1545,7 @@ class _Finder:
                 # makes of it (one filter on two copies of a column) decides the kind, not the list.
                 listed = [(condition, path, self.key(condition)) for _, condition, path in items]
                 kinds.append((listed, frozenset(k for _, _, k in listed)))
-            found = self._keyed[side.column] = (kinds[0], kinds[1])
+            found = self._keyed[side.metric or side.column] = (kinds[0], kinds[1])
         return found
 
     def top(self, formula: str | None) -> str | None:
@@ -1470,10 +1619,10 @@ class _Finder:
     def measure(self, side: Side) -> bool:
         """Whether the column holds an amount (:func:`konstruct.analysis.measures.amount`), rather
         than a date, a label or a flag."""
-        found = self._amounts.get(side.column)
+        found = self._amounts.get(side.metric or side.column)
         if found is None:
             node = self.graph.nodes[side.column]
-            found = self._amounts[side.column] = amount(
+            found = self._amounts[side.metric or side.column] = amount(
                 side.composed or side.expression, self.dialect, name=node.name, data_type=node.data_type
             )
         return found
@@ -1493,7 +1642,7 @@ class _Finder:
         """What the side counts only some rows of, by key: the conjuncts of the filters on its
         route and of the conditions in its formula. A conjunct of a filter that reads only the
         side's own grouping columns is left out: it drops whole groups and changes no other's."""
-        found = self._predicates.get(side.column)
+        found = self._predicates.get(side.metric or side.column)
         if found is None:
             found = {}
             for relation, text, _ in side.counted:
@@ -1505,7 +1654,7 @@ class _Finder:
             profile = self.profile(side.composed)
             for predicate in profile.conditions if profile is not None else ():
                 found.setdefault(predicate.key, predicate)
-            self._predicates[side.column] = found
+            self._predicates[side.metric or side.column] = found
         return found
 
     def values(self, side: Side) -> frozenset[str]:
@@ -1703,8 +1852,8 @@ class _Finder:
             return False
         if self.joinless is None:
             self.joinless = Formulas(self.graph, conditions=False, outer=False)
-        first = self.joinless.column(self.graph.nodes[a.column])
-        verdict = self.joinless.compare(first, self.joinless.column(self.graph.nodes[b.column]))
+        first = self.joinless.column(self.node(a))
+        verdict = self.joinless.compare(first, self.joinless.column(self.node(b)))
         return verdict.equal and verdict.error_bound < 1
 
     def verdict(self, a: Side, b: Side) -> Verdict | None:
@@ -1715,8 +1864,50 @@ class _Finder:
             return None
         if self.formulas is None:
             self.formulas = Formulas(self.graph, conditions=False)
-        first = self.formulas.column(self.graph.nodes[a.column])
-        return self.formulas.compare(first, self.formulas.column(self.graph.nodes[b.column]))
+        first = self.formulas.column(self.node(a))
+        return self.formulas.compare(first, self.formulas.column(self.node(b)))
+
+
+def _aggregates(formula: str | None, dialect: str | None) -> bool:
+    """Whether a formula is an aggregate, through value-preserving wrappers (:func:`_aggregate`)."""
+    try:
+        return formula is not None and _aggregate(sqlglot.parse_one(formula, read=dialect)) is not None
+    except PARSE_ERRORS:
+        return False
+
+
+def _keeps_null(condition: str, dialect: str | None) -> bool:
+    """Whether a filter can hold where a column it reads is NULL: an ``IS NULL``, a ``COALESCE``
+    or an ``OR``, which an outer join's missing row can pass."""
+    try:
+        tree = sqlglot.parse_one(condition, read=dialect)
+    except PARSE_ERRORS:
+        return True
+    return any(
+        isinstance(n, (exp.Or, exp.Coalesce)) or (isinstance(n, exp.Is) and not isinstance(n.parent, exp.Not))
+        for n in tree.walk()
+    )
+
+
+def _sums_of(formula: str | None, column: str, dialect: str | None) -> bool:
+    """Whether ``formula``, over the column ``column`` (a qualified name), only adds it up, at any
+    number of grains: ``SUM(x)``, ``ROUND(SUM(SUM(x)), 2)``. Each sum of a sum is the same measure
+    rolled up."""
+    try:
+        tree = sqlglot.parse_one(formula, read=dialect) if formula else None
+    except PARSE_ERRORS:
+        return False
+    node = _aggregate(tree)
+    if not isinstance(node, exp.Sum):
+        return False
+    while isinstance(node, exp.Sum):
+        inner = node.this
+        node = _aggregate(inner)
+        if node is None:
+            while isinstance(inner, (exp.Paren, exp.Cast, exp.TryCast)):
+                inner = inner.this
+            return isinstance(inner, exp.Column) and inner.sql(dialect=dialect) == column
+    return False
 
 
 def _likely(conflict: Conflict) -> tuple[int, bool, int, int, str, str, str]:
@@ -1775,16 +1966,62 @@ def find_conflicts(
             if column not in groups[f'term:{name}']:
                 groups[f'term:{name}'].append(column)
             reasons[f'term:{name}'] = f'are bound to the business term {name!r}'
+    metrics = finder.metrics()
+    held_by: dict[str, set[str]] = defaultdict(set)
+    for defined, held in metrics:
+        held_by[f'term:{defined.name}'].add(held.id)
+        reasons[f'term:{defined.name}'] = f'are bound to the business term {defined.name!r}'
     result = Conflicts(candidates=len(candidates))
+    for defined, held in sorted(metrics, key=lambda m: m[0].id):
+        # A metric is compared with every column of its idea in another relation of its own dbt
+        # project, a column computed from the one it holds included: the metric's filters are not
+        # on its route. Another project's columns are another project's business.
+        key = f'term:{defined.name}'
+        project = defined.attrs.get('dbt_project')
+        summed = _sums_of(defined.attrs.get('formula'), finder.graph.label(held), finder.dialect)
+        others = [
+            m
+            for m in groups.get(key, [])
+            if m.parent != held.parent
+            and m.id not in finder.upstream(held.id)
+            and (project is None or finder.project(m) == project)
+            # A column that holds one value per row is what the metric adds up, at another grain,
+            # not another definition of it.
+            and _aggregates(finder.side(m).composed, finder.dialect)
+        ]
+        if others:
+            result.groups += 1
+        side = finder.metric_side(defined, held)
+        for other in sorted(others, key=lambda n: n.id):
+            if touching is not None and held.id not in touching and other.id not in touching:
+                continue
+            differences = finder.compare(side, finder.side(other))
+            rollup = summed and finder.rolls_up(held, other)
+            if rollup:
+                # A sum of the sums of the column the metric sums (a daily or a monthly total) is
+                # the metric at another grain: only a filter or a join tells them apart.
+                told = [d for d in differences if d.kind not in ('formula', 'aggregation')]
+                differences = told or differences
+            if not differences:
+                continue
+            found = finder.conflict(
+                defined.name, reasons[key], side, finder.side(other), differences, defined.name
+            )
+            if rollup and not told:
+                found.kind, found.confident = GRAIN, False
+            result.conflicts.append(found)
     seen_pairs: set[tuple[str, str]] = set()
     for key, members in groups.items():
+        idea = key.split(':', 1)[1]
+        reason = reasons.get(key, 'have names that mean the same thing')
+        # The column a metric holds is in its idea for the metric, not as a definition of its own.
+        members = [m for m in members if m.id not in held_by.get(key, ())]
         relations = {m.parent for m in members}
         if len(members) < 2 or len(relations) < 2:
             continue
-        result.groups += 1
-        idea = key.split(':', 1)[1]
+        if key not in held_by:
+            result.groups += 1
         title = idea if key.startswith('term:') else _title(members)
-        reason = reasons.get(key, 'have names that mean the same thing')
         # Compare only the columns that define the idea themselves; one derived from another
         # member inherits its definition and is listed as carried into it.
         ids = {m.id for m in members}

@@ -203,7 +203,8 @@ def render(graph: Graph) -> str:
             '',
             '## Business terms',
             '',
-            'From definitions.yml. Problems with them are listed under Warnings.',
+            'From definitions.yml, and those the project declares elsewhere (a vocabulary, an Ossie model, '
+            "dbt's semantic layer). Problems with them are listed under Warnings.",
             '',
             '| Term | Status | Owner | Columns |',
             '|------|--------|-------|---------|',
@@ -215,7 +216,11 @@ def render(graph: Graph) -> str:
             ) or 'none'
             columns = sorted(graph.label(graph.nodes[e.target]) for e in graph.out_edges(term.id, 'defines'))
             bound = ', '.join(f'`{c}`' for c in columns) or 'none'
-            lines.append(f'| {term.name} | {term.attrs.get("status", "draft")} | {who} | {bound} |')
+            # A draft, as define shows it; one the project declares outside definitions.yml says where.
+            status = str(term.attrs.get('status') or 'draft')
+            if term.attrs.get('declared_in'):
+                status += f' ({term.attrs["declared_in"]})'
+            lines.append(f'| {term.name} | {status} | {who} | {bound} |')
         approved = {
             e.target
             for t in terms

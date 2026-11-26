@@ -348,7 +348,10 @@ def compile_ontology(graph: Graph, ontology: Ontology, name: str | None = None) 
         owner_id = term.attrs.get('ossie_dataset') if term is not None else None
         owner = graph.nodes.get(owner_id) if isinstance(owner_id, str) else None
         reason = None
-        if trial is None:
+        if term is not None and term.attrs.get('dbt_metric'):
+            # Its formula and filters are dbt's, over the model's columns; dbt writes it out itself.
+            reason = "it is a metric of dbt's semantic layer"
+        elif trial is None:
             reason = 'its formula does not reach source columns'
         elif not aggregate(trial):
             reason = 'it is not an aggregate'
