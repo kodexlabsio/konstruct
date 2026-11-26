@@ -1189,6 +1189,11 @@ def test_json_documents(
 
     commit_to(shop, 'Count void orders again', 'Ada', '2026-06-01T10:00:00+00:00')
     (shop / 'ltv.sql').unlink()
+    # A term with no owner, so an approval's owner is null as well as a name.
+    with (shop / 'definitions.yml').open('a') as terms:
+        terms.write(
+            '  - {name: Customer total, definition: Paid in all., status: draft, columns: [main.ltv.total]}\n'
+        )
     (shop / 'lifetime.sql').write_text(
         'create table main.ltv as select customer_id, sum(amount) * 2 as total from raw.orders group by customer_id'
     )

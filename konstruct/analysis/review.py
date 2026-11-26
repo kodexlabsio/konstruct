@@ -120,13 +120,17 @@ _LINK = re.compile(r'\b(https?|ftp)://|\b(www)\.', re.IGNORECASE)
 """What GitHub links by itself in prose: a URL or a host that starts with ``www.``."""
 
 
+_EDGE_UNDERSCORE = re.compile(r'(?<![^\W_])_|_(?![^\W_])')
+"""An underscore at the edge of a word, which may open or close emphasis."""
+
+
 def prose(value: Any) -> str:
     """``value`` as prose in markdown that a repository or the data wrote: on one line, whatever
     line breaks it holds (a carriage return ends a line in markdown too), and with no mention,
-    link, image or HTML it holds read as markdown, nor a URL linked."""
+    link, image, HTML, emphasis or code span it holds read as markdown, nor a URL linked."""
     one_line = ' '.join(str(value).split())
     defanged = _LINK.sub(lambda m: f'{m[1]}[:]//' if m[1] else f'{m[2]}[.]', one_line)
-    return (
+    escaped = (
         defanged.replace('\\', '\\\\')
         .replace('&', '&amp;')
         .replace('<', '&lt;')
@@ -134,7 +138,11 @@ def prose(value: Any) -> str:
         .replace('@', '&#64;')
         .replace('[', '\\[')
         .replace(']', '\\]')
+        .replace('`', '\\`')
+        .replace('*', '\\*')
     )
+    # An underscore inside a word never starts emphasis in GitHub's markdown, so names keep theirs.
+    return _EDGE_UNDERSCORE.sub(r'\\_', escaped)
 
 
 def code(value: Any) -> str:
@@ -1373,7 +1381,7 @@ def _weight(name: str) -> int:
 def _said(change: MeaningChange) -> str:
     """The change to a number in its readers' words, as markdown: each sentence short enough to
     read whole, and what the change does to it in a few words where none is."""
-    kept = [found for p in change.plain if (found := _short(p, SENTENCE)) is not None]
+    kept = [found for p in change.plain if (found := _short(_unlabelled(p), SENTENCE)) is not None]
     if not kept:
         return change.brief()
     said = prose('; '.join(kept))
@@ -1721,9 +1729,15 @@ _MACRO = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
 
 
 def _unlabelled(text: str) -> str:
-    """``text`` as a reader is shown it: each table by its name, without the reading of it, and a
-    macro Konstruct could not render by what it is rather than by its placeholder."""
+    """``text`` as a reader is shown it: each table by its name, without the reading of it, a name
+    with the dots and quotes a reading's label escapes, and a macro Konstruct could not render by
+    what it is rather than by its placeholder."""
+    text = _ESCAPED.sub(lambda m: '.' if m[0].lower() == '%2e' else '"', text)
     return _MACRO.sub('unrendered_macro(', _LABEL.sub(r'\2', text))
+
+
+_ESCAPED = re.compile(r'(?<=[\w"])%(?:2e|22)(?=[\w"])', re.IGNORECASE)
+"""A dot or a double quote as a reading's label escapes it inside a name (``orders%2eid``)."""
 
 
 def _table(markdown: str) -> str:
