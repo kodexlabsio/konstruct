@@ -287,6 +287,11 @@ _JINJA_BLOCK = re.compile(r'\{%.*?%\}|\{#.*?#\}', re.DOTALL)
 PLACEHOLDER = '__konstruct__'
 DIGEST = 'KONSTRUCT_DIGEST'
 """The function a canonical expression too long to print in full is named by, with its digest."""
+MAX_READINGS = 1_024
+"""The most times a statement may read one relation, through CTEs that more than one reference
+reads (each CTE joined to itself doubles the readings of what it reads), for its column lineage
+to be worked out: each column's lineage walks every reading, so a few more levels take minutes and
+gigabytes. Past it the statement's column lineage fails, naming the relation and the count."""
 MAX_CANONICAL = 20_000
 """The longest canonical expression of one column printed in full."""
 
@@ -830,6 +835,14 @@ def _column_lineage(
     for inner in scope.traverse():
         _spell_out_group_by_all(inner.expression)
         _select_through_laterals(inner)
+    counts = Readings(scope, Canonical(dialect, default_catalog, default_db).key).counts()
+    most = max(counts.items(), key=lambda item: (item[1], item[0]), default=None)
+    if most is not None and most[1] > MAX_READINGS:
+        result.errors.append(
+            f'{LINEAGE_FAILED}: reads {most[0]} {most[1]:,} times through CTEs referenced more than once '
+            f'(more than {MAX_READINGS:,})'
+        )
+        return
 
     # trim_selects only tidies node labels, at the cost of copying the query for every node.
     nodes = lineage(
@@ -875,6 +888,45 @@ def _column_lineage(
         scopes = _named_readings(canon, scope, key, result)
     result.nullable, result.read_before, result.star_reads = scopes.nullable, scopes.read_before, scopes.stars
     _claims(canon, nodes, out_names, result)
+
+
+class Readings:
+    """How many times a statement reads each relation: once for each place that names it, times
+    the readings of the query it is in, where a CTE is read once for each reference to it. Linear
+    in the statement's scopes, so it bounds the work before any column's lineage walks them."""
+
+    def __init__(self, root: Scope, key: Callable[[exp.Table], str]) -> None:
+        self.referrers: dict[int, list[Scope]] = defaultdict(list)
+        self.references: dict[int, int] = {}  # by the id of each reference to a CTE, the CTE's scope
+        self.tables: dict[int, tuple[exp.Table, Scope]] = {}
+        for scope in root.traverse():
+            for table, source in scope.selected_sources.values():
+                if isinstance(source, Scope) and source.is_cte and isinstance(table, exp.Table):
+                    self.referrers[id(source)].append(scope)
+                    self.references[id(table)] = id(source)
+            for source in scope.sources.values():
+                if isinstance(source, exp.Table) and isinstance(source.this, (exp.Identifier, exp.Func)):
+                    self.tables.setdefault(id(source), (source, scope))
+        self.keys = {i: key(t) for i, (t, _) in self.tables.items()}
+        self.reach: dict[int, int] = {}
+
+    def reached(self, scope: Scope) -> int:
+        """How many times the statement reads the rows of ``scope``."""
+        reach = self.reach
+        if id(scope) not in reach:
+            reach[id(scope)] = 1  # a recursive CTE reads itself
+            if scope.is_cte:
+                reach[id(scope)] = sum(self.reached(r) for r in self.referrers.get(id(scope), [])) or 1
+            elif scope.parent is not None:
+                reach[id(scope)] = self.reached(scope.parent)
+        return reach[id(scope)]
+
+    def counts(self) -> Counter[str]:
+        """The readings of each relation, by its key."""
+        totals: Counter[str] = Counter()
+        for i, (_, scope) in self.tables.items():
+            totals[self.keys[i]] += self.reached(scope)
+        return totals
 
 
 def _named_readings(
@@ -2527,37 +2579,14 @@ class Canonical:
         """Find the relations ``root`` reads more than once: in two places, or in a CTE that two
         references read."""
         self.scopes = {id(inner.expression): inner for inner in root.traverse()}
-        referrers: dict[int, list[Scope]] = defaultdict(list)
-        references: dict[int, int] = {}  # by the id of each reference to a CTE, the CTE's scope
-        tables: dict[int, tuple[exp.Table, Scope]] = {}
-        for scope in root.traverse():
-            for table, source in scope.selected_sources.values():
-                if isinstance(source, Scope) and source.is_cte and isinstance(table, exp.Table):
-                    referrers[id(source)].append(scope)
-                    references[id(table)] = id(source)
-            for source in scope.sources.values():
-                if isinstance(source, exp.Table) and isinstance(source.this, (exp.Identifier, exp.Func)):
-                    tables.setdefault(id(source), (source, scope))
-        if not tables:
+        readings = Readings(root, self.key)
+        if not readings.tables:
             return
-        self.ctes = {f'/{r}': cte for r, cte in references.items() if len(referrers[cte]) > 1}
-        reach: dict[int, int] = {}
-
-        def reached(scope: Scope) -> int:
-            """How many times the statement reads the rows of ``scope``."""
-            if id(scope) not in reach:
-                reach[id(scope)] = 1  # a recursive CTE reads itself
-                if scope.is_cte:
-                    reach[id(scope)] = sum(reached(r) for r in referrers.get(id(scope), [])) or 1
-                elif scope.parent is not None:
-                    reach[id(scope)] = reached(scope.parent)
-            return reach[id(scope)]
-
-        keys = {i: self.key(t) for i, (t, _) in tables.items()}
-        totals: Counter[str] = Counter()
-        for i, (_, scope) in tables.items():
-            totals[keys[i]] += reached(scope)
-        self.repeated = {i for i in tables if totals[keys[i]] > 1}
+        self.ctes = {
+            f'/{r}': cte for r, cte in readings.references.items() if len(readings.referrers[cte]) > 1
+        }
+        totals = readings.counts()
+        self.repeated = {i for i in readings.tables if totals[readings.keys[i]] > 1}
 
     def key(self, table: exp.Table) -> str:
         """The key canonical text names ``table`` by: its relation's, or for a table function that

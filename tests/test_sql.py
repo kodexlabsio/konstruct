@@ -3084,3 +3084,35 @@ def test_a_truncation_with_its_date_part_last_reads_the_column_it_truncates(
     assert {r.column for r in found.columns['starts']} == {
         'week' if written.endswith(' week)') else 'session_date'
     }
+
+
+def _diamond(levels: int) -> str:
+    """A statement whose CTEs each join the one before to itself: it reads ``db.main.t`` 2^levels times."""
+    parts = ['c0 as (select id, x as a from db.main.t)']
+    parts += [
+        f'c{i} as (select l.id, l.a + r.a as a from c{i - 1} l join c{i - 1} r on l.id = r.id)'
+        for i in range(1, levels + 1)
+    ]
+    return 'create table db.main.out as with ' + ', '.join(parts) + f' select a from c{levels}'
+
+
+def test_a_statement_that_reads_a_relation_past_the_limit_is_not_analysed() -> None:
+    """Each CTE joined to itself doubles the readings of the table under it, and every column's
+    lineage walks each: past MAX_READINGS the statement's column lineage fails at once, naming the
+    relation and the count, instead of taking minutes and gigabytes (16 levels took 34.5 s and
+    961 MB), so the review names the model as unread."""
+    import time
+
+    from konstruct.core.sql import MAX_READINGS
+
+    assert MAX_READINGS == 1_024
+    schema = {'db.main.t': {'id': 'int', 'x': 'int'}}
+    started = time.process_time()
+    found = one(_diamond(20), schema=schema)
+    assert time.process_time() - started < 5
+    assert found.errors == [
+        f'{LINEAGE_FAILED}: reads db.main.t 1,048,576 times through CTEs referenced more than once '
+        '(more than 1,024)'
+    ]
+    assert not found.expressions
+    assert not one(_diamond(10), schema=schema).errors  # 1,024 readings, at the limit
