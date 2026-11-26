@@ -517,6 +517,16 @@ impl Renderer {
         if let Some(project) = &macros.project_name {
             packages.insert(project.clone(), Value::Object(Rc::new(Package(own))));
         }
+        // A macro reads names through its module, whose host was made before the packages: each
+        // package, the project's own included, is set in every module, so that a macro calling
+        // one by its namespace (`shop.table()`) gets what it returns, as a model does.
+        for module in &modules {
+            for (name, package) in &packages {
+                if module.get(name).is_none() {
+                    module.set(name, package.clone());
+                }
+            }
+        }
         *flat.borrow_mut() = macro_names.clone();
         context.extend(macro_names);
         context.extend(packages);
