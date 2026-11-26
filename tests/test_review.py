@@ -794,6 +794,40 @@ def test_a_filter_replaced_names_what_the_rows_needed() -> None:
     assert change.certainty() == 2  # a join changed beside the filter
 
 
+def test_a_long_formula_is_said_by_the_part_of_it_that_changed() -> None:
+    """A formula too long to show whole is shown by the smallest part of it that changed, and one
+    that changes only in its casts and their brackets is a cast, not a new formula."""
+    from konstruct.analysis.review import _part, _without_casts
+
+    before = 'CAST(ROUND(product_external.price * (1 + tax.rate) - discount.amount, 2) AS DECIMAL(18, 4))'
+    after = before.replace('product_external', 'product_live')
+    change = _change(
+        'price',
+        proposed=True,
+        formula_before=before,
+        formula_after=after,
+        part=_part(before, after, None),
+        headline=f'is now `{after}`, not `{before}`',
+    )
+    assert change.certainty() == 1
+    assert change.brief() == 'its formula has `product_live.price` where it had `product_external.price`'
+    change.part = ('SUM(' + 'x + ' * 40 + 'y)', 'SUM(z)')
+    assert change.brief() == 'has a new formula'
+    assert _without_casts(
+        '(o.total / 100) / 100', None, 'CAST(CAST(o.total AS DOUBLE) / 100 AS DOUBLE) / 100'
+    )
+    assert not _without_casts('COALESCE(o.weight, 0)', None, 'CAST(o.weight AS DECIMAL(10, 2))')
+    assert not _without_casts('a / (b / c)', None, 'a / b / c')
+
+
+def test_a_filter_too_long_to_show_is_named_by_its_clause() -> None:
+    change = _likely('gross profit', 'filter')
+    change.rows_added = [
+        'QUALIFY: ROW_NUMBER() OVER (PARTITION BY ' + ', '.join(f'f.c{i}' for i in range(30)) + ') = 1'
+    ]
+    assert change.brief() == 'rows now need a new QUALIFY condition'
+
+
 def test_the_comment_lists_five_numbers_and_the_rest_by_model() -> None:
     """A reviewer reads a short list: five numbers one line each, by their short names, and the
     rest by model, collapsed."""

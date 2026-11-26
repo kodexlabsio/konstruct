@@ -287,6 +287,8 @@ class MeaningChange:
     """Whether the change alters the model that computes it, not only models on its way."""
     cast_only: bool = field(default=False, repr=False, compare=False)
     """Whether its formula changes only in what it casts its values to."""
+    part: tuple[str, str] | None = field(default=None, repr=False, compare=False)
+    """The smallest part of its formula that changed, as SQL at the base and at the head."""
 
     @property
     def departs(self) -> bool:
@@ -395,29 +397,56 @@ class MeaningChange:
 
     def brief(self) -> str:
         """What the change does to the number in a few words, as markdown, for the first line and
-        the list: a filter as the condition the rows now need or no longer need, a formula as
-        what it is now and was, in words when they are short and plain or else as SQL, and
-        otherwise what kind of change it is. SQL is shown whole or not at all."""
-        added = [_unlabelled(_bare(c)) for c in self.rows_added if _condition(c) == 'filter']
-        removed = [_unlabelled(_bare(c)) for c in self.rows_removed if _condition(c) == 'filter']
-        found = None
-        if len(added) == 1 and len(removed) == 1 and _fits(added[0] + removed[0], BRIEF):
-            found = f'rows now need {code(added[0])} (was {code(removed[0])})'
-        elif added and _fits(added[0], BRIEF):
-            found = f'rows now need {code(added[0])}'
-        elif removed and _fits(removed[0], BRIEF):
-            found = f'rows no longer need {code(removed[0])}'
+        the list: a filter as the condition the rows now need or no longer need, a formula in
+        words when they are short and plain, or as SQL, whole or by the part of it that changed,
+        and otherwise what kind of change it is. SQL is shown whole or not at all."""
+        found = self._filtered()
         if found is not None:
-            more = len(added) + len(removed) - (2 if '(was ' in found else 1)
-            return found + (f', and {more} more filter{"s" if more != 1 else ""} change' if more else '')
-        formula = 'formula' in self.fields and self.formula_before != self.formula_after
+            return found
+        if 'formula' in self.fields and self.formula_before and self.formula_after:
+            if self.formula_before != self.formula_after:
+                plain = self.headline.startswith('is now ') and '`' not in self.headline
+                if plain and _fits(self.headline, HEADLINE) and not _nested(self.headline):
+                    return prose(self.headline)
+                before, after = (
+                    _short(_unlabelled(f), BRIEF) for f in (self.formula_before, self.formula_after)
+                )
+                if before is not None and after is not None and _fits(before + after, BRIEF):
+                    return f'is now {code(after)} (was {code(before)})'
+            if self.part is not None and _fits(self.part[0] + self.part[1], BRIEF):
+                return f'its formula has {code(self.part[1])} where it had {code(self.part[0])}'
         if self.headline and _fits(self.headline, HEADLINE) and not _nested(self.headline):
             return prose(self.headline)
-        if formula and self.formula_before and self.formula_after:
-            before, after = _short(_unlabelled(self.formula_before)), _short(_unlabelled(self.formula_after))
-            if before is not None and after is not None and _fits(before + after, BRIEF):
-                return f'is now {code(after)} (was {code(before)})'
         return ' and '.join(_FALLBACK[f] for f in self.fields or ['definition'])
+
+    def _filtered(self) -> str | None:
+        """The filter the change adds or removes, as :meth:`brief` says it, or None for none."""
+        added = [c for c in self.rows_added if _condition(c) == 'filter']
+        removed = [c for c in self.rows_removed if _condition(c) == 'filter']
+        if not added and not removed:
+            return None
+        new, old = (_short(_unlabelled(_bare(c[0])), BRIEF) if c else None for c in (added, removed))
+        shown = 1
+        if len(added) == 1 and len(removed) == 1 and new is not None and old is not None:
+            found, shown = f'rows now need {code(new)} (was {code(old)})', 2
+        elif new is not None:
+            found = f'rows now need {code(new)}'
+        elif not added and old is not None:
+            found = f'rows no longer need {code(old)}'
+        elif self.headline.startswith(('now keeps only', 'now leaves out', 'now includes')) and _fits(
+            self.headline, HEADLINE
+        ):
+            found = prose(self.headline)
+        else:
+            text = (added or removed)[0]
+            clause = text.partition(': ')[0].partition(' BEFORE ')[0]
+            found = (
+                f'rows now need a new {clause} condition'
+                if added
+                else f'rows no longer need a {clause} condition'
+            )
+        more = len(added) + len(removed) - shown
+        return found + (f', and {more} more filter{"s" if more != 1 else ""} change' if more > 0 else '')
 
     def kind(self) -> str:
         """What kind of number it is, for a reader."""
@@ -1408,10 +1437,8 @@ def _meaning(
         columns=[str(c) for c in facts.get('columns') or []],
         unit=unit,
         definition=_definition(graph, change),
-        cast_only=before is not None
-        and after is not None
-        and before != after
-        and _without_casts(before, dialect) == _without_casts(after, dialect),
+        cast_only=before is not None and after is not None and _without_casts(before, dialect, after),
+        part=_part(before, after, dialect) if before is not None and after is not None else None,
     )
     _measure(graph, result, altered)
     return result
@@ -1494,23 +1521,62 @@ def _uncast(sql: str, dialect: str | None) -> str:
     return tree.sql(dialect=dialect)
 
 
-def _without_casts(sql: str, dialect: str | None) -> str:
-    """``sql`` with every cast replaced by what it casts, to tell a formula that changes only in
-    its casts."""
+def _parsed(sql: str, dialect: str | None) -> Any:
     import sqlglot
-    from sqlglot import exp
 
     from konstruct.core.sql import PARSE_ERRORS
 
     try:
-        tree = sqlglot.parse_one(sql, read=dialect)
+        return sqlglot.parse_one(sql, read=dialect)
     except PARSE_ERRORS:
-        return sql
-    bare = tree.transform(
-        lambda node: node.this if isinstance(node, exp.Cast) and node.this is not None else node
-    )
-    found: str = bare.sql(dialect=dialect, comments=False)
-    return found
+        return None
+
+
+def _without_casts(before: str, dialect: str | None, after: str) -> bool:
+    """Whether two formulas differ only in their casts, and in the brackets around them."""
+    from sqlglot import exp
+
+    trees = [_parsed(f, dialect) for f in (before, after)]
+    if before == after or any(t is None for t in trees):
+        return False
+
+    def bare(tree: Any) -> Any:
+        while isinstance(tree, exp.Cast | exp.Paren) and tree.this is not None:
+            tree = tree.this
+        for node in list(tree.find_all(exp.Cast, exp.Paren)):
+            inner = node.this
+            while isinstance(inner, exp.Cast | exp.Paren) and inner.this is not None:
+                inner = inner.this
+            if inner is not None and node.parent is not None:
+                node.replace(inner)
+        return tree
+
+    first, second = (bare(t) for t in trees)
+    return bool(first == second)
+
+
+def _part(before: str, after: str, dialect: str | None) -> tuple[str, str] | None:
+    """The smallest part of two formulas that differs: where every other argument of an
+    expression reads alike, the one argument that does not, as SQL, down to a column, or None
+    where they read alike or cannot be parsed."""
+    from sqlglot import exp
+
+    old, new = _parsed(before, dialect), _parsed(after, dialect)
+    if old is None or new is None or old == new:
+        return None
+    while type(old) is type(new) and set(old.args) == set(new.args) and not isinstance(old, exp.Column):
+        differ: list[tuple[Any, Any]] = []
+        for key in old.args:
+            a, b = old.args[key], new.args[key]
+            a, b = (a if isinstance(a, list) else [a]), (b if isinstance(b, list) else [b])
+            if len(a) != len(b):
+                differ = []
+                break
+            differ += [(x, y) for x, y in zip(a, b, strict=True) if x != y]
+        if len(differ) != 1 or not all(hasattr(n, 'sql') for n in differ[0]):
+            break
+        old, new = differ[0]
+    return old.sql(dialect=dialect, comments=False), new.sql(dialect=dialect, comments=False)
 
 
 def _counted(cast: Any) -> bool:
