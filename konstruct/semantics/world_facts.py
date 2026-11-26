@@ -562,8 +562,10 @@ def _renamed_in_place(
     renames: dict[str, str],
 ) -> dict[str, str]:
     """Proposed metrics renamed in their relation, perhaps changed besides, so their signatures
-    differ: where one proposal is gone from a relation and one is new in it, and their names share
-    a word, the new one is the old one renamed (``net_revenue`` as ``net_revenue_settled``)."""
+    differ: where one proposal is gone from a relation and one is new in it that holds the same
+    columns (a grouping column renamed names each number of the relation anew: ``fare by order
+    year`` as ``fare by revenue month``), or, one of each left, their names share a word, the new
+    one is the old one renamed (``net_revenue`` as ``net_revenue_settled``)."""
     by_relation: dict[str, tuple[list[str], list[str]]] = {}
     taken = set(renames.values())
     sides = (
@@ -579,6 +581,15 @@ def _renamed_in_place(
                 by_relation.setdefault(relations.pop(), ([], []))[side].append(name)
     found = {}
     for gone, came in by_relation.values():
+        held: dict[str, tuple[list[str], list[str]]] = {}
+        for side, names, facts in ((0, gone, old), (1, came, new)):
+            for name in names:
+                columns = jsonio.dumps(sorted(str(c) for c in facts[name].get('columns') or []))
+                held.setdefault(columns, ([], []))[side].append(name)
+        paired = {c[0]: g[0] for g, c in held.values() if len(g) == len(c) == 1}
+        found.update(paired)
+        gone = [n for n in gone if n not in paired.values()]
+        came = [n for n in came if n not in paired]
         if len(gone) == len(came) == 1 and _words(gone[0]) & _words(came[0]):
             found[came[0]] = gone[0]
     return found
