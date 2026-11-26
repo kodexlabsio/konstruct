@@ -1902,7 +1902,15 @@ def test_a_metric_conflict_names_an_average_of_averages(tmp_path: Path) -> None:
     )
 
 
-def test_a_count_under_a_condition_of_its_own_is_not_held_to_the_metrics(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "select sum(case when status <> 'returned' then 1 else 0 end) as completed_orders from main.orders",
+        'select sum(case when not is_open then 1 else 0 end) as completed_orders from main.flagged',
+        'select sum(case when not is_late then 1 else 0 end) as completed_orders from main.flagged',
+    ],
+)
+def test_a_count_under_a_condition_of_its_own_is_not_held_to_the_metrics(tmp_path: Path, sql: str) -> None:
     """A query that counts under a condition of its own chose its rows: one that keeps the same rows
     as the metric's by another column (an emergency visit is every visit not an admission, among
     the two kinds the model keeps) cannot be told from one that does not."""
@@ -1918,6 +1926,13 @@ def test_a_count_under_a_condition_of_its_own_is_not_held_to_the_metrics(tmp_pat
         measures=[
             {'name': 'done', 'agg': 'count', 'expr': "case when status = 'completed' then order_id end"}
         ],
+        models={
+            # A flag computed upstream, which the check reads as the column it is.
+            'flagged': (
+                "select o.order_id, case when o.status in ('placed', 'shipped') then true else false end as is_open, "
+                'case when o.ordered_at > p.ordered_at then true else false end as is_late '
+                'from main.orders o join main.stg_orders p on p.customer_id = o.customer_id'
+            )
+        },
     )
-    sql = "select sum(case when status <> 'returned' then 1 else 0 end) as completed_orders from main.orders"
     assert [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter'] == []
