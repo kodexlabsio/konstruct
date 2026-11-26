@@ -1635,3 +1635,42 @@ def test_a_seed_header_is_read_only_from_a_csv_file_outside_git(tmp_path: Path) 
         )
     project = dbt.read_project(tmp_path)
     assert project is not None and dbt.headed_seeds(graph, project) == {'seed.shop.a'}
+
+
+def test_the_same_condition_in_another_model_is_no_change_of_rows() -> None:
+    """A condition that reads alike once tables have their business names (the grouping by order
+    date, now in the staging of orders rather than read from the raw table) keeps the rows."""
+    from konstruct.analysis.review import _meaning
+    from konstruct.core.graph import Graph
+    from konstruct.semantics.world_facts import WorldChange
+
+    facts = {'proposed': True, 'source': 'aggregate', 'columns': ['daily.n'], 'formula': 'COUNT(*)'}
+    was = {**facts, 'rows': ['GROUP BY: db.raw.raw_orders.order_date']}
+    now = {**facts, 'rows': ['GROUP BY: db.main.stg_orders.order_date']}
+    change = WorldChange('metric', 'n', 'changed', was, now, {'rows': (was['rows'], now['rows'])})
+    assert _meaning(Graph(), change, {}, 'duckdb') is None
+    now = {
+        **facts,
+        'rows': ['GROUP BY: db.main.stg_orders.order_date', "WHERE: db.main.stg_orders.status = 'x'"],
+    }
+    change = WorldChange('metric', 'n', 'changed', was, now, {'rows': (was['rows'], now['rows'])})
+    found = _meaning(Graph(), change, {}, 'duckdb')
+    assert found is not None and found.plain == ["now keeps only orders whose status is 'x'"], (
+        found and found.plain
+    )
+
+
+def test_a_number_computed_from_a_model_that_cannot_be_read_is_not_compared(tmp_path: Path) -> None:
+    """Its formula at the unread side reads columns that side does not know: the comment names the
+    model as not checked, and the notes count the numbers computed from it."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'models/top.sql': "select sum(lifetime_value) as total_value from {{ ref('customers') }}\n",
+    }
+    result = _shop(tmp_path / 'shop', files, {'models/customers.sql': UNREADABLE}).review('main')
+    assert result.unreadable and result.changes == [], [c.name for c in result.changes]
+    assert any('computed from a changed model that could not be read' in n for n in result.notes), (
+        result.notes
+    )
