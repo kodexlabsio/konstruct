@@ -268,6 +268,10 @@ def _field(kind: str, name: str, before: Any, after: Any, say: _Wording) -> list
         return [f'no longer: {say.condition(str(r))}' for r in gone] + [
             f'now: {say.condition(str(r))}' for r in new
         ]
+    if name == 'digest':
+        # The digest of a formula composed only so far: the words are in its formula's change, or
+        # where that reads alike, the change is upstream of it.
+        return [] if not (before and after) else ['its formula changed upstream of where it is composed to']
     if name == 'confidence':
         return [_trust(before, after)]
     if name == 'check':
