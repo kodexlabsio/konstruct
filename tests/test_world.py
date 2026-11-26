@@ -949,3 +949,26 @@ def test_a_relation_grouped_in_two_readings_by_one_key_keeps_its_grain() -> None
     g.add_edge(total.id, 'model.shop.orders#amount', 'derived_from', transform='transformed')
     [proposed] = [m for m in metrics(g).metrics if [c.column for c in m.columns] == ['spend.total']]
     assert proposed.grain == 'one row per customer'
+
+
+def test_each_column_s_sql_is_parsed_once_however_many_tests_read_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whether a column is an aggregate, a ratio, a row-level measure or a flag is read from one
+    parse of its SQL, not one parse for each test, which cost a quarter of a second a build."""
+    import sqlglot
+
+    from konstruct.semantics import world
+
+    graph = _shop()
+    ontology = derive(graph)
+    world._parsed.cache_clear()
+    parsed: list[str] = []
+    real = sqlglot.parse_one
+
+    def counted(sql: str, *args: object, **kwargs: object) -> object:
+        parsed.append(sql)
+        return real(sql, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(sqlglot, 'parse_one', counted)
+    all_metrics(graph, ontology, compose=False)
+    all_metrics(graph, ontology, compose=False)
+    assert parsed and len(parsed) == len(set(parsed))
