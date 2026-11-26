@@ -2464,11 +2464,12 @@ class Project:
                 (see :meth:`conflicts`), not a pair of columns that share only a name or that are
                 one measure at another grain, which the gate otherwise reports too.
             only_new: Stop the change only on what it brings: a conflicting definition the base,
-                built from its files, has as well is kept in ``existing`` and does not fail the
-                gate, as the GitHub Action does by default.
+                built from its files, has as well, between the same two columns, is kept in
+                ``existing`` and does not fail the gate, as the GitHub Action does with
+                ``gate-only-new``.
             name_only_listed: Do not stop the change on a conflicting definition between columns
-                that share only a name: it is kept in ``name_only``, as the GitHub Action does by
-                default.
+                that share only a name, unless both sum or average an amount: it is kept in
+                ``name_only``, as the GitHub Action does with ``gate-name-only-listed``.
 
         Example::
 
