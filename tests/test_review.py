@@ -1499,6 +1499,8 @@ def test_a_cast_to_a_double_keeps_the_number_and_a_null_only_difference_is_said(
         return _kept('formula', {'formula': before}, {'formula': after}, 'duckdb', True)
 
     assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DOUBLE))')
+    assert kept('products.price', 'CAST(products.price AS DOUBLE)')
+    assert kept('products.price', 'CAST(CAST(products.price AS FLOAT) AS DOUBLE)')
     assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(10, 2)))')
     assert not kept('orders.amount / 100', 'ROUND(orders.amount / 100, 2)')
     verdict = _verdict(
