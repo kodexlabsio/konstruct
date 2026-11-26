@@ -1475,3 +1475,23 @@ def test_a_cast_to_a_double_keeps_the_number_and_a_null_only_difference_is_said(
     )
     assert verdict is not None and not verdict.equal and verdict.equal_without_nulls
     assert 'equal on every input' in WITHOUT_NULLS
+
+
+@pytest.mark.parametrize(
+    'schema', ["{{ env_var('RAW_SCHEMA', 'raw') }}", '{{ target.schema }}', "{{ var('raw_schema', 'raw') }}"]
+)
+def test_a_sources_schema_written_as_jinja_is_rendered(tmp_path: Path, schema: str) -> None:
+    """A source's schema written as a template is rendered by the sandbox with its defaults, so
+    the filter changed on the model reading it is found, and no template text is printed."""
+    sources = SOURCES.replace('  - name: raw\n', f'  - name: raw\n    schema: "{schema}"\n')
+    model = "select order_id, amount from {{ source('raw', 'orders') }} where status = 'completed'\n"
+    tested = 'version: 2\nmodels:\n  - name: fct_orders\n    columns:\n      - name: order_id\n        data_tests: [unique]\n'
+    files = {'models/sources.yml': sources, 'models/fct_orders.sql': model, 'models/schema.yml': tested}
+    change = {'models/fct_orders.sql': model.replace("= 'completed'", "in ('completed', 'shipped')")}
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    text = result.markdown()
+    assert '{{' not in text and 'env_var' not in text, text
+    assert [c.name for c in result.changes if 'rows' in c.fields], text
+    relation = result.diff.relations[0] if result.diff is not None else None
+    assert relation is not None and relation.conditions_added, text
+    assert all('.raw.orders.' in c or '.main.orders.' in c for c in relation.conditions_added)
