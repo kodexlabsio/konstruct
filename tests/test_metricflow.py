@@ -2057,13 +2057,12 @@ def _completed(tmp_path: Path) -> Project:
             },
         ],
         models={
-            # Flags computed upstream, which the check reads as the columns they are made of.
+            # A flag computed upstream from other columns.
             'flagged': (
                 "select o.order_id, case when o.status in ('placed', 'shipped') then true else false end as is_open, "
                 'case when o.ordered_at > p.ordered_at then true else false end as is_late '
                 'from main.orders o join main.stg_orders p on p.customer_id = o.customer_id'
             ),
-            'marked': "select order_id, status = 'completed' as is_done from main.orders",
         },
     )
 
@@ -2084,6 +2083,44 @@ def test_a_count_under_a_condition_on_another_column_is_not_held_to_the_metrics(
     admission, among the two kinds the model keeps) cannot be told from one that does not."""
     project = _completed(tmp_path)
     assert [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter'] == []
+
+
+def test_a_count_under_a_condition_of_its_own_is_held_only_to_the_metrics_conjuncts_on_its_columns(
+    tmp_path: Path,
+) -> None:
+    """A metric counts the completed orders over 100 that were returned late; a model's flag says
+    an order was returned late only of a completed order over 100. A query that counts by the flag
+    applies the conjunct on the flag, and chose the rest of its rows by it, maybe the same rows as
+    the metric's other conjuncts by another column."""
+    project = make_project(
+        tmp_path,
+        metrics={
+            'late_returns': {
+                'type': 'simple',
+                'label': 'Late returns',
+                'type_params': {'measure': {'name': 'late'}},
+            }
+        },
+        measures=[
+            {
+                'name': 'late',
+                'agg': 'sum',
+                'expr': "case when status = 'completed' and amount > 100 and is_late then 1 else 0 end",
+            }
+        ],
+        models={
+            'orders': (
+                'select order_id, customer_id, status, ordered_at, amount, '
+                "case when status = 'completed' and amount > 100 and ordered_at < '2024-01-01' then true "
+                'else false end as is_late from main.stg_orders'
+            )
+        },
+    )
+    sql = 'select sum(case when is_late then 1 else 0 end) as late_returns from main.orders'
+    assert [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter'] == []
+    unflagged = "select sum(case when status = 'returned' then 1 else 0 end) as late_returns from main.orders"
+    [finding] = [f for f in project.check_sql(unflagged).findings if f.rule == 'missing-filter']
+    assert "requires orders.status = 'completed'" in finding.message
 
 
 @pytest.mark.parametrize(
@@ -2111,17 +2148,14 @@ def test_a_count_under_a_condition_on_another_column_is_not_held_to_the_metrics(
             'from main.orders',
             "orders.status <> 'completed'",
         ),
-        ('select sum(case when not is_done then 1 else 0 end) as completed_orders from main.marked', None),
     ],
 )
 def test_a_count_under_a_condition_on_the_metrics_column_is_held_to_the_metrics(
-    tmp_path: Path, sql: str, other: str | None
+    tmp_path: Path, sql: str, other: str
 ) -> None:
-    """A query that counts under a condition of its own on a column the metric's condition reads,
-    as written or as the columns it is made of, keeps other rows than the metric's unless the
-    conditions are the same."""
+    """A query that counts under a condition of its own on a column the metric's condition reads
+    keeps other rows than the metric's unless the conditions are the same."""
     project = _completed(tmp_path)
     [finding] = [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter']
     assert "requires orders.status = 'completed', which the query does not apply" in finding.message
-    if other is not None:
-        assert finding.message.endswith(f'it filters the same column with {other}')
+    assert finding.message.endswith(f'it filters the same column with {other}')
