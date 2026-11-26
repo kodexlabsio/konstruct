@@ -25,7 +25,7 @@ jobs:
 | `fail-on-breaking` | `true` | Fail the check on a breaking change, or on a changed model something reads that cannot be read at the head |
 | `gate` | `false` | Run [`konstruct gate`](#the-gate) and fail the check when it fails |
 | `build-args` | `--no-warehouse --no-dbt` | Arguments for `konstruct build`. The default needs no credentials and never runs the pull request's dbt macros. Without `--no-warehouse`, see [Reading a Warehouse](#reading-a-warehouse) |
-| `effect` | `seeds` | What the comment's data effect runs on: `seeds`, a DuckDB file inside the workspace holding a sample without secrets, or `none` (see [The Data Effect](#the-data-effect)) |
+| `effect` | `none` | What the comment's data effect runs on: `seeds`, a DuckDB file inside the workspace holding a sample without secrets, or `none` (see [The Data Effect](#the-data-effect)). A project's seeds seldom hold rows a change moves, so the comment leaves the data effect out unless this asks for it |
 | `effect-warehouse` | none | A warehouse reached with secrets for the data effect, in place of `effect`: `snowflake`, `bigquery`, `databricks`, `trino` or a Postgres URL. Used only with `trusted-warehouse` |
 | `trusted-warehouse` | `false` | Allow `effect-warehouse`, on `push`, `workflow_dispatch` and `merge_group` runs and pull requests from the repository's own branches only |
 | `extras` | none | Konstruct extras, such as `snowflake` |
@@ -102,7 +102,7 @@ and for one that only adds a column:
 
 | `effect` | What it runs on |
 |----------|-----------------|
-| `seeds` (the default) | Two DuckDB files in a private temporary directory, one for the base and one for the head, each made from the project's dbt seeds with the measured model and every dbt model on its way built on them from its files as they are on that side, by Konstruct's sandboxed rendering. dbt is not run. A number is measured at its own model, so the effect includes every change on its way |
+| `seeds` | Two DuckDB files in a private temporary directory, one for the base and one for the head, each made from the project's dbt seeds with the measured model and every dbt model on its way built on them from its files as they are on that side, by Konstruct's sandboxed rendering. dbt is not run. A number is measured at its own model, so the effect includes every change on its way |
 | a DuckDB file inside the workspace | A sample that holds no secrets, committed or made by an earlier step. A link, or a file outside the workspace, is refused |
 | `none` | Nothing: the comment says what would be checked and gives the command |
 
