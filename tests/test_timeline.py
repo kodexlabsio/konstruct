@@ -1900,3 +1900,16 @@ def test_a_world_the_cache_cannot_hold_is_not_kept(
         assert len(list(private_cache.glob('world-*.json'))) == 1
     finally:
         worlds.close()
+
+
+@pytest.mark.parametrize(
+    ('name', 'database'), [('shop', 'shop'), ('3rd_shop', '_3rd_shop'), ('café', 'caf_')]
+)
+def test_a_project_without_a_manifest_is_in_a_database_with_a_plain_name(
+    tmp_path: Path, name: str, database: str
+) -> None:
+    from konstruct.inputs.dbt_commit import _default
+
+    (tmp_path / 'dbt_project.yml').write_text(f"name: '{name}'\nversion: '1.0'\n", encoding='utf-8')
+    project = dbt.read_project(tmp_path)
+    assert project is not None and _default(project, name)['database'] == database

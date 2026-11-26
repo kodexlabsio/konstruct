@@ -1610,3 +1610,28 @@ def test_a_file_name_that_is_not_utf8_is_left_out(tmp_path: Path) -> None:
     change = {'models/customers.sql': READABLE.replace('sum(amount)', 'sum(amount) * 2')}
     result = _shop(root, files, change).review('main')
     assert [c.name for c in result.changes if 'formula' in c.fields] == ['lifetime value']
+
+
+def test_a_seed_header_is_read_only_from_a_csv_file_outside_git(tmp_path: Path) -> None:
+    from konstruct.core.graph import Graph, Node
+    from konstruct.inputs import dbt
+
+    (tmp_path / 'dbt_project.yml').write_text("name: shop\nversion: '1.0'\n")
+    for path in ('seeds/a.csv', '.git/b.csv', 'seeds/c.txt'):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text('x,y\n1,2\n')
+    graph = Graph()
+    graph.meta['root'] = str(tmp_path)
+    for name, path in (('a', 'seeds/a.csv'), ('b', '.git/b.csv'), ('c', 'seeds/c.txt')):
+        graph.add_node(
+            Node(
+                id=f'seed.shop.{name}',
+                kind='seed',
+                name=name,
+                relation=f'shop.main.{name}',
+                path=path,
+                origins=['dbt'],
+            )
+        )
+    project = dbt.read_project(tmp_path)
+    assert project is not None and dbt.headed_seeds(graph, project) == {'seed.shop.a'}
