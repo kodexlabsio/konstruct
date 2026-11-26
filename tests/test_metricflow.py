@@ -1097,7 +1097,9 @@ def test_a_ratio_divides_as_a_double_where_integers_divide_to_an_integer(shop: P
     manifest = json.loads((shop.root / 'target' / 'manifest.json').read_text())
     layer = semantic_layer(manifest, lambda item: item.get('original_file_path'))
     by_dialect = {
-        dialect: {t.metric: t.formula for t in terms(shop.graph, layer, dialect)[0]}['average_order_value']
+        dialect: {t.metric: t.formula for t in terms(shop.graph, layer, dialect, frozenset())[0]}[
+            'average_order_value'
+        ]
         for dialect in ('postgres', 'duckdb')
     }
     assert by_dialect['postgres'] == (
@@ -1406,6 +1408,29 @@ def test_a_measure_of_a_column_its_model_lacks_is_warned_of_and_a_finding(tmp_pa
     assert found.command == "konstruct define 'Total Revenue'"
     shown = str(project.define('Total Revenue'))
     assert 'formula      none: it reads total_amount, which its model does not have' in shown
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        # A star over a relation the graph does not know: the columns are its YAML's and the one named.
+        'select *, 1 as one from ext.unknown_orders',
+        'select o.*, s.status as s2 from ext.unknown_orders o join main.stg_orders s on s.order_id = o.order_id',
+        'select * from ext.unknown_orders',
+    ],
+)
+def test_a_measure_of_a_model_whose_columns_are_not_all_known_does_not_lack_one(
+    tmp_path: Path, sql: str
+) -> None:
+    project = make_project(
+        tmp_path,
+        metrics={'revenue': {'type': 'simple', 'type_params': {'measure': {'name': 'order_total'}}}},
+        models={'orders': sql},
+        tests={'orders_id_unique': {'model': 'orders', 'column': 'order_id', 'test': 'unique'}},
+    )
+    assert [w for w in project.graph.warnings if 'does not have' in w] == []
+    assert all(not n.attrs.get('lacking_columns') for n in project.graph.nodes.values() if n.kind == 'term')
+    assert [f for f in project.findings().findings if f.kind == 'definition'] == []
 
 
 def test_a_metric_pair_that_differs_only_in_grain_is_no_finding(tmp_path: Path) -> None:
