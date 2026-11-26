@@ -380,6 +380,16 @@ class Conflict:
             return 4 if same else 1
         return 0
 
+    def keeps(self, side: str) -> str | None:
+        """The rows only ``side`` (``a`` or ``b``) keeps, as a phrase (``the rows where status =
+        'active'``), of the predicates that can change a value it gives; None when it has none."""
+        assessed = self.assessed
+        if assessed is None or self.kind != MEASURE:
+            return None
+        mine = self.a if side == 'a' else self.b
+        changing = [p for p in assessed.only.get(side, []) if _changes(p, mine)]
+        return _rules(changing) if changing else None
+
     def explanation(self) -> str:
         """The difference that matters most, in one plain sentence: the rows each side counts that
         the other does not, the value column one side adds, the grains, or where the two formulas
