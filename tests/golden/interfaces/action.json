@@ -20,5 +20,6 @@
  "action output json": "output",
  "action output meaning": "output",
  "action output report": "output",
- "action output summary": "output"
+ "action output summary": "output",
+ "action output unknown": "output"
 }
