@@ -869,6 +869,35 @@ def test_a_rollup_of_the_metric_at_another_grain_is_no_conflict(tmp_path: Path) 
         assert not [d for d in conflict.differences if d.kind == 'aggregation' and 'none' in d.detail]
 
 
+def test_a_metric_against_another_formula_at_another_grain_is_a_measure_pair(tmp_path: Path) -> None:
+    # A constant factor, or rows of another source added by a union, is another number at any
+    # grain, not the metric rolled up.
+    project = make_project(
+        tmp_path,
+        {'revenue': {'type': 'simple', 'type_params': {'measure': {'name': 'order_total'}}}},
+        models={
+            'pence': 'select customer_id, sum(amount) * 100 as revenue from main.orders group by 1',
+            'net': 'select customer_id, sum(amount) / 1.2 as revenue from main.orders group by 1',
+            'doubled': 'select ordered_at, round(sum(amount) * 2, 2) as revenue from main.orders group by 1',
+            'merged': (
+                'select customer_id, sum(amount) as revenue from (select customer_id, amount from main.orders '
+                'union all select customer_id, price as amount from raw.orders) x group by 1'
+            ),
+            'daily': 'select ordered_at, sum(amount) as revenue from main.orders group by 1',
+            'monthly': (
+                "select date_trunc('month', ordered_at) as month, sum(revenue) * 100 as revenue "
+                'from main.daily group by 1'
+            ),
+        },
+    )
+    found = {c.b.label: c for c in project.conflicts().conflicts if c.a.metric}
+    for label in ('pence.revenue', 'net.revenue', 'doubled.revenue', 'merged.revenue', 'monthly.revenue'):
+        assert found[label].kind == 'measure', label
+        assert [d.kind for d in found[label].differences] == ['formula'], label
+    if 'daily.revenue' in found:
+        assert found['daily.revenue'].kind == 'grain'
+
+
 @pytest.fixture(scope='module')
 def counts(tmp_path_factory: pytest.TempPathFactory) -> Project:
     """Counts and averages a query can write other ways."""

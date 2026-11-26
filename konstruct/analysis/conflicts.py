@@ -366,7 +366,7 @@ class Conflict:
         if self.kind == NAME:
             return 0
         kinds = {d.kind for d in self.differences if _definitional(d)}
-        same = not self.grains_differ
+        same = not _another_grain(self.a, self.b)
         if kinds & {'filter', 'source'}:
             named = self.a.column.rsplit('#', 1)[-1] == self.b.column.rsplit('#', 1)[-1]
             return 4 if same and self.a.grain is not None else 3 if named else 2
@@ -502,6 +502,13 @@ def _plain(formula: str | None, dialect: str | None) -> str | None:
 def _grain_key(side: Side) -> frozenset[str] | None:
     # A metric has no grain of its own: it is asked for at any of its semantic model's.
     return None if side.metric or side.grain_sources is None else frozenset(side.grain_sources)
+
+
+def _another_grain(a: Side, b: Side) -> bool:
+    """Whether the two are at grains that are not one, so that what tells them apart may be what
+    the grain brings: never for a metric, which is asked for at the other side's grain, and whose
+    roll-ups to another grain :func:`find_conflicts` tells apart itself."""
+    return not (a.metric or b.metric) and _grain_key(a) != _grain_key(b)
 
 
 def _per(grain: list[str] | None) -> str:
@@ -1713,7 +1720,7 @@ class _Finder:
         out; ``grain`` when only the grain, a join or the aggregation a grain brings does."""
         strong = {d.kind for d in differences if _definitional(d)}
         counts = bool(assessed.only['a'] or assessed.only['b'] or assessed.values)
-        if _grain_key(a) != _grain_key(b):
+        if _another_grain(a, b):
             # At another grain, a formula or a key it counts by is what the grain brings; only a
             # filter or another amount read says the two count something else.
             return MEASURE if counts else SEGMENT if assessed.segment else GRAIN
@@ -1892,22 +1899,36 @@ def _keeps_null(condition: str, dialect: str | None) -> bool:
 def _sums_of(formula: str | None, column: str, dialect: str | None) -> bool:
     """Whether ``formula``, over the column ``column`` (a qualified name), only adds it up, at any
     number of grains: ``SUM(x)``, ``ROUND(SUM(SUM(x)), 2)``. Each sum of a sum is the same measure
-    rolled up."""
+    rolled up; a constant factor (``SUM(x) * 100``) or a filter is another number."""
     try:
         tree = sqlglot.parse_one(formula, read=dialect) if formula else None
     except PARSE_ERRORS:
         return False
-    node = _aggregate(tree)
+    node = _rounded(tree)
     if not isinstance(node, exp.Sum):
         return False
     while isinstance(node, exp.Sum):
         inner = node.this
-        node = _aggregate(inner)
+        node = _rounded(inner)
         if node is None:
             while isinstance(inner, (exp.Paren, exp.Cast, exp.TryCast)):
                 inner = inner.this
             return isinstance(inner, exp.Column) and inner.sql(dialect=dialect) == column
     return False
+
+
+def _rounded(node: exp.Expr | None) -> exp.AggFunc | None:
+    """The aggregate ``node`` is through wrappers that keep its value but for rounding (brackets,
+    ``CAST``, ``ROUND``, ``COALESCE(x, 0)``), or None: unlike :func:`_aggregate`, not through a
+    constant factor or a ``FILTER``, which change it."""
+    while node is not None and not isinstance(node, exp.AggFunc):
+        if isinstance(node, (exp.Paren, exp.Cast, exp.TryCast, exp.Round)) or (
+            isinstance(node, exp.Coalesce) and len(node.expressions) == 1 and node.expressions[0].is_number
+        ):
+            node = node.this
+        else:
+            return None
+    return node
 
 
 def _likely(conflict: Conflict) -> tuple[int, bool, int, int, str, str, str]:
