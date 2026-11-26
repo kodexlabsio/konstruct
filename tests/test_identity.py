@@ -79,6 +79,10 @@ SAME = [
         "CASE WHEN a > 0 THEN 'y' ELSE s END IN ('q', 'p')",
     ),
     ("CASE WHEN a > 0 THEN 'x' END <> 'p'", "CASE WHEN a > 0 THEN 'y' END <> 'p'"),
+    (
+        "CASE WHEN CASE WHEN s IS NULL THEN 'Unkown' ELSE TRIM(s) END = 'Cancelled' THEN TRUE ELSE FALSE END",
+        "CASE WHEN CASE WHEN s IS NULL THEN 'Unknown' ELSE TRIM(s) END = 'Cancelled' THEN TRUE ELSE FALSE END",
+    ),
 ]
 
 # The same only when no source value is NULL and every group has rows.
