@@ -134,6 +134,9 @@ class PairOnData:
     """Why the pair was not run, when it was not."""
     term: str | None = None
     """The business term of dbt's semantic layer a side is the metric of, when one is."""
+    unkeyed: str | None = None
+    """Why the grain the metric was asked for at matches no rows, when no column does: its column
+    is NULL on a row (MetricFlow's group of the rows with no value), or repeats on one side."""
     additive: bool = True
     """Whether both sides add up over rows (a sum, a count or an amount per row), so that their
     totals mean something. An average, a rate, a price or a maximum does not: its totals are not
@@ -180,7 +183,8 @@ class PairOnData:
             return f'not comparable without a shared key: no column identifies the rows of both ({rows}), and the values do not add up over rows'
         if self.key is None:
             rows = f'{_count(self.rows_a or 0, "row")} against {self.rows_b or 0}'
-            found = f'no column identifies the rows of both, so only the totals are compared: {rows}'
+            why = f' ({self.unkeyed})' if self.unkeyed else ''
+            found = f'no column identifies the rows of both{why}, so only the totals are compared: {rows}'
             return f'{found}; {totals or "the values are not numbers"}'
         if self.agrees:
             text = f'{self.a} and {self.b} agree on every one of the {self.matched} {self.key} values'
@@ -454,6 +458,19 @@ def _key_columns(graph: Graph) -> dict[str, list[str]]:
     return keys
 
 
+def _unkeyed(grain: list[str], outputs: list[Output], labels: tuple[str, str]) -> str | None:
+    """Why no column of ``grain`` matches the two sides' rows: the first that is NULL on a row,
+    or repeats, of one side."""
+    for name in grain:
+        for (columns, rows), label in zip(outputs, labels, strict=True):
+            values = [r[columns.index(name)] for r in rows]
+            if None in values:
+                return f'{name} is NULL on a row of {label}'
+            if len({_value(v) for v in values}) != len(values):
+                return f'{name} repeats in {label}'
+    return None
+
+
 def _unique(rows: list[tuple[Any, ...]], index: int) -> bool:
     values = [r[index] for r in rows]
     return None not in values and len({_value(v) for v in values}) == len(values)
@@ -640,20 +657,26 @@ class _Runner:
                 this=self._tree(held).copy(), alias=exp.TableAlias(this=exp.to_identifier(alias[first]))
             )
         )
+        # Each relation is joined once, on every join that reaches it, as the last of the relations
+        # the join reads that the query joins: two joins to it are not two copies of its rows.
+        on: dict[str, list[exp.Expr]] = {}
         for text in term.attrs.get('joins') or []:
             condition = rewritten(text)
-            joined = [r for r in relations if r != first and alias[r] in condition.sql()]
-            for rid in joined:
-                column = next(c for c in reads if c.parent == rid)
-                query = query.join(
-                    exp.Subquery(
-                        this=self._tree(column).copy(),
-                        alias=exp.TableAlias(this=exp.to_identifier(alias[rid])),
-                    ),
-                    on=condition,
-                    # MetricFlow joins a dimension's semantic model outer, keeping the metric's rows.
-                    join_type='left',
-                )
+            named = {c.table for c in condition.find_all(exp.Column)}
+            joined = [r for r in relations if r != first and alias[r] in named]
+            if joined:
+                on.setdefault(joined[-1], []).append(condition)
+        for rid, conditions in ((r, on[r]) for r in relations if r in on):
+            column = next(c for c in reads if c.parent == rid)
+            query = query.join(
+                exp.Subquery(
+                    this=self._tree(column).copy(),
+                    alias=exp.TableAlias(this=exp.to_identifier(alias[rid])),
+                ),
+                on=exp.and_(*conditions) if len(conditions) > 1 else conditions[0],
+                # MetricFlow joins a dimension's semantic model outer, keeping the metric's rows.
+                join_type='left',
+            )
         filters = [rewritten(t) for t in term.attrs.get('filters') or []]
         if filters:
             query = query.where(exp.and_(*filters) if len(filters) > 1 else filters[0])
@@ -740,6 +763,8 @@ class _Runner:
             ),
             None,
         )
+        if key is None:
+            pair.unkeyed = _unkeyed([g for g in grain if g in keys], outputs, (pair.a, pair.b))
         counted = compare(outputs[0], outputs[1], key, wanted[0], wanted[1])
         for name in (
             'key',

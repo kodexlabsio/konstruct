@@ -1890,8 +1890,19 @@ def _keeps_null(condition: str, dialect: str | None) -> bool:
         tree = sqlglot.parse_one(condition, read=dialect)
     except PARSE_ERRORS:
         return True
+
+    def negated(node: exp.Expr) -> bool:
+        flips, parent = False, node.parent
+        while isinstance(parent, (exp.Not, exp.Paren)):
+            flips ^= isinstance(parent, exp.Not)
+            parent = parent.parent
+        return flips
+
+    # ``x IS NULL`` holds where x is NULL, and so does ``NOT x IS TRUE``; ``x IS TRUE``, ``x IS
+    # FALSE`` and ``x IS NOT NULL`` never do.
     return any(
-        isinstance(n, (exp.Or, exp.Coalesce)) or (isinstance(n, exp.Is) and not isinstance(n.parent, exp.Not))
+        isinstance(n, (exp.Or, exp.Coalesce))
+        or (isinstance(n, exp.Is) and isinstance(n.expression, exp.Null) != negated(n))
         for n in tree.walk()
     )
 

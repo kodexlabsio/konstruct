@@ -973,6 +973,7 @@ def counts(tmp_path_factory: pytest.TempPathFactory) -> Project:
                 'type_params': {'measure': {'name': 'order_rows'}},
                 'filter': _where("{{ Dimension('order__is_completed') }}"),
             },
+            'buyers': {'type': 'simple', 'type_params': {'measure': {'name': 'customer_count'}}},
         },
         measures=[
             {'name': 'with_customer', 'agg': 'count', 'expr': 'customer_id'},
@@ -1305,6 +1306,30 @@ def test_verify_conflicts_runs_a_metric_at_the_other_sides_grain(tmp_path: Path)
     assert pair.agrees is False
 
 
+def test_verify_conflicts_says_why_a_grain_with_a_null_key_compares_totals(tmp_path: Path) -> None:
+    from konstruct.analysis.conflict_data import conflicts_on_data
+
+    project = make_project(tmp_path)
+    con = duckdb.connect(str(tmp_path / 'shop.duckdb'))
+    # An order of no customer: MetricFlow gives its revenue a group of its own, which no key matches.
+    con.execute(
+        "insert into raw.orders values (1, 10, 'completed', 5, 2, '2024-01-01'), "
+        "(2, null, 'completed', 3, 1, '2024-01-02')"
+    )
+    con.close()
+    conflicts = project.conflicts()
+    conflicts.conflicts = [c for c in conflicts.conflicts if c.a.metric]
+    [pair] = conflicts_on_data(
+        project.graph, project.root, tmp_path / 'shop.duckdb', conflicts=conflicts, every=True
+    ).pairs
+    assert pair.key is None
+    assert pair.unkeyed == 'customer_id is NULL on a row of orders.amount (Revenue)'
+    assert pair.summary().startswith(
+        'no column identifies the rows of both (customer_id is NULL on a row of orders.amount (Revenue)), '
+        'so only the totals are compared'
+    )
+
+
 def test_a_metric_conflict_leads_the_findings(tmp_path: Path) -> None:
     # The project's own metric against a model that computes it another way is the first thing a
     # new user is shown, in one sentence that says what differs, before the data is read.
@@ -1554,6 +1579,14 @@ def test_verify_conflicts_joins_a_dimension_outer_as_metricflow_does(tmp_path: P
     [pair] = found.pairs
     # Order 2 has no customer row and order 3's customer no tier: 7 + 4 = 11, against 22.
     assert (pair.total_a, pair.total_b) == (11.0, 22.0)
+    # Two joins to one semantic model join it once, on both.
+    term = next(n for n in project.graph.nodes.values() if n.kind == 'term' and n.name == 'untiered_revenue')
+    term.attrs['joins'] = [*term.attrs['joins'], 'cust.customer_id = orders.customer_id']
+    [pair] = conflicts_on_data(
+        project.graph, project.root, tmp_path / 'shop.duckdb', conflicts=conflicts, every=True
+    ).pairs
+    assert pair.skipped is None, pair.skipped
+    assert (pair.total_a, pair.total_b) == (11.0, 22.0)
 
 
 _SEMANTIC = (
@@ -1691,4 +1724,11 @@ def test_a_distinct_count_against_a_count_of_rows_is_a_note(counts: Project) -> 
         'from main.orders'
     ).findings
     assert (finding.rule, finding.severity) == ('formula-differs', 'info')
+    assert finding.message.endswith('the same where no two of its rows have one orders.customer_id')
+
+
+def test_a_count_of_rows_against_a_distinct_count_is_a_warning(counts: Project) -> None:
+    # The metric counts each customer once; a count of their rows counts a customer per order.
+    [finding] = counts.check_sql('select count(customer_id) as buyers from main.orders').findings
+    assert (finding.rule, finding.severity) == ('formula-differs', 'warning')
     assert finding.message.endswith('the same where no two of its rows have one orders.customer_id')
