@@ -3924,3 +3924,22 @@ def test_a_query_named_for_a_sibling_or_a_retired_term_is_held_to_it(siblings: C
         siblings.check('select sum(product_price) - sum(supply_cost) from mart.order_items'), 'missing-filter'
     )
     assert finding.term == 'Supply cost'
+
+
+def test_a_measure_read_many_ways_up_a_chain_of_ctes_is_placed_in_linear_time(shop: Checker) -> None:
+    """Each CTE reads the one before twice, so the paths from the measure up to the result double
+    at each level; the scopes that read it are each looked at once, not once per path."""
+    levels = 10
+    ctes = [
+        'm0 as (select o.customer_id, sum(o.amount) as net_revenue from raw.orders o group by 1)',
+        *(
+            f'm{i} as (select a.customer_id, a.net_revenue from m{i - 1} a '
+            f'join m{i - 1} b on a.customer_id = b.customer_id)'
+            for i in range(1, levels + 1)
+        ),
+    ]
+    sql = f'with {", ".join(ctes)} select * from m{levels}'
+    started = cpu_seconds()
+    found = only(shop.check(sql), 'missing-filter')
+    assert cpu_seconds() - started < 10
+    assert found.term == 'Net revenue'
