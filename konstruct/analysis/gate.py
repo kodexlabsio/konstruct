@@ -38,8 +38,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from konstruct.analysis import sensitivity
-from konstruct.analysis.conflicts import MEASURE, Conflicts, find_conflicts
-from konstruct.analysis.diff import Diff, RelationChange
+from konstruct.analysis.conflicts import MEASURE, Conflict, Conflicts, find_conflicts
+from konstruct.analysis.diff import Diff, RelationChange, code_cell, text_cell
 from konstruct.core.graph import Graph, column_id
 from konstruct.plugins.api import API_VERSION, CheckContext, Finding, finding_problem, one_line
 from konstruct.plugins.registry import describe
@@ -65,6 +65,9 @@ class Gate:
     laws_from: str | None = None
     """Where the data laws the change is judged against came from (``konstruct-out/laws.json at
     main``), or that there were none, so no data law was checked."""
+    existing: list[Finding] = field(default_factory=list)
+    """With ``only_new``, the findings the base has as well, which the change did not bring and
+    which do not stop it."""
 
     @property
     def passed(self) -> bool:
@@ -103,8 +106,19 @@ class Gate:
         if self.findings:
             lines += ['', '| Rule | Finding | Fix |', '|---|---|---|']
             for finding in self.findings:
-                where = f' (`{_cell(finding.path)}`)' if finding.path else ''
-                lines.append(f'| `{finding.rule}` | {_cell(finding.message)}{where} | {_cell(finding.fix)} |')
+                where = f' ({code_cell(finding.path)})' if finding.path else ''
+                lines.append(
+                    f'| {code_cell(finding.rule)} | {text_cell(finding.message)}{where} | {text_cell(finding.fix)} |'
+                )
+        if self.existing:
+            count = len(self.existing)
+            lines += [
+                '',
+                f'{count} finding{"s" if count != 1 else ""} the base has as well {"are" if count != 1 else "is"} '
+                'not counted, as the change did not bring '
+                f'{"them" if count != 1 else "it"} (`konstruct gate` without `--only-new` lists '
+                f'{"them" if count != 1 else "it"}).',
+            ]
         if self.laws_from:
             lines += ['', f'Data laws: {self.laws_from}.']
         return '\n'.join(lines) + '\n'
@@ -117,12 +131,28 @@ class Gate:
             'summary': self.summary(),
             'findings': [{**asdict(f), 'fix': f.fix} for f in self.findings],
             'laws_from': self.laws_from,
+            'changed': self.changed,
+            'existing': [{**asdict(f), 'fix': f.fix} for f in self.existing],
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Gate:
+        """The result :meth:`to_dict` gave, read back, as the GitHub Action reads the gate's JSON
+        to put its findings in the pull request comment."""
 
-def _cell(text: str) -> str:
-    """``text`` in a markdown table cell, where a ``|`` would end the cell."""
-    return text.replace('|', '\\|')
+        def read(found: list[dict[str, Any]] | None) -> list[Finding]:
+            return [
+                Finding(str(f['rule']), str(f['message']), f.get('path'), str(f.get('fix') or ''))
+                for f in found or []
+            ]
+
+        return cls(
+            base=str(data.get('base') or ''),
+            findings=read(data.get('findings')),
+            changed=int(data.get('changed') or 0),
+            laws_from=data.get('laws_from'),
+            existing=read(data.get('existing')),
+        )
 
 
 def _changed_columns(graph: Graph, diff: Diff) -> dict[str, RelationChange]:
@@ -168,6 +198,7 @@ def gate(
     root: Path | None = None,
     conform: dict[str, Any] | None = None,
     measure_conflicts_only: bool = False,
+    only_new: bool = False,
 ) -> Gate:
     """The gate for ``diff``, given the graph at the head: every check that ``plugins`` (default:
     Konstruct's own checks) runs. A plugin's check that raises, returns something other than
@@ -181,7 +212,9 @@ def gate(
     change, from ``laws.json``, and ``laws_from`` says where they came from. ``root`` is the
     project's, and ``conform`` the ``conform.json`` recorded before the change. With
     ``measure_conflicts_only``, the checks see only the measure conflicts, not the pairs that share
-    only a name or are one measure at another grain."""
+    only a name or are one measure at another grain. With ``only_new``, a conflicting definition
+    the base, built from its files, has as well, word for word, does not stop the change: it is
+    kept in :attr:`Gate.existing`. When the base cannot be built, every finding counts."""
     from konstruct.plugins.registry import Plugins
 
     registry = plugins or Plugins.builtin()
@@ -197,7 +230,42 @@ def gate(
         result.findings += _run(plugin, context)
     for plugin in registry.failed('checks'):
         result.findings.append(_failure(plugin, f'cannot run: {plugin.error}'))
+    if only_new and root is not None and any(f.rule == CONFLICTING for f in result.findings):
+        held = _held_at_base(graph, root, diff, measure_conflicts_only)
+        if held is not None:
+            old = {(f.message, f.path) for f, key in _conflicting(context) if key in held}
+            result.existing = [
+                f for f in result.findings if f.rule == CONFLICTING and (f.message, f.path) in old
+            ]
+            result.findings = [f for f in result.findings if f not in result.existing]
     return result
+
+
+CONFLICTING = 'conflicting-definition'
+
+
+def _held_at_base(
+    graph: Graph, root: Path, diff: Diff, measure_conflicts_only: bool
+) -> set[tuple[Any, ...]] | None:
+    """The conflicting definitions the base has among the columns the change alters, each as
+    :func:`_conflicting` keys it; None when the base cannot be built from its files."""
+    previous = sensitivity.base_graph(root, diff.base_commit or diff.base, sensitivity.base_cache())
+    if previous is None:
+        return None
+    # The columns of the same names as those the change alters, so that a column of a model the
+    # change renames or moves is compared with what it was.
+    names = {n.name for i in _changed_columns(graph, diff) if (n := graph.nodes.get(i)) is not None}
+    touching = {n.id for n in previous.nodes.values() if n.kind == 'column' and n.name in names}
+    conflicts = find_conflicts(previous, touching=touching)
+    if measure_conflicts_only:
+        conflicts = replace(conflicts, conflicts=conflicts.measures)
+    return {_conflict_key(conflict) for conflict in conflicts.conflicts}
+
+
+def _conflict_key(conflict: Conflict) -> tuple[Any, ...]:
+    """What makes a conflict the same at another commit: its business idea and every difference
+    between the two columns, not their names, so a model the change renames keeps its conflict."""
+    return conflict.idea, tuple(sorted({(d.kind, d.detail) for d in conflict.differences}))
 
 
 def _run(plugin: Plugin, context: CheckContext) -> list[Finding]:
@@ -334,9 +402,14 @@ def _approved_definition_changed(context: CheckContext) -> list[Finding]:
 
 
 def _conflicting_definition(context: CheckContext) -> list[Finding]:
+    return [finding for finding, _ in _conflicting(context)]
+
+
+def _conflicting(context: CheckContext) -> list[tuple[Finding, tuple[Any, ...]]]:
+    """The conflicting-definition findings, each with its conflict's :func:`_conflict_key`."""
     graph, conflicts = context.graph, context.conflicts
     changed = _changed_columns(graph, context.diff)
-    found: list[Finding] = []
+    found: list[tuple[Finding, tuple[Any, ...]]] = []
 
     def terms_of(column: str) -> set[str]:
         return {e.source for e in graph.in_edges(column, 'defines') if e.attrs.get('role') != 'input'}
@@ -361,11 +434,15 @@ def _conflicting_definition(context: CheckContext) -> list[Finding]:
                     else '; one measure at another grain'
                 )
             mine, theirs = _name(graph, side.column, side.label), _name(graph, other.column, other.label)
+            key = _conflict_key(conflict)
             found.append(
-                Finding(
-                    'conflicting-definition',
-                    f'{mine} computes {conflict.idea!r} differently from {theirs} ({differences})',
-                    source.path,
+                (
+                    Finding(
+                        CONFLICTING,
+                        f'{mine} computes {conflict.idea!r} differently from {theirs} ({differences})',
+                        source.path,
+                    ),
+                    key,
                 )
             )
     return found

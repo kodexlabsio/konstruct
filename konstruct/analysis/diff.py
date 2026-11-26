@@ -838,18 +838,18 @@ class Diff:
             for change in relation.columns:
                 detail = ''
                 if change.change == 'changed':
-                    detail = f'`{change.before}` → `{change.after}`'
-                impact_line = self._impact_line(change.impact) or ''
+                    detail = f'{code_cell(change.before)} → {code_cell(change.after)}'
+                impact_line = text_cell(self._impact_line(change.impact) or '')
                 rows.append(
-                    f'| `{relation.label}.{change.column}` | {change.change} | {detail} | {impact_line} |'
+                    f'| {code_cell(f"{relation.label}.{change.column}")} | {change.change} | {detail} | {impact_line} |'
                 )
             for condition in relation.conditions_added:
                 rows.append(
-                    f'| `{relation.label}` rows | condition added | `{condition}` | {self._impact_line(relation.rows_impact) or ""} |'
+                    f'| {code_cell(relation.label)} rows | condition added | {code_cell(condition)} | {text_cell(self._impact_line(relation.rows_impact) or "")} |'
                 )
             for condition in relation.conditions_removed:
                 rows.append(
-                    f'| `{relation.label}` rows | condition removed | `{condition}` | {self._impact_line(relation.rows_impact) or ""} |'
+                    f'| {code_cell(relation.label)} rows | condition removed | {code_cell(condition)} | {text_cell(self._impact_line(relation.rows_impact) or "")} |'
                 )
         if rows:
             lines += [
@@ -885,6 +885,23 @@ class Diff:
             'Expressions are compared with CTEs and aliases inlined, so formatting and renames do not count.</sub>'
         )
         return '\n'.join(lines) + '\n'
+
+
+def code_cell(value: Any) -> str:
+    """``value`` as a code span in a markdown table cell: on one line, whatever backticks it holds,
+    with each ``|`` escaped, as a table reads one even inside a code span."""
+    shown = ' '.join(str(value).split())
+    run = max((len(m) for m in re.findall(r'`+', shown)), default=0)
+    pad = ' ' if shown.startswith('`') or shown.endswith('`') or run else ''
+    return f'{"`" * (run + 1)}{pad}{shown}{pad}{"`" * (run + 1)}'.replace('|', '\\|')
+
+
+def text_cell(value: Any) -> str:
+    """``value`` as text in a markdown table cell: on one line, with no HTML or mention it holds
+    read as such, and no ``|`` ending the cell."""
+    one_line = ' '.join(str(value).split())
+    escaped = one_line.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('@', '&#64;')
+    return escaped.replace('|', '\\|')
 
 
 # Analysis

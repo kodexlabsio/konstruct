@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
+    from konstruct.analysis.gate import Gate
     from konstruct.analysis.release_notes import Change
     from konstruct.analysis.verify import Engine
     from konstruct.semantics.ontology import Ontology
@@ -72,6 +73,9 @@ SENTENCE = 400
 """The most characters of one sentence or piece of SQL in the detail; longer ones are left out,
 never cut."""
 LIMIT = 60_000
+"""The most characters :meth:`Review.markdown` gives: a pull request comment holds 65,536."""
+COMMENT = 10_000
+"""The most characters :meth:`Review.comment` gives: what a reviewer reads in a pull request."""
 """The most characters of the markdown, below the 65,536 a GitHub comment holds."""
 SEEDS = "the repository's sample data (dbt seeds, not production)"
 """What the data effect ran on when it ran on the seeds."""
@@ -977,14 +981,34 @@ class Review:
         else:
             ran = f'for the data effect, run {code(self.command)}'
         lines.append(f'<sub>Konstruct compared {code(self.base)} with {code(self.head)}; {ran}.</sub>')
-        found = '\n'.join(lines) + '\n'
-        if len(found) > LIMIT:
-            cut = found[: LIMIT - 200].rsplit('\n', 1)[0]
-            found = (
-                cut
-                + '\n\n</details>\n\n<sub>The rest is cut, as a comment holds no more; the job summary has it.</sub>\n'
-            )
-        return found
+        return fitted(
+            '\n'.join(lines) + '\n',
+            LIMIT,
+            '<sub>The rest is cut, as a pull request comment holds no more; `konstruct review` prints it whole.</sub>',
+        )
+
+    def comment(self, gate: Gate | None = None, limit: int = COMMENT, more: str | None = None) -> str:
+        """The pull request comment: the review as :meth:`markdown` gives it, then the gate's result
+        when it failed or there is something to review, within ``limit`` characters. The review is
+        cut first, at a line outside any fenced block, with each collapsed section it leaves open
+        closed; then the gate's findings; and a line then says the rest is in the job summary, at
+        ``more`` when given."""
+        review = self.markdown()
+        shown = gate.markdown() if gate is not None and (not gate.passed or not self.quiet) else ''
+        whole = f'{review.rstrip()}\n\n{shown}' if shown else review
+        if len(whole) <= limit:
+            return whole
+        rest = (
+            f'<sub>The rest is in the [job summary]({more}).</sub>'
+            if more
+            else '<sub>The rest is in the job summary.</sub>'
+        )
+        room = limit - len(rest) - 4
+        if shown:
+            shown = fitted(shown, max(room - len(review) - 2, room // 2))
+            review = fitted(review, room - len(shown) - 2)
+            return f'{review.rstrip()}\n\n{shown.rstrip()}\n\n{rest}\n'
+        return f'{fitted(review, room).rstrip()}\n\n{rest}\n'
 
     def _possible(self, possible: list[MeaningChange], other: bool, room: int) -> list[str]:
         """The numbers Konstruct proposes from the SQL that may change meaning: the first ``room``
@@ -1090,6 +1114,79 @@ class Review:
 
     def __str__(self) -> str:
         return self.text()
+
+
+_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+_SEPARATOR = re.compile(r'^\|[-:| ]+\|$')
+
+
+def fitted(markdown: str, limit: int, rest: str = '') -> str:
+    """``markdown``, as Konstruct writes it, within ``limit`` characters, with ``rest`` after it
+    when it is cut. It is cut before a line, never inside a fenced block; each collapsed section
+    the cut leaves open is closed, one it leaves empty is dropped, and so are a table left with no
+    row and a label left with nothing under it. Only Konstruct starts a line with ``<details>`` or
+    writes ``</details>`` alone on one: what a repository or the data wrote is escaped
+    (:func:`prose`) or in a code span (:func:`code`), on one line."""
+    if len(markdown) <= limit:
+        return markdown
+    units: list[str] = []
+    lines = markdown.split('\n')
+    index = 0
+    while index < len(lines):
+        opening = _FENCE.match(lines[index])
+        end = index
+        if opening is not None:
+            mark = opening.group(1)
+            end = next(
+                (
+                    i
+                    for i in range(index + 1, len(lines))
+                    if lines[i].strip().startswith(mark[0] * len(mark))
+                    and not lines[i].strip().strip(mark[0])
+                ),
+                len(lines) - 1,
+            )
+        units.append('\n'.join(lines[index : end + 1]))
+        index = end + 1
+    closing = len('\n\n</details>')
+    room = limit - (len(rest) + 2 if rest else 0) - 1
+    kept: list[str] = []
+    opened: list[int] = []
+    size = 0
+    for unit in units:
+        opens = unit.startswith('<details>')
+        if size + len(unit) + 1 + closing * (len(opened) + opens) > room:
+            break
+        kept.append(unit)
+        size += len(unit) + 1
+        if opens:
+            opened.append(len(kept) - 1)
+        elif unit == '</details>' and opened:
+            opened.pop()
+    while True:
+        while kept and not kept[-1].strip():
+            kept.pop()
+        if not kept:
+            break
+        last = kept[-1]
+        if opened and opened[-1] == len(kept) - 1:
+            kept.pop()
+            opened.pop()
+        elif _SEPARATOR.match(last):
+            kept.pop()
+            if kept and kept[-1].startswith('|'):
+                kept.pop()
+        elif last.endswith((':**', ':')) or last.startswith('### '):
+            if last.startswith('### ') and len(kept) == 1:
+                break
+            kept.pop()
+        else:
+            break
+    for _ in opened:
+        kept += ['', '</details>']
+    if rest:
+        kept += ['', rest]
+    return '\n'.join(kept) + '\n'
 
 
 def _said(change: MeaningChange) -> str:

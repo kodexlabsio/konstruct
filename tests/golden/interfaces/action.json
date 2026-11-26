@@ -7,6 +7,7 @@
  "action input extras": "= ''",
  "action input fail-on-breaking": "= 'true'",
  "action input gate": "= 'false'",
+ "action input gate-only-new": "= 'false'",
  "action input python-version": "= '3.12'",
  "action input token": "= '${{ github.token }}'",
  "action input trusted-warehouse": "= 'false'",

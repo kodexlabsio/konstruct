@@ -32,6 +32,13 @@ inputs:
       to the review.
     required: false
     default: "false"
+  gate-only-new:
+    description: >-
+      With `gate`, fail only on what the pull request brings: a conflicting definition the base
+      has as well is listed as not counted (`konstruct gate --only-new`). By default every finding
+      fails it, as `konstruct gate` does.
+    required: false
+    default: "false"
   build-args:
     description: >-
       Arguments for `konstruct build`. The default reads no warehouse and never runs dbt, so no
@@ -212,6 +219,7 @@ runs:
         INPUT_BASE: ${{ inputs.base }}
         BASE_REF: ${{ github.base_ref }}
         REPORT: ${{ steps.diff.outputs.report }}
+        ONLY_NEW: ${{ inputs.gate-only-new }}
       run: |
         base="$INPUT_BASE"
         if [ -z "$base" ] && [ -n "$BASE_REF" ]; then
@@ -221,7 +229,12 @@ runs:
         rm -f "$json"
         # The graph was built in the step before, with `build-args`; the gate uses it as it is.
         set +e
-        konstruct gate ${base:+--base "$base"} --no-update --format markdown --json-file "$json" -q > "${RUNNER_TEMP}/konstruct-gate.md"
+        # A conflicting definition the base has as well is not this change's to fix.
+        new=()
+        if [ "$ONLY_NEW" = "true" ]; then
+          new=(--only-new)
+        fi
+        konstruct gate ${base:+--base "$base"} --no-update "${new[@]}" --format markdown --json-file "$json" -q > "${RUNNER_TEMP}/konstruct-gate.md"
         set -e
         if [ ! -f "$json" ]; then
           echo "::error::konstruct gate failed to run"
@@ -230,6 +243,7 @@ runs:
         fi
         { echo; cat "${RUNNER_TEMP}/konstruct-gate.md"; } >> "$REPORT"
         { echo; cat "${RUNNER_TEMP}/konstruct-gate.md"; } >> "$GITHUB_STEP_SUMMARY"
+        echo "json=${json}" >> "$GITHUB_OUTPUT"
         if [ "$(jq -r '.passed' "$json")" = "true" ]; then
           echo "gate=passed" >> "$GITHUB_OUTPUT"
         else
@@ -258,6 +272,7 @@ runs:
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         REPO: ${{ github.repository }}
         REPORT: ${{ steps.diff.outputs.report }}
+        GATE_JSON: ${{ steps.gate.outputs.json }}
       run: |
         base="$INPUT_BASE"
         if [ -z "$base" ] && [ -n "$BASE_REF" ]; then
@@ -299,26 +314,41 @@ runs:
               exit 1 ;;
           esac
         fi
-        comment="${RUNNER_TEMP}/konstruct-review.md"
+        report="${RUNNER_TEMP}/konstruct-review.md"
+        comment="${RUNNER_TEMP}/konstruct-comment.md"
         json="${RUNNER_TEMP}/konstruct-review.json"
-        rm -f "$json"
+        rm -f "$json" "$comment"
+        # The comment is the review within 10,000 characters, with the gate's findings after it,
+        # cut by Konstruct where it knows the markdown's structure; the job summary holds it all.
+        posted=(--comment "$comment" --summary-url "${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${GITHUB_RUN_ID:-0}")
+        if [ -f "$GATE_JSON" ]; then
+          posted+=(--gate "$GATE_JSON")
+        fi
         set +e
         if [ ${#data[@]} -gt 0 ] && [ -n "$base" ]; then
-          konstruct verify --effect --base "$base" "${data[@]}" --format markdown --json-file "$json" -q > "$comment"
+          konstruct verify --effect --base "$base" "${data[@]}" --format markdown --json-file "$json" "${posted[@]}" -q > "$report"
         else
-          konstruct review ${base:+--base "$base"} --format markdown --json-file "$json" -q > "$comment"
+          konstruct review ${base:+--base "$base"} --format markdown --json-file "$json" "${posted[@]}" -q > "$report"
         fi
         status=$?
         set -e
-        if [ "$status" -ne 0 ] || [ ! -f "$json" ]; then
+        if [ "$status" -ne 0 ] || [ ! -f "$json" ] || [ ! -f "$comment" ]; then
           # The column-level review still stands: a review that fails does not fail the check.
           echo "::warning::konstruct review failed (exit status ${status}); the comment shows the column-level review"
-          { cat "$comment"; echo; } >&2
+          { cat "$report"; echo; } >&2
+          failed="**Konstruct could not review what this change does to business numbers** (exit status ${status})"
           {
-            echo "**Konstruct could not review what this change does to business numbers** (exit status ${status}); the column-level review follows."
+            echo "${failed}; the column-level review follows."
             echo
             cat "$REPORT"
-          } > "$comment"
+          } > "$report"
+          # Never cut here, where the markdown's structure is not known: past 10,000 characters the
+          # comment says where the column-level review is instead.
+          if [ "$(wc -m < "$report")" -le 10000 ]; then
+            cp "$report" "$comment"
+          else
+            echo "${failed}; the column-level review is in the [job summary](${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${GITHUB_RUN_ID:-0})." > "$comment"
+          fi
           echo '{"quiet": false, "changes": [], "failed": true}' > "$json"
         fi
         {
@@ -328,7 +358,7 @@ runs:
           echo "comment=${comment}"
           echo "json=${json}"
         } >> "$GITHUB_OUTPUT"
-        { echo; cat "$comment"; } >> "$GITHUB_STEP_SUMMARY"
+        { echo; cat "$report"; } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Comment on the pull request
       if: inputs.comment == 'true' && github.event_name == 'pull_request'
@@ -338,61 +368,18 @@ runs:
         COMMENT: ${{ steps.review.outputs.comment }}
         REVIEW: ${{ steps.review.outputs.json }}
         GATE: ${{ steps.gate.outputs.gate }}
-        GATE_REPORT: ${{ runner.temp }}/konstruct-gate.md
         PR: ${{ github.event.pull_request.number }}
         REPO: ${{ github.repository }}
       run: |
         # One comment per pull request, found by its marker and updated in place on each push.
         marker="<!-- konstruct-lineage-review -->"
         quiet="$(jq -r '.quiet' "$REVIEW")"
-        failed="$(jq -r '.failed // false' "$REVIEW")"
-        text="$(cat "$COMMENT")"
-        # A reviewer reads a short comment: past about 10 KB, it is cut at a paragraph, closing a
-        # collapsed section the cut leaves open, and points to the job summary, which holds it all.
-        budget=10000
-        if [ -n "${GITHUB_RUN_ID:-}" ]; then
-          rest="<sub>The rest is in the [job summary](${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${GITHUB_RUN_ID}).</sub>"
-        else
-          rest='<sub>The rest is in the job summary.</sub>'
-        fi
-        # The text cut at a paragraph before LIMIT characters (at a line, if that leaves too little),
-        # with a collapsed section the cut leaves open closed.
-        shorten() {
-          if [ "${#1}" -le "$2" ]; then
-            printf '%s' "$1"
-            return
-          fi
-          local cut="${1:0:$2}" paragraph
-          paragraph="${cut%$'\n\n'*}"
-          if [ "${#paragraph}" -gt $(($2 / 2)) ]; then cut="$paragraph"; else cut="${cut%$'\n'*}"; fi
-          local opened closed
-          opened="$(grep -c '<details>' <<< "$cut" || true)"
-          closed="$(grep -c '</details>' <<< "$cut" || true)"
-          if [ "$opened" -gt "$closed" ]; then
-            cut="$(printf '%s\n\n</details>' "$cut")"
-          fi
-          printf '%s' "$cut"
-        }
-        whole="$text"
-        gate=""
-        if [ "$GATE" = "failed" ] || { [ -n "$GATE" ] && [ "$quiet" != "true" ]; }; then
+        # The review step wrote the comment, within 10,000 characters, with the gate's findings
+        # after the review when the gate failed or there is something to review.
+        if [ "$GATE" = "failed" ]; then
           quiet=false
-          # A review that failed shows the column-level report, which already holds the gate's.
-          if [ "$failed" != "true" ]; then
-            gate="$(cat "$GATE_REPORT")"
-          fi
         fi
-        if [ -n "$gate" ]; then
-          # The gate's findings always follow the review, which is cut to leave room for them.
-          room=$((budget - ${#gate} - 300))
-          text="$(shorten "$text" $((room > 2000 ? room : 2000)))"
-          whole="$(printf '%s\n\n%s' "$whole" "$gate")"
-          text="$(printf '%s\n\n%s' "$text" "$gate")"
-        fi
-        text="$(shorten "$text" "$budget")"
-        if [ "${#text}" -lt "${#whole}" ]; then
-          text="$(printf '%s\n\n%s' "$text" "$rest")"
-        fi
+        text="$(cat "$COMMENT")"
         # Only a comment this token wrote is ours: anyone can start a comment with the marker.
         login="$(gh api user --jq .login 2>/dev/null || true)"
         login="${login:-github-actions[bot]}"
