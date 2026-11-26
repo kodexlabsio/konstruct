@@ -2042,3 +2042,39 @@ def test_a_proposed_number_no_column_holds_is_not_listed() -> None:
 def test_prose_escapes_a_backslash() -> None:
     """A backslash the repository writes is shown, not read as the escape of what follows it."""
     assert prose('a\\[b') == 'a\\\\\\[b'
+
+
+def test_the_reads_of_the_seed_data_share_one_deadline(tmp_path: Path) -> None:
+    """Each relation read at each side used to start its own 300 s timer, so a review reading many
+    could run for hours: the reads share the data effect's one deadline."""
+    import time
+
+    from konstruct.analysis import seeds
+
+    con = duckdb.connect(str(tmp_path / 'base.duckdb'))
+    con.execute('create table t as select range as x from range(10)')
+    con.close()
+    data = seeds.SeedData(tmp_path / 'base.duckdb', tmp_path / 'head.duckdb', 'base')
+    data.built = {'base': {'base.main.t'}}
+    assert data.read('base', 'base.main.t')[1][:1] == [(0,)]
+    data.deadline = time.monotonic() - 1
+    with pytest.raises(LookupError, match='stopped'):
+        data.read('base', 'base.main.t')
+
+
+def test_a_model_that_writes_past_the_disk_limit_is_stopped_while_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size of a side's database is watched while each statement runs, not only between
+    models: one CREATE wrote 322 MB in 10 s before the check came round."""
+    from konstruct.analysis import seeds
+
+    monkeypatch.setattr(seeds, 'DISK_LIMIT', 2 << 20)
+    big = (
+        'select r as customer_id, random() as lifetime_value from range(6000000) t(r) '
+        "cross join (select 1 from {{ ref('raw_orders') }} limit 1)\n"
+    )
+    files = {'seeds/raw_orders.csv': ORDERS_CSV, 'models/customers.sql': big}
+    change = {'models/customers.sql': big.replace('random() as', 'random() * 2 as')}
+    result = _shop(tmp_path / 'shop', files, change).review_effect('main', seeds=True)
+    assert any('stopped once its database passed 2 MB' in n for n in result.notes), result.notes
