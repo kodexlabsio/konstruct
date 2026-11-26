@@ -509,6 +509,7 @@ class _Layer:
         result = _Composed(None)
         model: dict[str, Any] | None = None
         measure: dict[str, Any] | None = None
+        parts: list[_Composed] = []
         if kind == 'simple' and metric['measure'] is not None and metric['measure']['name'] in self.measures:
             model, measure = self.measures[metric['measure']['name']]
             result = self.measure(model, measure)
@@ -542,7 +543,8 @@ class _Layer:
             templates = metric['filters']
         elif kind == 'derived' and metric['inputs'] and metric['expr']:
             named = {(i['alias'] or i['name']).lower(): (i, self.input(i)) for i in metric['inputs']}
-            result = self.combined([p for _, p in named.values()])
+            parts = [p for _, p in named.values()]
+            result = self.combined(parts)
             tree = self.parse(metric['expr'])
             if tree is not None and not any(i['offset'] for i, _ in named.values()):
                 spots = list(tree.find_all(exp.Column))
@@ -571,6 +573,10 @@ class _Layer:
                 base = self.composed(source['name'])
                 result = _Composed(None, reads=base.reads, rows=base.rows, joins=list(base.joins))
             templates = metric['filters']
+        if result.tree is not None and result.rows is None and any(_rowless(p) for p in parts):
+            # An aggregate of no column (SUM(1), COUNT(*)) over the rows of one of several semantic
+            # models: a formula over columns cannot say whose rows it counts.
+            result.tree = None
         self.filters(templates, model, result, measure)
         if kind != 'simple' or metric.get('windowed'):
             result.holds = None
@@ -706,6 +712,12 @@ def _filtered(tree: exp.Expr, conditions: list[exp.Expr]) -> exp.Expr:
 
 def _case(condition: exp.Expr, value: exp.Expr) -> exp.Expr:
     return exp.Case(ifs=[exp.If(this=condition.copy(), true=value.copy())])
+
+
+def _rowless(part: _Composed) -> bool:
+    """Whether an input's formula has an aggregate that reads no column, which counts the rows of
+    its semantic model's relation without naming it."""
+    return part.tree is not None and any(not agg.find(exp.Column) for agg in part.tree.find_all(exp.AggFunc))
 
 
 def _same_rows(parts: list[_Composed]) -> Node | None:
