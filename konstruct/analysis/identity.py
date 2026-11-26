@@ -1166,7 +1166,14 @@ def _rewritten(tree: exp.Expr) -> exp.Expr:
     def rewrite(node: exp.Expr) -> exp.Expr:
         return flag(node) or compared(node) or node
 
-    return tree.transform(rewrite)
+    # A node a rewrite makes is not visited again in the same pass: a CASE of TRUE and FALSE
+    # around a comparison of a CASE is rewritten in two.
+    for _ in range(8):
+        rewritten = tree.transform(rewrite)
+        if rewritten == tree:
+            break
+        tree = rewritten
+    return tree
 
 
 def _truth(node: exp.Expr | None) -> bool | None:

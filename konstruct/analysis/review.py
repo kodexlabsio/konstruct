@@ -936,7 +936,7 @@ class Review:
         if self.unchecked:
             found += f'; {len(self.unchecked)} proposed number{"s" if len(self.unchecked) != 1 else ""} could not be compared'
         if self.rows:
-            found += f'; row logic changed in {_models(len(self.rows))}'
+            found += f'; row logic changed in {len(self.rows)} model{"s" if len(self.rows) != 1 else ""}'
         return found + '.'
 
     def to_dict(self) -> dict[str, Any]:
@@ -1050,7 +1050,7 @@ class Review:
         names = ', '.join(code(r['relation']) for r in self.rows[:3]) + (
             f' and {len(self.rows) - 3} more' if len(self.rows) > 3 else ''
         )
-        return f'row logic changed in {_models(len(self.rows))} ({names}), which reach {columns}; check the numbers computed over their rows'
+        return f'row logic changed in {len(self.rows)} models ({names}), which reach {columns}; check the numbers computed over their rows'
 
     @staticmethod
     def _named(inferred: list[MeaningChange]) -> list[MeaningChange]:
@@ -1381,23 +1381,28 @@ def _said(change: MeaningChange) -> str:
 
 
 def _naming(named: list[MeaningChange]) -> list[str]:
-    """The numbers the first line names, each with what the change does to it: one phrase for
-    numbers of one name that change alike in several models, and a number's model beside its name
-    where another it names has the same name."""
+    """The numbers the first line names, each with what the change does to it, a phrase said once:
+    numbers of one name that change alike in several models are one name, numbers that change
+    alike are named together, and a number's model is beside its name where another it names has
+    the same name and changes otherwise."""
     groups: dict[tuple[str, str], list[MeaningChange]] = {}
     for change in named:
         groups.setdefault((change.short.lower(), change.brief()), []).append(change)
     names = [short for short, _ in groups]
-    found = []
+    said: dict[str, list[str]] = {}
     for (_, brief), changes in groups.items():
         short = prose(changes[0].short)
         if len(changes) > 1:
-            found.append(f'{short} (in {len(changes)} models): {brief}')
+            name = f'{short} (in {len(changes)} models)'
         elif names.count(changes[0].short.lower()) > 1 and changes[0].model:
-            found.append(f'{short} ({code(changes[0].model)}): {brief}')
+            name = f'{short} ({code(changes[0].model)})'
         else:
-            found.append(f'{short}: {brief}')
-    return found
+            name = short
+        said.setdefault(brief, []).append(name)
+    return [
+        f'{" and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)}: {brief}'
+        for brief, names in said.items()
+    ]
 
 
 def _computed(count: int, declared: list[MeaningChange]) -> str:
