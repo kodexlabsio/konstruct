@@ -338,3 +338,17 @@ fn blocks_nested_too_deep_fail_to_parse() {
     let source = format!("{}x{}", "{% if 1 %}".repeat(500), "{% endif %}".repeat(500));
     assert!(fails(&source));
 }
+
+#[test]
+fn a_macro_calls_another_by_its_package_name() {
+    // A macro calling one of the project's macros, or a package's, by its namespace
+    // (`shop.table()`, `money.cents()`) gets what that macro returns, as at the top level.
+    let own = "{% macro table() %}{{ return('orders') }}{% endmacro %}\
+               {% macro fqn() %}{% set t = shop.table() %}{{ return('main.' ~ t) }}{% endmacro %}\
+               {% macro paid() %}{{ return(money.cents('amount')) }}{% endmacro %}";
+    let money = "{% macro cents(c) %}{{ return(c ~ ' / 100') }}{% endmacro %}";
+    let rendered = renderer(own, &[("money", money)])
+        .render("{{ fqn() }}|{{ shop.fqn() }}|{{ paid() }}")
+        .unwrap();
+    assert_eq!(rendered, "main.orders|main.orders|amount / 100");
+}
