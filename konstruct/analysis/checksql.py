@@ -2792,16 +2792,19 @@ class _Run:
 
     def _held_by(self, column: Node) -> list[_Term]:
         """The terms bound to ``column`` or to the column it copies unchanged."""
-        checker = self.checker
-        terms = list(checker.bound_to.get(column.id, []))
-        current = column.id
-        while True:
-            edges = self.graph.out_edges(current, 'derived_from')
-            if len(edges) != 1 or edges[0].attrs.get('transform') != 'direct':
-                break
-            current = edges[0].target
-            terms += [t for t in checker.bound_to.get(current, []) if t not in terms]
+        terms: list[_Term] = []
+        for current in self._copies(column):
+            terms += [t for t in self.checker.bound_to.get(current, []) if t not in terms]
         return terms
+
+    def _copies(self, column: Node) -> list[str]:
+        """``column`` and the columns it copies unchanged, nearest first."""
+        found = [column.id]
+        while True:
+            edges = self.graph.out_edges(found[-1], 'derived_from')
+            if len(edges) != 1 or edges[0].attrs.get('transform') != 'direct':
+                return found
+            found.append(edges[0].target)
 
     # Measures: the aggregates that produce output columns
 
@@ -3188,9 +3191,9 @@ class _Run:
     def computes(self, site: _Site, holding: dict[str, list[_Term]], sliced: set[str]) -> list[str]:
         """The terms holding the columns a measure reads that it does not compute, of those
         ``holding`` lists by column: where the measure is named for one of them, every other term
-        on that term's columns; else, where it is an aggregate of a column with every filter an
-        approved term that holds the column requires (the sum of the price that ``Revenue`` holds,
-        unfiltered), the terms on that column whose filters it lacks, as it computes the one it
+        on that term's columns; else, where it is an aggregate of every column an approved term's
+        value reads, with every filter the term requires (the sum of the price that ``Revenue``
+        holds, unfiltered), the terms on that column whose filters it lacks, as it computes the one it
         has (not ``Food revenue``, which filters the same price). The columns of each term it
         computes, and those of a term whose filters it applies, are marked :attr:`computed`, unless
         it is named for a retired term on them."""
@@ -3201,6 +3204,7 @@ class _Run:
             for n in site.reads
             if any(t.status == 'retired' and name_matches(site.output, *t.names) for t in self._held_by(n))
         }
+        read = {c for n in site.reads for c in self._copies(n)}
         chosen: dict[str, set[str]] = {}  # column id: the terms computed on it
         for column, terms in holding.items():
             mine = {t.name for t in terms if t.name in named}
@@ -3211,6 +3215,7 @@ class _Run:
                     if t.measure
                     and t.status == 'approved'
                     and t.name not in sliced
+                    and self._valued(t) <= read
                     and all(self.applies(c, site) for c in checker.required(t))
                 }
             if mine:
@@ -3237,6 +3242,14 @@ class _Run:
             for name in {t.name for ts in holding.values() for t in ts} - kept - sliced
             if any(c in chosen and any(t.name == name for t in ts) for c, ts in holding.items())
         ]
+
+    def _valued(self, term: _Term) -> set[str]:
+        """The columns ``term``'s value reads: its columns but those only its filters read. A
+        measure computes the term only if it reads them all; Gross margin, over the price and the
+        supply cost, is not a sum of the supply cost."""
+        bound = {c.id for c in term.bound}
+        filtered = {n.id for c in self.checker.required(term) for n in c.columns.values()}
+        return bound - filtered or bound
 
     def conflicting(self, site: _Site, term: _Term) -> bool:
         """Report a measure named for ``term`` that reads none of its columns, nor a column they
