@@ -30,6 +30,9 @@ pub struct Macros {
     pub project_name: Option<String>,
     /// What `var()` gives: the project's `vars`, by name.
     pub variables: Vec<(String, Value)>,
+    /// What `target.name` gives: the target Konstruct reads the models as (`prod` unless the
+    /// configuration, `DBT_TARGET` or the profile names another).
+    pub target_name: String,
 }
 
 pub struct Renderer {
@@ -116,18 +119,19 @@ impl Object for Config {
 }
 
 /// `target`: what a model reads of the profile's target, which no model may change, so that one
-/// model's `target.update(...)` is not another's. Its name is `prod`: the numbers the business
-/// reads are built by production, so a model is read as a production target builds it, not as a
-/// developer's `dev` target samples it.
+/// model's `target.update(...)` is not another's. Its name is the one Konstruct is given: by
+/// default `prod`, as the numbers the business reads are built by production, so a model is read
+/// as a production target builds it, not as a developer's `dev` target samples it.
 struct Target {
     kind: String,
+    name: String,
 }
 
 impl Target {
     fn entries(&self) -> [(&'static str, Value); 4] {
         [
             ("type", Value::from(self.kind.as_str())),
-            ("name", Value::from("prod")),
+            ("name", Value::from(self.name.as_str())),
             ("schema", Value::from("")),
             ("database", Value::from("")),
         ]
@@ -460,6 +464,7 @@ impl Renderer {
             "target",
             Value::Object(Rc::new(Target {
                 kind: adapter_type.to_string(),
+                name: macros.target_name.clone(),
             })),
         );
         add("execute", Value::Bool(false));

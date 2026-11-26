@@ -890,6 +890,17 @@ class Diff:
 # Analysis
 
 
+def _configured_target(root: Path) -> str | None:
+    """``[dbt] target`` in the project's konstruct.toml, as the build read it; None when it names
+    none or cannot be read, which the build has said."""
+    from konstruct.engine.config import ConfigError, read_config
+
+    try:
+        return read_config(root).dbt_target
+    except ConfigError:
+        return None
+
+
 class Context:
     """What comparing versions of a project's files needs: the graph's schema and dialect, and
     each dbt model's manifest entry and Jinja renderer."""
@@ -906,6 +917,7 @@ class Context:
         self.items: dict[str, dict[str, Any]] = {}
         self.renderers: dict[str, Renderer] = {}
         self.projects: dict[str, dbt.DbtProject] = {}
+        configured = _configured_target(root)
         for project in dbt.find_projects(root):
             try:
                 manifest = json.loads(project.manifest_path.read_text(encoding='utf-8'))
@@ -915,9 +927,14 @@ class Context:
                 # No manifest: the models are read from their files, as the build reads them.
                 from konstruct.inputs.dbt_commit import files_manifest
 
-                manifest = files_manifest(project)
+                manifest = files_manifest(project, target=dbt.target_name(project, configured))
             macro_paths = [p for p in project.source_paths if p.name == 'macros' or 'macro' in p.name]
-            renderer = Renderer(project.root, manifest, macro_paths=macro_paths or None)
+            renderer = Renderer(
+                project.root,
+                manifest,
+                macro_paths=macro_paths or None,
+                target_name=dbt.target_name(project, configured),
+            )
             for node_id, item in manifest.get('nodes', {}).items():
                 self.manifests[node_id] = manifest
                 self.items[node_id] = item

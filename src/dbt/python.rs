@@ -13,7 +13,7 @@ use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PyString};
 
-use crate::jinja::python::{guarded, macro_text, variables_of};
+use crate::jinja::python::{guarded, macro_text, target_or_prod, variables_of};
 use crate::jinja::{Macros, Renderer, Tables};
 use crate::json::tape::{Doc, Kind, Number, Tape};
 use crate::model::{Graph, Node};
@@ -798,7 +798,7 @@ impl Artefact {
     /// dbt compiled it, and its upstream ids), the tables a plain reading of the uncompiled ones
     /// needs, the nodes the catalog lists the columns of, the counts of each kind, the most common
     /// database and schema, and the manifest's invocation id.
-    #[pyo3(signature = (graph, catalog, project_name, root, graph_root, dialect, macro_paths, keep, variables=None))]
+    #[pyo3(signature = (graph, catalog, project_name, root, graph_root, dialect, macro_paths, keep, variables=None, target_name=None))]
     #[allow(clippy::too_many_arguments)]
     fn load<'py>(
         &self,
@@ -812,6 +812,7 @@ impl Artefact {
         macro_paths: Option<Vec<PathBuf>>,
         keep: Option<Bound<'py, PyAny>>,
         variables: Option<Bound<'py, PyDict>>,
+        target_name: Option<String>,
     ) -> PyResult<Bound<'py, PyDict>> {
         guarded(|| {
             let _ = project_name;
@@ -923,11 +924,11 @@ impl Artefact {
                     if renderer.is_none() {
                         renderer = Some(self.renderer(
                             py,
-                            &ctx,
                             &root,
                             macro_paths.as_deref(),
                             keep.as_ref(),
                             variables.as_ref(),
+                            target_name.clone(),
                         )?);
                     }
                     let rendered = renderer.as_ref().and_then(|r| r.render(&raw).ok());
@@ -1108,11 +1109,11 @@ impl Artefact {
     fn renderer(
         &self,
         py: Python<'_>,
-        ctx: &Context<'_>,
         root: &Path,
         macro_paths: Option<&[PathBuf]>,
         keep: Option<&Bound<'_, PyAny>>,
         variables: Option<&Bound<'_, PyDict>>,
+        target_name: Option<String>,
     ) -> PyResult<Renderer> {
         let doc = self.doc();
         let metadata = present(doc, 0, "metadata");
@@ -1149,8 +1150,8 @@ impl Artefact {
             own: macro_text(py, root, &bases, keep)?,
             project_name: from_metadata("project_name"),
             variables: variables_of(variables)?,
+            target_name: target_or_prod(target_name),
         };
-        let _ = ctx;
         Ok(Renderer::new(self.tables_of(doc), &adapter, macros))
     }
 

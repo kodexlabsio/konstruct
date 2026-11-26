@@ -739,6 +739,23 @@ def test_repositories_must_be_a_list_of_paths(tmp_path: Path) -> None:
         load_config(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ('written', 'read'), [('target = "ci"', 'ci'), ('target = " prod "', 'prod'), ('', None)]
+)
+def test_dbt_target_names_the_target_models_are_read_for(
+    tmp_path: Path, written: str, read: str | None
+) -> None:
+    (tmp_path / 'konstruct.toml').write_text(f'[dbt]\n{written}\n')
+    assert load_config(tmp_path).dbt_target == read
+
+
+@pytest.mark.parametrize('written', ['target = ""', 'target = 3', 'target = ["prod"]'])
+def test_dbt_target_must_name_a_target(tmp_path: Path, written: str) -> None:
+    (tmp_path / 'konstruct.toml').write_text(f'[dbt]\n{written}\n')
+    with pytest.raises(ConfigError, match=r'\[dbt\] target is the name of a dbt target'):
+        load_config(tmp_path)
+
+
 def test_an_input_changed_while_the_build_runs_is_reported_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

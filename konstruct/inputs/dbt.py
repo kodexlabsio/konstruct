@@ -130,6 +130,64 @@ def read_project(root: Path) -> DbtProject | None:
     )
 
 
+DEFAULT_TARGET = 'prod'
+"""The target a model is read for when nothing names one: the numbers the business reads are
+built by production, so a model is read as a production target builds it, not as a developer's
+``dev`` target samples it."""
+
+
+def profile_paths(project: DbtProject) -> list[Path]:
+    """The profiles.yml files dbt reads the project's profile from, in dbt's order: the one in
+    ``DBT_PROFILES_DIR`` (relative to the project, where dbt runs), the project's own, and
+    ``~/.dbt/profiles.yml``."""
+    found = []
+    if os.environ.get('DBT_PROFILES_DIR'):
+        found.append(project.root / os.environ['DBT_PROFILES_DIR'] / 'profiles.yml')
+    return [*found, project.root / 'profiles.yml', Path.home() / '.dbt' / 'profiles.yml']
+
+
+def target_name(project: DbtProject, configured: str | None = None) -> str:
+    """The name ``target.name`` gives in the project's models, as dbt would compile them:
+    ``configured`` (``[dbt] target`` in konstruct.toml), else ``DBT_TARGET``, else the ``target`` of
+    the project's profile in the first profiles.yml that has it (:func:`profile_paths`), else
+    :data:`DEFAULT_TARGET`. A target written as a template is not read: rendering it would read
+    the environment, which a repository's profile may not choose. Only read, as data."""
+    if configured:
+        return configured
+    if os.environ.get('DBT_TARGET'):
+        return os.environ['DBT_TARGET']
+    for path in profile_paths(project) if project.profile else []:
+        try:
+            profiles = yamlio.read(path) if path.is_file() else None
+        except (OSError, yaml.YAMLError):
+            continue
+        profile = profiles.get(project.profile) if isinstance(profiles, dict) else None
+        if isinstance(profile, dict):
+            named = profile.get('target')
+            if isinstance(named, str) and named.strip() and '{{' not in named and '{%' not in named:
+                return named.strip()
+            return DEFAULT_TARGET
+    return DEFAULT_TARGET
+
+
+def target_environment() -> dict[str, Any]:
+    """What of :func:`target_name` comes from outside a repository: ``DBT_TARGET``,
+    ``DBT_PROFILES_DIR`` and the user's own profiles.yml (by its digest), so that what is kept of
+    a reading of a commit is not used for another target."""
+    import hashlib
+
+    home = Path.home() / '.dbt' / 'profiles.yml'
+    try:
+        digest = hashlib.sha256(home.read_bytes()).hexdigest() if home.is_file() else None
+    except OSError:
+        digest = None
+    return {
+        'DBT_TARGET': os.environ.get('DBT_TARGET'),
+        'DBT_PROFILES_DIR': os.environ.get('DBT_PROFILES_DIR'),
+        'profiles.yml': digest,
+    }
+
+
 # Tests as dbt YAML declares them
 
 
@@ -455,14 +513,14 @@ def _render_refs_in(
     return strip_templating(_SOURCE.sub(source, _REF.sub(ref, raw)))
 
 
-def _from_files(project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None) -> Any:
+def _from_files(project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None, target: str) -> Any:
     """The manifest of a project dbt has not parsed, made from its files alone
     (:func:`konstruct.inputs.dbt_commit.files_manifest`), as dbt's own artefacts are read."""
     import tempfile
 
     from konstruct.inputs.dbt_commit import files_manifest
 
-    made = files_manifest(project, keep or list)
+    made = files_manifest(project, keep or list, target=target)
     with tempfile.TemporaryDirectory(prefix='konstruct-manifest-') as directory:
         path = Path(directory) / 'manifest.json'
         path.write_text(jsonio.dumps(made), encoding='utf-8')
@@ -475,16 +533,19 @@ def load(
     *,
     dialect: str | None,
     keep: Callable[[Iterable[Path]], list[Path]] | None = None,
+    target: str | None = None,
 ) -> DbtLoad | None:
     """Add a dbt project's nodes, columns, tests and exposures to ``graph``. ``keep`` chooses
-    which macro files may be read to render uncompiled models (by default, all)."""
+    which macro files may be read to render uncompiled models (by default, all); ``target`` is the
+    target konstruct.toml names them to be read for (:func:`target_name`)."""
     # The SQL parser, which finding a project and reading its configuration do not need.
     from konstruct.core.sql import dialect_for
 
+    named = target_name(project, target)
     manifest = (
         read_artefact(project.manifest_path)
         if project.manifest_path.is_file()
-        else _from_files(project, keep)
+        else _from_files(project, keep, named)
     )
     if manifest is None:
         graph.warn(f'dbt: {project.name}: no readable manifest at {project.manifest_path}')
@@ -500,7 +561,7 @@ def load(
     macro_paths = [p for p in project.source_paths if 'macro' in p.name]
     variables = project_vars(root, manifest.project_name(), known_packages(root, manifest.macro_packages()))
     found = manifest.load(
-        graph, catalog, project.name, root, graph_root, dialect, macro_paths or None, keep, variables
+        graph, catalog, project.name, root, graph_root, dialect, macro_paths or None, keep, variables, named
     )
     models = [ModelSql(*row) for row in found['models']]
     if found['unrendered']:

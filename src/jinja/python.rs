@@ -58,6 +58,13 @@ pub(crate) fn regular_inside(path: &Path, root: &Path) -> bool {
     real.starts_with(root) && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())
 }
 
+/// The name `target.name` gives: the one given, or `prod` for none or an empty one.
+pub(crate) fn target_or_prod(given: Option<String>) -> String {
+    given
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "prod".to_string())
+}
+
 /// A Python value as a template sees it: `None`, numbers, text, lists and dicts as themselves, and
 /// anything else (a date from YAML) as its text.
 pub(crate) fn to_value(item: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -254,7 +261,8 @@ pub struct Renderer {
 #[pymethods]
 impl Renderer {
     #[new]
-    #[pyo3(signature = (project_root, manifest, *, adapter_type=None, macro_paths=None, keep=None, variables=None))]
+    #[pyo3(signature = (project_root, manifest, *, adapter_type=None, macro_paths=None, keep=None, variables=None, target_name=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         project_root: PathBuf,
@@ -263,6 +271,7 @@ impl Renderer {
         macro_paths: Option<Vec<PathBuf>>,
         keep: Option<Bound<'_, PyAny>>,
         variables: Option<Bound<'_, PyDict>>,
+        target_name: Option<String>,
     ) -> PyResult<Self> {
         guarded(|| {
             let metadata = manifest
@@ -309,6 +318,7 @@ impl Renderer {
                 own: macro_text(py, &project_root, &bases, keep.as_ref())?,
                 project_name: from_metadata("project_name"),
                 variables: variables_of(variables.as_ref())?,
+                target_name: target_or_prod(target_name),
             };
             let engine = Engine::new(tables(manifest)?, &adapter_type, macros);
             Ok(Renderer {
