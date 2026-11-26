@@ -679,10 +679,37 @@ def test_changes_are_ranked_by_consequence() -> None:
 
 def test_the_comment_fits_a_github_comment() -> None:
     changes = [
-        _change(f'number {i}', plain=['x' * 2000], readers=[Reader('D' * 500, 'dbt')]) for i in range(60)
+        _change(f'number {i}', plain=['x' * 2000], english=['y' * 2000], readers=[Reader('D' * 500, 'dbt')])
+        for i in range(60)
     ]
     text = Review('main', 'working tree', changes=changes, command='c').markdown()
     assert len(text) <= LIMIT and text.rstrip().endswith('the job summary has it.</sub>')
+
+
+def test_the_comment_leads_with_the_number_and_keeps_its_detail_short() -> None:
+    """The first line says the number and what changed, never the expanded lineage; the detail
+    cuts a subquery and a long sentence short; past ten, the rest are listed by model."""
+    from konstruct.analysis.review import HEADLINE, SENTENCE
+
+    subquery = 'DATEADD((SELECT TRIM(s.id) AS id, TRIM(s.customer_id) FROM db.main.subscriptions AS s), 1, x)'
+    top = _change(
+        'churn rate',
+        headline='is now ' + 'the sum of (' * 60 + '[x]' + ')' * 60,
+        plain=[f'no longer: rows are kept only where {subquery} is at least 1', 'z ' * 400],
+        formula_before=subquery,
+        formula_after='SUM(x)',
+        fields=['formula'],
+        columns=['marts.churn_rate'],
+    )
+    rest = [_change(f'n{i}', plain=['p'], columns=[f'mart_{i % 2}.n{i}']) for i in range(14)]
+    review = Review('main', 'working tree', changes=[top, *rest], command='c')
+    title = review.title()
+    assert len(title) < HEADLINE + 80 and title.startswith('churn rate is now the sum of') and '...' in title
+    text = review.markdown()
+    assert 'FROM db.main.subscriptions' not in text and '(SELECT ...)' in text
+    assert all(len(line) < SENTENCE * 3 for line in text.splitlines())
+    assert '<summary>12 more numbers whose meaning changes, in 2 models</summary>' in text
+    assert '- `mart_0` (6): n2, n4, n6, n8, n10, n12\n- `mart_1` (6): n3, n5, n7, n9, n11, n13\n' in text
 
 
 def test_the_rows_that_show_a_change() -> None:
