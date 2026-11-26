@@ -55,7 +55,13 @@ from konstruct.analysis.explain import Explainer, joined_reading, short_sql
 from konstruct.analysis.identity import Formulas, Verdict, Witness
 from konstruct.analysis.measures import _MOMENT, amount, uncommented
 from konstruct.core.graph import RELATION_KINDS, Graph, Node
-from konstruct.core.sql import PARSE_ERRORS, condition_key, normal_condition, split_conjuncts
+from konstruct.core.sql import (
+    PARSE_ERRORS,
+    condition_key,
+    normal_condition,
+    split_conjuncts,
+    without_readings,
+)
 
 if TYPE_CHECKING:
     from konstruct.interfaces.layout import Style
@@ -396,7 +402,12 @@ class Conflict:
                 if added:
                     return f'{label[side]} also adds {_few(added)}'
         if assessed is not None and self.kind in (MEASURE, SEGMENT):
-            chosen = assessed.segments if self.kind == SEGMENT else assessed.only
+            of = {'a': self.a, 'b': self.b}
+            chosen = (
+                assessed.segments
+                if self.kind == SEGMENT
+                else {k: [p for p in v if _changes(p, of[k])] for k, v in assessed.only.items()}
+            )
             counts = [f'{label[side]} counts only {_rules(chosen[side])}' for side in 'ab' if chosen[side]]
             if counts and self.kind == SEGMENT:
                 return 'the same measure over another segment: ' + '; '.join(counts)
@@ -603,6 +614,54 @@ def _one_difference(x: exp.Expr, y: exp.Expr) -> tuple[exp.Expr, exp.Expr] | Non
                 return None
             found = (left, right)
     return found
+
+
+def _null_only(predicate: Predicate, side: Side) -> bool:
+    """Whether ``predicate`` only drops the rows where the column that ``side`` aggregates is NULL
+    (``grade_points IS NOT NULL`` under ``AVG(grade_points)``): every aggregate of the side reads
+    that column alone and skips a NULL of it, so the filter changes no value. The two are read in
+    the names the side is written in, and in its source columns."""
+    if predicate.aggregate or len(predicate.columns) != 1:
+        return False
+    try:
+        test = sqlglot.parse_one(predicate.sql.split(': ', 1)[-1])
+    except PARSE_ERRORS:
+        return False
+    while isinstance(test, exp.Paren):
+        test = test.this
+    if not (
+        isinstance(test, exp.Not)
+        and isinstance(test.this, exp.Is)
+        and isinstance(test.this.this, exp.Column)
+        and isinstance(test.this.expression, exp.Null)
+    ):
+        return False
+    shown = _dotted(test.this.this)
+    for formula, column in ((side.expression, shown), (side.composed, next(iter(predicate.columns)))):
+        try:
+            value = sqlglot.parse_one(without_readings(formula)) if formula else None
+        except PARSE_ERRORS:
+            continue
+        aggregates = list(value.find_all(exp.AggFunc)) if value is not None else []
+        if aggregates and all(
+            isinstance(a, (exp.Sum, exp.Avg, exp.Min, exp.Max, exp.Count))
+            and isinstance(a.this, exp.Column)
+            and _dotted(a.this) == column.lower()
+            for a in aggregates
+        ):
+            return True
+    return False
+
+
+def _dotted(column: exp.Column) -> str:
+    return '.'.join(p.name for p in column.parts).lower()
+
+
+def _changes(predicate: Predicate, side: Side) -> bool:
+    """Whether a predicate only ``side`` has can change a value it gives: not a test of an
+    aggregate, which keeps or drops whole groups (``HAVING COUNT(*) >= 10``), nor one that drops
+    only the NULLs of the column it aggregates (:func:`_null_only`)."""
+    return not predicate.aggregate and not _null_only(predicate, side)
 
 
 def _rules(predicates: Collection[Predicate]) -> str:
@@ -1772,7 +1831,9 @@ class _Finder:
             aggregates = profile is not None and profile.aggregate
             for predicate in assessed.only[side]:
                 # A test of an aggregate keeps or drops whole groups (HAVING COUNT(*) >= 5) and
-                # changes no group's value.
+                # changes no group's value, and an aggregate skips the NULLs another drops.
+                if _null_only(predicate, mine):
+                    continue
                 placed = bool(predicate.tables & mine.route) or predicate.formula
                 if (
                     placed
