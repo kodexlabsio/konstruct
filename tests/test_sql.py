@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import functools
 import os
 import random
@@ -3032,3 +3033,31 @@ def test_a_formula_that_doubles_at_each_cte_stays_small_and_quick() -> None:
     assert one(sql).expressions == first.expressions
     changed = one(sql.replace('select x as a', 'select x + 1 as a'))
     assert changed.expressions['a'] != first.expressions['a']
+
+
+@pytest.mark.parametrize('schema', [{}, {'db.raw.orders': {'order_date': 'VARCHAR', 'amount': 'INT'}}])
+def test_an_alias_that_shadows_its_own_source_column_is_read_as_that_column_elsewhere(
+    schema: dict[str, dict[str, str]],
+) -> None:
+    """``nullif(order_date, '')::date as order_date`` reads the source's ``order_date``, so the
+    source has it, and a name ``order_date`` elsewhere in the query is that column, as the warehouse
+    reads it before the alias; with the source's columns unknown, the whole model was left out."""
+    sql = (
+        'with source as (select * from raw.orders), cleaned as (\n'
+        "  select nullif(order_date, '')::date as order_date,\n"
+        "    extract(year from nullif(order_date, '')::date) as order_year, amount from source\n"
+        '  where order_date is not null\n'
+        ')\nselect * from cleaned where amount > 0'
+    )
+    found = one(sql, schema=schema)
+    assert not any(e.startswith('column lineage failed') for e in found.errors), found.errors
+    assert found.expressions['order_date'] == "CAST(NULLIF(db.raw.orders.order_date, '') AS DATE)"
+    assert found.expressions['order_year'] == (
+        "EXTRACT(YEAR FROM CAST(NULLIF(db.raw.orders.order_date, '') AS DATE))"
+    )
+    assert {r.column for r in found.columns['order_year']} == {'order_date'}
+    con = duckdb.connect()
+    con.execute(
+        "create schema raw; create table raw.orders as select '2026-03-04' as order_date, 5 as amount"
+    )
+    assert con.execute(sql).fetchall() == [(datetime.date(2026, 3, 4), 2026, 5)]
