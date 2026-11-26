@@ -1778,3 +1778,81 @@ def test_a_ratio_of_an_input_offset_in_time_has_no_formula(tmp_path: Path, offse
     )
     [growth] = [n for n in project.graph.nodes.values() if n.kind == 'term' and n.name == 'growth']
     assert not growth.attrs.get('formula')
+
+
+# orders reads stg_orders twice, the orders and the completed ones ranked: the metric's columns
+# come from one reading of it.
+TWICE = (
+    'with p as (select * from main.stg_orders), r as (select order_id, row_number() over '
+    "(partition by customer_id order by ordered_at) as n from main.stg_orders where status = 'completed') "
+    'select p.order_id, p.customer_id, p.status, p.ordered_at, p.amount, r.n from p '
+    'left join r on p.order_id = r.order_id'
+)
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "select count(case when status = 'failed' then order_id end) as failed_orders from main.stg_orders",
+        "select count(case when status = 'failed' then order_id end) as failed_orders from main.orders",
+        "select count(order_id) as failed_orders from main.orders where status = 'failed'",
+        "select count(*) as failed_orders from main.stg_orders where status = 'failed'",
+    ],
+)
+@pytest.mark.parametrize('key', ['order_id', 'cast(order_id as varchar) as order_id'])
+def test_a_conditional_count_is_its_metric_from_a_model_that_reads_its_input_twice(
+    tmp_path: Path, sql: str, key: str
+) -> None:
+    """Whether or not the key the metric counts is known never to be NULL where it is read from (a
+    cast of it is not), it is at the metric's semantic model, its primary entity."""
+    project = make_project(
+        tmp_path,
+        metrics={
+            'failed_orders': {
+                'type': 'simple',
+                'label': 'Failed orders',
+                'type_params': {'measure': {'name': 'failed'}},
+            }
+        },
+        measures=[
+            {'name': 'failed', 'agg': 'count', 'expr': "case when status = 'failed' then order_id end"}
+        ],
+        models={
+            'orders': TWICE,
+            'stg_orders': f'select {key}, customer_id, status, ordered_at, price * quantity as amount from raw.orders',
+        },
+    )
+    assert [(f.rule, f.severity) for f in project.check_sql(sql).findings if f.severity != 'info'] == [], sql
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'select count(order_id) as completed_orders from main.orders',
+        'select count(*) as completed_orders from main.orders',
+        'select count(order_id) as completed_orders from main.stg_orders',
+    ],
+)
+def test_a_count_without_the_condition_its_metric_counts_under_lacks_it(tmp_path: Path, sql: str) -> None:
+    """The metric counts the completed orders with a CASE in its measure, not a filter: a count of
+    every order is the metric without that condition."""
+    project = make_project(
+        tmp_path,
+        metrics={
+            'completed_orders': {
+                'type': 'simple',
+                'label': 'Completed orders',
+                'type_params': {'measure': {'name': 'done'}},
+            }
+        },
+        measures=[
+            {
+                'name': 'done',
+                'agg': 'count',
+                'expr': "case when status = 'completed' then order_id else null end",
+            }
+        ],
+    )
+    [found] = [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter']
+    assert (found.term, found.severity) == ('Completed orders', 'warning')
+    assert "status = 'completed'" in found.message
