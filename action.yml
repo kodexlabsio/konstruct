@@ -98,6 +98,9 @@ outputs:
   meaning:
     description: Number of business numbers whose meaning the change alters.
     value: ${{ steps.review.outputs.meaning }}
+  declared:
+    description: Number of them the project declares (a business term, a definition, a semantic-layer metric or a number a dashboard reads), which the comment's first line is about.
+    value: ${{ steps.review.outputs.declared }}
   departs:
     description: Number of them whose approved definition the change departs from.
     value: ${{ steps.review.outputs.departs }}
@@ -314,6 +317,7 @@ runs:
         fi
         {
           echo "meaning=$(jq '[.changes[]] | length' "$json")"
+          echo "declared=$(jq '[.changes[] | select(.declared)] | length' "$json")"
           echo "departs=$(jq '[.changes[] | select(.departs)] | length' "$json")"
           echo "comment=${comment}"
           echo "json=${json}"
