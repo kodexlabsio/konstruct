@@ -1983,9 +1983,9 @@ ACC = (
 )
 
 
-@pytest.mark.parametrize('inline', [False, True])
+@pytest.mark.parametrize(('inline', 'cast'), [(False, False), (True, False), (False, True)])
 def test_a_left_join_to_one_row_per_key_changes_no_number_of_the_left_side(
-    tmp_path: Path, inline: bool
+    tmp_path: Path, inline: bool, cast: bool
 ) -> None:
     """A left join to a model or CTE with one row per joined key (unique by its tests, or by a
     QUALIFY that keeps the first row of each key) keeps every row of the left side: the right
@@ -1995,9 +1995,19 @@ def test_a_left_join_to_one_row_per_key_changes_no_number_of_the_left_side(
         'select o.status, count(*) as order_count, sum(o.amount) as revenue, max(acc.rate) as top_rate '
         f"from {{{{ ref('raw_orders') }}}} o left join {joined} acc on o.customer_id = acc.customer_id group by 1\n"
     )
+    if cast:
+        # Joined on keys cast to text, to a model whose own QUALIFY alone makes it one row per key.
+        head = head.replace(
+            'on o.customer_id = acc.customer_id',
+            'on cast(o.customer_id as varchar) = cast(acc.customer_id as varchar)',
+        )
     files = {'seeds/raw_orders.csv': ORDERS_CSV, 'models/fct.sql': FCT_BASE}
     change: dict[str, str] = {'models/fct.sql': head}
-    if not inline:
+    if cast:
+        change['models/acc.sql'] = (
+            ACC.replace('partition by customer_id', 'partition by cast(customer_id as varchar)') + '\n'
+        )
+    elif not inline:
         change['models/acc.sql'] = ACC + '\n'
         change['models/acc.yml'] = (
             'version: 2\nmodels:\n  - name: acc\n    columns:\n      - name: customer_id\n'
