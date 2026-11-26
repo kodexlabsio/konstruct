@@ -10,8 +10,8 @@ each measure that no metric shares a name with, beside the terms of ``definition
   its numerator over its denominator, and a derived metric as its expression over its inputs, each
   input with the filters it applies written into its aggregates. A cumulative or a conversion
   metric, a percentile, a semi-additive measure (one with a ``non_additive_dimension``), and a
-  derived metric with an input offset in time have no formula SQL can state from the model alone,
-  and neither has a metric made of itself, or one whose formula, composed, is larger than
+  ratio or a derived metric with an input offset in time have no formula SQL can state from the
+  model alone, and neither has a metric made of itself, or one whose formula, composed, is larger than
   :data:`MOST_NODES` or nested deeper than :data:`DEEPEST`;
 * its filters: each ``filter`` of the metric and of a simple metric's measure input, with
   ``{{ Dimension('order__status') }}``, ``{{ TimeDimension(...) }}`` and ``{{ Entity(...) }}``
@@ -536,7 +536,9 @@ class _Layer:
         elif kind == 'ratio' and metric['numerator'] and metric['denominator']:
             parts = [self.input(metric[k]) for k in ('numerator', 'denominator')]
             result = self.combined(parts)
-            if all(p.tree is not None for p in parts):
+            # An input offset in time (last year's revenue) is not the model's rows as they are.
+            offset = any(metric[k]['offset'] for k in ('numerator', 'denominator'))
+            if all(p.tree is not None for p in parts) and not offset:
                 assert parts[0].tree is not None and parts[1].tree is not None
                 if sum(p.size for p in parts) > MOST_NODES:
                     result.note = _too_large(sum(p.size for p in parts), 0)
