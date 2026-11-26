@@ -548,7 +548,12 @@ class _Layer:
                         # MetricFlow divides as a double: where integers divide to an integer
                         # (Postgres, Redshift), the numerator is cast so the formula does too.
                         numerator = exp.Cast(this=numerator, to=exp.DataType.build('double'))
-                    result.tree = exp.Div(this=numerator, expression=exp.Paren(this=parts[1].tree.copy()))
+                    # MetricFlow divides by NULLIF(denominator, 0): a group with none has no ratio,
+                    # rather than an infinity or a division error.
+                    denominator = exp.Nullif(
+                        this=exp.Paren(this=parts[1].tree.copy()), expression=exp.Literal.number(0)
+                    )
+                    result.tree = exp.Div(this=numerator, expression=denominator)
             templates = metric['filters']
         elif kind == 'derived' and metric['inputs'] and metric['expr']:
             named = {(i['alias'] or i['name']).lower(): (i, self.input(i)) for i in metric['inputs']}
