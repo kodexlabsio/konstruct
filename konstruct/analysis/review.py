@@ -1192,12 +1192,19 @@ def effects(
 
 
 def seed_effects(
-    result: Review, graph: Graph, root: Path, directory: Path, *, ontology: Ontology | None = None
+    result: Review,
+    graph: Graph,
+    root: Path,
+    directory: Path,
+    *,
+    ontology: Ontology | None = None,
+    max_rows: int = 1_000_000,
 ) -> Review:
     """``result`` with the data effect of each change worked out on the project's dbt seeds
     (:func:`konstruct.analysis.seeds.seed_data`): the number's own model built at the base and at
     the head in ``directory``, each with every model on its way as it is on that side, and its
-    column compared. The changes are ranked again with what the data showed.
+    column compared, on at most ``max_rows`` rows of it. The changes are ranked again with what
+    the data showed.
 
     Raises:
         LookupError: The project has no dbt seed, or its database name is not a plain name.
@@ -1238,7 +1245,7 @@ def seed_effects(
         file = inside(root, path)
         return file.read_text(encoding='utf-8', errors='replace') if file is not None else None
 
-    data = seed_data(graph, root, directory, measured.values(), texts)
+    data = seed_data(graph, root, directory, measured.values(), texts, max_rows=max_rows)
     result.notes += [n for n in data.notes if n not in result.notes]
     keys: dict[str, list[str]] = {}
     for entity in (ontology or derive(graph)).entities:
@@ -1271,7 +1278,7 @@ def seed_effects(
         probe = Change(
             commit=commit, path=_path(relation), kind='formula', status='changed', column=graph.label(column)
         )
-        change.effect = compare(probe, before, after, key, False)
+        change.effect = compare(probe, before, after, key, str(relation.relation) in data.sampled)
     result.warehouse = SEEDS
     result.changes.sort(key=MeaningChange.rank)
     return result

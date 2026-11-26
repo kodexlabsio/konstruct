@@ -2382,7 +2382,8 @@ class Project:
             seeds: Run on a DuckDB file made in a temporary directory from the project's dbt seeds,
                 with every dbt model built on them from its files as they are now, instead of a
                 warehouse: no connection and no secret is needed.
-            max_rows: The most rows copied from any table.
+            max_rows: The most rows copied from any table, or with ``seeds``, compared of any
+                model.
 
         Raises:
             konstruct.QueryError: Both ``warehouse`` and ``seeds`` are given, or no warehouse is
@@ -2411,7 +2412,14 @@ class Project:
             return result
         with tempfile.TemporaryDirectory(prefix='konstruct-seeds-') as directory:
             try:
-                seed_effects(result, self.graph, self.root, Path(directory), ontology=self.ontology())
+                seed_effects(
+                    result,
+                    self.graph,
+                    self.root,
+                    Path(directory),
+                    ontology=self.ontology(),
+                    max_rows=max_rows,
+                )
             except LookupError as error:
                 # No seeds is no data, as with no warehouse: the review says what to run instead.
                 result.command = f'konstruct verify --effect --base {result.base} --warehouse FILE'

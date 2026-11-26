@@ -499,7 +499,9 @@ def _value(value: Any) -> Any:
         if value != value:
             return ('number', 'NaN')
         try:
-            return ('number', Fraction(value))
+            # A double by the shortest decimal that reads back as it, so 44.1 as a DOUBLE and
+            # 44.10 as a DECIMAL are one number, as they print.
+            return ('number', Fraction(repr(value)) if isinstance(value, float) else Fraction(value))
         except (OverflowError, ValueError):  # an infinity, which no fraction holds
             return ('number', 'infinity', value > 0)
     if isinstance(value, (list, tuple)):
@@ -516,5 +518,16 @@ def _value(value: Any) -> Any:
 def _same(a: Any, b: Any) -> bool:
     """Whether ``a`` and ``b`` are the same value, by the one rule both the comparison by key and
     the comparison without one use (:func:`_value`): a number is not a boolean, so ``1`` and
-    ``TRUE`` differ, and NaN equals NaN."""
-    return bool(_value(a) == _value(b))
+    ``TRUE`` differ, and NaN equals NaN; a double is the same number as a value within the
+    rounding of its last digits."""
+    found, other = _value(a), _value(b)
+    if found == other:
+        return True
+    # Arithmetic in doubles rounds in the last place (0.1 + 0.2 is 0.30000000000000004): a double
+    # that differs from the other value by no more than that is the same number.
+    if isinstance(a, float) or isinstance(b, float):
+        numbers = (found, other)
+        if all(isinstance(n, tuple) and len(n) == 2 and isinstance(n[1], Fraction) for n in numbers):
+            x, y = found[1], other[1]
+            return bool(abs(x - y) <= Fraction(1, 10**12) * max(abs(x), abs(y), 1))
+    return False

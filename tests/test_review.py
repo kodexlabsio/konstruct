@@ -1211,3 +1211,83 @@ def test_a_number_whose_columns_are_not_in_the_graph_is_kept() -> None:
     found = MeaningChange('m', 'changed', fields=['rows'], columns=['nowhere.value'])
     _measure(Graph(), found, {})
     assert not found.traced and found.files == []
+
+
+# The limits of the seed data, and the comparison of what it gives.
+
+_SLOW = 'select r.range from range(5) o, range(4000000000) r where r.range < 0 or r.range = 0'
+
+
+def _slow_context() -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        renderers={},
+        model_sql=lambda model, text: (text, 'main', 'main'),
+        graph=SimpleNamespace(meta={'dialect': 'duckdb'}),
+    )
+
+
+def test_a_model_stopped_by_the_time_limit_stops_its_side() -> None:
+    """The interrupt of the time limit is not one model's failure: it stops the side, so the
+    models after it do not run unlimited."""
+    import threading
+    from types import SimpleNamespace
+
+    from konstruct.analysis.seeds import _model
+
+    con = duckdb.connect()
+    con.execute('SET threads = 2')
+    model = SimpleNamespace(id='model.p.slow', relation='memory.main.slow')
+    timer = threading.Timer(0.5, con.interrupt)
+    timer.start()
+    try:
+        with pytest.raises(duckdb.InterruptException):
+            _model(con, _slow_context(), model, _SLOW, 'memory')  # type: ignore[arg-type]
+    finally:
+        timer.cancel()
+        con.close()
+
+
+def test_the_time_limit_holds_for_the_whole_side(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from konstruct.analysis import seeds
+    from konstruct.analysis.seeds import SeedData, _build
+
+    monkeypatch.setattr(seeds, 'SECONDS', 0.5)
+    models = [SimpleNamespace(id=f'model.p.m{i}', relation=f'shop.main.m{i}') for i in range(4)]
+    context = _slow_context()
+    context.graph.label = lambda node: node.id  # type: ignore[attr-defined]
+    result = SeedData(tmp_path / 'base.duckdb', tmp_path / 'head.duckdb', 'shop')
+    started = time.monotonic()
+    built = _build(result, 'base', context, [], models, lambda node, side: _SLOW)  # type: ignore[arg-type]
+    assert time.monotonic() - started < 3 and built == set()
+    assert result.notes == ['building the seed data at the base was stopped after 0 s']
+
+
+def test_the_seed_data_reads_at_most_its_rows(tmp_path: Path) -> None:
+    from konstruct.analysis.seeds import SeedData
+
+    con = duckdb.connect(str(tmp_path / 'base.duckdb'))
+    con.execute('create table t as select range as x from range(10)')
+    con.close()
+    data = SeedData(tmp_path / 'base.duckdb', tmp_path / 'head.duckdb', 'base', max_rows=3)
+    data.built = {'base': {'base.main.t'}}
+    names, rows = data.read('base', 'base.main.t')
+    assert names == ['x'] and rows == [(0,), (1,), (2,)] and data.sampled == {'base.main.t'}
+
+
+def test_a_double_and_a_decimal_of_one_value_are_the_same_number() -> None:
+    from decimal import Decimal
+
+    change = Change(commit=None, path='m.sql', kind='formula', status='changed', column='m.amount')  # type: ignore[arg-type]
+    before = (['id', 'amount'], [(1, 44.1), (2, 0.1 + 0.2), (3, 10.0)])
+    after = (['id', 'amount'], [(1, Decimal('44.10')), (2, Decimal('0.30')), (3, Decimal('10.01'))])
+    effect = compare(change, before, after, ['id'], False)
+    (column,) = effect.columns
+    assert (column.matched, column.changed) == (3, 1)
+    assert effect.example == {'key': {'id': 3}, 'column': 'amount', 'before': 10, 'after': 10.01}
+    unkeyed = compare(change, (['amount'], [(44.1,)]), (['amount'], [(Decimal('44.1'),)]), [], False)
+    assert (unkeyed.columns[0].only_before, unkeyed.columns[0].only_after) == (0, 0)

@@ -34,6 +34,7 @@ import os
 import re
 import stat
 import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +57,8 @@ SPILL_LIMIT = '1GB'
 """The most it may write to disk past its memory limit."""
 SECONDS = 300.0
 """How long one side's build may take before it is stopped."""
+DISK_LIMIT = 1 << 30
+"""The most bytes one side's database file may hold: past it, no further model is built."""
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*')
 """A database or schema name used as it is: a plain name, never a path."""
 _UNRENDERED = re.compile(r'\bkonstruct_macro\s*\(', re.IGNORECASE)
@@ -79,8 +82,15 @@ class SeedData:
     built: dict[str, set[str]] = field(default_factory=dict)
     """For each side (``base``, ``head``), the relations it holds, by relation name."""
 
+    max_rows: int = 1_000_000
+    """The most rows :meth:`read` returns of a relation."""
+    sampled: set[str] = field(default_factory=set)
+    """The relations :meth:`read` returned only the first ``max_rows`` rows of, at either side."""
+
     def read(self, side: str, relation: str) -> tuple[list[str], list[tuple[Any, ...]]]:
-        """Every row of ``relation`` (``catalog.schema.table``) as ``side`` built it."""
+        """The rows of ``relation`` (``catalog.schema.table``) as ``side`` built it, at most
+        ``max_rows`` of them, in the order of every column, so both sides keep the same rows of
+        a relation the change leaves alone; a relation with more is named in ``sampled``."""
         import duckdb
 
         parts = relation.split('.')
@@ -90,8 +100,14 @@ class SeedData:
         try:
             con.execute(f'ATTACH {_literal(str(getattr(self, side)))} AS {_name(self.catalog)} (READ_ONLY)')
             lock(con, Path(getattr(self, side)).parent)
-            cursor = con.execute(f'SELECT * FROM {".".join(_name(p) for p in parts)}')
-            return [d[0].lower() for d in cursor.description], cursor.fetchall()
+            cursor = con.execute(
+                f'SELECT * FROM {".".join(_name(p) for p in parts)} ORDER BY ALL LIMIT {int(self.max_rows) + 1}'
+            )
+            rows = cursor.fetchall()
+            if len(rows) > self.max_rows:
+                self.sampled.add(relation)
+                rows = rows[: self.max_rows]
+            return [d[0].lower() for d in cursor.description], rows
         finally:
             con.close()
 
@@ -102,11 +118,13 @@ def seed_data(
     directory: Path,
     measured: Iterable[Node],
     texts: Callable[[Node, str], str | None],
+    *,
+    max_rows: int = 1_000_000,
 ) -> SeedData:
     """The base's and the head's data for the relations ``measured``, in ``directory``: each built
     from the project's dbt seeds and the dbt models upstream of them, with ``texts(node, side)``
     giving a seed's or model's file as it is on ``side`` (``base`` or ``head``), or None where it
-    does not exist there.
+    does not exist there. :meth:`SeedData.read` returns at most ``max_rows`` rows of a relation.
 
     Raises:
         LookupError: The project has no dbt seed to start from, or its database name is not a
@@ -125,7 +143,7 @@ def seed_data(
     catalog = sorted(names)[0] if names else str(graph.meta.get('default_catalog') or 'main')
     if not _NAME.fullmatch(catalog):
         raise LookupError(f'the database name {catalog!r} is not a plain name, so no seed data is built')
-    result = SeedData(directory / 'base.duckdb', directory / 'head.duckdb', catalog)
+    result = SeedData(directory / 'base.duckdb', directory / 'head.duckdb', catalog, max_rows=max_rows)
     context = Context(graph, Path(root))
     models = [m for m in _ordered(graph, needed) if m.kind != 'seed']
     for side in ('base', 'head'):
@@ -267,8 +285,18 @@ def _build(
         copies.append((seed, copy))
     built: set[str] = set()
     con = duckdb.connect()
+    # The timer stops a statement that runs past the limit; the deadline stops the side between
+    # statements, where an interrupt finds nothing running.
+    deadline = time.monotonic() + SECONDS
     timer = threading.Timer(SECONDS, con.interrupt)
     timer.start()
+
+    def check() -> None:
+        if time.monotonic() > deadline:
+            raise duckdb.InterruptException('the time limit was reached')
+        if path.is_file() and path.stat().st_size > DISK_LIMIT:
+            raise _Full
+
     try:
         con.execute(f'ATTACH {_literal(str(path))} AS {_name(result.catalog)}')
         con.execute(f'USE {_name(result.catalog)}')
@@ -281,6 +309,7 @@ def _build(
                 )
                 continue
             options = _seed_options(context, seed)
+            check()
             con.execute(f'CREATE SCHEMA IF NOT EXISTS {_name(parts[1])}')
             con.execute(
                 f'CREATE TABLE {_name(parts[1])}.{_name(parts[2])} AS '
@@ -288,6 +317,7 @@ def _build(
             )
             built.add(str(seed.relation))
         for model in models:
+            check()
             problem = _model(con, context, model, texts(model, side), result.catalog)
             if problem is None:
                 built.add(str(model.relation))
@@ -297,10 +327,19 @@ def _build(
                     result.notes.append(note)
     except duckdb.InterruptException:
         result.notes.append(f'building the seed data at the {side} was stopped after {SECONDS:.0f} s')
+    except _Full:
+        result.notes.append(
+            f'building the seed data at the {side} was stopped once its database passed '
+            f'{DISK_LIMIT >> 20:,} MB'
+        )
     finally:
         timer.cancel()
         con.close()
     return built
+
+
+class _Full(Exception):
+    """A side's database file passed :data:`DISK_LIMIT`."""
 
 
 def _seed_options(context: Context, seed: Node) -> str:
@@ -321,6 +360,8 @@ def _model(
     con: duckdb.DuckDBPyConnection, context: Context, model: Node, text: str | None, catalog: str
 ) -> str | None:
     """Build ``model`` as a table from ``text``, its file on one side; what stopped it, or None."""
+    import duckdb
+
     from konstruct.analysis.verify import rewrite
     from konstruct.core.sql import PLACEHOLDER
 
@@ -347,6 +388,8 @@ def _model(
         )
         con.execute(f'CREATE SCHEMA IF NOT EXISTS {_name(parts[1])}')
         con.execute(f'CREATE OR REPLACE TABLE {_name(parts[1])}.{_name(parts[2])} AS {query}')
+    except duckdb.InterruptException:
+        raise  # the time limit stops the side, not this model alone
     except Exception as error:  # a model that will not build is named, not fatal
         first = str(error).strip().splitlines()[0][:160] if str(error).strip() else ''
         return f'{type(error).__name__}: {first}' if first else type(error).__name__
