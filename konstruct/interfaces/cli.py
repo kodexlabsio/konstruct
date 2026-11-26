@@ -535,6 +535,11 @@ def cmd_verify(args: argparse.Namespace, console: Console) -> int:
         (args.base, '--base picks the change --effect reviews'),
         (args.seeds, '--seeds is the data --effect runs on'),
         (args.json_file, '--json-file keeps what --effect prints'),
+        (args.comment, '--comment writes what --effect finds as a pull request comment'),
+        (
+            args.gate or args.summary_url,
+            '--gate and --summary-url say what goes in the comment --effect writes',
+        ),
     ):
         if given and not args.effect:
             console.error(f'{what}; add --effect')
@@ -764,7 +769,11 @@ def cmd_gate(args: argparse.Namespace, console: Console) -> int:
                 project.build(**options)
                 update = False
             result = project.gate(
-                base=args.base, update=update, measure_conflicts_only=args.measure_conflicts_only, **options
+                base=args.base,
+                update=update,
+                measure_conflicts_only=args.measure_conflicts_only,
+                only_new=args.only_new,
+                **options,
             )
     except DiffError as error:
         console.error(str(error))
@@ -810,6 +819,9 @@ def cmd_diff(args: argparse.Namespace, console: Console) -> int:
 def cmd_review(args: argparse.Namespace, console: Console) -> int:
     from konstruct.analysis.diff import DiffError
 
+    if (args.gate or args.summary_url) and not args.comment:
+        console.error('--gate and --summary-url say what goes in the pull request comment; add --comment')
+        return 2
     # Each side's meaning is built from its own files, so changed inputs since the build do not matter.
     project = _ready(_project(args), args, console, warn_stale=False)
     try:
@@ -822,9 +834,36 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def _comment_options(parser: argparse.ArgumentParser | argparse._ArgumentGroup, effect: bool = False) -> None:
+    """The options that write the pull request comment, as the GitHub Action posts it."""
+    prefix, given = (
+        ('with --effect: ', 'with --effect and --comment: ') if effect else ('', 'with --comment: ')
+    )
+    parser.add_argument(
+        '--comment',
+        metavar='FILE',
+        help=f'{prefix}also write the pull request comment to FILE: the markdown within 10,000 characters',
+    )
+    parser.add_argument(
+        '--gate',
+        metavar='FILE',
+        help=f"{given}the gate's result, as `konstruct gate --json-file` wrote it, after the review",
+    )
+    parser.add_argument(
+        '--summary-url',
+        metavar='URL',
+        help=f'{given}where the whole review is, which the comment links when it is cut',
+    )
+
+
 def _reviewed(console: Console, result: Review, args: argparse.Namespace) -> None:
     if args.json_file:
         Path(args.json_file).write_text(json.dumps(document(result), indent=2) + '\n', encoding='utf-8')
+    if args.comment:
+        from konstruct.analysis.gate import Gate
+
+        gate = Gate.from_dict(json.loads(Path(args.gate).read_text(encoding='utf-8'))) if args.gate else None
+        Path(args.comment).write_text(result.comment(gate, more=args.summary_url), encoding='utf-8')
     if args.format == 'markdown':
         console.print(result.markdown().rstrip())
     else:
@@ -1861,6 +1900,7 @@ def parser() -> argparse.ArgumentParser:
     reviewing.add_argument(
         '--json-file', metavar='FILE', help='also write the result as JSON to FILE (for CI)'
     )
+    _comment_options(reviewing)
     reviewing.set_defaults(func=cmd_review, refresh=False, no_build=False)
 
     noting = add(
@@ -1937,6 +1977,11 @@ def parser() -> argparse.ArgumentParser:
         '--measure-conflicts-only',
         action='store_true',
         help='fail on a measure conflict only, not on a segment, a grain or a pair that shares only a name',
+    )
+    gate_.add_argument(
+        '--only-new',
+        action='store_true',
+        help='fail only on what the change brings: a conflicting definition the base has too is not counted',
     )
     gate_.add_argument('--no-dbt', action='store_true', help='never run dbt when updating the graph')
     gate_.add_argument(
@@ -2078,6 +2123,7 @@ def parser() -> argparse.ArgumentParser:
     affecting.add_argument(
         '--json-file', metavar='FILE', help='with --effect: also write the result as JSON to FILE (for CI)'
     )
+    _comment_options(affecting, effect=True)
     lawful = verify.add_argument_group(
         'data laws', 'with --laws: the totals the lineage says the data must keep, checked per day'
     )

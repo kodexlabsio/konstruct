@@ -28,11 +28,14 @@ def _step(name: str) -> dict[str, Any]:
 FAKE_KONSTRUCT = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$LOG"
 json=""
+comment=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "--json-file" ]; then json="$2"; fi
+  if [ "$1" = "--comment" ]; then comment="$2"; fi
   shift
 done
 printf '%s' "$REVIEW_JSON" > "$json"
+if [ -n "$comment" ]; then echo "**Konstruct:** the comment" > "$comment"; fi
 echo "**Konstruct:** the review"
 """
 
@@ -200,21 +203,47 @@ def test_a_trusted_branch_may_use_the_warehouse(tmp_path: Path, event: str) -> N
 
 def test_a_review_that_fails_leaves_the_column_level_review(tmp_path: Path) -> None:
     """A review that cannot run does not fail a check the column-level review passed: the comment
-    says so and shows that review."""
+    says so and shows that review, or, when that review is longer than a comment is, says where it
+    is rather than cut markdown whose structure the step does not know."""
     (tmp_path / 'bin').mkdir()
     (tmp_path / 'bin' / 'konstruct').write_text(
         '#!/usr/bin/env bash\necho "konstruct: error: no graph"\nexit 2\n'
     )
     (tmp_path / 'bin' / 'konstruct').chmod(0o755)
     (tmp_path / 'report.md').write_text('### Konstruct: 1 column added.\n')
-    done, _ = _run('Review the meaning', tmp_path, {**REVIEW_ENV, 'REPORT': str(tmp_path / 'report.md')})
+    env = {**REVIEW_ENV, 'REPORT': str(tmp_path / 'report.md'), 'GITHUB_RUN_ID': '42'}
+    done, _ = _run('Review the meaning', tmp_path, env)
     assert done.returncode == 0, done.stderr
     assert '::warning::konstruct review failed (exit status 2)' in done.stdout
-    comment = (tmp_path / 'runner' / 'konstruct-review.md').read_text()
+    comment = (tmp_path / 'runner' / 'konstruct-comment.md').read_text()
     assert comment.startswith('**Konstruct could not review what this change does to business numbers**')
     assert '### Konstruct: 1 column added.' in comment
+    assert comment == (tmp_path / 'runner' / 'konstruct-review.md').read_text()
     assert json.loads((tmp_path / 'runner' / 'konstruct-review.json').read_text())['quiet'] is False
     assert 'meaning=0\n' in (tmp_path / 'output.txt').read_text()
+    (tmp_path / 'report.md').write_text('### Konstruct: 1 column added.\n\n```\n' + 'x\n' * 6_000 + '```\n')
+    done, _ = _run('Review the meaning', tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    comment = (tmp_path / 'runner' / 'konstruct-comment.md').read_text()
+    assert '```' not in comment and comment.rstrip().endswith(
+        'the column-level review is in the [job summary](https://github.com/acme/data/actions/runs/42).'
+    )
+    assert len((tmp_path / 'runner' / 'konstruct-review.md').read_text()) > 12_000
+
+
+def test_the_review_writes_the_comment_with_the_gate(tmp_path: Path) -> None:
+    """The review writes the comment itself, with the gate's result and a link to the job
+    summary, which holds the whole review."""
+    gate = tmp_path / 'gate.json'
+    gate.write_text('{"passed": false}')
+    env = {**REVIEW_ENV, 'EFFECT': 'none', 'GATE_JSON': str(gate), 'GITHUB_RUN_ID': '42'}
+    done, log = _run('Review the meaning', tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert (
+        f'--gate {gate}' in log[0] and '--summary-url https://github.com/acme/data/actions/runs/42' in log[0]
+    )
+    assert (tmp_path / 'runner' / 'konstruct-comment.md').read_text() == '**Konstruct:** the comment\n'
+    assert '**Konstruct:** the review' in (tmp_path / 'summary.md').read_text()
 
 
 def _comments(*found: tuple[int, str, str]) -> str:
@@ -233,27 +262,19 @@ def _comment(
     gate: str = '',
     login: str = '',
     text: str = '### Konstruct: 1 business number changes meaning.\n',
-    failed: bool = False,
-    run: str = '',
 ) -> list[str]:
     tmp_path.mkdir(exist_ok=True)
-    (tmp_path / 'review.md').write_text(text)
-    (tmp_path / 'review.json').write_text(
-        json.dumps({'quiet': quiet, **({'failed': True} if failed else {})})
-    )
-    (tmp_path / 'gate.md').write_text('**Gate failed: 1 finding.**\n')
+    (tmp_path / 'comment.md').write_text(text)
+    (tmp_path / 'review.json').write_text(json.dumps({'quiet': quiet}))
     env = {
         'GH_TOKEN': 'token',
-        'COMMENT': str(tmp_path / 'review.md'),
+        'COMMENT': str(tmp_path / 'comment.md'),
         'REVIEW': str(tmp_path / 'review.json'),
         'GATE': gate,
-        'GATE_REPORT': str(tmp_path / 'gate.md'),
         'PR': '7',
         'REPO': 'acme/data',
         'COMMENTS': existing,
         'LOGIN': login,
-        'GITHUB_SERVER_URL': 'https://github.com',
-        'GITHUB_RUN_ID': run,
     }
     done, log = _run('Comment on the pull request', tmp_path, env)
     assert done.returncode == 0, done.stderr
@@ -287,8 +308,10 @@ def test_nothing_to_say_after_a_comment_updates_it(tmp_path: Path) -> None:
     assert not any('Gate failed' in line for line in log)
 
 
-def test_a_failed_gate_is_always_in_the_comment(tmp_path: Path) -> None:
-    log = _comment(tmp_path, quiet=True, gate='failed')
+def test_a_failed_gate_is_always_posted(tmp_path: Path) -> None:
+    """A gate that failed is posted even when the review has nothing to say: the review wrote its
+    findings into the comment."""
+    log = _comment(tmp_path, quiet=True, gate='failed', text='**Gate failed: 1 finding.**\n')
     posted = '\n'.join(log)
     assert '--method POST' in posted and 'Gate failed: 1 finding.' in posted
 
@@ -321,41 +344,6 @@ def test_neither_the_action_nor_the_example_runs_dbt(workflow: str) -> None:
     assert not [line for line in lines if line.startswith('dbt ') or 'dbt-core' in line or 'dbt-' in line]
     built = data['inputs']['build-args']['default'] if 'inputs' in data else commands
     assert '--no-dbt' in built
-
-
-def test_the_comment_with_the_gate_fits_a_github_comment(tmp_path: Path) -> None:
-    log = _comment(tmp_path, quiet=False, gate='failed', text='x' * 60_000 + '\n')
-    body = '\n'.join(log).split('--method POST', 1)[1]
-    assert len(body) < 65_536 and 'Gate failed' in body
-    log = _comment(tmp_path / 'long', quiet=False, gate='failed', text='y\n' * 40_000)
-    body = '\n'.join(log).split('--method POST', 1)[1]
-    assert len(body) < 65_536 and 'Gate failed' in body
-
-
-def test_a_long_review_is_cut_short_and_points_to_the_job_summary(tmp_path: Path) -> None:
-    """A reviewer reads a short comment: past about 10 KB, the review is cut at a paragraph, a
-    collapsed section the cut leaves open is closed, the gate's findings still follow, and the
-    last line points to the job summary, which holds the whole review."""
-    paragraphs = '\n\n'.join(f'paragraph {i} ' + 'w' * 300 for i in range(100))
-    text = f'### Konstruct: n\n\n<details><summary>For engineers</summary>\n\n{paragraphs}\n\n</details>\n'
-    log = _comment(tmp_path, quiet=False, gate='failed', text=text, run='42')
-    body = '\n'.join(log).split('--method POST', 1)[1]
-    assert 9_000 < len(body) < 10_500
-    head, _, note = body.rpartition('<sub>The rest is in the [job summary]')
-    assert note.startswith('(https://github.com/acme/data/actions/runs/42).</sub>')
-    assert head.count('<details>') == head.count('</details>') and 'Gate failed: 1 finding.' in head
-    assert head.split('\n\n</details>')[0].rstrip().endswith('w' * 300)
-    short = _comment(tmp_path / 'short', quiet=False, text='### Konstruct: n\n\nshort\n')
-    assert 'job summary' not in '\n'.join(short)
-
-
-def test_a_failed_review_shows_the_gate_once(tmp_path: Path) -> None:
-    """A review that failed shows the column-level report, which holds the gate's already."""
-    log = _comment(
-        tmp_path, quiet=False, gate='failed', text='report\n\n**Gate failed: 1 finding.**\n', failed=True
-    )
-    body = '\n'.join(log).split('--method POST', 1)[1]
-    assert body.count('Gate failed: 1 finding.') == 1
 
 
 def test_a_review_that_exits_with_an_error_is_a_failed_review(tmp_path: Path) -> None:
@@ -391,20 +379,26 @@ def test_a_changed_model_something_reads_that_is_unread_at_the_head_fails_the_ch
     assert "steps.diff.outputs.unknown != '0'" in _step('Fail on breaking changes')['if']
 
 
-def test_a_comment_cut_short_closes_the_section_it_cuts(tmp_path: Path) -> None:
-    """Past what a comment holds, the comment is cut at a line, and a collapsed section the cut
-    leaves open is closed, so the note after it is not hidden inside the section."""
-    text = '### Konstruct: n\n\n<details><summary>many</summary>\n\n' + 'a long line of the section\n' * 4_000
-    log = _comment(tmp_path, quiet=False, gate='', text=text)
-    body = '\n'.join(log).split('--method POST', 1)[1]
-    head, _, note = body.rpartition('<sub>The rest is in the job summary')
-    assert len(body) < 10_500 and note
-    assert head.rstrip().endswith('a long line of the section\n\n</details>')
-    assert head.count('<details>') == head.count('</details>')
-
-
 def test_the_data_effect_is_left_out_by_default() -> None:
     """The seeds rarely hold the rows a change moves (one of 18 seeded pull requests in a study),
     so the Action reviews without a data effect unless `effect` asks for one."""
     action = yaml.safe_load((ROOT / 'action.yml').read_text(encoding='utf-8'))
     assert action['inputs']['effect']['default'] == 'none'
+
+
+@pytest.mark.parametrize(('only_new', 'given'), [('true', True), ('false', False)])
+def test_the_gate_fails_only_on_what_the_change_brings_when_asked(
+    tmp_path: Path, only_new: str, given: bool
+) -> None:
+    """The Action runs the gate with ``--only-new`` when `gate-only-new` is true, which it is not by
+    default, so a workflow that does not set it gates as before; it keeps the gate's JSON for the
+    comment."""
+    (tmp_path / 'report.md').write_text('report\n')
+    env = {'INPUT_BASE': 'main', 'BASE_REF': '', 'REPORT': str(tmp_path / 'report.md'), 'ONLY_NEW': only_new}
+    done, log = _run('Run the gate', tmp_path, {**env, 'REVIEW_JSON': json.dumps({'passed': True})})
+    assert done.returncode == 0, done.stderr
+    assert log[0].startswith('gate --base main --no-update') and ('--only-new' in log[0]) is given
+    assert 'gate=passed\n' in (tmp_path / 'output.txt').read_text()
+    assert f'json={tmp_path / "runner" / "konstruct-gate.json"}\n' in (tmp_path / 'output.txt').read_text()
+    action = yaml.safe_load((ROOT / 'action.yml').read_text(encoding='utf-8'))
+    assert action['inputs']['gate-only-new']['default'] == 'false'

@@ -292,3 +292,26 @@ def test_a_removed_column_is_not_taken_for_one_of_the_same_name(repo: Path) -> N
     )
     # The approved term names main.ltv.revenue, which is still there.
     assert Project(repo).gate(base='HEAD').passed
+
+
+def test_only_new_does_not_count_a_conflict_the_base_has_too(repo: Path) -> None:
+    """With ``only_new``, as the GitHub Action runs it, a conflicting definition the base has as
+    well does not stop the change, even where the change renames a model of it; one the change
+    brings still does, and without ``only_new`` the gate fails on both."""
+    (repo / 'definitions.yml').write_text(DEFINITIONS.replace('status: approved', 'status: draft'))
+    second = 'create table b.ltv as select customer_id, sum(amount) as revenue from raw.orders group by customer_id'
+    (repo / 'sql' / 'b.sql').write_text(second)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-qm', 'a second ltv')
+    Project(repo).build()
+    (repo / 'sql' / 'b.sql').unlink()
+    (repo / 'sql' / 'c.sql').write_text(second.replace('b.ltv', 'c.ltv'))
+    every = Project(repo).gate(base='HEAD')
+    assert [f.rule for f in every.findings] == ['conflicting-definition'], every.findings
+    new = Project(repo).gate(base='HEAD', only_new=True)
+    assert new.passed and [f.rule for f in new.existing] == ['conflicting-definition'], new.findings
+    assert 'the base has as well is not counted' in new.markdown()
+    (repo / 'sql' / 'c.sql').write_text(
+        second.replace('b.ltv', 'c.ltv').replace('sum(amount)', 'sum(amount) * 2')
+    )
+    assert not Project(repo).gate(base='HEAD', only_new=True).passed
