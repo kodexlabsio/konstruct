@@ -90,8 +90,12 @@ _AGGREGATES: dict[type[exp.Expr], tuple[str, bool]] = {
     exp.Sum: ('sum', True),
     exp.Count: ('count', True),
     exp.Avg: ('average', False),
+    exp.Max: ('maximum', False),
+    exp.Min: ('minimum', False),
 }
 """The aggregates a proposal is made from, with whether what they give adds up across groups."""
+_WHEN = re.compile(r'(?:^|_)(?:date|day|time|timestamp|ts|at|on|month|year|week|dt)(?:_|$)', re.IGNORECASE)
+"""A column named for when something happened: its maximum or minimum is a date, not a number."""
 _TOOLS = {'looker': ('looker', 'Looker view'), 'powerbi': ('power bi', 'Power BI table')}
 """Konstruct's own BI inputs, whose measures are read from what people wrote in the tool."""
 _PENALTY = {'verified': 0, 'declared': 1, 'inferred': 2}
@@ -497,7 +501,7 @@ def _from_measure(graph: Graph, measure: Measure) -> Metric:
 def _aggregation(formula: str | None, graph: Graph) -> tuple[str | None, bool | None]:
     """What the formula's outermost function aggregates with, through a COALESCE, a cast or a
     rounding; a sum or count of a CASE (a sum over some rows) is still a sum or a count."""
-    if not formula or not re.search(r'\b(?:SUM|COUNT|AVG)\s*\(', formula, re.IGNORECASE):
+    if not formula or not re.search(r'\b(?:SUM|COUNT|AVG|MAX|MIN)\s*\(', formula, re.IGNORECASE):
         return None, None
     dialect = graph.meta.get('dialect')
     try:
@@ -509,7 +513,13 @@ def _aggregation(formula: str | None, graph: Graph) -> tuple[str | None, bool | 
             return None, None
         word = outer[1].upper()
         distinct = word == 'COUNT' and outer[2].lstrip().upper().startswith('DISTINCT ')
-        return {'SUM': ('sum', True), 'COUNT': ('count', not distinct), 'AVG': ('average', False)}[word]
+        return {
+            'SUM': ('sum', True),
+            'COUNT': ('count', not distinct),
+            'AVG': ('average', False),
+            'MAX': ('maximum', False),
+            'MIN': ('minimum', False),
+        }[word]
     while isinstance(node, exp.Paren | exp.Cast | exp.Round | exp.Alias | exp.Coalesce):
         node = node.this
     found = _AGGREGATES.get(type(node))
@@ -521,7 +531,31 @@ def _aggregation(formula: str | None, graph: Graph) -> tuple[str | None, bool | 
     return aggregation, additive
 
 
-_OUTER = re.compile(r'^(SUM|COUNT|AVG)\s*\((.*)\)$', re.IGNORECASE | re.DOTALL)
+_OUTER = re.compile(r'^(SUM|COUNT|AVG|MAX|MIN)\s*\((.*)\)$', re.IGNORECASE | re.DOTALL)
+
+
+def _extreme_number(column: Node, expression: str, graph: Graph) -> bool:
+    """Whether the maximum or minimum ``column`` holds is a business number (``MAX(total_rooms)``),
+    not when something happened or a name: its type, where known, is numeric, it or what it
+    aggregates is named as a measure, neither is named for a date or time, and nothing in it is
+    cast to another type or read as a date."""
+    if column.data_type is not None and not _NUMERIC.search(column.data_type.strip()):
+        return False
+    dialect = graph.meta.get('dialect')
+    try:
+        tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
+    except PARSE_ERRORS:
+        return False
+    found = tree.find(exp.Max, exp.Min)
+    inner = found.this if found is not None else None
+    if inner is None:
+        return False
+    names = [column.name, *(c.name for c in inner.find_all(exp.Column))]
+    if any(_WHEN.search(n) for n in names) or not any(_MEASURE_WORDS.search(n) for n in names):
+        return False
+    if any(not c.to.is_type(*exp.DataType.NUMERIC_TYPES) for c in inner.find_all(exp.Cast)):
+        return False
+    return inner.find(exp.TsOrDsToDate, exp.Date, exp.StrToDate, exp.StrToTime) is None
 
 
 def _balanced(text: str) -> bool:
@@ -667,6 +701,8 @@ def _proposals(
             # The build inlines CTEs and subqueries, so the column's own SQL shows its aggregate.
             aggregation, additive = _aggregation(expression if isinstance(expression, str) else None, graph)
             note = None
+            if aggregation in ('maximum', 'minimum') and not _extreme_number(column, str(expression), graph):
+                continue  # the latest date or the first name of a group: not a business number
             if aggregation is not None:
                 source = 'aggregate'
                 # Columns of one grain whose SQL, with CTEs inlined, is the same compute one metric.
