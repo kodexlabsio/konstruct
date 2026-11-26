@@ -94,18 +94,23 @@ _FALLBACK = {
 """What a change to each fact does to a number, as a title says it, where nothing more is known."""
 
 
+_LINK = re.compile(r'\b(https?|ftp)://|\b(www)\.', re.IGNORECASE)
+"""What GitHub links by itself in prose: a URL or a host that starts with ``www.``."""
+
+
 def prose(value: Any) -> str:
-    """``value`` as prose in markdown that a repository or the data wrote: no mention, link, image
-    or HTML it holds is read as markdown."""
+    """``value`` as prose in markdown that a repository or the data wrote: on one line, whatever
+    line breaks it holds (a carriage return ends a line in markdown too), and with no mention,
+    link, image or HTML it holds read as markdown, nor a URL linked."""
+    one_line = ' '.join(str(value).split())
+    defanged = _LINK.sub(lambda m: f'{m[1]}[:]//' if m[1] else f'{m[2]}[.]', one_line)
     return (
-        str(value)
-        .replace('&', '&amp;')
+        defanged.replace('&', '&amp;')
         .replace('<', '&lt;')
         .replace('>', '&gt;')
         .replace('@', '&#64;')
         .replace('[', '\\[')
         .replace(']', '\\]')
-        .replace('\n', ' ')
     )
 
 
@@ -393,7 +398,7 @@ class MeaningChange:
             unit = f' {self.unit}' if self.unit else ''
             return f'its total {direction}{share} from {_number(before)} to {_number(after)}{unit}'
         if column is not None and column.changed:
-            noun = _nouns(effect.key)[0]
+            noun = prose(_nouns(effect.key)[0])
             return f'{column.changed:,} of {column.matched or 0:,} {noun} get a new value'
         if effect.rows_before != effect.rows_after:
             return f'its rows go from {effect.rows_before or 0:,} to {effect.rows_after or 0:,}'
@@ -409,7 +414,7 @@ class MeaningChange:
         effect = self.effect
         if effect.skipped:
             return f'{label} could not be worked out: {prose(effect.skipped)}.'
-        noun, one = _nouns(effect.key)
+        noun, one = (prose(n) for n in _nouns(effect.key))
         name = (self.measured_at or '').rsplit('.', 1)[-1].lower()
         column = next((c for c in effect.columns if c.column == name), None)
         shown = [column] if column is not None else [c for c in effect.columns if c.moved]
@@ -1510,18 +1515,34 @@ def seed_effects(
     root = Path(root)
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
     prefix = root.resolve().relative_to(top)
-    altered = set(result.diff.paths) if result.diff is not None else set()
 
     def at(ref: str, path: str) -> str | None:
         return file_at(top, ref, (prefix / path).as_posix() if str(prefix) != '.' else path)
+
+    from konstruct.inputs import dbt
+
+    # A seed is a CSV file under a dbt project's seed paths: a manifest a change commits cannot
+    # make another file of the repository one.
+    seed_roots = [
+        p.resolve().relative_to(root.resolve())
+        for project in dbt.find_projects(root)
+        for p in project.paths.get('seed', [])
+        if p.resolve().is_relative_to(root.resolve())
+    ]
 
     def texts(node: Node, side: str) -> str | None:
         path = _path(node)
         if not path:
             return None
-        if path in altered and side == 'base':
+        if node.kind == 'seed' and (
+            not path.endswith('.csv') or not any(Path(path).is_relative_to(r) for r in seed_roots)
+        ):
+            return None
+        # Each side's files from git: the base's, and the head commit's, or the working tree's
+        # when the head is the working tree.
+        if side == 'base':
             return at(result.base_commit, path)
-        if path in altered and result.head_commit:
+        if result.head_commit:
             return at(result.head_commit, path)
         if node.kind == 'seed':
             data = read_seed(root, path)

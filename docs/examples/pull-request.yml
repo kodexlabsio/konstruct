@@ -35,21 +35,33 @@ jobs:
 
       # The comment, led by what the change does to the meaning of each business number, with its
       # data effect on the project's dbt seeds; `konstruct review` gives it without the data.
+      # A review that cannot run leaves the column-level diff in the comment, rather than no comment.
       - name: Review the change
+        env:
+          BASE: origin/${{ github.base_ref }}
         run: |
-          konstruct verify --effect --base "origin/${{ github.base_ref }}" --seeds --format markdown -q \
-            > konstruct.md
+          if ! konstruct verify --effect --base "$BASE" --seeds --format markdown -q > konstruct.md; then
+            {
+              echo "**Konstruct could not review what this change does to business numbers**; the column-level review follows."
+              echo
+              konstruct diff --base "$BASE" --format markdown -q
+            } > konstruct.md
+          fi
 
       - name: Comment on the pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
-          gh pr comment "${{ github.event.pull_request.number }}" --body-file konstruct.md --edit-last \
-            || gh pr comment "${{ github.event.pull_request.number }}" --body-file konstruct.md
+          gh pr comment "$PR" --body-file konstruct.md --edit-last || gh pr comment "$PR" --body-file konstruct.md
 
       - name: Fail on breaking changes
-        run: konstruct diff --base "origin/${{ github.base_ref }}" --fail-on-breaking -q > /dev/null
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: konstruct diff --base "$BASE" --fail-on-breaking -q > /dev/null
 
       # Optional: the stricter check an agent passes before opening a pull request.
       - name: Gate
-        run: konstruct gate --base "origin/${{ github.base_ref }}" --no-update -q
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: konstruct gate --base "$BASE" --no-update -q

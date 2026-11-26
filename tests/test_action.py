@@ -223,11 +223,20 @@ OURS = _comments((42, 'github-actions[bot]', f'{MARKER}\n\nold'))
 
 
 def _comment(
-    tmp_path: Path, *, quiet: bool, existing: str = '[]', gate: str = '', login: str = ''
+    tmp_path: Path,
+    *,
+    quiet: bool,
+    existing: str = '[]',
+    gate: str = '',
+    login: str = '',
+    text: str = '### Konstruct: 1 business number changes meaning.\n',
+    failed: bool = False,
 ) -> list[str]:
     tmp_path.mkdir(exist_ok=True)
-    (tmp_path / 'review.md').write_text('### Konstruct: 1 business number changes meaning.\n')
-    (tmp_path / 'review.json').write_text(json.dumps({'quiet': quiet}))
+    (tmp_path / 'review.md').write_text(text)
+    (tmp_path / 'review.json').write_text(
+        json.dumps({'quiet': quiet, **({'failed': True} if failed else {})})
+    )
     (tmp_path / 'gate.md').write_text('**Gate failed: 1 finding.**\n')
     env = {
         'GH_TOKEN': 'token',
@@ -306,3 +315,36 @@ def test_neither_the_action_nor_the_example_runs_dbt(workflow: str) -> None:
     assert not [line for line in lines if line.startswith('dbt ') or 'dbt-core' in line or 'dbt-' in line]
     built = data['inputs']['build-args']['default'] if 'inputs' in data else commands
     assert '--no-dbt' in built
+
+
+def test_the_comment_with_the_gate_fits_a_github_comment(tmp_path: Path) -> None:
+    log = _comment(tmp_path, quiet=False, gate='failed', text='x' * 60_000 + '\n')
+    body = '\n'.join(log).split('--method POST', 1)[1]
+    assert len(body) < 65_536 and 'Gate failed' in body
+    log = _comment(tmp_path / 'long', quiet=False, gate='failed', text='y\n' * 40_000)
+    body = '\n'.join(log).split('--method POST', 1)[1]
+    assert len(body) < 65_536 and body.rstrip().endswith('the job summary has it.</sub>')
+
+
+def test_a_failed_review_shows_the_gate_once(tmp_path: Path) -> None:
+    """A review that failed shows the column-level report, which holds the gate's already."""
+    log = _comment(
+        tmp_path, quiet=False, gate='failed', text='report\n\n**Gate failed: 1 finding.**\n', failed=True
+    )
+    body = '\n'.join(log).split('--method POST', 1)[1]
+    assert body.count('Gate failed: 1 finding.') == 1
+
+
+def test_a_review_that_exits_with_an_error_is_a_failed_review(tmp_path: Path) -> None:
+    """Its JSON may be written before it fails: the exit status says whether it ran."""
+    (tmp_path / 'bin').mkdir()
+    (tmp_path / 'bin' / 'konstruct').write_text(
+        '#!/usr/bin/env bash\nfor a; do [ "$p" = --json-file ] && echo \'{"quiet": true, "changes": []}\' > "$a"; p="$a"; done\n'
+        'echo half; exit 1\n'
+    )
+    (tmp_path / 'bin' / 'konstruct').chmod(0o755)
+    (tmp_path / 'report.md').write_text('### Konstruct: 1 column added.\n')
+    done, _ = _run('Review the meaning', tmp_path, {**REVIEW_ENV, 'REPORT': str(tmp_path / 'report.md')})
+    assert done.returncode == 0, done.stderr
+    assert '::warning::konstruct review failed (exit status 1)' in done.stdout
+    assert json.loads((tmp_path / 'runner' / 'konstruct-review.json').read_text())['failed'] is True
