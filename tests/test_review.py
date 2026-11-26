@@ -1689,3 +1689,23 @@ def test_an_entity_counted_by_its_key_spelt_another_way_is_the_same_count() -> N
         'metric', 'customer count', 'changed', was, now, {'formula': (was['formula'], now['formula'])}
     )
     assert _meaning(Graph(), change, {}, 'duckdb') is None
+
+
+def test_a_number_computed_from_a_model_unread_at_both_sides_is_compared(tmp_path: Path) -> None:
+    """Unread at both sides, a model is composed alike at both, so a change beside it still shows."""
+    customers = UNREADABLE.replace("{{ ref('raw_orders') }}", "{{ ref('stg') }}")
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/stg.sql': "select id, customer_id, status, amount from {{ ref('raw_orders') }}\n",
+        'models/customers.sql': customers,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'models/paid.sql': 'select p.customer_id, sum(p.amount) as paid_amount from {{ ref("stg") }} p\n'
+        'join {{ ref("customers") }} c on c.customer_id = p.customer_id group by p.customer_id\n',
+    }
+    change = {
+        'models/stg.sql': files['models/stg.sql'].replace('amount from', 'amount * 2 as amount from'),
+        'models/customers.sql': customers.replace("<> 'refunded'", "<> 'returned'"),
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert [u['side'] for u in result.unreadable] == ['base and head']
+    assert any(c.name.startswith('paid amount') for c in result.changes), [c.name for c in result.changes]
