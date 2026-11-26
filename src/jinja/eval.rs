@@ -130,7 +130,7 @@ impl Scope {
         self.vars.borrow_mut().insert(name.to_string(), value);
     }
 
-    fn get(&self, name: &str) -> Option<Value> {
+    pub fn get(&self, name: &str) -> Option<Value> {
         if let Some(value) = self.vars.borrow().get(name) {
             return Some(value.clone());
         }
