@@ -95,7 +95,7 @@ inputs:
 
 outputs:
   unknown:
-    description: Number of changed models something reads that could not be read at the head, on which `fail-on-breaking` fails too.
+    description: Number of changed models something reads that could be read at the base (or are new) but not at the head, on which `fail-on-breaking` fails too.
     value: ${{ steps.diff.outputs.unknown }}
   breaking:
     description: Number of breaking changes.
@@ -202,8 +202,9 @@ runs:
           exit 1
         fi
         breaking=$(jq '.breaking | length' "$json")
-        # A changed model something reads that could not be read at the head may remove a column.
-        unknown=$(jq '[.relations[] | select(.read and (.unread // {} | has("head")))] | length' "$json")
+        # A changed model something reads that the head made unreadable, or a new one, may remove a
+        # column; one unread at the base as well was not known to keep it before the change either.
+        unknown=$(jq '[.relations[] | select(.read and ((.unread // {}) | has("head") and (has("base") | not)))] | length' "$json")
         summary=$(jq -r '.summary' "$json")
         {
           echo "breaking=${breaking}"
