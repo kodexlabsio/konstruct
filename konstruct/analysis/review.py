@@ -938,6 +938,14 @@ def review(
     # only because of how it was read, and is left out.
     reached = _indirect(changed, {_path(n) for n in altered.values()})
     for item in world:
+        if item.kind == 'metric' and item.status == 'removed' and (item.before or {}).get('proposed'):
+            # A number Konstruct no longer proposes whose column is still there was not compared.
+            kept = [c for c in (item.before or {}).get('columns') or [] if _resolves(graph, str(c))]
+            if kept:
+                result.notes.append(
+                    f'{item.name} is no longer proposed as a number at the head, though {kept[0]} '
+                    'is still there, so it was not checked'
+                )
         meaning = _meaning(graph, item, altered, dialect if isinstance(dialect, str) else None)
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
@@ -952,6 +960,16 @@ def review(
         result.changes.append(meaning)
     result.changes.sort(key=MeaningChange.rank)
     return result
+
+
+def _resolves(graph: Graph, label: str) -> bool:
+    """Whether ``label`` names a column of ``graph``."""
+    from konstruct.analysis.query import QueryError, resolve_one
+
+    try:
+        return resolve_one(graph, label).kind == 'column'
+    except QueryError:
+        return False
 
 
 def _indirect(changed: Diff, own: set[str]) -> bool:
