@@ -155,6 +155,27 @@ def _unit(node: exp.Expr | None) -> str | None:
     return name if name in UNITS else None
 
 
+def _held(to: exp.Expr) -> str | None:
+    """How a value cast to ``to`` is held, in words, when the cast says only that: as text of no
+    set length, as a number (a floating-point type), or as a decimal number and the places it
+    keeps; None for a type whose cast is worded as a conversion (a whole number, a date)."""
+    if not isinstance(to, exp.DataType):
+        return None
+    if to.is_type(*exp.DataType.TEXT_TYPES) and not to.is_type(exp.DType.CHAR, exp.DType.NCHAR):
+        return None if to.expressions else 'text'
+    if not to.is_type(*exp.DataType.REAL_TYPES) or to.is_type(exp.DType.MONEY, exp.DType.SMALLMONEY):
+        return None
+    if to.is_type(exp.DType.DOUBLE, exp.DType.FLOAT, exp.DType.UDOUBLE):
+        return 'a number'
+    scale = to.expressions[1].this if len(to.expressions) > 1 else None
+    if isinstance(scale, exp.Literal) and scale.is_int:
+        places = scale.name
+        if places == '0':
+            return 'a whole number'
+        return f'a number with {places} decimal place{"" if places == "1" else "s"}'
+    return 'a decimal number'
+
+
 def _extra(node: exp.Expr, allowed: tuple[str, ...]) -> bool:
     """Whether ``node`` sets an argument beyond ``allowed``, which its wording would leave out."""
     return any(value not in (None, False, []) for key, value in node.args.items() if key not in allowed)
@@ -198,7 +219,8 @@ class Wording:
         return Phrase(f'`{text}`')
 
     def sql(self, node: exp.Expr) -> str:
-        return node.sql(dialect=self.dialect)
+        # A comment in the SQL says nothing of what it computes.
+        return node.sql(dialect=self.dialect, comments=False)
 
     def listed(self, nodes: Iterable[exp.Expr]) -> str:
         """Several expressions in brackets, separated by commas: ``(a, b, c)``."""
@@ -487,6 +509,11 @@ class Wording:
             return None
         target = self.sql(node.to)
         value = self.term(self.phrase(node.this))
+        held = _held(node.to)
+        if held is not None and not isinstance(node, exp.TryCast) and not node.args.get('safe'):
+            # A cast to a number or to text (``budget::decimal``) says how the SQL holds the value,
+            # which a division of whole numbers can turn on, not a type for a reader to look up.
+            return Phrase(f'{value} as {held}', ARITHMETIC, 'postfix')
         if isinstance(node, exp.TryCast) or node.args.get('safe'):
             return Phrase(f'{value} converted to {target}, or {NO_VALUE} where it cannot be', CLAUSE)
         return Phrase(f'{value} converted to {target}', ARITHMETIC, 'postfix')
@@ -1220,7 +1247,7 @@ class Plain:
                 column.set('catalog', None)
                 column.set('db', None)
                 column.set('table', exp.to_identifier(business_name(column.table).replace(' ', '_')))
-        printed = tree.sql(dialect=self.dialect)
+        printed = tree.sql(dialect=self.dialect, comments=False)
         return f'{label}{sep}{printed}' if sep else printed
 
     def formula(self, sql: str) -> str:

@@ -644,24 +644,26 @@ def test_changes_are_ranked_by_consequence() -> None:
     changes = [
         _change('proposal', proposed=True),
         _change('still', effect=_moved(0), readers=[Reader('Dash', 'dbt')], definition=agreed),
-        _change('big', effect=_moved(8)),
-        _change('small', effect=_moved(1)),
+        _change('big', effect=_moved(8), term=True),
+        _change('small', effect=_moved(1), term=True),
         _change('read', readers=[Reader('Dash', 'dbt')]),
         _change('agreed', definition=agreed),
         _change('approved', definition=approved, effect=_moved(0)),
         _change('unmoved', proposed=True, effect=_moved(0)),
     ]
     ranked = sorted(changes, key=MeaningChange.rank)
+    # Every number the project declares comes before any Konstruct proposes from the SQL.
     assert [c.name for c in ranked] == [
         'approved',
         'big',
         'small',
         'read',
         'agreed',
-        'proposal',
         'still',
+        'proposal',
         'unmoved',
     ]
+    assert [c.declared for c in ranked] == [True] * 6 + [False] * 2
     review = Review(
         'main', 'working tree', changes=ranked, command='konstruct verify --effect --base main --seeds'
     )
@@ -675,10 +677,54 @@ def test_changes_are_ranked_by_consequence() -> None:
         'small',
     ]
     assert text.startswith(
-        '### Konstruct: approved is now b, against its approved definition, and 6 more numbers change meaning\n'
+        '### Konstruct: approved is now b, against its approved definition, and 5 more numbers change '
+        'meaning; 1 other number computed in the SQL may too\n'
     )
+    assert '<details><summary>More numbers whose meaning changes: read, agreed</summary>' in text
     assert '<details><summary>Checked, no change on the data: still, unmoved</summary>' in text
-    assert '<details><summary>More numbers whose meaning changes: read, agreed, proposal</summary>' in text
+    assert (
+        '<details><summary>1 other number may change meaning (proposed from the SQL, check each)</summary>'
+        '\n\n- **proposal** is now b.\n'
+    ) in text
+    assert review.to_dict()['changes'][0]['declared'] is True
+    assert review.to_dict()['changes'][-1]['declared'] is False
+
+
+def test_with_no_declared_number_the_first_line_asserts_no_change_of_meaning() -> None:
+    """A number Konstruct proposes from the SQL is right about half the time on pull requests it
+    was not tuned on, so the first line only says how many may change meaning; the comment lists
+    them collapsed, one line each, and never gives the all clear while a changed model was not read."""
+    proposals = [_change(f'n{i}', proposed=True, columns=[f'mart.n{i}']) for i in range(4)]
+    review = Review('main', 'working tree', changes=proposals, command='c')
+    assert (
+        review.title()
+        == 'No declared business number changes meaning; 4 numbers computed in the SQL may (check each)'
+    )
+    assert review.summary() == (
+        'No declared business number changes meaning; 4 numbers computed in the SQL may change meaning.'
+    )
+    text = review.markdown()
+    assert (
+        '<details><summary>4 numbers may change meaning (proposed from the SQL, check each)</summary>' in text
+    )
+    assert '- **n0** is now b.\n- **n1** is now b.\n' in text
+    assert not any(line.startswith('**n') for line in text.splitlines())
+    review.unreadable = [{'path': 'models/x.sql', 'relation': 'x', 'side': 'head', 'reason': 'bad'}]
+    assert review.title() == (
+        '1 changed model could not be read, so its numbers were not checked; '
+        '4 numbers computed in the SQL may change meaning (check each)'
+    )
+    many = Review(
+        'main',
+        'working tree',
+        changes=[_change(f'n{i}', proposed=True, columns=[f'm{i % 2}.n{i}']) for i in range(31)],
+        command='c',
+    )
+    assert (
+        '<summary>31 numbers may change meaning (proposed from the SQL, check each), in 2 models</summary>'
+        in many.markdown()
+    )
+    assert Review('main', 'working tree', command='c').title() == 'No business number changes meaning'
 
 
 def test_the_comment_fits_a_github_comment() -> None:
@@ -698,6 +744,7 @@ def test_the_comment_leads_with_the_number_and_keeps_its_detail_short() -> None:
     subquery = 'DATEADD((SELECT TRIM(s.id) AS id, TRIM(s.customer_id) FROM db.main.subscriptions AS s), 1, x)'
     top = _change(
         'churn rate',
+        term=True,
         headline='is now ' + 'the sum of (' * 60 + '[x]' + ')' * 60,
         plain=[f'no longer: rows are kept only where {subquery} is at least 1', 'z ' * 400],
         formula_before=subquery,
@@ -705,7 +752,7 @@ def test_the_comment_leads_with_the_number_and_keeps_its_detail_short() -> None:
         fields=['formula'],
         columns=['marts.churn_rate'],
     )
-    rest = [_change(f'n{i}', plain=['p'], columns=[f'mart_{i % 2}.n{i}']) for i in range(14)]
+    rest = [_change(f'n{i}', plain=['p'], columns=[f'mart_{i % 2}.n{i}'], term=True) for i in range(14)]
     review = Review('main', 'working tree', changes=[top, *rest], command='c')
     title = review.title()
     assert len(title) < HEADLINE + 80 and title.startswith('churn rate is now the sum of') and '...' in title
@@ -1492,16 +1539,26 @@ def test_a_left_join_that_can_repeat_rows_still_changes_them(tmp_path: Path) -> 
     assert any('rows' in c.fields for c in result.changes), [(c.name, c.plain) for c in result.changes]
 
 
-def test_a_cast_to_a_double_keeps_the_number_and_a_null_only_difference_is_said() -> None:
+def test_a_cast_that_keeps_the_value_keeps_the_number_and_a_null_only_difference_is_said() -> None:
+    """A cast to a double, to a decimal of two places or more, or to text of no set length gives
+    back the value it casts (#47 and #65 of the second study: ``CAST(id AS VARCHAR)`` counted, a
+    price as ``DECIMAL(19, 4)``); a cast to a whole number, to a decimal of no places or of the
+    dialect's own scale, or a rounding can change it."""
     from konstruct.analysis.review import WITHOUT_NULLS, _kept, _verdict
 
-    def kept(before: str, after: str) -> bool:
-        return _kept('formula', {'formula': before}, {'formula': after}, 'duckdb', True)
+    def kept(before: str, after: str, dialect: str = 'duckdb') -> bool:
+        return _kept('formula', {'formula': before}, {'formula': after}, dialect, True)
 
     assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DOUBLE))')
     assert kept('products.price', 'CAST(products.price AS DOUBLE)')
     assert kept('products.price', 'CAST(CAST(products.price AS FLOAT) AS DOUBLE)')
-    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(10, 2)))')
+    assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(10, 2)))')
+    assert kept('AVG(products.price)', 'AVG(CAST(products.price AS DECIMAL(19, 4)))')
+    assert kept('COUNT(orders.id)', 'COUNT(CAST(CAST(orders.id AS VARCHAR) AS VARCHAR))')
+    assert not kept('COUNT(orders.id)', 'COUNT(CAST(orders.id AS VARCHAR(2)))', 'postgres')
+    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(10, 0)))')
+    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL))', 'snowflake')
+    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS INT))')
     assert not kept('orders.amount / 100', 'ROUND(orders.amount / 100, 2)')
     verdict = _verdict(
         'COUNT(*) FILTER(WHERE orders.paid)', 'SUM(CASE WHEN orders.paid THEN 1 ELSE 0 END)', 'duckdb'

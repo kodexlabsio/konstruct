@@ -14,6 +14,7 @@
  "action output breaking": "output",
  "action output comment": "output",
  "action output comment-json": "output",
+ "action output declared": "output",
  "action output departs": "output",
  "action output gate": "output",
  "action output json": "output",

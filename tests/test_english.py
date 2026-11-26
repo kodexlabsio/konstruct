@@ -135,7 +135,9 @@ GOLDEN = {
     'FLOOR(t.a)': '[a] rounded down to a whole number',
     'LOWER(t.email)': '[email] in lower case',
     'LENGTH(t.name)': 'the length of [name]',
-    'CAST(t.a AS DECIMAL(10, 2))': '[a] converted to DECIMAL(10, 2)',
+    'CAST(t.a AS DECIMAL(10, 2))': '[a] as a number with 2 decimal places',
+    'CAST(t.a AS DOUBLE) / t.b': '([a] as a number) divided by [b]',
+    'CAST(t.a AS VARCHAR)': '[a] as text',
     'TRY_CAST(t.a AS INT)': '[a] converted to INT, or no value where it cannot be',
     "DATE_TRUNC('month', t.d)": 'the start of the month of [d]',
     'EXTRACT(year FROM t.d)': 'the year of [d]',
@@ -259,8 +261,11 @@ def _tree(rng: random.Random, depth: int) -> exp.Expr:
 def _shape(node: exp.Expr) -> str:
     """A formula's structure, with the differences that change nothing taken out: brackets, NOT of
     a comparison and its opposite, a simple CASE and its searched form, IF and CASE, an
-    identifier's quotes and arguments that only say how a dialect printed it."""
+    identifier's quotes and arguments that only say how a dialect printed it, and which
+    floating-point type a dialect names (SQL Server's FLOAT is PostgreSQL's DOUBLE PRECISION)."""
     node = bare(node)
+    if isinstance(node, exp.DataType) and node.is_type(exp.DType.FLOAT):
+        return _shape(exp.DataType.build('DOUBLE'))
     if isinstance(node, exp.Not):
         inner = bare(node.this)
         if isinstance(inner, exp.Not):
