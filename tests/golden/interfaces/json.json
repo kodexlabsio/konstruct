@@ -888,6 +888,7 @@
  "json gate .findings[].rule": "str",
  "json gate .format_version": "int",
  "json gate .laws_from": "str",
+ "json gate .name_only": "list",
  "json gate .passed": "bool",
  "json gate .summary": "str",
  "json graph.json .edges": "list",

@@ -2435,6 +2435,7 @@ class Project:
         warehouses: bool = True,
         measure_conflicts_only: bool = False,
         only_new: bool = False,
+        name_only_listed: bool = False,
     ) -> Gate:
         """The check a change must pass before it is proposed.
 
@@ -2465,6 +2466,9 @@ class Project:
             only_new: Stop the change only on what it brings: a conflicting definition the base,
                 built from its files, has as well is kept in ``existing`` and does not fail the
                 gate, as the GitHub Action does by default.
+            name_only_listed: Do not stop the change on a conflicting definition between columns
+                that share only a name: it is kept in ``name_only``, as the GitHub Action does by
+                default.
 
         Example::
 
@@ -2498,6 +2502,7 @@ class Project:
             conform=recorded_conform(self.root, self.out_dir, base),
             measure_conflicts_only=measure_conflicts_only,
             only_new=only_new,
+            name_only_listed=name_only_listed,
         )
 
     def query(self, question: str, depth: int = 1) -> query.QueryResult:

@@ -315,3 +315,21 @@ def test_only_new_does_not_count_a_conflict_the_base_has_too(repo: Path) -> None
         second.replace('b.ltv', 'c.ltv').replace('sum(amount)', 'sum(amount) * 2')
     )
     assert not Project(repo).gate(base='HEAD', only_new=True).passed
+
+
+def test_name_only_listed_does_not_count_a_pair_that_shares_only_a_name(repo: Path) -> None:
+    """With ``name_only_listed``, as the GitHub Action runs it, a new column that shares only a
+    name with an existing one is listed under ``name_only`` and does not stop the change; without
+    it the gate fails on the pair, as it always has."""
+    (repo / 'definitions.yml').write_text(DEFINITIONS.replace('status: approved', 'status: draft'))
+    (repo / 'sql' / 'status.sql').write_text(
+        'create table main.statuses as select status, count(distinct customer_id) as revenue '
+        'from raw.orders group by status'
+    )
+    every = Project(repo).gate(base='HEAD')
+    named = [f for f in every.findings if 'share only a name' in f.message]
+    assert named and not every.passed, every.findings
+    listed = Project(repo).gate(base='HEAD', name_only_listed=True)
+    assert [f.message for f in listed.name_only] == [f.message for f in named]
+    assert not any('share only a name' in f.message for f in listed.findings)
+    assert listed.to_dict()['name_only'] and 'share only a name' in listed.markdown()

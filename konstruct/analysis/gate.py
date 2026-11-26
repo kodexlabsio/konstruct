@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from konstruct.analysis import sensitivity
-from konstruct.analysis.conflicts import MEASURE, Conflict, Conflicts, find_conflicts
+from konstruct.analysis.conflicts import MEASURE, NAME, Conflict, Conflicts, find_conflicts
 from konstruct.analysis.diff import Diff, RelationChange, code_cell, text_cell
 from konstruct.core.graph import Graph, column_id
 from konstruct.plugins.api import API_VERSION, CheckContext, Finding, finding_problem, one_line
@@ -68,6 +68,9 @@ class Gate:
     existing: list[Finding] = field(default_factory=list)
     """With ``only_new``, the findings the base has as well, which the change did not bring and
     which do not stop it."""
+    name_only: list[Finding] = field(default_factory=list)
+    """With ``name_only_listed``, the conflicting definitions between columns that share only a
+    name, which are listed and do not stop the change."""
 
     @property
     def passed(self) -> bool:
@@ -119,6 +122,16 @@ class Gate:
                 f'{"them" if count != 1 else "it"} (`konstruct gate` without `--only-new` lists '
                 f'{"them" if count != 1 else "it"}).',
             ]
+        if self.name_only:
+            count = len(self.name_only)
+            lines += [
+                '',
+                f'{count} pair{"s" if count != 1 else ""} of columns that share only a name '
+                f'{"are" if count != 1 else "is"} listed, not counted (`konstruct gate` without '
+                '`--name-only-listed` counts them):',
+                '',
+                *(f'- {text_cell(f.message)}' for f in self.name_only),
+            ]
         if self.laws_from:
             lines += ['', f'Data laws: {self.laws_from}.']
         return '\n'.join(lines) + '\n'
@@ -133,6 +146,7 @@ class Gate:
             'laws_from': self.laws_from,
             'changed': self.changed,
             'existing': [{**asdict(f), 'fix': f.fix} for f in self.existing],
+            'name_only': [{**asdict(f), 'fix': f.fix} for f in self.name_only],
         }
 
     @classmethod
@@ -152,6 +166,7 @@ class Gate:
             changed=int(data.get('changed') or 0),
             laws_from=data.get('laws_from'),
             existing=read(data.get('existing')),
+            name_only=read(data.get('name_only')),
         )
 
 
@@ -199,6 +214,7 @@ def gate(
     conform: dict[str, Any] | None = None,
     measure_conflicts_only: bool = False,
     only_new: bool = False,
+    name_only_listed: bool = False,
 ) -> Gate:
     """The gate for ``diff``, given the graph at the head: every check that ``plugins`` (default:
     Konstruct's own checks) runs. A plugin's check that raises, returns something other than
@@ -214,7 +230,9 @@ def gate(
     ``measure_conflicts_only``, the checks see only the measure conflicts, not the pairs that share
     only a name or are one measure at another grain. With ``only_new``, a conflicting definition
     the base, built from its files, has as well, word for word, does not stop the change: it is
-    kept in :attr:`Gate.existing`. When the base cannot be built, every finding counts."""
+    kept in :attr:`Gate.existing`. When the base cannot be built, every finding counts. With
+    ``name_only_listed``, a conflicting definition between columns that share only a name does not
+    stop the change either: it is kept in :attr:`Gate.name_only`."""
     from konstruct.plugins.registry import Plugins
 
     registry = plugins or Plugins.builtin()
@@ -238,6 +256,12 @@ def gate(
                 f for f in result.findings if f.rule == CONFLICTING and (f.message, f.path) in old
             ]
             result.findings = [f for f in result.findings if f not in result.existing]
+    if name_only_listed and any(f.rule == CONFLICTING for f in result.findings):
+        named = {(f.message, f.path) for f, key in _conflicting(context) if key[0] == NAME}
+        result.name_only = [
+            f for f in result.findings if f.rule == CONFLICTING and (f.message, f.path) in named
+        ]
+        result.findings = [f for f in result.findings if f not in result.name_only]
     return result
 
 
@@ -265,7 +289,7 @@ def _held_at_base(
 def _conflict_key(conflict: Conflict) -> tuple[Any, ...]:
     """What makes a conflict the same at another commit: its business idea and every difference
     between the two columns, not their names, so a model the change renames keeps its conflict."""
-    return conflict.idea, tuple(sorted({(d.kind, d.detail) for d in conflict.differences}))
+    return conflict.kind, conflict.idea, tuple(sorted({(d.kind, d.detail) for d in conflict.differences}))
 
 
 def _run(plugin: Plugin, context: CheckContext) -> list[Finding]:
