@@ -1301,9 +1301,11 @@ class Checker:
         """The filters a term requires, each resolved against the project, and for a metric whose
         formula is one aggregate of only some rows (``COUNT(CASE WHEN c THEN order_id END)``), the
         condition ``c``, which a query of every row lacks as it would the filter. A measure
-        ``site`` that counts only some rows by a condition of its own on other columns than ``c``
-        reads chose them itself, maybe the same rows by another column, so it is not held to
-        ``c``; one on a column ``c`` reads is, as it keeps other rows unless the two are the same."""
+        ``site`` that counts only some rows by a condition of its own chose them itself: it is held
+        to each conjunct of ``c`` that reads a column its own condition reads, as it keeps other
+        rows unless the two are the same, and not to one on another column, by which it may keep
+        the same rows (``NOT is_admission`` against ``encounter_kind = 'emergency visit'``, or a
+        flag computed from the metric's other conjuncts)."""
         found = [
             c for text in term.node.attrs.get('filters', []) or [] for c in self._required(term, str(text))
         ]
@@ -1311,25 +1313,20 @@ class Checker:
         condition = _formula(tree)[1] if tree is not None else None
         if condition is None or term.formula is None:
             return found
-        if site is not None and site.chosen is not None:
-            composed = self.form(self.counted(term.formula), reads=term.reads).conditions
-            if not site.chosen & self.choosing(condition, composed):
-                return found
         for part in split_conjuncts(condition, between=True):
+            if site is not None and site.chosen is not None and not site.chosen & self.choosing(part):
+                continue
             made = self.condition(part, self.resolved, 'WHERE', f'term {term.name!r} ({term.where})')
             if made is not None and all(made.key != f.key for f in found):
                 made.text = self.short(part)
                 found.append(made)
         return found
 
-    def choosing(self, condition: exp.Expr, composed: list[_Condition]) -> frozenset[str]:
-        """The columns a condition written into an aggregate reads: each as written, by the column
-        whose values it copies, and each source column it is made of, from ``composed``, the
-        condition composed down to source columns (a flag computed upstream, ``is_done``, reads
-        the ``status`` it is computed from)."""
-        written = (self.resolved(c) for c in condition.find_all(exp.Column))
-        made = (n for c in composed for n in c.columns.values())
-        return frozenset(self.origin(n.id) for n in (*written, *made) if n is not None)
+    def choosing(self, condition: exp.Expr) -> frozenset[str]:
+        """The columns a condition written into an aggregate reads, each by the column whose values
+        it copies: ``status`` read from a model that copies it is the staging model's ``status``."""
+        read = (self.resolved(c) for c in condition.find_all(exp.Column))
+        return frozenset(self.origin(n.id) for n in read if n is not None)
 
     def _required(self, term: _Term, text: str) -> list[_Condition]:
         """The conjuncts of one filter ``term`` requires, each resolved against the project."""
@@ -3001,7 +2998,7 @@ class _Run:
                     for p in split_conjuncts(condition, between=True)
                 ]
                 conditions += [p for p in parts if p is not None]
-                chosen = checker.choosing(condition, form.conditions)
+                chosen = checker.choosing(condition)
             for part in conditions:
                 part.written = True
                 rows.conditions.setdefault(part.key, part)
