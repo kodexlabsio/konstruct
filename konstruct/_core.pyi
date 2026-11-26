@@ -546,6 +546,7 @@ class Artefact:
         macro_paths: Sequence[StrPath] | None,
         keep: Callable[[list[Path]], Iterable[Path]] | None,
         variables: dict[str, Any] | None = None,
+        target_name: str | None = None,
     ) -> dict[str, Any]:
         """Adds the manifest's models, seeds, snapshots, sources, exposures and tests to ``graph``
         and returns what the build needs of them: ``models`` (node id, relation, SQL or None for a
@@ -576,6 +577,7 @@ class Renderer:
         macro_paths: Sequence[StrPath] | None = None,
         keep: Callable[[list[Path]], Iterable[Path]] | None = None,
         variables: dict[str, Any] | None = None,
+        target_name: str | None = None,
     ) -> None: ...
     def render(self, sql: str) -> str:
         """The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that does

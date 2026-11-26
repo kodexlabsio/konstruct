@@ -965,17 +965,51 @@ DEV_ONLY = (
 )
 
 
-def test_a_change_to_what_only_a_dev_target_builds_changes_no_number(tmp_path: Path) -> None:
-    """The numbers the business reads are built by production, so a model is read as a production
-    target builds it: a change to a branch only a ``dev`` target takes changes no number."""
+PROFILE = 'shop:\n  target: {target}\n  outputs:\n    {target}: {{type: duckdb, path: shop.duckdb}}\n'
+
+
+@pytest.mark.parametrize(
+    ('profile', 'environment', 'configured', 'read_as'),
+    [
+        ('prod', None, None, 'prod'),
+        ('dev', None, None, 'dev'),
+        (None, None, None, 'prod'),
+        ('dev', 'prod', None, 'prod'),
+        ('prod', 'dev', None, 'dev'),
+        ('dev', 'dev', 'prod', 'prod'),
+        ("\"{{ env_var('TARGET', 'dev') }}\"", None, None, 'prod'),
+    ],
+)
+def test_a_model_is_read_as_the_target_konstruct_toml_dbt_target_or_the_profile_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str | None,
+    environment: str | None,
+    configured: str | None,
+    read_as: str,
+) -> None:
+    """A model is read as dbt compiles it: for the target ``[dbt] target`` in konstruct.toml
+    names, else ``DBT_TARGET``, else the profile's ``target``; with none, as production builds the
+    numbers the business reads (``prod``), not as a developer's ``dev`` target samples them. A
+    target written as a template is not read. A change to a branch only a ``dev`` target takes
+    changes a number only when the model is read as ``dev``."""
+    monkeypatch.delenv('DBT_TARGET', raising=False)
+    monkeypatch.delenv('DBT_PROFILES_DIR', raising=False)
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    if environment is not None:
+        monkeypatch.setenv('DBT_TARGET', environment)
     files = {
         'seeds/raw_orders.csv': ORDERS,
         'models/customers.sql': DEV_ONLY,
         'models/schema.yml': UNIQUE_CUSTOMER,
+        'profiles.yml': PROFILE.format(target=profile) if profile is not None else 'other:\n  target: dev\n',
     }
+    if configured is not None:
+        files['konstruct.toml'] = f'[dbt]\ntarget = "{configured}"\n'
     change = {'models/customers.sql': DEV_ONLY.replace('2026-01-01', '2026-02-01')}
     result = _shop(tmp_path / 'shop', files, change).review('main')
-    assert result.changes == [], [c.plain for c in result.changes]
+    names = [c.name for c in result.changes]
+    assert names == (['lifetime value'] if read_as == 'dev' else []), [c.plain for c in result.changes]
 
 
 UNRENDERED = (

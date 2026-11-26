@@ -14,6 +14,8 @@ Example ``konstruct.toml``::
     [dbt]
     projects = ["transform"]              # default: every dbt_project.yml found
     run = true                            # run `dbt docs generate` when stale, once trusted
+    target = "prod"                       # target.name for models Konstruct renders; default:
+                                          # DBT_TARGET, else the profile's target, else prod
 
     [airflow]
     dags = ["orchestration/dags"]         # files or directories; default: discovered
@@ -267,6 +269,9 @@ class Config:
     exclude: list[str] = field(default_factory=list)
     run_dbt: bool = True
     dbt_projects: list[Path] | None = None
+    dbt_target: str | None = None
+    """``[dbt] target``: the target a model Konstruct renders itself is read for, over
+    ``DBT_TARGET`` and the profile's (:func:`konstruct.inputs.dbt.target_name`)."""
     dag_paths: list[Path] | None = None
     dagster_paths: list[Path] | None = None
     spark_paths: list[Path] | None = None
@@ -733,6 +738,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         repositories=[(root / p).resolve() for p in repositories],
         run_dbt=bool(dbt.get('run', True)),
         dbt_projects=_listed(data, root, 'dbt', 'projects'),
+        dbt_target=_target(dbt.get('target')),
         dag_paths=_listed(data, root, 'airflow', 'dags'),
         dagster_paths=_listed(data, root, 'dagster', 'paths'),
         spark_paths=_listed(data, root, 'spark', 'paths'),
@@ -764,6 +770,14 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         trusted=False,
     )
     return config, data
+
+
+def _target(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError('[dbt] target is the name of a dbt target: target = "prod"')
+    return value.strip()
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -1263,23 +1277,19 @@ def _render_profile_value(value: Any, expand: bool) -> Any:
 
 
 def _profile_files(project: DbtProject, root: Path) -> list[tuple[Path, bool]]:
-    """The profiles.yml files a dbt project's profile can come from, in dbt's order, each with
-    whether it is the user's own: ``DBT_PROFILES_DIR`` outside the project and
-    ``~/.dbt/profiles.yml`` are, the dbt project's own file and anything else in the project are
-    not."""
+    """The profiles.yml files a dbt project's profile can come from, in dbt's order
+    (:func:`konstruct.inputs.dbt.profile_paths`), each with whether it is the user's own:
+    ``DBT_PROFILES_DIR`` outside the project and ``~/.dbt/profiles.yml`` are, the dbt project's own
+    file and anything else in the project are not."""
+    from konstruct.inputs.dbt import profile_paths
+
     own = (project.root / 'profiles.yml').resolve()
 
     def users(path: Path) -> bool:
         resolved = path.resolve()
         return resolved != own and not resolved.is_relative_to(root)
 
-    files = []
-    if os.environ.get('DBT_PROFILES_DIR'):
-        # dbt runs in the dbt project, so a relative directory is read from there.
-        path = project.root / os.environ['DBT_PROFILES_DIR'] / 'profiles.yml'
-        files.append((path, users(path)))
-    files += [(project.root / 'profiles.yml', False), (Path.home() / '.dbt' / 'profiles.yml', True)]
-    return files
+    return [(path, users(path)) for path in profile_paths(project)]
 
 
 def dbt_projects(config: Config) -> list[DbtProject]:

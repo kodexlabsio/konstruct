@@ -77,6 +77,7 @@ def manifest_at(
     keep: Callable[[Iterable[Path]], list[Path]] = list,
     compiled_from: dict[str, str] | None = None,
     packages: Collection[str] = (),
+    target: str = dbt.DEFAULT_TARGET,
 ) -> ManifestAt:
     """The manifest and catalog of ``project``, whose files are as they are at a commit, from
     ``manifest`` and ``catalog`` as they are now. ``keep`` chooses which of the project's files
@@ -88,7 +89,8 @@ def manifest_at(
     than being rendered again; otherwise every model is rendered with the commit's files.
     ``packages`` are the installed packages (:func:`installed_packages`), whose macros a model
     rendered here goes without, as they are not in git: those models are listed in
-    :attr:`ManifestAt.package_macros`."""
+    :attr:`ManifestAt.package_macros`. ``target`` is what ``target.name`` gives the templates of
+    the project's YAML (:func:`konstruct.inputs.dbt.target_name`)."""
     own = _own_package(manifest, project)
     nodes: dict[str, Any] = {k: dict(v) for k, v in (manifest.get('nodes') or {}).items()}
     sources: dict[str, Any] = {k: dict(v) for k, v in (manifest.get('sources') or {}).items()}
@@ -174,7 +176,7 @@ def manifest_at(
         result.moved.append(str(item.get('name')))
     result.moved.sort()
     documents = _documents(project, files)
-    _sources(sources, documents, own, like, _template_renderer(project, keep))
+    _sources(sources, documents, own, like, _template_renderer(project, keep, target))
     by_name = {
         (str(i.get('resource_type')), str(i.get('name'))): node_id
         for node_id, i in nodes.items()
@@ -361,7 +363,10 @@ FILES_ONLY = 'files only'
 
 
 def files_manifest(
-    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]] = list
+    project: dbt.DbtProject,
+    keep: Callable[[Iterable[Path]], list[Path]] = list,
+    *,
+    target: str = dbt.DEFAULT_TARGET,
 ) -> dict[str, Any]:
     """A manifest for ``project`` made from its files alone, for a project dbt has not parsed:
     each model and seed from its file, its dependencies from its refs and sources, the sources and
@@ -372,7 +377,7 @@ def files_manifest(
         'nodes': {},
         'sources': {},
     }
-    return manifest_at(empty, None, project, keep).manifest
+    return manifest_at(empty, None, project, keep, target=target).manifest
 
 
 def _relation_name(
@@ -474,7 +479,7 @@ def _yaml(text: str) -> Any:
 
 
 def _template_renderer(
-    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]]
+    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]], target: str
 ) -> Callable[[str], str]:
     """A renderer of the short templates a source's YAML may hold (``{{ env_var('RAW', 'raw')
     }}``, ``{{ target.schema }}``), by the sandbox with its defaults, made once it is needed."""
@@ -484,7 +489,11 @@ def _template_renderer(
         from konstruct.inputs.jinja import Renderer
 
         if not made:
-            made.append(Renderer(project.root, {'metadata': {'project_name': project.name}}, keep=keep))
+            made.append(
+                Renderer(
+                    project.root, {'metadata': {'project_name': project.name}}, keep=keep, target_name=target
+                )
+            )
         found: str = made[0].render(text)
         return found
 
