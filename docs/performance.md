@@ -157,6 +157,10 @@ The times of `metric`, `entity`, `relate` and `compile-metric` do not include de
 
 `uv run .kodex/scripts/benchmark.py 2000` measures them with the rest, and `tests/test_scale.py` checks them on 300 models.
 
+## Proposing Numbers
+
+Whether a column is a number Konstruct proposes (an aggregate, a ratio of aggregates, a measure column, a flag, or the largest or smallest of a measure) is read from one parse of its SQL, which every test of it shares, and a column records which of its relation's conditions shape it (`shaped_by`) only when one does not. On the 500-model project, on the same shared machine, `--update` with nothing changed takes 1.07 s, against 1.52 s with a parse for each test, and after editing one model 0.98 s against 1.33 s; graph.html is 8.6 MB against 8.8 MB. `uv run .kodex/scripts/benchmark.py 500` measures both.
+
 ## The World Page
 
 graph.html carries every metric of the world model, defined and proposed, for its [World page](guide/viewer.md#the-world-map): each metric's columns by their ids, since the page has every column's formula already. On the map benchmark's 2,000-model project, of 25 columns a model, with an entity and a measure per model as above, the page draws 2,000 entities, 2,652 relationships and 4,000 metrics:
