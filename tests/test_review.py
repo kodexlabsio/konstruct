@@ -2591,3 +2591,54 @@ def test_a_left_join_to_one_row_per_key_changes_no_row_logic(tmp_path: Path) -> 
     alone = {k: v for k, v in files.items() if k not in ('models/customers.sql', 'models/schema.yml')}
     fanned = _shop(tmp_path / 'fanned', alone, {'models/report.sql': many}).review('main')
     assert [r['relation'] for r in fanned.rows] == ['report'] and not fanned.quiet
+
+
+def test_a_left_join_to_a_count_per_key_of_another_model_changes_no_number(tmp_path: Path) -> None:
+    """A left join the change adds to another model's count per key keeps every row of the outer
+    model: the joined model's filter leaves out rows of it alone, so no number of the outer model
+    now leaves them out."""
+    sessions = "select id, customer_id, status from {{ ref('raw_orders') }} where status <> 'pending'\n"
+    base = (
+        'select customer_id, sum(amount) as total_revenue, count(*) as order_count\n'
+        "from {{ ref('raw_orders') }} group by customer_id\n"
+    )
+    head = (
+        "with s as (select customer_id, count(*) as session_count from {{ ref('sessions') }} group by customer_id),\n"
+        't as (select customer_id, sum(amount) as total_revenue, count(*) as order_count\n'
+        "    from {{ ref('raw_orders') }} group by customer_id)\n"
+        'select t.customer_id, t.total_revenue, t.order_count, coalesce(s.session_count, 0) as session_count\n'
+        'from t left join s on t.customer_id = s.customer_id\n'
+    )
+    files = {'seeds/raw_orders.csv': ORDERS, 'models/sessions.sql': sessions, 'models/dim.sql': base}
+    result = _shop(tmp_path / 'shop', files, {'models/dim.sql': head}).review('main')
+    assert not [c.name for c in result.changes if 'pending' in ' '.join(c.plain)], [
+        (c.name, c.plain) for c in result.changes
+    ]
+    assert result.rows == [], result.rows
+
+
+@pytest.mark.parametrize('materialized', ['ephemeral', 'view'])
+def test_a_joined_cte_moved_word_for_word_into_its_own_model_changes_no_number(
+    tmp_path: Path, materialized: str
+) -> None:
+    """A CTE a model left joins by its key, moved as it is into a model of its own, keeps the rows
+    of every number: its filter is the joined model's, not the outer model's."""
+    cte = (
+        "select customer_id, count(*) as paid_orders from {{ ref('raw_orders') }} where status = 'paid' "
+        'group by customer_id'
+    )
+    outer = (
+        "t as (select customer_id, sum(amount) as total_revenue from {{ ref('raw_orders') }} group by customer_id)\n"
+        'select t.customer_id, t.total_revenue, d.paid_orders from t left join JOINED on t.customer_id = d.customer_id\n'
+    )
+    base = f'with d as ({cte}),\n' + outer.replace('JOINED', 'd')
+    head = 'with ' + outer.replace('JOINED', "{{ ref('d') }} as d")
+    change = {
+        'models/dim.sql': head,
+        'models/d.sql': f"{{{{ config(materialized='{materialized}') }}}}\n{cte}\n",
+    }
+    files = {'seeds/raw_orders.csv': ORDERS, 'models/dim.sql': base}
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert not [c for c in result.changes if c.name.startswith('total revenue')], [
+        (c.name, c.plain) for c in result.changes
+    ]
