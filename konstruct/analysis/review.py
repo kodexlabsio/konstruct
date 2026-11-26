@@ -1767,7 +1767,11 @@ def _meaning(
         was, now = _held_before(was, now)
     if change.status != 'removed' and 'rows' in fields:
         held = [str(c) for c in facts.get('columns') or []]
-        now = {**now, 'rows': _without_kept_joins(graph, was.get('rows'), now.get('rows'), held)}
+        # A left join to one row per key, added or taken away, keeps the rows of the number.
+        was, now = (
+            {**was, 'rows': _without_kept_joins(graph, now.get('rows'), was.get('rows'), held)},
+            {**now, 'rows': _without_kept_joins(graph, was.get('rows'), now.get('rows'), held)},
+        )
     if change.status != 'removed':
         fields = [
             f
@@ -2176,27 +2180,33 @@ def _condition_key(condition: str, renumbered: Collection[str] = frozenset()) ->
 
 
 def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None = None) -> list[str]:
-    """The conditions ``now`` less those of a left join only the head makes to a relation unique
+    """The conditions ``now`` less those of a left join only ``now`` makes to a relation unique
     on the columns it is joined by, which keeps every row it is joined to and so changes no
     number's rows: its ON, the join itself, the grouping or the first-row QUALIFY that makes it
     unique, and the joined relation's own filters, which leave out rows of it, never of the left
     side. ``held`` names the columns that hold the number, whose relation's conditions say whether
-    a CTE it joins keeps one row per key."""
+    a CTE it joins keeps one row per key. Called with the sides the other way round, it gives the
+    base's conditions less a kept join only the base makes."""
     rows = [str(r) for r in now or []]
     renumbered = _renumbered(was, now)
     old = set(_condition_keys(was, renumbered))
-    added = {k: r for r in rows if (k := _condition_key(r, renumbered)) and k not in old}
+    # A join is new when it reads differently once readings are renumbered; which relation it
+    # joins, and what of it is kept, is told by the conditions as each reading writes them.
+    added = {_condition_key(r): r for r in rows if (k := _condition_key(r, renumbered)) and k not in old}
     joined = [k.partition(': ')[2] for k in added if k.startswith('LEFT JOIN: ')]
     if not joined:
         return rows
-    keys = set(_condition_keys(rows, renumbered))
+    keys = set(_condition_keys(rows))
     unique: set[str] | None = None
     dropped: set[str] = set()
     ons = [k for k in added if k.startswith('LEFT JOIN ON: ')]
     for relation in joined:
-        prefix = f'{relation}.'
         # The join's ON names the relation, or composed down to source, the columns it passes on.
-        own = [k for k in ons if prefix in k] or (ons if len(joined) == 1 else [])
+        # Renumbered, it can read as the other side's ON of another join (``orders#1`` and
+        # ``orders#(d)`` are both ``orders``), so it is found among all of them by its reading.
+        own = [k for k in keys if k.startswith('LEFT JOIN ON: ') and _reads(k, relation)] or (
+            ons if len(joined) == 1 else []
+        )
         pairs = [
             [_uncast_name(side) for side in part.split(' = ')]
             for k in own
@@ -2205,7 +2215,7 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
         ]
         if not own or not pairs:
             continue
-        grouped = {f'GROUP BY: {side}' for pair in pairs for side in pair if side.startswith(prefix)}
+        grouped = {f'GROUP BY: {side}' for pair in pairs for side in pair if _reads(side, relation)}
         if not grouped or not grouped <= keys:
             if unique is None:
                 unique = _unique_sources(graph)
@@ -2214,17 +2224,42 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
             if _first_rows(graph, relation, pairs, theirs, own=True):
                 # The joined model's own first-row QUALIFY, composed down to source, is of that model.
                 first |= {k for k in added if k.partition(': ')[2] in _bodies(theirs)}
-            if not first and not all(
-                any(_column_id(graph, side) in unique for side in pair) for pair in pairs
+            if (
+                not first
+                and not _grouped_by(graph, relation, pairs)
+                and not all(any(_column_id(graph, side) in unique for side in pair) for pair in pairs)
             ):
                 continue
             grouped = first
         dropped |= {f'LEFT JOIN: {relation}', *own, *(grouped & set(added))}
-        dropped |= {k for k in added if k.startswith('LEFT JOIN WHERE: ') and prefix in k}
+        dropped |= {k for k in added if k.startswith('LEFT JOIN WHERE: ') and _reads(k, relation)}
         # The joined relation's own filters, composed down to source, leave out rows of it alone.
         bodies = _bodies(_joined_conditions(graph, relation, pairs))
         dropped |= {k for k in added if k.partition(': ')[2] in bodies}
-    return [r for r in rows if _condition_key(r, renumbered) not in dropped]
+    return [r for r in rows if _condition_key(r) not in dropped]
+
+
+def _reads(text: str, relation: str) -> bool:
+    """Whether ``text`` names a column of ``relation``: of the relation itself, quoted or not, or of
+    a source read through it (``raw."orders#(shop.main.d)".id`` for ``shop.main.d``)."""
+    plain = text.replace('"', '').replace('`', '')
+    return f'{relation}.' in plain or f'#({relation})' in plain
+
+
+def _grouped_by(graph: Graph, relation: str, pairs: list[list[str]]) -> bool:
+    """Whether the model ``relation`` names groups its rows by the columns it is joined by and by
+    nothing else, so it holds one row per key."""
+    node = graph.node_for_relation(relation.replace('"', '').partition('#')[0])
+    if node is None or node.kind == 'column' or '#' in relation:
+        return False
+    names = {_uncast_name(side).rpartition('.')[2].strip('"`').lower() for pair in pairs for side in pair}
+    grouping = [
+        _uncast_name(body).rpartition('.')[2].strip('"`').lower()
+        for k in _condition_keys(node.attrs.get('conditions') or [])
+        if k.startswith('GROUP BY: ')
+        for body in [k.partition(': ')[2]]
+    ]
+    return bool(grouping) and set(grouping) <= names
 
 
 def _column_id(graph: Graph, text: str) -> str | None:
