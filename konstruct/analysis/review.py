@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
@@ -284,9 +284,10 @@ class MeaningChange:
     def declared(self) -> bool:
         """Whether the project declares the number, so the review can say it changes meaning: a
         term it binds, a definition it writes, a metric of its semantic layer, or a number a
-        dashboard reads (an exposure, a Looker field or a Power BI measure). Every other number is
-        Konstruct's proposal from the SQL, which may or may not be one the business reads."""
-        return self.term or self.definition is not None or bool(self.readers)
+        dashboard reads (an exposure, a Looker field or a Power BI measure) that is not Konstruct's
+        own proposal. A proposal is never declared, though a dashboard reads its model: the
+        dashboard is shown on it and ranks it, but reading a model is not declaring its columns."""
+        return self.term or self.definition is not None or (bool(self.readers) and not self.proposed)
 
     @property
     def moved(self) -> bool | None:
@@ -620,6 +621,10 @@ class Review:
     """The models the change alters whose file Konstruct could not read at a side, so none of their
     numbers was checked: ``path``, ``relation``, ``side`` (``base``, ``head`` or ``base and head``)
     and ``reason``."""
+    unchecked: list[str] = field(default_factory=list)
+    """The numbers Konstruct proposed at the base that it no longer proposes at the head though
+    their column is still there (a measure the change adds over it now holds it), so they were not
+    compared: no all clear while any is."""
     warehouse: str | None = None
     """What the data effect ran on, once it ran."""
     command: str = ''
@@ -634,8 +639,14 @@ class Review:
     @property
     def quiet(self) -> bool:
         """Whether there is nothing for a reviewer here: no number changes meaning, nothing breaks,
-        and every model, and every model the change alters, was read."""
-        return not self.changes and not self.breaking and not self.unread and not self.unreadable
+        every model, and every model the change alters, was read, and every number was compared."""
+        return (
+            not self.changes
+            and not self.breaking
+            and not self.unread
+            and not self.unreadable
+            and not self.unchecked
+        )
 
     @property
     def declared(self) -> list[MeaningChange]:
@@ -668,6 +679,8 @@ class Review:
             found += '; the dbt models could not be read'
         if self.unreadable:
             found += f'; {_models(len(self.unreadable))} could not be read'
+        if self.unchecked:
+            found += f'; {len(self.unchecked)} proposed number{"s" if len(self.unchecked) != 1 else ""} could not be compared'
         return found + '.'
 
     def to_dict(self) -> dict[str, Any]:
@@ -680,6 +693,7 @@ class Review:
             'breaking': self.breaking,
             'unread': self.unread,
             'unreadable': self.unreadable,
+            'unchecked': self.unchecked,
             'warehouse': self.warehouse,
             'command': self.command,
             'diff': (
@@ -713,6 +727,9 @@ class Review:
                     f'{_models(count)} could not be read, so {"its" if count == 1 else "their"} numbers '
                     'were not checked'
                 )
+            elif self.unchecked:
+                count = len(self.unchecked)
+                found = f'{count} number{"s" if count != 1 else ""} Konstruct proposed could not be compared'
             elif inferred:
                 found = 'no declared business number changes meaning'
             else:
@@ -721,7 +738,7 @@ class Review:
                 found += f', and {broken}'
             if inferred and not self.unread:
                 # Konstruct proposed these from the SQL: the first line asserts no change of meaning.
-                plain = not self.unreadable and not broken
+                plain = not self.unreadable and not self.unchecked and not broken
                 found += (
                     f'; {_computed(len(inferred), [])} may{"" if plain else " change meaning"} (check each)'
                 )
@@ -761,7 +778,9 @@ class Review:
                 f'- **Not checked:** Konstruct could not read {code(item["path"])} at the {item["side"]} '
                 f'({prose(item["reason"])}), so its numbers were not checked.'
             )
-        if self.unreadable:
+        for text in self.unchecked:
+            lines.append(f'- **Not checked:** {prose(text)}.')
+        if self.unreadable or self.unchecked:
             lines.append('')
         for item in self.breaking:
             readers = ', '.join(code(b) for b in item['breaks'])
@@ -1029,7 +1048,7 @@ def review(
             # A number Konstruct no longer proposes whose column is still there was not compared.
             kept = [c for c in (item.before or {}).get('columns') or [] if _resolves(graph, str(c))]
             if kept:
-                result.notes.append(
+                result.unchecked.append(
                     f'{item.name} is no longer proposed as a number at the head, though {kept[0]} '
                     'is still there, so it was not checked'
                 )
@@ -1155,8 +1174,9 @@ def _meaning(
     )
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
-    old_rows = _condition_keys(was.get('rows'))
-    new_rows = _condition_keys(now.get('rows'))
+    renumbered = _renumbered(was.get('rows'), now.get('rows'))
+    old_rows = _condition_keys(was.get('rows'), renumbered)
+    new_rows = _condition_keys(now.get('rows'), renumbered)
     removed = list(dict.fromkeys(plain.sql(_plain(r)) for r in old_rows if r not in new_rows))
     added = list(dict.fromkeys(plain.sql(_plain(r)) for r in new_rows if r not in old_rows))
     # A condition that reads alike on both sides once readings are not named has moved to
@@ -1258,7 +1278,10 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
     if fact == 'columns':
         return set(was.get('columns') or []) <= set(now.get('columns') or [])
     if fact == 'rows':
-        return set(_condition_keys(was.get('rows'))) == set(_condition_keys(now.get('rows')))
+        renumbered = _renumbered(was.get('rows'), now.get('rows'))
+        return set(_condition_keys(was.get('rows'), renumbered)) == set(
+            _condition_keys(now.get('rows'), renumbered)
+        )
     if fact != 'formula' or not was.get('formula') or not now.get('formula'):
         return False
     verdict = _verdict(str(was['formula']), str(now['formula']), dialect)
@@ -1282,9 +1305,9 @@ def _verdict(was: str, now: str, dialect: str | None) -> Any:
 
 
 def _uncast(sql: str, dialect: str | None) -> str:
-    """``sql`` with each cast that gives back the value it casts (to a floating-point or decimal
-    type, or to text of no set length: :func:`konstruct.core.sql.keeps_value`) replaced by the
-    value."""
+    """``sql`` with each cast that gives back the value it casts (to a double, a wide decimal or
+    text of no set length: :func:`konstruct.core.sql.keeps_value`) replaced by the value, but for
+    one a division reads."""
     if 'CAST' not in sql.upper() and '::' not in sql:
         return sql
     import sqlglot
@@ -1302,12 +1325,23 @@ def _uncast(sql: str, dialect: str | None) -> str:
             and not cast.args.get('safe')
             and keeps_value(cast.to)
             and cast.this is not None
+            # A cast a division reads decides whether it divides whole numbers, so it is kept.
+            and not any(isinstance(a, exp.Div | exp.IntDiv | exp.Mod) for a in _ancestors(cast))
         ):
             if cast is tree:
                 tree = cast.this  # the whole formula is the cast, which has no parent to replace it in
             else:
                 cast.replace(cast.this)
     return tree.sql(dialect=dialect)
+
+
+def _ancestors(node: Any) -> list[Any]:
+    """The expressions ``node`` is inside, nearest first."""
+    found = []
+    while node.parent is not None:
+        node = node.parent
+        found.append(node)
+    return found
 
 
 def _columns_of(facts: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -1336,20 +1370,40 @@ def _held_before(was: dict[str, Any], now: dict[str, Any]) -> tuple[dict[str, An
     return narrowed(was, old), narrowed(now, new)
 
 
-def _condition_key(condition: str) -> str:
+def _renumbered(was: Any, now: Any) -> frozenset[str]:
+    """The relations read a different number of times in the conditions ``was`` and ``now``: a
+    second reading added beside the first renumbers them, so their conditions are compared by the
+    relation's name. Read as often at both sides, the readings are compared as numbered, as a
+    self-join whose sides change places (``a.id = b.customer_id`` for ``a.customer_id = b.id``)
+    joins other rows."""
+
+    def readings(rows: Any) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for row in rows or []:
+            for match in _NUMBERED.finditer(str(row)):
+                found.setdefault(match[2], set()).add(match[0])
+        return found
+
+    before, after = readings(was), readings(now)
+    return frozenset(
+        r for r in before.keys() | after.keys() if len(before.get(r, ())) != len(after.get(r, ()))
+    )
+
+
+def _condition_key(condition: str, renumbered: Collection[str] = frozenset()) -> str:
     """A condition on a number's rows as the review compares it: without comments; with its clause
     alone, not where it stands against a window (``DISTINCT BEFORE WINDOW`` is ``DISTINCT``), as
-    adding a window to a query keeps the rows its other clauses keep; with each relation by its
-    name, not by which reading of it a query makes (``"orders#1/2"`` is ``orders``), as a second
-    reading added beside the first renumbers them; and with the columns a join sets equal in one
-    order. Empty for what is not a condition on rows: how dbt materialises the model."""
+    adding a window to a query keeps the rows its other clauses keep; with each relation of
+    ``renumbered`` (:func:`_renumbered`) by its name, not by which reading of it a query makes
+    (``"orders#1/2"`` is ``orders``); and with the columns a join sets equal in one order. Empty for
+    what is not a condition on rows: how dbt materialises the model."""
     label, colon, body = _uncommented(condition).partition(': ')
     label = label.partition(' BEFORE ')[0]
     if not colon:
         return label
     if label in _CONFIG:
         return ''
-    body = _NUMBERED.sub(r'\2', body)
+    body = _NUMBERED.sub(lambda m: m[2] if m[2] in renumbered else m[0], body)
     if label.endswith('JOIN ON') and '(' not in body and ' BETWEEN ' not in body:
         # A join of columns written the other way round is the same join.
         parts = [
@@ -1367,12 +1421,13 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any) -> list[str]:
     on the columns it is joined by, which keeps every row it is joined to and so changes no
     number's rows: its ON, the join itself, the grouping that makes it unique and its filters."""
     rows = [str(r) for r in now or []]
-    old = set(_condition_keys(was))
-    added = {k: r for r in rows if (k := _condition_key(r)) and k not in old}
+    renumbered = _renumbered(was, now)
+    old = set(_condition_keys(was, renumbered))
+    added = {k: r for r in rows if (k := _condition_key(r, renumbered)) and k not in old}
     joined = [k.partition(': ')[2] for k in added if k.startswith('LEFT JOIN: ')]
     if not joined:
         return rows
-    keys = set(_condition_keys(rows))
+    keys = set(_condition_keys(rows, renumbered))
     unique: set[str] | None = None
     dropped: set[str] = set()
     ons = [k for k in added if k.startswith('LEFT JOIN ON: ')]
@@ -1397,7 +1452,7 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any) -> list[str]:
             grouped = set()
         dropped |= {f'LEFT JOIN: {relation}', *own, *(grouped & set(added))}
         dropped |= {k for k in added if k.startswith('LEFT JOIN WHERE: ') and prefix in k}
-    return [r for r in rows if _condition_key(r) not in dropped]
+    return [r for r in rows if _condition_key(r, renumbered) not in dropped]
 
 
 def _column_id(graph: Graph, text: str) -> str | None:
@@ -1429,9 +1484,9 @@ def _unique_sources(graph: Graph) -> set[str]:
     return found
 
 
-def _condition_keys(rows: Any) -> list[str]:
+def _condition_keys(rows: Any, renumbered: Collection[str] = frozenset()) -> list[str]:
     """The conditions of ``rows`` as :func:`_condition_key` gives them, each once, in order."""
-    return [k for k in dict.fromkeys(_condition_key(str(r)) for r in rows or []) if k]
+    return [k for k in dict.fromkeys(_condition_key(str(r), renumbered) for r in rows or []) if k]
 
 
 def _uncommented(sql: str) -> str:

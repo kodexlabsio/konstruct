@@ -993,6 +993,7 @@ EMPTY.update(
         'json review .changes[].rows_moved': 'only a filter moved to another model fills it (tests/test_review.py)',
         'json review .unread': 'the projects have their dbt manifests; tests/test_review.py reviews one without',
         'json review .unreadable': 'every changed model reads; tests/test_review.py reviews one that does not',
+        'json review .unchecked': 'no proposal is dropped while its column remains; tests/test_review.py has one that is',
     }
 )
 EMPTY.update(

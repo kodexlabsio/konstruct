@@ -80,6 +80,9 @@ inputs:
     default: ${{ github.token }}
 
 outputs:
+  unknown:
+    description: Number of changed models something reads that could not be read at the head, on which `fail-on-breaking` fails too.
+    value: ${{ steps.diff.outputs.unknown }}
   breaking:
     description: Number of breaking changes.
     value: ${{ steps.diff.outputs.breaking }}
@@ -185,9 +188,12 @@ runs:
           exit 1
         fi
         breaking=$(jq '.breaking | length' "$json")
+        # A changed model something reads that could not be read at the head may remove a column.
+        unknown=$(jq '[.relations[] | select(.read and (.unread // {} | has("head")))] | length' "$json")
         summary=$(jq -r '.summary' "$json")
         {
           echo "breaking=${breaking}"
+          echo "unknown=${unknown}"
           echo "summary=${summary}"
           echo "report=${report}"
           echo "json=${json}"
@@ -376,10 +382,16 @@ runs:
         exit 1
 
     - name: Fail on breaking changes
-      if: inputs.fail-on-breaking == 'true' && steps.diff.outputs.breaking != '0'
+      if: inputs.fail-on-breaking == 'true' && (steps.diff.outputs.breaking != '0' || steps.diff.outputs.unknown != '0')
       shell: bash
       env:
         BREAKING: ${{ steps.diff.outputs.breaking }}
+        UNKNOWN: ${{ steps.diff.outputs.unknown }}
       run: |
-        echo "::error::${BREAKING} breaking change(s); see the job summary or the pull request comment."
+        if [ "$BREAKING" != "0" ]; then
+          echo "::error::${BREAKING} breaking change(s); see the job summary or the pull request comment."
+        fi
+        if [ "$UNKNOWN" != "0" ]; then
+          echo "::error::${UNKNOWN} changed model(s) that something reads could not be read at the head, so whether they break it is not known."
+        fi
         exit 1

@@ -310,6 +310,9 @@ class RelationChange:
     unread: dict[str, str] = field(default_factory=dict)
     """The sides (``base``, ``head``) whose version of the file could not be read, each with why.
     Its columns are then unknown, never removed or added."""
+    read: bool = False
+    """Whether something downstream reads the relation (it feeds another relation or an exposure),
+    so a column it removes can break something."""
 
     @property
     def changed(self) -> bool:
@@ -667,9 +670,10 @@ class Diff:
 
     @property
     def unread_at_head(self) -> list[RelationChange]:
-        """The models the change alters that could not be read at the head: whether they remove a
-        column something reads is not known, so a check of breaking changes fails on them."""
-        return [r for r in self.relations if 'head' in r.unread]
+        """The models the change alters that could not be read at the head and that something
+        downstream reads: whether they remove a column it reads is not known, so a check of
+        breaking changes fails on them. One nothing reads can break nothing."""
+        return [r for r in self.relations if 'head' in r.unread and r.read]
 
     def counts(self) -> dict[str, int]:
         columns = [c for r in self.relations for c in r.columns]
@@ -746,6 +750,8 @@ class Diff:
                 'conditions_added': r.conditions_added,
                 'conditions_removed': r.conditions_removed,
                 'rows_impact': r.rows_impact,
+                'unread': r.unread,
+                'read': r.read,
             }
 
         return {
@@ -1173,6 +1179,7 @@ def compare_model(
         kind=node.kind,
         status=_status(before, after),
         node_id=node.id,
+        read=bool(context.graph.out_edges(node.id, 'feeds')),
     )
     statements = {}
     for side, text in (('before', before), ('after', after)):
@@ -1239,6 +1246,7 @@ def compare_sql_file(
             kind=node.kind if node else 'table',
             status='added' if old is None else 'removed' if new is None else 'modified',
             node_id=node.id if node else None,
+            read=bool(node is not None and context.graph.out_edges(node.id, 'feeds')),
         )
         _compare_statements(context, change, node, old, new, before if old else None, after if new else None)
         changes.append(change)

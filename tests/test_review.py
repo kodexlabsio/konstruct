@@ -690,6 +690,20 @@ def test_changes_are_ranked_by_consequence() -> None:
     assert review.to_dict()['changes'][-1]['declared'] is False
 
 
+def test_a_proposal_a_dashboard_reads_is_not_declared() -> None:
+    """A dashboard reading the model a proposal is in does not make Konstruct's proposal a number
+    the project declares: the first line asserts nothing from proposals alone, and the dashboard
+    is still shown and ranks the proposal first among proposals."""
+    read = _change('read', proposed=True, readers=[Reader('Dash', 'dbt')], columns=['mart.read'])
+    other = _change('other', proposed=True, columns=['mart.other'])
+    review = Review(
+        'main', 'working tree', changes=sorted([other, read], key=MeaningChange.rank), command='c'
+    )
+    assert not read.declared and [c.name for c in review.changes] == ['read', 'other']
+    assert review.title().startswith('No declared business number changes meaning; 2 numbers')
+    assert _change('measure', readers=[Reader('Dash', 'Looker')]).declared  # a BI tool's own measure
+
+
 def test_with_no_declared_number_the_first_line_asserts_no_change_of_meaning() -> None:
     """A number Konstruct proposes from the SQL is right about half the time on pull requests it
     was not tuned on, so the first line only says how many may change meaning; the comment lists
@@ -1442,6 +1456,42 @@ def test_a_model_something_reads_that_cannot_be_read_at_the_head_fails_closed(
     ), [f.message for f in gate.findings]
 
 
+def test_a_model_nothing_reads_that_cannot_be_read_at_the_head_breaks_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``diff --fail-on-breaking`` fails only on breaking changes, and on a model it cannot read
+    at the head only when something reads it, as the gate does: a leaf model nothing reads cannot
+    break anything downstream (unread.py)."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    project = _shop(tmp_path / 'shop', files, {'models/customers.sql': UNREADABLE})
+    root = str(project.root)
+    kept = tmp_path / 'diff.json'
+    assert (
+        main(
+            [
+                '--no-color',
+                '-q',
+                '-C',
+                root,
+                'diff',
+                '--base',
+                'main',
+                '--fail-on-breaking',
+                '--json-file',
+                str(kept),
+            ]
+        )
+        == 0
+    )
+    assert 'could not read' not in capsys.readouterr().err
+    (relation,) = json.loads(kept.read_text())['relations']
+    assert 'head' in relation['unread'] and relation['read'] is False
+
+
 # Phantom changes: a change that leaves a number's rows and formula alone changes no number.
 
 SHOP_SOURCES = (
@@ -1551,12 +1601,20 @@ def test_a_cast_that_keeps_the_value_keeps_the_number_and_a_null_only_difference
 
     assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DOUBLE))')
     assert kept('products.price', 'CAST(products.price AS DOUBLE)')
-    assert kept('products.price', 'CAST(CAST(products.price AS FLOAT) AS DOUBLE)')
-    assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(10, 2)))')
+    assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(18, 2)))')
+    # A cast a division reads decides whether it divides whole numbers; a FLOAT or REAL is four
+    # bytes in PostgreSQL and DuckDB, and a decimal of few digits overflows or rounds.
+    assert not kept(
+        'CAST(SUM(orders.amount) AS DOUBLE) / COUNT(orders.id)', 'SUM(orders.amount) / COUNT(orders.id)'
+    )
+    assert not kept('SUM(orders.amount) / 2', 'SUM(CAST(orders.amount AS DOUBLE)) / 2')
+    assert not kept('SUM(orders.amount)', 'CAST(SUM(orders.amount) AS REAL)')
+    assert not kept('products.price', 'CAST(CAST(products.price AS FLOAT) AS DOUBLE)')
+    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(4, 2)))')
     assert kept('AVG(products.price)', 'AVG(CAST(products.price AS DECIMAL(19, 4)))')
     assert kept('COUNT(orders.id)', 'COUNT(CAST(CAST(orders.id AS VARCHAR) AS VARCHAR))')
     assert not kept('COUNT(orders.id)', 'COUNT(CAST(orders.id AS VARCHAR(2)))', 'postgres')
-    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(10, 0)))')
+    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(20, 0)))')
     assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL))', 'snowflake')
     assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS INT))')
     assert not kept('orders.amount / 100', 'ROUND(orders.amount / 100, 2)')
@@ -1632,7 +1690,7 @@ def test_a_seed_is_only_a_csv_file_under_the_seed_paths(tmp_path: Path) -> None:
 
 def test_a_number_no_longer_proposed_whose_column_remains_is_named(tmp_path: Path) -> None:
     """A number Konstruct proposed at the base that it no longer proposes at the head, while its
-    column is still there, was not compared: the notes say so rather than leave it out."""
+    column is still there, was not compared: the comment says so and is no all clear."""
     files = {
         'seeds/raw_orders.csv': ORDERS,
         'models/customers.sql': READABLE,
@@ -1645,7 +1703,10 @@ def test_a_number_no_longer_proposed_whose_column_remains_is_named(tmp_path: Pat
         )
     }
     result = _shop(tmp_path / 'shop', files, change).review('main')
-    assert any(n.startswith('number of orders is no longer proposed') for n in result.notes), result.notes
+    assert any(n.startswith('number of orders is no longer proposed') for n in result.unchecked), (
+        result.unchecked
+    )
+    assert not result.quiet and '**Not checked:** number of orders is no longer proposed' in result.markdown()
 
 
 def test_a_file_name_that_is_not_utf8_is_left_out(tmp_path: Path) -> None:
@@ -1766,3 +1827,63 @@ def test_a_number_computed_from_a_model_unread_at_both_sides_is_compared(tmp_pat
     result = _shop(tmp_path / 'shop', files, change).review('main')
     assert [u['side'] for u in result.unreadable] == ['base and head']
     assert any(c.name.startswith('paid amount') for c in result.changes), [c.name for c in result.changes]
+
+
+ORDERS_CSV = (
+    'id,customer_id,status,amount,order_date\n1,1,paid,10,2026-01-01\n2,1,refunded,20,2026-01-01\n'
+    '3,2,paid,30,2026-01-02\n4,2,paid,40,2026-02-02\n5,3,pending,50,2026-02-03\n'
+)
+CUSTOMERS_SQL = (
+    'select customer_id, sum(amount) as lifetime_value, count(id) as number_of_orders, '
+    'cast(sum(amount) as double) / count(id) as average_order_value '
+    "from {{ ref('raw_orders') }} group by customer_id\n"
+)
+
+
+def test_a_cast_a_division_reads_or_that_loses_precision_changes_the_number(tmp_path: Path) -> None:
+    """Dropping the cast that makes a division one of doubles, or casting to a four-byte REAL, can
+    change the value, so neither is read as the same number (the reviewer's cast.py)."""
+    head = CUSTOMERS_SQL.replace(
+        'cast(sum(amount) as double) / count(id)', 'sum(amount) / count(id)'
+    ).replace('sum(amount) as lifetime_value', 'cast(sum(amount) as real) as lifetime_value')
+    files = {'seeds/raw_orders.csv': ORDERS_CSV, 'models/customers.sql': CUSTOMERS_SQL}
+    result = _shop(tmp_path, files, {'models/customers.sql': head}).review(base='main')
+    assert sorted(c.name.split(' by ')[0] for c in result.changes) == [
+        'average order value',
+        'lifetime value',
+    ]
+    assert not result.quiet
+
+
+def test_a_self_join_whose_sides_change_places_changes_the_rows(tmp_path: Path) -> None:
+    """``a.id = b.customer_id`` and ``a.customer_id = b.id`` join different rows of the same table:
+    with as many readings of it at both sides, the readings are compared as numbered (selfdir.py)."""
+    base = (
+        'select a.customer_id, sum(b.amount) as lifetime_value, count(b.id) as number_of_orders '
+        "from {{ ref('raw_orders') }} a join {{ ref('raw_orders') }} b on a.id = b.customer_id "
+        'group by a.customer_id\n'
+    )
+    head = base.replace('on a.id = b.customer_id', 'on a.customer_id = b.id')
+    files = {'seeds/raw_orders.csv': ORDERS_CSV, 'models/customers.sql': base}
+    result = _shop(tmp_path, files, {'models/customers.sql': head}).review(base='main')
+    assert not result.quiet
+    assert {'rows'} <= {f for c in result.changes for f in c.fields}
+
+
+def test_a_proposal_that_a_new_measure_takes_over_is_still_compared(tmp_path: Path) -> None:
+    """A Looker measure added over a column Konstruct proposed as a number takes the number over;
+    the change that doubles the column at the same time is a change of that number, never the all
+    clear (dropout.py)."""
+    view = (
+        'view: customers {\n  sql_table_name: shop.main.customers ;;\n  measure: total_value {\n'
+        '    type: sum\n    sql: ${TABLE}.lifetime_value ;;\n  }\n}\n'
+    )
+    plain = CUSTOMERS_SQL.replace(', cast(sum(amount) as double) / count(id) as average_order_value', '')
+    files = {'seeds/raw_orders.csv': ORDERS_CSV, 'models/customers.sql': plain}
+    change = {
+        'looker/customers.view.lkml': view,
+        'models/customers.sql': plain.replace('sum(amount) as', 'sum(amount) * 2 as'),
+    }
+    result = _shop(tmp_path, files, change).review(base='main')
+    assert not result.quiet
+    assert 'no business number changes meaning' not in result.markdown().split('\n', 1)[0].lower()
