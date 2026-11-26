@@ -1495,3 +1495,27 @@ def test_a_sources_schema_written_as_jinja_is_rendered(tmp_path: Path, schema: s
     relation = result.diff.relations[0] if result.diff is not None else None
     assert relation is not None and relation.conditions_added, text
     assert all('.raw.orders.' in c or '.main.orders.' in c for c in relation.conditions_added)
+
+
+ROOMS = (
+    'select property_code, stay_date, max(total_rooms) as total_rooms, sum(ooo_rooms) as ooo_rooms,\n'
+    '    max(stay_date) as last_stay_date, min(room_type) as first_room_type\n'
+    "from {{ source('raw', 'availability') }} group by property_code, stay_date\n"
+)
+
+
+def test_a_maximum_that_becomes_a_sum_is_a_change_of_a_business_number(tmp_path: Path) -> None:
+    """A rollup's maximum of a measure is a business number (rooms per property and day); the
+    latest date or a first name of a group is not."""
+    sources = SOURCES.replace('      - name: orders\n', '      - name: availability\n')
+    files = {'models/sources.yml': sources, 'models/rooms.sql': ROOMS}
+    change = {'models/rooms.sql': ROOMS.replace('max(total_rooms)', 'sum(total_rooms)')}
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    (found,) = [c for c in result.changes if c.counted]
+    assert found.name.startswith('total rooms') and found.fields == ['formula']
+    assert found.plain == ['was the maximum of [total rooms]; it is now the sum of [total rooms]']
+    from konstruct.semantics.world import all_metrics
+
+    project = Project(tmp_path / 'shop')
+    named = {m.name.split(' by ')[0] for m in all_metrics(project.graph, project.ontology())}
+    assert 'total rooms' in named and 'last stay date' not in named and 'first room type' not in named, named

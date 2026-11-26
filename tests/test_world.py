@@ -627,9 +627,10 @@ def _proposals(g: Graph) -> dict[str, Any]:
     return {m.name: m for m in metrics(g).metrics if m.proposed}
 
 
-def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_are() -> None:
-    """A rate or a margin of totals is a number of its relation's grain, never summed; an extreme,
-    a median, a running total and a label chosen by a count are not proposed."""
+def test_medians_and_windows_are_not_proposed_and_extremes_and_ratios_of_aggregates_are() -> None:
+    """A rate or a margin of totals is a number of its relation's grain, never summed, and so is
+    the largest or smallest of a measure; a median, a running total and a label chosen by a count
+    are not proposed."""
     g = _shop()
     customers = g.nodes['model.shop.customers']
     for name, expression in (
@@ -651,10 +652,16 @@ def test_extremes_medians_and_windows_are_not_proposed_and_ratios_of_aggregates_
         g.add_edge(column.id, 'model.shop.payments#amount', 'derived_from', transform='transformed')
     proposed = _proposals(g)
     columns = {c.column for m in proposed.values() for c in m.columns}
-    assert not columns & {
-        f'customers.{n}'
-        for n in ('largest_payment', 'smallest_amount', 'typical_spend', 'running_total', 'customer_type')
-    }
+    assert not columns & {f'customers.{n}' for n in ('typical_spend', 'running_total', 'customer_type')}
+    extremes = sorted(
+        (m.name, m.aggregation, m.additive)
+        for m in proposed.values()
+        if m.aggregation in ('maximum', 'minimum')
+    )
+    assert extremes == [
+        ('largest payment', 'maximum', False),
+        ('smallest amount', 'minimum', False),
+    ]
     ratios = [m for m in proposed.values() if m.source == 'aggregate' and m.aggregation is None]
     assert sorted((m.name, m.aggregation, m.additive) for m in ratios) == [
         ('gross margin amount', None, False),
