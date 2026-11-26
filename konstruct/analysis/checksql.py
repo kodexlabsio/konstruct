@@ -2044,6 +2044,16 @@ def _strip(node: exp.Expr) -> exp.Expr:
     return node
 
 
+def _undivided(node: exp.Expr) -> exp.Expr:
+    """``x / NULLIF(y, 0)`` as ``x / y``, as MetricFlow writes a ratio: the two differ only where
+    ``y`` is 0, where neither gives a ratio."""
+    if isinstance(node, exp.Div):
+        divisor = _strip(node.expression)
+        if isinstance(divisor, exp.Nullif) and _zero(divisor.expression):
+            node.set('expression', _strip(divisor.this))
+    return node
+
+
 def _collapse(tree: exp.Expr) -> exp.Expr:
     """``SUM(SUM(x))`` as ``SUM(x)``, ``SUM(COUNT(x))`` as ``COUNT(x)``: re-aggregating a sum, count,
     minimum or maximum changes nothing."""
@@ -2065,7 +2075,7 @@ def _formula(tree: exp.Expr, exact: bool | None = None) -> tuple[exp.Expr, exp.E
     condition ``c``, which is a filter on the rows it reads. To be compared, with ``exact`` given,
     the constant factors of sums and averages are taken out of them (:func:`_linear`); as people
     read it, without."""
-    tree = _collapse(_strip(tree.copy()).transform(_strip, copy=False))
+    tree = _collapse(_strip(tree.copy()).transform(_strip, copy=False).transform(_undivided, copy=False))
     condition: exp.Expr | None = None
     if isinstance(tree, exp.Filter) and isinstance(tree.this, exp.AggFunc):
         where = tree.expression

@@ -285,7 +285,7 @@ def test_formulas_are_composed_to_the_model_columns(shop: Project) -> None:
     # A ratio's inputs carry their filters into their aggregates.
     assert attrs(graph, 'average_order_value')['formula'] == (
         "(SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END)) / "
-        "(COUNT(DISTINCT CASE WHEN orders.status = 'completed' THEN orders.order_id END))"
+        "NULLIF((COUNT(DISTINCT CASE WHEN orders.status = 'completed' THEN orders.order_id END)), 0)"
     )
     assert attrs(graph, 'revenue_per_customer')['formula'] == (
         "(SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END)) / (COUNT(DISTINCT orders.customer_id))"
@@ -826,7 +826,7 @@ def test_a_ratio_of_row_counts_of_two_semantic_models_has_no_formula(tmp_path: P
         assert 'formula' not in attrs(project.graph, name), name
         assert 'metric_expression' not in attrs(project.graph, name), name
     # Of one semantic model's rows, the count is of those rows.
-    assert attrs(project.graph, 'revenue_per_order')['formula'] == '(SUM(orders.amount)) / (SUM(1))'
+    assert attrs(project.graph, 'revenue_per_order')['formula'] == '(SUM(orders.amount)) / NULLIF((SUM(1)), 0)'
 
 
 @pytest.fixture(scope='module')
@@ -1104,7 +1104,7 @@ def test_a_ratio_divides_as_a_double_where_integers_divide_to_an_integer(shop: P
     }
     assert by_dialect['postgres'] == (
         "CAST((SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END)) AS DOUBLE PRECISION) / "
-        "(COUNT(DISTINCT CASE WHEN orders.status = 'completed' THEN orders.order_id END))"
+        "NULLIF((COUNT(DISTINCT CASE WHEN orders.status = 'completed' THEN orders.order_id END)), 0)"
     )
     assert str(by_dialect['duckdb']).startswith('(SUM(')
 
@@ -1306,6 +1306,54 @@ def test_verify_conflicts_runs_a_metric_at_the_other_sides_grain(tmp_path: Path)
     # which keeps every order that is not returned: customer 10 has 10 and 13.
     assert (pair.term, pair.key, pair.matched, pair.differ) == ('Revenue', 'customer_id', 2, 1)
     assert pair.agrees is False
+
+
+RATIOS = {
+    'revenue': {'type': 'simple', 'label': 'Revenue', 'type_params': {'measure': {'name': 'order_total'}}},
+    'orders_n': {'type': 'simple', 'label': 'Orders', 'type_params': {'measure': {'name': 'order_count'}}},
+    'completed_n': {
+        'type': 'simple',
+        'type_params': {'measure': {'name': 'order_count'}},
+        'filter': _where("{{ Dimension('order__status') }} = 'completed'"),
+    },
+    'aov': {
+        'type': 'ratio',
+        'label': 'Average order value',
+        'type_params': {'numerator': {'name': 'revenue'}, 'denominator': {'name': 'orders_n'}},
+    },
+    'per_completed': {
+        'type': 'ratio',
+        'type_params': {'numerator': {'name': 'revenue'}, 'denominator': {'name': 'completed_n'}},
+    },
+}
+
+
+def test_a_ratio_divides_by_no_zero_as_metricflow_does(tmp_path: Path) -> None:
+    """MetricFlow divides a ratio by NULLIF(denominator, 0): a customer with no completed order has
+    no revenue per completed order, where dividing by zero would give infinity or fail."""
+    project = make_project(tmp_path, metrics=RATIOS)
+    con = duckdb.connect(str(tmp_path / 'shop.duckdb'))
+    con.execute(
+        "insert into raw.orders values (1, 10, 'completed', 5, 2, '2024-01-01'), "
+        "(2, 11, 'placed', 3, 1, '2024-01-02')"
+    )
+    con.execute('create table main.stg_orders as ' + MODELS['stg_orders'])
+    con.execute('create table main.orders as ' + MODELS['orders'])
+    expression = attrs(project.graph, 'per_completed')['metric_expression'].replace('shop.', '')
+    rows = con.execute(f'select customer_id, {expression} from main.orders group by 1 order by 1').fetchall()
+    con.close()
+    assert rows == [(10, 10.0), (11, None)]
+
+
+@pytest.mark.parametrize('denominator', ['nullif(count(distinct order_id), 0)', 'count(distinct order_id)'])
+def test_check_sql_reads_a_ratio_divided_by_nullif_as_the_metric(tmp_path: Path, denominator: str) -> None:
+    """A ratio written as MetricFlow writes it, over NULLIF(denominator, 0), is the metric's formula,
+    as is one without, whose groups each have a row to count."""
+    project = make_project(tmp_path, metrics=RATIOS)
+    sql = (
+        f'select customer_id, sum(amount) / {denominator} as average_order_value from main.orders group by 1'
+    )
+    assert [f for f in project.check_sql(sql).findings if f.term == 'Average order value'] == []
 
 
 def test_verify_conflicts_says_why_a_grain_with_a_null_key_compares_totals(tmp_path: Path) -> None:
