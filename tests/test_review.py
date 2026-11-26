@@ -16,10 +16,23 @@ from konstruct import Project, QueryError
 from konstruct.analysis.diff import DiffError
 from konstruct.analysis.effect import ColumnEffect, Effect, compare
 from konstruct.analysis.english import Plain
+from konstruct.analysis.gate import Gate
 from konstruct.analysis.release_notes import Change
-from konstruct.analysis.review import LIMIT, Definition, MeaningChange, Reader, Review, _example, code, prose
+from konstruct.analysis.review import (
+    COMMENT,
+    LIMIT,
+    Definition,
+    MeaningChange,
+    Reader,
+    Review,
+    _example,
+    code,
+    fitted,
+    prose,
+)
 from konstruct.analysis.seeds import inside, read_seed, seed_data
 from konstruct.interfaces.cli import main
+from konstruct.plugins.api import Finding
 from tests.test_golden import check, normalise
 from tests.test_history import commit, git
 from tests.test_release_notes import make_shop
@@ -885,7 +898,8 @@ def test_the_comment_fits_a_github_comment() -> None:
         for i in range(60)
     ]
     text = Review('main', 'working tree', changes=changes, command='c').markdown()
-    assert len(text) <= LIMIT and text.rstrip().endswith('the job summary has it.</sub>')
+    assert len(text) <= LIMIT and _balanced(text) and 'job summary' not in text
+    assert text.rstrip().endswith('`konstruct review` prints it whole.</sub>')
 
 
 def test_the_comment_leads_with_the_number_and_keeps_its_detail_short() -> None:
@@ -2252,3 +2266,74 @@ def test_a_model_that_writes_past_the_disk_limit_is_stopped_while_it_runs(
     change = {'models/customers.sql': big.replace('random() as', 'random() * 2 as')}
     result = _shop(tmp_path / 'shop', files, change).review_effect('main', seeds=True)
     assert any('stopped once its database passed 2 MB' in n for n in result.notes), result.notes
+
+
+def _balanced(text: str) -> bool:
+    """Whether every fence is closed and every collapsed section Konstruct opened is closed and
+    holds something."""
+    lines = text.split('\n')
+    fences = [line for line in lines if line.lstrip().startswith('```')]
+    opened = [i for i, line in enumerate(lines) if line.startswith('<details>')]
+    empty = any(
+        not ''.join(lines[i + 1 : i + 3]).strip() or lines[i + 2 : i + 3] == ['</details>'] for i in opened
+    )
+    return len(fences) % 2 == 0 and len(opened) == lines.count('</details>') and not empty
+
+
+ENGINEERS = '<details><summary>For engineers: column-level changes, dbt build command, notes</summary>'
+
+
+def test_a_cut_never_leaves_a_fence_open() -> None:
+    """A fenced block too long for the room is left out whole, never cut inside, and the collapsed
+    section around it is closed."""
+    text = (
+        '### Konstruct: Revenue: has a new formula\n\n- **revenue** (`fct`): has a new formula.\n\n'
+        f'{ENGINEERS}\n\n**Column-level changes:** 1 column changed.\n\n**dbt:** 1 model.\n\n'
+        '```\ndbt build --select ' + 'm+ ' * 3_300 + '\n```\n\n</details>\n\n<sub>Konstruct compared.</sub>\n'
+    )
+    cut = fitted(text, 10_000, '<sub>The rest is in the job summary.</sub>')
+    assert len(cut) <= 10_000 and _balanced(cut) and '```' not in cut
+    assert cut.rstrip().endswith('</details>\n\n<sub>The rest is in the job summary.</sub>')
+
+
+def test_a_cut_reads_only_konstruct_own_sections() -> None:
+    """Text a repository wrote never opens or closes a section: it is escaped or in a code span,
+    so a column named ``rev</details>`` in a table neither counts nor ends a cell."""
+    rows = '\n'.join(f'| `fct.rev</details>\\|@here{i}` | changed | x |  |' for i in range(400))
+    text = f'### Konstruct: n\n\n{ENGINEERS}\n\n| Column | Change | Detail | Downstream |\n|---|---|---|---|\n{rows}\n\n</details>\n'
+    cut = fitted(text, 4_000, 'rest')
+    assert len(cut) <= 4_000 and _balanced(cut) and cut.count('</details>') == 1 + cut.count('rev</details>')
+
+
+def test_a_cut_leaves_no_empty_section_and_no_bare_table() -> None:
+    """A section cut right after its summary is dropped, not left empty; a table cut before its
+    first row, and a label with nothing under it, are dropped too."""
+    text = f'### Konstruct: n\n\n**Two numbers:**\n\n{ENGINEERS}\n\n' + 'z' * 5_000 + '\n\n</details>\n'
+    cut = fitted(text, 300)
+    assert cut == '### Konstruct: n\n'
+    text = f'### Konstruct: n\n\nkept\n\n| Column | Change |\n|---|---|\n| `{"y" * 400}` | x |\n'
+    assert fitted(text, 200) == '### Konstruct: n\n\nkept\n'
+
+
+def test_the_comment_holds_the_gate_and_stays_within_the_budget() -> None:
+    """The comment is the review, then the gate's result when it failed or there is something to
+    review, within :data:`COMMENT` characters: the review is cut first, the gate's findings after
+    it, and the last line links the job summary."""
+    review = Review(base='main', head='working tree')
+    assert review.quiet
+    passed = Gate(base='main', changed=1)
+    assert review.comment(passed) == review.markdown()
+    finding = Finding(
+        'conflicting-definition', 'fct.rev</details>|@here differs', 'models/fct.sql', 'Bind it.'
+    )
+    failed = Gate(base='main', findings=[finding] * 200)
+    long = '### Konstruct: n\n\n' + '\n'.join(f'- line {i} ' + 'w' * 80 for i in range(400)) + '\n'
+    review.markdown = lambda: long  # type: ignore[method-assign]
+    body = review.comment(failed, more='https://github.com/o/r/actions/runs/1')
+    assert len(body) <= COMMENT and _balanced(body)
+    assert '- line 0 ' in body and 'Gate failed: 200 findings' in body
+    assert body.count('rev&lt;/details&gt;\\|&#64;here') > 10 and '</details>|' not in body
+    assert body.rstrip().endswith(
+        '<sub>The rest is in the [job summary](https://github.com/o/r/actions/runs/1).</sub>'
+    )
+    assert Gate.from_dict(failed.to_dict()) == failed

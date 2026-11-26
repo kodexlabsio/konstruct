@@ -878,6 +878,8 @@
  "json explain .steps[].label": "str",
  "json explain .steps[].relation_kind": "str",
  "json gate .base": "str",
+ "json gate .changed": "int",
+ "json gate .existing": "list",
  "json gate .findings": "list",
  "json gate .findings[]": "object",
  "json gate .findings[].fix": "str",

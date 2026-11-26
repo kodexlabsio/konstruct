@@ -657,3 +657,13 @@ def test_a_sql_file_that_cannot_be_read_at_a_side_is_unread_never_unchanged(repo
     (change,) = [r for r in result.relations if r.label == 'ltv']
     assert change.status == 'modified' and 'head' in change.unread, (change.status, change.unread)
     assert not result.summary().startswith('No change')
+
+
+def test_a_table_cell_holds_what_a_repository_wrote_as_text() -> None:
+    """A name or a formula in the column-level table stays in its cell, on one line, whatever
+    pipes, backticks, line breaks or HTML it holds."""
+    from konstruct.analysis.diff import code_cell, text_cell
+
+    assert code_cell('fct.rev</details>|@here') == '`fct.rev</details>\\|@here`'
+    assert code_cell('a `b`\nc') == '`` a `b` c ``'
+    assert text_cell('x <details> | @here\ny') == 'x &lt;details&gt; \\| &#64;here y'

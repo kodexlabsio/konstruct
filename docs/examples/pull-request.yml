@@ -61,7 +61,8 @@ jobs:
         run: konstruct diff --base "$BASE" --fail-on-breaking -q > /dev/null
 
       # Optional: the stricter check an agent passes before opening a pull request.
+      # --only-new fails only on what the pull request brings, not on what the base has as well.
       - name: Gate
         env:
           BASE: origin/${{ github.base_ref }}
-        run: konstruct gate --base "$BASE" --no-update -q
+        run: konstruct gate --base "$BASE" --no-update --only-new -q

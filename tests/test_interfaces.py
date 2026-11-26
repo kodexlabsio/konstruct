@@ -994,6 +994,7 @@ EMPTY.update(
         'json review .unread': 'the projects have their dbt manifests; tests/test_review.py reviews one without',
         'json review .unreadable': 'every changed model reads; tests/test_review.py reviews one that does not',
         'json review .unchecked': 'no proposal is dropped while its column remains; tests/test_review.py has one that is',
+        'json gate .existing': 'only --only-new fills it, with a conflict the base has too (tests/test_gate.py)',
     }
 )
 EMPTY.update(

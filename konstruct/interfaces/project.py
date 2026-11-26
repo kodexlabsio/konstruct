@@ -2434,6 +2434,7 @@ class Project:
         run_dbt: bool | None = None,
         warehouses: bool = True,
         measure_conflicts_only: bool = False,
+        only_new: bool = False,
     ) -> Gate:
         """The check a change must pass before it is proposed.
 
@@ -2461,6 +2462,9 @@ class Project:
             measure_conflicts_only: Report as a conflicting definition only a measure conflict
                 (see :meth:`conflicts`), not a pair of columns that share only a name or that are
                 one measure at another grain, which the gate otherwise reports too.
+            only_new: Stop the change only on what it brings: a conflicting definition the base,
+                built from its files, has as well is kept in ``existing`` and does not fail the
+                gate, as the GitHub Action does by default.
 
         Example::
 
@@ -2493,6 +2497,7 @@ class Project:
             root=self.root,
             conform=recorded_conform(self.root, self.out_dir, base),
             measure_conflicts_only=measure_conflicts_only,
+            only_new=only_new,
         )
 
     def query(self, question: str, depth: int = 1) -> query.QueryResult:
