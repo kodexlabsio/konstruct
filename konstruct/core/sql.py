@@ -1206,11 +1206,18 @@ def _name_unknown_columns(
                 # ROWNUM and a relation read as a record (BigQuery's `select t from t`) are not
                 # columns of the relation.
                 others = {name.lower()} | {p.lower() for p in dialect.PSEUDOCOLUMNS}
+                # An alias computed from the relation's column of its own name
+                # (``nullif(d, '')::date as d``) shows the relation has that column, which a name
+                # elsewhere in the query is read as, the column before the alias, as the warehouse
+                # reads it.
                 others |= {
                     item.alias.lower()
                     for item in select.selects
                     if isinstance(item, exp.Alias)
-                    and not (isinstance(item.this, exp.Column) and item.this.name == item.alias)
+                    and not any(
+                        not c.table and c.name.lower() == item.alias.lower()
+                        for c in item.this.find_all(exp.Column)
+                    )
                 }
                 # SQL looks a name up in the innermost scope first, so it is the subquery's relation's;
                 # it is reported where a relation of the outer query could have it too.
