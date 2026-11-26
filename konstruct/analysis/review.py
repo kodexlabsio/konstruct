@@ -1318,7 +1318,7 @@ def _uncast(sql: str, dialect: str | None) -> str:
     import sqlglot
     from sqlglot import exp
 
-    from konstruct.core.sql import PARSE_ERRORS, keeps_value
+    from konstruct.core.sql import PARSE_ERRORS, keeps_text, keeps_value
 
     try:
         tree = sqlglot.parse_one(sql, read=dialect)
@@ -1328,16 +1328,39 @@ def _uncast(sql: str, dialect: str | None) -> str:
         if (
             type(cast) is exp.Cast
             and not cast.args.get('safe')
-            and keeps_value(cast.to)
             and cast.this is not None
-            # A cast a division reads decides whether it divides whole numbers, so it is kept.
-            and not any(isinstance(a, exp.Div | exp.IntDiv | exp.Mod) for a in _ancestors(cast))
+            and (
+                # A cast a division reads decides whether it divides whole numbers, so it is kept.
+                (
+                    keeps_value(cast.to)
+                    and not any(isinstance(a, exp.Div | exp.IntDiv | exp.Mod) for a in _ancestors(cast))
+                )
+                # Text keeps only whether a value is there: it is the same number only counted.
+                or (keeps_text(cast.to) and _counted(cast))
+            )
         ):
             if cast is tree:
                 tree = cast.this  # the whole formula is the cast, which has no parent to replace it in
             else:
                 cast.replace(cast.this)
     return tree.sql(dialect=dialect)
+
+
+def _counted(cast: Any) -> bool:
+    """Whether ``cast`` is only counted: inside a ``COUNT`` that is not of distinct values, through
+    nothing but other casts, brackets and the union of a column's branches, so only whether it has
+    a value matters."""
+    from sqlglot import exp
+
+    for above in _ancestors(cast):
+        if isinstance(above, exp.Count):
+            return not isinstance(above.this, exp.Distinct)
+        if not (
+            isinstance(above, exp.Cast | exp.Paren)
+            or (isinstance(above, exp.Anonymous) and str(above.this).upper() == 'UNION')
+        ):
+            return False
+    return False
 
 
 def _ancestors(node: Any) -> list[Any]:

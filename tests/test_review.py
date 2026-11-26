@@ -1610,7 +1610,13 @@ def test_a_cast_that_keeps_the_value_keeps_the_number_and_a_null_only_difference
 
     assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DOUBLE))')
     assert kept('products.price', 'CAST(products.price AS DOUBLE)')
-    assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(18, 2)))')
+    # A decimal cast rounds to its places whenever the source has more, which Konstruct cannot
+    # tell from the SQL (0.1234 becomes 0.12), and text orders and compares other than a number.
+    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(18, 2)))')
+    assert not kept('AVG(orders.rate)', 'AVG(CAST(orders.rate AS DECIMAL(38, 2)))')
+    assert not kept('MAX(orders.version)', 'MAX(CAST(orders.version AS VARCHAR))')
+    assert not kept('orders.version > 2', 'CAST(orders.version AS VARCHAR) > 2')
+    assert not kept('COUNT(DISTINCT orders.id)', 'COUNT(DISTINCT CAST(orders.id AS VARCHAR))')
     # A cast a division reads decides whether it divides whole numbers; a FLOAT or REAL is four
     # bytes in PostgreSQL and DuckDB, and a decimal of few digits overflows or rounds.
     assert not kept(
@@ -1620,7 +1626,6 @@ def test_a_cast_that_keeps_the_value_keeps_the_number_and_a_null_only_difference
     assert not kept('SUM(orders.amount)', 'CAST(SUM(orders.amount) AS REAL)')
     assert not kept('products.price', 'CAST(CAST(products.price AS FLOAT) AS DOUBLE)')
     assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(4, 2)))')
-    assert kept('AVG(products.price)', 'AVG(CAST(products.price AS DECIMAL(19, 4)))')
     assert kept('COUNT(orders.id)', 'COUNT(CAST(CAST(orders.id AS VARCHAR) AS VARCHAR))')
     assert not kept('COUNT(orders.id)', 'COUNT(CAST(orders.id AS VARCHAR(2)))', 'postgres')
     assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(20, 0)))')
