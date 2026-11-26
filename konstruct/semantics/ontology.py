@@ -483,6 +483,12 @@ def matcher(wanted: str) -> Callable[[str], bool]:
     return lambda name: _normal(name) in targets
 
 
+def name_words(name: str) -> tuple[str, ...]:
+    """The words of a name, lower case and singular, however they are separated: what
+    :func:`name_matches` compares, word by word."""
+    return tuple(_singular(w) for w in re.split(r'[^0-9a-z]+', name.lower()) if w)
+
+
 def _normal(name: str) -> str:
     return re.sub(r'[\s_-]+', ' ', name.strip().lower())
 
