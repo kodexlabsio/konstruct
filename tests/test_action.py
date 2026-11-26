@@ -351,3 +351,21 @@ def test_a_review_that_exits_with_an_error_is_a_failed_review(tmp_path: Path) ->
     assert done.returncode == 0, done.stderr
     assert '::warning::konstruct review failed (exit status 1)' in done.stdout
     assert json.loads((tmp_path / 'runner' / 'konstruct-review.json').read_text())['failed'] is True
+
+
+@pytest.mark.parametrize(('read', 'unknown'), [(True, '1'), (False, '0')])
+def test_a_changed_model_something_reads_that_is_unread_at_the_head_fails_the_check(
+    tmp_path: Path, read: bool, unknown: str
+) -> None:
+    """``fail-on-breaking`` fails on a changed model the head cannot be read at only when something
+    reads it, as ``konstruct diff --fail-on-breaking`` and the gate do."""
+    diff = {
+        'summary': 'Row logic changed in 1 relation.',
+        'breaking': [],
+        'relations': [{'relation': 'leaf', 'unread': {'head': 'column lineage failed'}, 'read': read}],
+    }
+    done, _ = _run('Compare with the base', tmp_path, {'INPUT_BASE': 'main', 'REVIEW_JSON': json.dumps(diff)})
+    assert done.returncode == 0, done.stderr
+    outputs = (tmp_path / 'output.txt').read_text()
+    assert 'breaking=0\n' in outputs and f'unknown={unknown}\n' in outputs
+    assert "steps.diff.outputs.unknown != '0'" in _step('Fail on breaking changes')['if']
