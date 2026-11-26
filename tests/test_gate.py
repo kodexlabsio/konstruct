@@ -333,6 +333,22 @@ def test_only_new_counts_a_new_copy_of_a_conflicting_column(repo: Path) -> None:
     assert 'c.ltv' in new.findings[0].message
 
 
+@pytest.mark.parametrize('column', ['amount', 'amount_paid'])
+def test_name_only_listed_counts_two_sums_of_the_same_name_from_other_tables(repo: Path, column: str) -> None:
+    """Two sums that share a name read no source column in common, but are the likeliest pair
+    of two definitions of one amount: ``name_only_listed`` keeps counting them."""
+    con = duckdb.connect(str(repo / 'shop.duckdb'))
+    con.execute(f'create table raw.payments (id int, customer_id int, {column} int)')
+    con.close()
+    (repo / 'definitions.yml').write_text(DEFINITIONS.replace('status: approved', 'status: draft'))
+    (repo / 'sql' / 'paid.sql').write_text(
+        f'create table main.paid as select customer_id, sum({column}) as revenue from raw.payments group by customer_id'
+    )
+    listed = Project(repo).gate(base='HEAD', name_only_listed=True)
+    assert not listed.passed and listed.name_only == [], listed.name_only
+    assert any('paid.revenue' in f.message for f in listed.findings), listed.findings
+
+
 def test_name_only_listed_does_not_count_a_pair_that_shares_only_a_name(repo: Path) -> None:
     """With ``name_only_listed``, as the GitHub Action runs it, a new column that shares only a
     name with an existing one is listed under ``name_only`` and does not stop the change; without
@@ -349,3 +365,25 @@ def test_name_only_listed_does_not_count_a_pair_that_shares_only_a_name(repo: Pa
     assert [f.message for f in listed.name_only] == [f.message for f in named]
     assert not any('share only a name' in f.message for f in listed.findings)
     assert listed.to_dict()['name_only'] and 'share only a name' in listed.markdown()
+
+
+def test_a_pair_both_of_whose_columns_change_is_one_finding_and_a_passed_gate_counts_them(repo: Path) -> None:
+    """A conflicting pair whose two columns the change both alters is listed once, not once from
+    each side; a gate that passes says how many pairs share only a name rather than list them."""
+    import re
+
+    (repo / 'definitions.yml').write_text(DEFINITIONS.replace('status: approved', 'status: draft'))
+    for name, counted in (('statuses', 'customer_id'), ('kinds', 'id')):
+        (repo / 'sql' / f'{name}.sql').write_text(
+            f'create table main.{name} as select status, count(distinct {counted}) as revenue '
+            'from raw.orders group by status'
+        )
+    listed = Project(repo).gate(base='HEAD', name_only_listed=True)
+    pairs = [re.match(r'(\S+) computes .* differently from (\S+) ', f.message) for f in listed.name_only]
+    sides = [(m[1], m[2]) for m in pairs if m]
+    assert len(sides) == len(listed.name_only) and len({frozenset(s) for s in sides}) == len(sides), sides
+    assert any({'statuses.revenue', 'kinds.revenue'} == set(s) for s in sides), sides
+    assert listed.passed, listed.findings
+    shown = listed.markdown()
+    assert f'{len(sides)} pairs of columns that share only a name are not listed' in shown, shown
+    assert 'computes' not in shown

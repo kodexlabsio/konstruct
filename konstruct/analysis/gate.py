@@ -127,11 +127,12 @@ class Gate:
             lines += [
                 '',
                 f'{count} pair{"s" if count != 1 else ""} of columns that share only a name '
-                f'{"are" if count != 1 else "is"} listed, not counted (`konstruct gate` without '
-                '`--name-only-listed` counts them):',
-                '',
-                *(f'- {text_cell(f.message)}' for f in self.name_only),
+                f'{"are" if count != 1 else "is"} {"not listed or" if self.passed else "listed,"} '
+                'not counted (`konstruct gate` without `--name-only-listed` counts them, and '
+                f'`--json` lists them){"." if self.passed else ":"}',
             ]
+            if not self.passed:
+                lines += ['', *(f'- {text_cell(f.message)}' for f in self.name_only)]
         if self.laws_from:
             lines += ['', f'Data laws: {self.laws_from}.']
         return '\n'.join(lines) + '\n'
@@ -285,7 +286,7 @@ def _held_at_base(
     conflicts = find_conflicts(previous, touching=touching)
     if measure_conflicts_only:
         conflicts = replace(conflicts, conflicts=conflicts.measures)
-    keys = {_conflict_key(conflict) for conflict in conflicts.conflicts}
+    keys = {_conflict_key(conflict, _dialect(previous)) for conflict in conflicts.conflicts}
     here = {_column_key(i) for i, n in graph.nodes.items() if n.kind == 'column'}
     gone = {i: i.rpartition('#')[2] for key in keys for i in key[-1] if i not in here}
     return keys, gone
@@ -299,13 +300,42 @@ def _column_key(column: str) -> str:
     return '.'.join(relation.split('.')[-2:]) + mark + name
 
 
-def _conflict_key(conflict: Conflict) -> tuple[Any, ...]:
+def _conflict_key(conflict: Conflict, dialect: str | None = None) -> tuple[Any, ...]:
     """What makes a conflict the same at another commit: its kind, its business idea, every
     difference between the two columns and the two columns themselves (:func:`_is_held` maps a
-    column of a model the change renames to what it was)."""
+    column of a model the change renames to what it was). A pair of ``name`` kind that is two
+    sums or averages of one name is of kind ``summed`` (:data:`SUMMED`)."""
     differences = tuple(sorted({(d.kind, d.detail) for d in conflict.differences}))
     columns = frozenset(_column_key(c) for c in (conflict.a.column, conflict.b.column))
-    return conflict.kind, conflict.idea, differences, columns
+    kind = conflict.kind
+    if kind == NAME and _adds_up(conflict, dialect):
+        kind = SUMMED
+    return kind, conflict.idea, differences, columns
+
+
+SUMMED = 'summed'
+"""The kind :func:`_conflict_key` gives a pair of columns of one name that each add up or average
+an amount, which share no source column: listed as name-only by ``konstruct conflicts``, but the
+likeliest name-only pair to be two definitions of one number, so ``name_only_listed`` counts it."""
+
+
+def _dialect(graph: Graph) -> str | None:
+    dialect = graph.meta.get('dialect')
+    return dialect if isinstance(dialect, str) else None
+
+
+def _adds_up(conflict: Conflict, dialect: str | None) -> bool:
+    """Whether the two sides of ``conflict`` have one name and each sums or averages an amount."""
+    from konstruct.analysis.conflicts import top_function
+    from konstruct.analysis.measures import amount
+
+    a, b = conflict.a, conflict.b
+    if a.column.rpartition('#')[2].lower() != b.column.rpartition('#')[2].lower():
+        return False
+    return all(
+        top_function(side.composed, dialect) in ('SUM', 'AVG') and amount(side.composed, dialect)
+        for side in (a, b)
+    )
 
 
 def _is_held(key: tuple[Any, ...], held: set[tuple[Any, ...]], gone: dict[str, str]) -> bool:
@@ -473,7 +503,7 @@ def _conflicting(context: CheckContext) -> list[tuple[Finding, tuple[Any, ...]]]
     def terms_of(column: str) -> set[str]:
         return {e.source for e in graph.in_edges(column, 'defines') if e.attrs.get('role') != 'input'}
 
-    seen: set[tuple[str, str]] = set()
+    seen: set[frozenset[str]] = set()
     for conflict in conflicts.conflicts:
         mine_terms, their_terms = terms_of(conflict.a.column), terms_of(conflict.b.column)
         if mine_terms and their_terms and not mine_terms & their_terms:
@@ -481,19 +511,23 @@ def _conflicting(context: CheckContext) -> list[tuple[Finding, tuple[Any, ...]]]
             continue
         for side, other in ((conflict.a, conflict.b), (conflict.b, conflict.a)):
             source = changed.get(side.column)
-            if source is None or (side.column, other.column) in seen:
+            # A pair is one finding, whichever of its columns the change alters.
+            pair = frozenset((side.column, other.column))
+            if source is None or pair in seen:
                 continue
-            seen.add((side.column, other.column))
+            seen.add(pair)
+            key = _conflict_key(conflict, _dialect(graph))
             differences = '; '.join(f'{d.kind} {d.detail}' for d in conflict.differences[:2])
             if conflict.kind != MEASURE:
                 # Kept, so the gate fails as it did; said, so a reader knows what kind of pair it is.
                 differences += (
-                    '; they share only a name'
-                    if conflict.kind == 'name'
-                    else '; one measure at another grain'
+                    '; one measure at another grain'
+                    if conflict.kind != NAME
+                    else '; they share only a name, and each adds up an amount'
+                    if key[0] == SUMMED
+                    else '; they share only a name'
                 )
             mine, theirs = _name(graph, side.column, side.label), _name(graph, other.column, other.label)
-            key = _conflict_key(conflict)
             found.append(
                 (
                     Finding(

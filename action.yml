@@ -42,8 +42,8 @@ inputs:
   gate-name-only-listed:
     description: >-
       With `gate`, list a conflicting pair of columns that share only a name rather than fail on
-      it (`konstruct gate --name-only-listed`). By default every such pair fails it, as `konstruct
-      gate` does.
+      it (`konstruct gate --name-only-listed`), unless both are sums or averages of amounts of one
+      name. By default every such pair fails it, as `konstruct gate` does.
     required: false
     default: "false"
   build-args:
