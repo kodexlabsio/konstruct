@@ -2007,3 +2007,38 @@ def test_a_left_join_to_one_row_per_key_changes_no_number_of_the_left_side(
     assert [c.name for c in result.changes if 'revenue' in c.name or 'order count' in c.name] == [], [
         (c.name, c.rows_added) for c in result.changes
     ]
+
+
+def test_a_proposed_number_no_column_holds_is_not_listed() -> None:
+    """An entity count Konstruct proposes from a key, with no column that holds it, is not a
+    number computed in the SQL: a change that touched only tests and descriptions must not list it
+    (the second study's #24, "customer count is now the number of distinct values of [customer
+    id], not [id]")."""
+    from konstruct.analysis.review import _meaning
+    from konstruct.core.graph import Graph
+    from konstruct.semantics.world_facts import WorldChange
+
+    facts = {'name': 'customer count', 'source': 'entity count', 'proposed': True, 'columns': [], 'rows': []}
+    change = WorldChange(
+        kind='metric',
+        name='customer count',
+        status='changed',
+        before={**facts, 'formula': 'COUNT(DISTINCT customers.id)'},
+        after={**facts, 'formula': 'COUNT(DISTINCT customers.customer_id)'},
+        fields={'formula': ('COUNT(DISTINCT customers.id)', 'COUNT(DISTINCT customers.customer_id)')},
+    )
+    assert _meaning(Graph(), change, {}, None) is None
+    held = WorldChange(
+        kind='metric',
+        name='customer count',
+        status='changed',
+        before={**facts, 'columns': ['customers.n'], 'formula': 'COUNT(DISTINCT customers.id)'},
+        after={**facts, 'columns': ['customers.n'], 'formula': 'COUNT(customers.id)'},
+        fields={'formula': ('COUNT(DISTINCT customers.id)', 'COUNT(customers.id)')},
+    )
+    assert _meaning(Graph(), held, {}, None) is not None
+
+
+def test_prose_escapes_a_backslash() -> None:
+    """A backslash the repository writes is shown, not read as the escape of what follows it."""
+    assert prose('a\\[b') == 'a\\\\\\[b'
