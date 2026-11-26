@@ -1163,7 +1163,8 @@ def _meaning(
         # the one its columns at the base hold, compared there.
         was, now = _held_before(was, now)
     if change.status != 'removed' and 'rows' in fields:
-        now = {**now, 'rows': _without_kept_joins(graph, was.get('rows'), now.get('rows'))}
+        held = [str(c) for c in facts.get('columns') or []]
+        now = {**now, 'rows': _without_kept_joins(graph, was.get('rows'), now.get('rows'), held)}
     if change.status != 'removed':
         fields = [
             f
@@ -1444,10 +1445,13 @@ def _condition_key(condition: str, renumbered: Collection[str] = frozenset()) ->
     return f'{label}{colon}{body}'
 
 
-def _without_kept_joins(graph: Graph, was: Any, now: Any) -> list[str]:
+def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None = None) -> list[str]:
     """The conditions ``now`` less those of a left join only the head makes to a relation unique
     on the columns it is joined by, which keeps every row it is joined to and so changes no
-    number's rows: its ON, the join itself, the grouping that makes it unique and its filters."""
+    number's rows: its ON, the join itself, the grouping or the first-row QUALIFY that makes it
+    unique, and the joined relation's own filters, which leave out rows of it, never of the left
+    side. ``held`` names the columns that hold the number, whose relation's conditions say whether
+    a CTE it joins keeps one row per key."""
     rows = [str(r) for r in now or []]
     renumbered = _renumbered(was, now)
     old = set(_condition_keys(was, renumbered))
@@ -1475,20 +1479,100 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any) -> list[str]:
         if not grouped or not grouped <= keys:
             if unique is None:
                 unique = _unique_sources(graph)
-            if not all(any(_column_id(graph, side) in unique for side in pair) for pair in pairs):
+            first = _first_rows(graph, relation, pairs, [*added, *_conditions_of(graph, held or [])])
+            if not first and not all(
+                any(_column_id(graph, side) in unique for side in pair) for pair in pairs
+            ):
                 continue
-            grouped = set()
+            grouped = first
         dropped |= {f'LEFT JOIN: {relation}', *own, *(grouped & set(added))}
         dropped |= {k for k in added if k.startswith('LEFT JOIN WHERE: ') and prefix in k}
+        # The joined relation's own filters, composed down to source, leave out rows of it alone.
+        theirs = _bodies(_joined_conditions(graph, relation, pairs))
+        dropped |= {k for k in added if k.partition(': ')[2] in theirs}
     return [r for r in rows if _condition_key(r, renumbered) not in dropped]
 
 
 def _column_id(graph: Graph, text: str) -> str | None:
-    """The id of the column ``text`` names in full (``shop.raw.orders.customer_id``)."""
+    """The id of the column ``text`` names in full (``shop.raw.orders.customer_id``), or, for a
+    source column read through a model (``raw."orders#(shop.main.acc)".customer_id``), that model's
+    column of the name, where it has one."""
     relation, _, name = text.rpartition('.')
-    node = graph.node_for_relation(relation.replace('"', '').replace('`', '')) if relation else None
-    column = graph.column(node.id, name.strip('"`')) if node is not None else None
-    return column.id if column is not None else None
+    name = name.strip('"`')
+    plain = relation.replace('"', '').replace('`', '')
+    through = re.search(r'#\(([^()]*)\)', plain)
+    for candidate in ([through[1].partition('#')[0]] if through else []) + [plain.partition('#')[0]]:
+        node = graph.node_for_relation(candidate) if candidate else None
+        column = graph.column(node.id, name) if node is not None else None
+        if column is not None:
+            return column.id
+    return None
+
+
+_FIRST_ROW = re.compile(
+    r'^QUALIFY[^:]*: ROW_NUMBER\(\) OVER \(PARTITION BY (?P<by>.+?)(?: ORDER BY .*)?\) = 1$'
+)
+"""A QUALIFY that keeps the first row of each value of what it partitions by."""
+
+
+def _first_rows(graph: Graph, relation: str, pairs: list[list[str]], conditions: list[str]) -> set[str]:
+    """The conditions among ``conditions`` that keep one row of ``relation`` per value of the
+    columns it is joined by in ``pairs``: a QUALIFY ``ROW_NUMBER() ... = 1`` partitioned by them."""
+    names = {side.rpartition('.')[2].strip('"`').lower() for pair in pairs for side in pair}
+    reading = relation.replace('"', '').partition('#')
+    found = set()
+    for condition in conditions:
+        match = _FIRST_ROW.match(_condition_key(str(condition), frozenset()) or '')
+        if match is None:
+            continue
+        by = [part.strip() for part in match['by'].split(',')]
+        plain = [b.replace('"', '') for b in by]
+        # The QUALIFY of this reading of the relation, not of another (the left side's own).
+        mine = all(
+            (f'{reading[0]}#{reading[2]}.' in b) if reading[2] else (f'{reading[0]}.' in b) for b in plain
+        )
+        if mine and {b.rpartition('.')[2].lower() for b in plain} <= names:
+            found.add(_condition_key(str(condition), frozenset()))
+    return found
+
+
+def _conditions_of(graph: Graph, held: list[str]) -> list[str]:
+    """The conditions recorded on the relations of the columns ``held`` names."""
+    found: list[str] = []
+    for label in held:
+        column = _column_id(graph, label) if label.count('.') >= 3 else None
+        node = graph.nodes.get(column) if column else None
+        if node is None:
+            from konstruct.analysis.query import QueryError, resolve_one
+
+            try:
+                node = resolve_one(graph, label)
+            except QueryError:
+                continue
+        relation = graph.parent_of(node) if node.kind == 'column' else None
+        found += [str(c) for c in (relation.attrs.get('conditions') or [])] if relation is not None else []
+    return found
+
+
+def _joined_conditions(graph: Graph, relation: str, pairs: list[list[str]]) -> list[str]:
+    """The conditions on the rows of the model ``relation`` names, composed down to source as a
+    number's are, through the column it is joined by."""
+    from konstruct.analysis.lock import Pinner
+
+    node = graph.node_for_relation(relation.replace('"', '').partition('#')[0])
+    if node is None or node.kind == 'column':
+        return []
+    for pair in pairs:
+        for side in pair:
+            column = graph.column(node.id, side.rpartition('.')[2].strip('"`'))
+            if column is not None:
+                root = Path(str(graph.meta.get('root') or '.'))
+                return [str(c) for c in Pinner(graph, root, None).pin(column).conditions]
+    return []
+
+
+def _bodies(conditions: list[str]) -> set[str]:
+    return {k.partition(': ')[2] for k in _condition_keys(conditions) if ': ' in k}
 
 
 def _unique_sources(graph: Graph) -> set[str]:
