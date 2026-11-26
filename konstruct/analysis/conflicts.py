@@ -628,9 +628,10 @@ def _one_difference(x: exp.Expr, y: exp.Expr) -> tuple[exp.Expr, exp.Expr] | Non
 
 def _null_only(predicate: Predicate, side: Side) -> bool:
     """Whether ``predicate`` only drops the rows where the column that ``side`` aggregates is NULL
-    (``grade_points IS NOT NULL`` under ``AVG(grade_points)``): every aggregate of the side reads
-    that column alone and skips a NULL of it, so the filter changes no value. The two are read in
-    the names the side is written in, and in its source columns."""
+    (``grade_points IS NOT NULL`` under ``AVG(grade_points)``, ``quantity IS NOT NULL`` under
+    ``SUM(price * quantity)``): the argument of every aggregate of the side is NULL wherever that
+    column is (:func:`_strict`), and the aggregate skips a NULL, so the filter changes no value.
+    The two are read in the names the side is written in, and in its source columns."""
     if predicate.aggregate or len(predicate.columns) != 1:
         return False
     try:
@@ -655,11 +656,24 @@ def _null_only(predicate: Predicate, side: Side) -> bool:
         aggregates = list(value.find_all(exp.AggFunc)) if value is not None else []
         if aggregates and all(
             isinstance(a, (exp.Sum, exp.Avg, exp.Min, exp.Max, exp.Count))
-            and isinstance(a.this, exp.Column)
-            and _dotted(a.this) == column.lower()
+            and isinstance(a.this, exp.Expr)
+            and _strict(a.this, column.lower())
             for a in aggregates
         ):
             return True
+    return False
+
+
+def _strict(value: exp.Expr, column: str) -> bool:
+    """Whether ``value`` is NULL wherever ``column`` is: the column itself, or arithmetic or a
+    cast over it, which a NULL operand makes NULL; not a ``COALESCE``, a ``CASE`` or another
+    function, which can give a value in its place."""
+    while isinstance(value, (exp.Paren, exp.Cast, exp.Neg)):
+        value = value.this
+    if isinstance(value, exp.Column):
+        return _dotted(value) == column
+    if isinstance(value, (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.IntDiv)):
+        return _strict(value.this, column) or _strict(value.expression, column)
     return False
 
 
