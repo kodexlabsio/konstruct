@@ -724,3 +724,44 @@ def test_var_takes_its_value_from_dbt_project_yml(tmp_path: Path) -> None:
     (tmp_path / 'dbt_project.yml').write_text('vars: [not, a, mapping]\n')
     assert project_vars(tmp_path) == {}
     assert project_vars(tmp_path / 'missing') == {}
+
+
+def test_a_project_profiles_file_that_is_a_link_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project's own profiles.yml is read only as a regular file of the project: a link to a
+    file elsewhere on the machine would put what it holds (here, its target's name) in a review
+    that anyone who can open a pull request reads."""
+    monkeypatch.delenv('DBT_TARGET', raising=False)
+    monkeypatch.delenv('DBT_PROFILES_DIR', raising=False)
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    outside = tmp_path / 'outside' / 'secret.yml'
+    outside.parent.mkdir()
+    outside.write_text('probe:\n  target: SECRETVALUE42\n')
+    project_dir = tmp_path / 'project'
+    project_dir.mkdir()
+    (project_dir / 'dbt_project.yml').write_text("name: probe\nversion: '1.0'\nprofile: probe\n")
+    (project_dir / 'profiles.yml').symlink_to(outside)
+    project = dbt.read_project(project_dir)
+    assert project is not None
+    assert project_dir / 'profiles.yml' not in dbt.profile_paths(project)
+    assert dbt.target_name(project) == dbt.DEFAULT_TARGET
+    (project_dir / 'profiles.yml').unlink()
+    (project_dir / 'profiles.yml').write_text('probe:\n  target: staging\n')
+    assert dbt.target_name(project) == 'staging'
+
+
+def test_the_target_environment_holds_the_profiles_file_dbt_profiles_dir_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A profiles.yml in ``DBT_PROFILES_DIR``, outside the repository, decides the target a model is
+    read for, so a reading kept for one such file is not used for another."""
+    monkeypatch.delenv('DBT_TARGET', raising=False)
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    profiles = tmp_path / 'profiles'
+    profiles.mkdir()
+    (profiles / 'profiles.yml').write_text('probe:\n  target: dev\n')
+    monkeypatch.setenv('DBT_PROFILES_DIR', str(profiles))
+    before = dbt.target_environment(tmp_path / 'project')
+    (profiles / 'profiles.yml').write_text('probe:\n  target: prod\n')
+    assert dbt.target_environment(tmp_path / 'project') != before
