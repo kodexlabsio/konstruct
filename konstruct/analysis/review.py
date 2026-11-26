@@ -59,6 +59,9 @@ SEEDS = "the repository's sample data (dbt seeds, not production)"
 """What the data effect ran on when it ran on the seeds."""
 _READING = re.compile(r'"([A-Za-z_][\w$]*)#\([^"]*\)"')
 """A table named with the reading it was reached through (``"raw_orders#(stg_orders#1/1)"``)."""
+WITHOUT_NULLS = 'the two are equal on every input where no value is missing and every group has rows'
+"""What the review adds to a new formula equal to the old one but for missing values and empty
+groups (``COUNT(*) FILTER (WHERE p)`` and ``SUM(CASE WHEN p THEN 1 ELSE 0 END)``)."""
 UPSTREAM = (
     'its formula changes upstream of what is shown: the formula is too long to compose in full, and '
     'the part shown reads alike at both sides'
@@ -66,6 +69,12 @@ UPSTREAM = (
 """What the review says of a number whose formula changes past where its composed text stops."""
 _TOOLS = {'dbt': 'dbt', 'looker': 'Looker', 'powerbi': 'Power BI'}
 _FILTERS = ('WHERE', 'HAVING', 'QUALIFY')
+_CONFIG = ('MATERIALIZED', 'UNIQUE KEY', 'INCREMENTAL STRATEGY')
+"""What the lockfile records of how dbt materialises a model, which is not row logic."""
+_BARE = re.compile(r'^[\w$`"]+(?:\.[\w$`"]+)*$')
+"""SQL that is a column and nothing more, which passes that column on."""
+_NUMBERED = re.compile(r'([`"])([A-Za-z_][\w$]*)#[^`"]*\1')
+"""A relation named by the reading of it a query makes (``"orders#1/2"``)."""
 _FALLBACK = {
     'formula': 'has a new formula',
     'rows': 'is computed over other rows',
@@ -920,6 +929,12 @@ def _meaning(
         # A column Konstruct proposes as a metric that nothing in the SQL computed at the base: a
         # new number, not a new meaning for one.
         return None
+    if facts.get('proposed') and change.status != 'removed':
+        # A new model whose column proposes the same number adds a column to it; the number is
+        # the one its columns at the base hold, compared there.
+        was, now = _held_before(was, now)
+    if change.status != 'removed' and 'rows' in fields:
+        now = {**now, 'rows': _without_kept_joins(graph, was.get('rows'), now.get('rows'))}
     if change.status != 'removed':
         fields = [
             f
@@ -935,8 +950,8 @@ def _meaning(
     )
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
-    old_rows = [_condition_key(str(r)) for r in was.get('rows') or []]
-    new_rows = [_condition_key(str(r)) for r in now.get('rows') or []]
+    old_rows = _condition_keys(was.get('rows'))
+    new_rows = _condition_keys(now.get('rows'))
     removed = list(dict.fromkeys(plain.sql(_plain(r)) for r in old_rows if r not in new_rows))
     added = list(dict.fromkeys(plain.sql(_plain(r)) for r in new_rows if r not in old_rows))
     # A condition that reads alike on both sides once readings are not named has moved to
@@ -949,7 +964,12 @@ def _meaning(
     # What reads alike to the people who read the number, once tables have their business names,
     # has not changed for them: two readings of one table, or the same conditions in other places.
     if change.status != 'removed':
-        if before is not None and before == after and not upstream:
+        # A was and a now that read alike is no change for those who read the number: an entity
+        # counted by its key in a new model that holds it (``the number of distinct values of
+        # [customer id]`` at both) is the same count.
+        alike = before is not None and after is not None and plain.formula(before) == plain.formula(after)
+        same = alike and facts.get('source') == 'entity count'
+        if before is not None and (before == after or same) and not upstream:
             fields = [f for f in fields if f != 'formula']
         if not removed and not added and not moved:
             fields = [f for f in fields if f != 'rows']
@@ -962,8 +982,18 @@ def _meaning(
         sentences.insert(0, UPSTREAM)
         headline = headline or 'has a new formula upstream of what is shown'
     elif 'formula' in fields and before and after:
-        sentences.insert(0, f'was {plain.formula(before)}; it is now {plain.formula(after)}')
-        headline = headline or f'is now {plain.formula(after)}, not {plain.formula(before)}'
+        # Words that read alike at both sides would say nothing changed: the SQL tells them apart.
+        was_said, now_said = (
+            (plain.formula(before), plain.formula(after))
+            if plain.formula(before) != plain.formula(after)
+            else (code(before), code(after))
+        )
+        sentences.insert(0, f'was {was_said}; it is now {now_said}')
+        headline = headline or f'is now {now_said}, not {was_said}'
+    if 'formula' in fields and not upstream and was.get('formula') and now.get('formula'):
+        verdict = _verdict(str(was['formula']), str(now['formula']), dialect)
+        if verdict is not None and verdict.equal_without_nulls:
+            sentences.insert(1, WITHOUT_NULLS)
     other = [f for f in fields if f not in ('formula', 'rows')]
     sentences += [line for f in other for line in change.worded.get(f, [])]
     if change.status == 'removed':
@@ -1005,34 +1035,183 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
     they differ only in comments; its formula, when the two compute the same thing
     (:func:`konstruct.analysis.identity.equivalent`), as ``amount / 100`` and ``amount * 0.01`` do;
     its columns, when the change only adds columns that hold it too. A number Konstruct proposes
-    is its SQL: the description of its column, and the columns it is held in, are not its meaning."""
-    if proposed and fact in ('definition', 'columns'):
+    is its SQL: the description of its column, the columns it is held in and the grain Konstruct
+    infers for it are not its meaning."""
+    if proposed and fact in ('definition', 'columns', 'grain'):
+        # The grain Konstruct gives a proposal follows the entities it finds, which a new model
+        # can add; a change of what the number is grouped by is a change of its rows.
         return True
     if fact == 'columns':
         return set(was.get('columns') or []) <= set(now.get('columns') or [])
     if fact == 'rows':
-        return {_condition_key(str(r)) for r in was.get('rows') or []} == {
-            _condition_key(str(r)) for r in now.get('rows') or []
-        }
+        return set(_condition_keys(was.get('rows'))) == set(_condition_keys(now.get('rows')))
     if fact != 'formula' or not was.get('formula') or not now.get('formula'):
         return False
-    before, after = _uncommented(_plain(str(was['formula']))), _uncommented(_plain(str(now['formula'])))
+    verdict = _verdict(str(was['formula']), str(now['formula']), dialect)
+    return verdict is not None and verdict.equal
+
+
+def _verdict(was: str, now: str, dialect: str | None) -> Any:
+    """Whether two formulas compute the same (:func:`konstruct.analysis.identity.equivalent`),
+    each without its comments and with a cast to a floating-point type read as the value it
+    casts, which the identity test, exact in its arithmetic, would read as another function; None
+    when they cannot be compared."""
+    from konstruct.analysis.identity import Verdict, equivalent
+
+    before, after = (_uncast(_uncommented(_plain(f)), dialect) for f in (was, now))
     if before == after:
-        return True
-    from konstruct.analysis.identity import equivalent
+        return Verdict(equal=True, error_bound=0.0, equal_without_nulls=True)
+    try:
+        return equivalent(before, after, dialect=dialect)
+    except ValueError:
+        return None
+
+
+_FLOATS = frozenset({'DOUBLE', 'FLOAT', 'REAL', 'FLOAT4', 'FLOAT8', 'FLOAT64', 'DOUBLE PRECISION'})
+"""The floating-point types: a cast to one keeps a number's value, but for its rounding."""
+
+
+def _uncast(sql: str, dialect: str | None) -> str:
+    """``sql`` with each cast of a value to a floating-point type replaced by the value."""
+    if 'CAST' not in sql.upper() and '::' not in sql:
+        return sql
+    import sqlglot
+    from sqlglot import exp
+
+    from konstruct.core.sql import PARSE_ERRORS
 
     try:
-        return equivalent(before, after, dialect=dialect).equal
-    except ValueError:
-        return False
+        tree = sqlglot.parse_one(sql, read=dialect)
+    except PARSE_ERRORS:
+        return sql
+    for cast in list(tree.find_all(exp.Cast)):
+        if cast.to.sql(dialect=dialect).upper() in _FLOATS and cast.this is not None:
+            cast.replace(cast.this)
+    return tree.sql(dialect=dialect)
+
+
+def _columns_of(facts: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each column of a metric with its own formula and rows."""
+    found = facts.get('by_column')
+    if isinstance(found, dict) and found:
+        return found
+    columns = facts.get('columns') or []
+    if len(columns) == 1:
+        return {str(columns[0]): {'formula': facts.get('formula'), 'rows': facts.get('rows') or []}}
+    return {}
+
+
+def _held_before(was: dict[str, Any], now: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``was`` and ``now`` with the formula and rows of the columns that held the number at both
+    sides alone, where the head holds it in more columns than the base; else as they are."""
+    old, new = _columns_of(was), _columns_of(now)
+    shared = sorted(set(old) & set(new))
+    if not shared or set(new) <= set(old):
+        return was, now
+
+    def narrowed(facts: dict[str, Any], columns: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        rows = sorted({str(r) for c in shared for r in columns[c].get('rows') or []})
+        return {**facts, 'formula': columns[shared[0]].get('formula'), 'rows': rows, 'columns': shared}
+
+    return narrowed(was, old), narrowed(now, new)
 
 
 def _condition_key(condition: str) -> str:
-    """A condition on a number's rows as the review compares it: without comments, and with its
-    clause alone, not where it stands against a window (``DISTINCT BEFORE WINDOW`` is ``DISTINCT``),
-    as adding a window to a query keeps the rows its other clauses keep."""
+    """A condition on a number's rows as the review compares it: without comments; with its clause
+    alone, not where it stands against a window (``DISTINCT BEFORE WINDOW`` is ``DISTINCT``), as
+    adding a window to a query keeps the rows its other clauses keep; with each relation by its
+    name, not by which reading of it a query makes (``"orders#1/2"`` is ``orders``), as a second
+    reading added beside the first renumbers them; and with the two sides of an equality in one
+    order. Empty for what is not a condition on rows: how dbt materialises the model."""
     label, colon, body = _uncommented(condition).partition(': ')
-    return f'{label.partition(" BEFORE ")[0]}{colon}{body}' if colon else label
+    label = label.partition(' BEFORE ')[0]
+    if not colon:
+        return label
+    if label in _CONFIG:
+        return ''
+    body = _NUMBERED.sub(r'\2', body)
+    if label.endswith('JOIN ON') or label in _FILTERS:
+        parts = body.split(' AND ') if '(' not in body else [body]
+        parts = [
+            ' = '.join(sorted(p.split(' = ')))
+            if p.count(' = ') == 1 and ' ' not in p.replace(' = ', '')
+            else p
+            for p in parts
+        ]
+        body = ' AND '.join(sorted(parts)) if len(parts) > 1 else parts[0]
+    return f'{label}{colon}{body}'
+
+
+def _without_kept_joins(graph: Graph, was: Any, now: Any) -> list[str]:
+    """The conditions ``now`` less those of a left join only the head makes to a relation unique
+    on the columns it is joined by, which keeps every row it is joined to and so changes no
+    number's rows: its ON, the join itself, the grouping that makes it unique and its filters."""
+    rows = [str(r) for r in now or []]
+    old = set(_condition_keys(was))
+    added = {k: r for r in rows if (k := _condition_key(r)) and k not in old}
+    joined = [k.partition(': ')[2] for k in added if k.startswith('LEFT JOIN: ')]
+    if not joined:
+        return rows
+    keys = set(_condition_keys(rows))
+    unique: set[str] | None = None
+    dropped: set[str] = set()
+    ons = [k for k in added if k.startswith('LEFT JOIN ON: ')]
+    for relation in joined:
+        prefix = f'{relation}.'
+        # The join's ON names the relation, or composed down to source, the columns it passes on.
+        own = [k for k in ons if prefix in k] or (ons if len(joined) == 1 else [])
+        pairs = [
+            part.split(' = ')
+            for k in own
+            for part in k.partition(': ')[2].split(' AND ')
+            if part.count(' = ') == 1
+        ]
+        if not own or not pairs:
+            continue
+        grouped = {f'GROUP BY: {side}' for pair in pairs for side in pair if side.startswith(prefix)}
+        if not grouped or not grouped <= keys:
+            if unique is None:
+                unique = _unique_sources(graph)
+            if not all(any(_column_id(graph, side) in unique for side in pair) for pair in pairs):
+                continue
+            grouped = set()
+        dropped |= {f'LEFT JOIN: {relation}', *own, *(grouped & set(added))}
+        dropped |= {k for k in added if k.startswith('LEFT JOIN WHERE: ') and prefix in k}
+    return [r for r in rows if _condition_key(r) not in dropped]
+
+
+def _column_id(graph: Graph, text: str) -> str | None:
+    """The id of the column ``text`` names in full (``shop.raw.orders.customer_id``)."""
+    relation, _, name = text.rpartition('.')
+    node = graph.node_for_relation(relation.replace('"', '').replace('`', '')) if relation else None
+    column = graph.column(node.id, name.strip('"`')) if node is not None else None
+    return column.id if column is not None else None
+
+
+def _unique_sources(graph: Graph) -> set[str]:
+    """The ids of the columns known unique (:func:`konstruct.semantics.ontology.unique_columns`)
+    and of each column one of those passes on unchanged, through models that only pass it on."""
+    from konstruct.semantics.ontology import unique_columns
+
+    found = set(unique_columns(graph))
+    pending = list(found)
+    while pending:
+        node = graph.nodes.get(pending.pop())
+        if node is None:
+            continue
+        edges = graph.out_edges(node.id, 'derived_from')
+        expression = node.attrs.get('expression')
+        if len(edges) == 1 and (expression is None or _BARE.match(str(expression))):
+            target = edges[0].target
+            if target not in found:
+                found.add(target)
+                pending.append(target)
+    return found
+
+
+def _condition_keys(rows: Any) -> list[str]:
+    """The conditions of ``rows`` as :func:`_condition_key` gives them, each once, in order."""
+    return [k for k in dict.fromkeys(_condition_key(str(r)) for r in rows or []) if k]
 
 
 def _uncommented(sql: str) -> str:
