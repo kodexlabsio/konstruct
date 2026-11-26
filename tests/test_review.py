@@ -1322,3 +1322,50 @@ def test_a_change_past_where_a_formula_is_composed_is_still_a_change(tmp_path: P
     assert change.fields == ['formula'] and change.plain[0] == UPSTREAM
     assert change.headline == 'has a new formula upstream of what is shown'
     assert not result.quiet and 'm1.sql' in ' '.join(change.files)
+
+
+SOURCES = 'version: 2\nsources:\n  - name: raw\n    tables:\n      - name: orders\n'
+UNTRACEABLE = (
+    "with s as (select * from {{ source('raw', 'orders') }})\n"
+    'select customer_id, amount + 1 as y, sum(amount) over (partition by customer_id) as lifetime_value\n'
+    'from s where y > 1\n'
+)
+
+
+def test_a_changed_model_whose_columns_cannot_be_traced_is_named_and_never_quiet(tmp_path: Path) -> None:
+    """A model whose column lineage fails at both sides (here, a name that is an alias or a column
+    of a relation with unknown columns) is a changed model not checked: never the quiet line, and
+    its columns are not read as removed."""
+    files = {'models/sources.yml': SOURCES, 'models/customers.sql': UNTRACEABLE}
+    change = {'models/customers.sql': UNTRACEABLE.replace('y > 1', 'y > 100')}
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert not result.quiet and result.breaking == []
+    (unread,) = result.unreadable
+    assert unread['relation'] == 'customers' and unread['side'] == 'base and head'
+    assert unread['reason'].startswith('column lineage failed')
+    assert result.diff is not None and result.diff.counts()['removed'] == 0
+    text = result.markdown()
+    assert text.startswith('### Konstruct: 1 changed model could not be read'), text
+    assert 'no business number changes meaning' not in text.lower()
+
+
+def test_a_model_something_reads_that_cannot_be_read_at_the_head_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unreadable head is not an unchanged one: ``diff --fail-on-breaking`` and the gate fail on
+    it, as whether it removes a column something reads is not known."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'models/top.sql': "select customer_id, lifetime_value from {{ ref('customers') }}\n",
+    }
+    project = _shop(tmp_path / 'shop', files, {'models/customers.sql': UNREADABLE})
+    root = str(project.root)
+    assert main(['--no-color', '-q', '-C', root, 'diff', '--base', 'main']) == 0
+    assert main(['--no-color', '-q', '-C', root, 'diff', '--base', 'main', '--fail-on-breaking']) == 1
+    assert 'could not read models/customers.sql at the head' in capsys.readouterr().err
+    gate = project.gate('main', update=False)
+    assert any(
+        f.rule == 'breaking' and 'customers could not be read at the head' in f.message for f in gate.findings
+    ), [f.message for f in gate.findings]

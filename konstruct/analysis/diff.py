@@ -665,6 +665,12 @@ class Diff:
     def breaking(self) -> list[tuple[str, ColumnChange]]:
         return [(r.label, c) for r in self.relations for c in r.columns if c.breaks]
 
+    @property
+    def unread_at_head(self) -> list[RelationChange]:
+        """The models the change alters that could not be read at the head: whether they remove a
+        column something reads is not known, so a check of breaking changes fails on them."""
+        return [r for r in self.relations if 'head' in r.unread]
+
     def counts(self) -> dict[str, int]:
         columns = [c for r in self.relations for c in r.columns]
         exposures: set[str] = set()
@@ -1159,6 +1165,8 @@ def compare_model(
     context: Context, node: Node, path: str, before: str | None, after: str | None
 ) -> RelationChange:
     """How the dbt model ``node`` changed between two versions of its file, column by column."""
+    from konstruct.core.sql import LINEAGE_FAILED
+
     change = RelationChange(
         path=path,
         label=context.graph.label(node),
@@ -1177,11 +1185,25 @@ def compare_model(
             if s.kind in ('select', 'unparsed')
         ]
         # A query that parses is compared, whatever it warns of (a star it cannot expand): only
-        # SQL that does not parse, or holds no query, leaves the model's columns unknown.
-        if selects and selects[-1].kind == 'select':
+        # SQL that does not parse, holds no query, or whose columns could not be traced at all,
+        # leaves the model's columns unknown.
+        failed = [
+            e
+            for s in selects[-1:]
+            if s.kind == 'select' and not s.expressions
+            for e in s.errors
+            if e.startswith(LINEAGE_FAILED)
+        ]
+        if selects and selects[-1].kind == 'select' and not failed:
             statements[side] = selects[-1]
             continue
-        reason = selects[-1].errors[0] if selects and selects[-1].errors else 'it holds no query'
+        reason = (
+            failed[0]
+            if failed
+            else selects[-1].errors[0]
+            if selects and selects[-1].errors
+            else 'it holds no query'
+        )
         change.note = f'could not compare the {side} version: {reason}'
         change.unread['base' if side == 'before' else 'head'] = reason
     if change.unread:

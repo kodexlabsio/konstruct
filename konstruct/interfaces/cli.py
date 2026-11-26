@@ -801,7 +801,10 @@ def cmd_diff(args: argparse.Namespace, console: Console) -> int:
         console.print(result.selection.selector)
     else:
         console.print(result.text(console.ui))
-    return 1 if args.fail_on_breaking and result.breaking else 0
+    if args.fail_on_breaking and result.unread_at_head and not result.breaking:
+        names = ', '.join(r.path for r in result.unread_at_head)
+        console.error(f'could not read {names} at the head, so whether it breaks anything is not known')
+    return 1 if args.fail_on_breaking and (result.breaking or result.unread_at_head) else 0
 
 
 def cmd_review(args: argparse.Namespace, console: Console) -> int:
