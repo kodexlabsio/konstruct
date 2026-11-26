@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import hashlib
 import logging
+import re
 import secrets
 import shutil
 import tempfile
@@ -78,8 +80,13 @@ log = logging.getLogger('konstruct')
 
 FORMAT_VERSION = 1
 """The version of the timeline's JSON document and of the worlds it caches."""
-CACHE_BYTES = 1 << 30
+CACHE_BYTES = 512 << 20
 """How large the cache may grow: past it, the worlds built longest ago go first."""
+WORLD_BYTES = 64 << 20
+"""The largest world the cache keeps: one larger is built again when it is next needed."""
+WORLD_VERSION = 2
+"""The version of the worlds the cache keeps, apart from the timeline's document: 2 holds each
+condition on a metric's rows once (``World.conditions``)."""
 ANALYSES = 4
 """How many projects' analysis caches it keeps."""
 BACK = 20
@@ -667,7 +674,9 @@ class _Worlds:
         # The version that built a world, too: a release may read the same files into another one.
         self.extra = [
             str(FORMAT_VERSION),
+            f'world {WORLD_VERSION}',
             __version__,
+            _source(),
             'rendered' if rendered else 'compiled',
             _digest([(where, _lasting(m), _lasting(c), i, p) for where, m, c, i, p in self.manifests]),
             _digest(self.integrity),
@@ -824,13 +833,22 @@ class _Worlds:
         return world
 
     def _save(self, sha: str, world: World) -> None:
+        """Keep ``world`` in the cache, when it can be: the cache saves time, and a world it cannot
+        hold (too large, or text JSON cannot write) is built again when it is next needed."""
         path = self._path(sha)
-        if path is not None and (not path.exists() or snapshot.private(path)):
-            with contextlib.suppress(OSError):
-                jsonio.write_text(
-                    path, jsonio.dumps({'format_version': FORMAT_VERSION, 'world': world.to_dict()})
-                )
-                path.chmod(0o600)
+        if path is None or (path.exists() and not snapshot.private(path)):
+            return
+        try:
+            data = jsonio.dumps({'format_version': FORMAT_VERSION, 'world': world.to_dict()})
+        except (TypeError, ValueError, MemoryError) as error:
+            log.debug('konstruct: the world at %s is not cached: %s', sha[:7], error)
+            return
+        if len(data) > WORLD_BYTES:
+            log.debug('konstruct: the world at %s is not cached: %s bytes', sha[:7], len(data))
+            return
+        with contextlib.suppress(OSError):
+            jsonio.write_text(path, data)
+            path.chmod(0o600)
 
     def _build(self, sha: str) -> World:
         """The world at ``sha``, built from its files in this timeline's own tree, which holds
@@ -975,7 +993,7 @@ class _Worlds:
         if not self.built:
             _prune(self.directory)
             return
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, TypeError, ValueError, MemoryError):
             if (
                 self.loaded is not None
                 and self.saving
@@ -987,6 +1005,24 @@ class _Worlds:
                 jsonio.write_text(marker, self.generation())
                 marker.chmod(0o600)
         _prune(self.directory)
+
+
+@functools.cache
+def _source() -> str:
+    """What the installed package's Python is, for a build that is not a release: the cache of
+    worlds one version of Konstruct built is not read by another, and a version number alone does
+    not tell two builds between releases apart."""
+    from konstruct import __version__
+
+    if not re.search(r'dev|\+', __version__) and not (Path(__file__).parents[2] / '.git').exists():
+        return ''
+    found = hashlib.sha256()
+    package = Path(__file__).parents[1]
+    for path in sorted(package.rglob('*.py')):
+        with contextlib.suppress(OSError):
+            found.update(path.relative_to(package).as_posix().encode())
+            found.update(path.read_bytes())
+    return found.hexdigest()[:16]
 
 
 def _prune(directory: Path) -> None:
