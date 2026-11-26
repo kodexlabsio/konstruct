@@ -3829,3 +3829,98 @@ def test_a_filter_is_held_only_where_the_data_shows_it_holds(tmp_path: Path) -> 
         'after_2',
         'after_3',
     } <= set(claimed)
+
+
+SIBLINGS = """\
+version: 1
+terms:
+  - name: Revenue
+    kind: measure
+    status: approved
+    columns: [order_items.product_price]
+  - name: Food revenue
+    kind: measure
+    status: approved
+    columns: [order_items.product_price, order_items.is_food_item]
+    filters: ["order_items.is_food_item = true"]
+    related: [Revenue]
+  - name: Order total
+    kind: measure
+    status: approved
+    columns: [orders.order_total]
+  - name: Large orders
+    kind: measure
+    status: approved
+    columns: [orders.order_total]
+    filters: ["orders.order_total >= 20"]
+  - name: Gross sales
+    kind: measure
+    status: retired
+    columns: [orders.order_total]
+  - name: Supply cost
+    kind: measure
+    status: approved
+    columns: [order_items.supply_cost]
+    filters: ["order_items.is_perishable = true"]
+"""
+
+
+@pytest.fixture(scope='module')
+def siblings(tmp_path_factory: pytest.TempPathFactory) -> Checker:
+    """Approved terms that share a column: one with no filter, and siblings that filter it."""
+    root = tmp_path_factory.mktemp('siblings')
+    con = duckdb.connect(str(root / 'shop.duckdb'))
+    con.execute(
+        'create schema raw; '
+        'create table raw.items (item_id int primary key, order_id int, price decimal(10, 2), '
+        'cost decimal(10, 2), is_food boolean, perishable boolean); '
+        'create table raw.orders (order_id int primary key, total decimal(10, 2))'
+    )
+    con.close()
+    (root / 'mart').mkdir()
+    (root / 'mart' / 'order_items.sql').write_text(
+        'create table mart.order_items as select item_id, order_id, price as product_price, cost as '
+        'supply_cost, is_food as is_food_item, perishable as is_perishable from raw.items'
+    )
+    (root / 'mart' / 'orders.sql').write_text(
+        'create table mart.orders as select order_id, total as order_total from raw.orders'
+    )
+    (root / 'definitions.yml').write_text(SIBLINGS)
+    return Checker(Project(root).build(run_dbt=False).graph)
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'select sum(product_price) as revenue from mart.order_items',
+        'select sum(product_price) from mart.order_items',
+        'select quantile_cont(product_price, 0.5) from mart.order_items',
+        'select sum(product_price) filter (where is_food_item) * 100 / sum(product_price) from mart.order_items',
+        'select avg(order_total) from mart.orders',
+        'select sum(order_total) as order_value from mart.orders',
+        'select count(*) from mart.orders where order_total >= 20',
+    ],
+)
+def test_a_query_that_computes_an_approved_term_is_not_held_to_its_siblings(
+    siblings: Checker, sql: str
+) -> None:
+    """A query whose output is named for an approved term, or whose formula is one (an aggregate of
+    the column the term holds, with every filter the term requires), computes that term: the
+    filters of other terms that share its column, and a retired term on it, are not its."""
+    assert loud(siblings.check(sql)) == [], sql
+
+
+def test_a_query_named_for_a_sibling_or_a_retired_term_is_held_to_it(siblings: Checker) -> None:
+    finding = only(
+        siblings.check('select sum(product_price) as food_revenue from mart.order_items'), 'missing-filter'
+    )
+    assert (finding.term, finding.severity) == ('Food revenue', 'error')
+    finding = only(
+        siblings.check('select sum(order_total) as gross_sales from mart.orders'), 'retired-column'
+    )
+    assert finding.term == 'Gross sales'
+    # A column no term without a filter holds still needs the filter of the term that holds it.
+    finding = only(
+        siblings.check('select sum(product_price) - sum(supply_cost) from mart.order_items'), 'missing-filter'
+    )
+    assert finding.term == 'Supply cost'
