@@ -1339,10 +1339,14 @@ def test_a_metric_conflict_leads_the_findings(tmp_path: Path) -> None:
     [first, *rest] = project.findings().findings
     assert first.kind == 'conflict'
     assert first.subjects == ['orders.amount (Revenue)', 'finance.revenue']
+    # What the SQL of each says, and how to see whether the numbers differ: nothing yet says they do.
     assert first.text == (
-        "the dbt metric 'Revenue' (models/metrics.yml) and finance.revenue compute it two ways: the "
-        "metric counts only the rows where orders.status = 'completed'; finance.revenue counts only "
-        "the rows where orders.status <> 'returned'"
+        "the dbt metric 'Revenue' (models/metrics.yml) keeps only the rows where orders.status = 'completed'; "
+        "finance.revenue keeps only the rows where orders.status <> 'returned'"
+    )
+    assert (first.action, first.command) == (
+        'check whether the numbers differ on the data',
+        'konstruct verify --conflicts',
     )
     assert [f.kind for f in rest][-1] == 'reach'
     con = duckdb.connect(str(tmp_path / 'shop.duckdb'))
@@ -1371,9 +1375,11 @@ def test_a_metric_conflict_names_the_aggregation_that_differs(tmp_path: Path) ->
         },
     )
     [first] = [f for f in project.findings().findings if 'monthly.revenue' in f.subjects]
-    assert first.text.endswith(
-        'compute it two ways: the metric takes the SUM, where monthly.revenue takes the MAX'
+    assert first.text == (
+        "the dbt metric 'Revenue' (models/metrics.yml) takes the SUM; monthly.revenue takes the MAX"
     )
+    assert first.command == 'konstruct verify --conflicts'
+    assert 'two ways' not in first.text and 'differ' not in first.text
 
 
 def test_a_measure_of_a_column_its_model_lacks_is_warned_of_and_a_finding(tmp_path: Path) -> None:
@@ -1896,8 +1902,8 @@ def test_a_metric_conflict_names_an_average_of_averages(tmp_path: Path) -> None:
         },
     )
     [first] = [f for f in project.findings().findings if 'summary.mean_amount' in f.subjects]
-    assert first.text.endswith(
-        'compute it two ways: the metric takes the AVG of orders.amount, where summary.mean_amount '
+    assert first.text == (
+        "the dbt metric 'mean_amount' (models/metrics.yml) takes the AVG of orders.amount; summary.mean_amount "
         'takes the AVG of per_customer.customer_mean, itself an aggregate of other rows'
     )
 
