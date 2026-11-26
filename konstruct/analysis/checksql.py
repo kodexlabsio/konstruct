@@ -53,7 +53,7 @@ import posixpath
 import re
 import secrets
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -89,6 +89,7 @@ from konstruct.semantics.ontology import (
     entity_name,
     id_like,
     name_matches,
+    name_words,
 )
 
 if TYPE_CHECKING:
@@ -438,6 +439,21 @@ class _Site:
     """The graph columns the aggregate's value reads."""
     written: str | None = None
     """The aggregate over fully qualified columns, as :meth:`Checker.form` composes it."""
+    names: tuple[str, ...] = ()
+    """What the measure is called: :attr:`output`, then its column and the CTE of each scope it
+    passes through on the way up from where it is computed."""
+
+
+_NEGATING = frozenset({'non', 'not', 'no', 'ex', 'excl', 'excluding', 'without', 'other', 'minus', 'less'})
+
+
+def _holds(called: tuple[str, ...], words: tuple[str, ...]) -> bool:
+    """Whether the words ``called`` hold ``words`` in a row, not after a word that negates them."""
+    size = len(words)
+    return any(
+        called[i : i + size] == words and not (i and called[i - 1] in _NEGATING)
+        for i in range(len(called) - size + 1)
+    )
 
 
 def _from_pack(relationship: Relationship) -> str:
@@ -654,9 +670,26 @@ class Checker:
         made = self.upstream(column.id)
         return all(c.id in made for c in site.reads)
 
-    def terms_named(self, output: str) -> list[_Term]:
-        """The terms an output column is named for: exactly, or by a declared synonym."""
-        return [t for t in self.terms if t.status != 'retired' and name_matches(output, *t.names)]
+    def terms_named(self, names: Iterable[str], within: bool = False, retired: bool = False) -> list[_Term]:
+        """The terms (the retired ones, with ``retired``) a measure called by ``names`` is named for:
+        exactly, or by a declared synonym. With ``within``, where none is, the terms whose name one
+        of ``names`` holds on word boundaries and not after a word that negates it
+        (``total_food_revenue``, not ``non_food_revenue``), the longest of them: Food revenue, not
+        Revenue."""
+        names = list(names)
+        terms = [t for t in self.terms if (t.status == 'retired') == retired]
+        exact = [t for t in terms if any(name_matches(n, *t.names) for n in names)]
+        if exact or not within:
+            return exact
+        called = [name_words(n) for n in names]
+        held: list[tuple[_Term, tuple[str, ...]]] = []
+        for term in terms:
+            for words in map(name_words, term.names):
+                if words and any(_holds(c, words) for c in called):
+                    held.append((term, words))
+        # Revenue is held by any name Food revenue is: the longer name is the one meant.
+        longest = [(t, w) for t, w in held if not any(len(o) > len(w) and _holds(o, w) for _, o in held)]
+        return [t for t in terms if any(t is m for m, _ in longest)]
 
     def columns_named(self, output: str) -> list[Node]:
         """The computed columns of the graph named as ``output`` is, unless too many share it."""
@@ -2815,11 +2848,14 @@ class _Run:
             assert isinstance(select, exp.Select)
             for index, expression in enumerate(select.expressions):
                 if index < len(names):
-                    yield from self.resolve(branch, expression, names[index], 0)
+                    yield from self.resolve(branch, expression, (names[index],), 0)
 
-    def resolve(self, scope: Scope, expression: exp.Expr, name: str, depth: int) -> Iterator[_Site]:
+    def resolve(
+        self, scope: Scope, expression: exp.Expr, names: tuple[str, ...], depth: int
+    ) -> Iterator[_Site]:
         """The measures behind one output expression, followed through the CTEs and subqueries it
-        passes through unchanged, and into a scalar subquery it is."""
+        passes through unchanged, and into a scalar subquery it is, with the names it has on the way:
+        the output's first, then the column and the CTE of each scope it passes through."""
         if depth > 20:
             return
         core = _strip(_output(expression))
@@ -2827,34 +2863,39 @@ class _Run:
         if isinstance(core, exp.Column):
             source = scope.sources.get(core.table)
             if isinstance(source, Scope):
-                yield from self.through(source, core.name.lower(), name, depth)
+                yield from self.through(source, core.name.lower(), names, depth)
             return
         if isinstance(core, exp.Subquery):
             inner = next((s for s in scope.subquery_scopes if s.expression is core.this), None)
             if inner is not None and len(_names(inner)) == 1:
                 for branch in _branches(inner):
                     assert isinstance(branch.expression, exp.Select)
-                    yield from self.resolve(branch, branch.expression.expressions[0], name, depth + 1)
+                    yield from self.resolve(branch, branch.expression.expressions[0], names, depth + 1)
             return
         if not isinstance(select, exp.Select) or core.find(exp.Select) is not None:
             return  # a value that a query computes on the way is not compared
         own = {id(a) for a in _aggregates(select)} | {id(a) for _, a in _windowed(select)}
         aggregates: list[exp.Expr] = [a for a in core.find_all(exp.AggFunc) if id(a) in own]
         if aggregates:
-            yield self.site(scope, core, aggregates, name)
+            yield self.site(scope, core, aggregates, names)
 
-    def through(self, source: Scope, column: str, name: str, depth: int) -> Iterator[_Site]:
-        names = _names(source)
-        if column not in names:
+    def through(self, source: Scope, column: str, names: tuple[str, ...], depth: int) -> Iterator[_Site]:
+        columns = _names(source)
+        if column not in columns:
             return
-        index = names.index(column)
+        index = columns.index(column)
+        cte = source.expression.parent
+        while isinstance(cte, (exp.SetOperation, exp.Subquery)):
+            cte = cte.parent
+        on = (column, cte.alias.lower()) if isinstance(cte, exp.CTE) and cte.alias else (column,)
+        names += tuple(n for n in on if n not in names)
         for branch in _branches(source):
             select = branch.expression
             assert isinstance(select, exp.Select)
             if index < len(select.expressions):
-                yield from self.resolve(branch, select.expressions[index], name, depth + 1)
+                yield from self.resolve(branch, select.expressions[index], names, depth + 1)
 
-    def site(self, scope: Scope, core: exp.Expr, aggregates: list[exp.Expr], name: str) -> _Site:
+    def site(self, scope: Scope, core: exp.Expr, aggregates: list[exp.Expr], names: tuple[str, ...]) -> _Site:
         checker = self.checker
         select = scope.expression
         assert isinstance(select, exp.Select)
@@ -2887,7 +2928,16 @@ class _Run:
                 part.written = True
                 rows.conditions.setdefault(part.key, part)
         return _Site(
-            name, scope, core, aggregates, rows, form, shown, reads, written if tree is not None else None
+            names[0],
+            scope,
+            core,
+            aggregates,
+            rows,
+            form,
+            shown,
+            reads,
+            written if tree is not None else None,
+            names,
         )
 
     def rows(self, scope: Scope, columns: list[exp.Column] | None, depth: int = 0) -> _Rows:
@@ -3160,7 +3210,7 @@ class _Run:
         # whether or not it reads the column the metric holds.
         named = [
             t
-            for t in checker.terms_named(site.output)
+            for t in checker.terms_named(site.names)
             if (t.name not in bound and t.formula is None)
             or (t.formula is not None and checker.compared(t, site))
         ]
@@ -3198,12 +3248,9 @@ class _Run:
         computes, and those of a term whose filters it applies, are marked :attr:`computed`, unless
         it is named for a retired term on them."""
         checker = self.checker
-        named = {t.name for t in checker.terms_named(site.output)}
-        retired = {
-            n.id
-            for n in site.reads
-            if any(t.status == 'retired' and name_matches(site.output, *t.names) for t in self._held_by(n))
-        }
+        named = {t.name for t in checker.terms_named(site.names, within=True)}
+        called = {t.name for t in checker.terms_named(site.names, within=True, retired=True)}
+        retired = {n.id for n in site.reads if any(t.name in called for t in self._held_by(n))}
         read = {c for n in site.reads for c in self._copies(n)}
         chosen: dict[str, set[str]] = {}  # column id: the terms computed on it
         for column, terms in holding.items():
@@ -3782,7 +3829,8 @@ class _Run:
         present = site.rows.conditions
         contradicted = [p for p in present.values() if p.written and p.key == condition.opposite]
         name = term.name if term is not None else site.output
-        if ('missing-filter', name, condition.key, site.output, str(id(site.scope))) in self.seen:
+        # Once per measure, however many outputs it reaches.
+        if ('missing-filter', name, condition.key, str(id(site.core)), str(id(site.scope))) in self.seen:
             return
         checker = self.checker
         origins = {checker.origin(n.id) for n in condition.columns.values()}
@@ -3861,7 +3909,7 @@ class _Run:
             ),
             name,
             condition.key,
-            site.output,
+            str(id(site.core)),
             str(id(site.scope)),
         )
 
