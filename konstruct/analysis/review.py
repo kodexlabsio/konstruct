@@ -30,6 +30,7 @@ model is run at both, and an altered model further upstream is named as not incl
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -62,6 +63,8 @@ rest are listed by model, collapsed, so that a reviewer reads a short list."""
 NAMED = 3
 """How many numbers the first line names when the project declares none: those whose kind of
 change is most often a real one (:meth:`MeaningChange.certainty`)."""
+MANY = 10
+"""Past this many numbers not named, the first line says how many models they are in."""
 TITLE = 320
 """The most characters of the numbers the first line names; it names fewer rather than more."""
 BRIEF = 90
@@ -364,6 +367,7 @@ class MeaningChange:
             self.certainty(),
             not self.direct,
             -self.size,
+            _weight(self.short),
             self.name,
         )
 
@@ -380,7 +384,10 @@ class MeaningChange:
         if self.rows_moved:
             return 3
         if filters:
-            return 0 if len(filters) == len(conditions) else 2
+            # Named only when the one change to its rows can be shown exactly.
+            said = _filter_changes(self.rows_removed, self.rows_added)
+            alone = len(filters) == len(conditions)
+            return 0 if alone and len(said) == 1 and said[0] is not None else 2
         if 'formula' in self.fields and self.formula_before != self.formula_after:
             return 3 if self.cast_only else 1
         return 2
@@ -423,34 +430,27 @@ class MeaningChange:
             return prose(self.headline)
         return ' and '.join(_FALLBACK[f] for f in self.fields or ['definition'])
 
+    @property
+    def exact(self) -> bool:
+        """Whether :meth:`brief` shows what changed, not only what kind of change it is (``has a
+        new formula``): only such a number is named in the first line."""
+        vague = set(_FALLBACK.values())
+        return not all(part in vague for part in self.brief().split(' and '))
+
     def _filtered(self) -> str | None:
-        """The filter the change adds or removes, as :meth:`brief` says it, or None for none."""
-        added = [c for c in self.rows_added if _condition(c) == 'filter']
-        removed = [c for c in self.rows_removed if _condition(c) == 'filter']
-        if not added and not removed:
+        """The filter the change adds, removes or changes, as :meth:`brief` says it, or None for
+        none: each change only as it can be shown exactly (:func:`_filter_changes`), else what
+        kind of change it is, never a count of conditions that a changed one would make two."""
+        said = _filter_changes(self.rows_removed, self.rows_added)
+        if not said:
             return None
-        new, old = (_short(_unlabelled(_bare(c[0])), BRIEF) if c else None for c in (added, removed))
-        shown = 1
-        if len(added) == 1 and len(removed) == 1 and new is not None and old is not None:
-            found, shown = f'rows now need {code(new)} (was {code(old)})', 2
-        elif new is not None:
-            found = f'rows now need {code(new)}'
-        elif not added and old is not None:
-            found = f'rows no longer need {code(old)}'
-        elif self.headline.startswith(('now keeps only', 'now leaves out', 'now includes')) and _fits(
-            self.headline, HEADLINE
-        ):
-            found = prose(self.headline)
-        else:
-            text = (added or removed)[0]
-            clause = text.partition(': ')[0].partition(' BEFORE ')[0]
-            found = (
-                f'rows now need a new {clause} condition'
-                if added
-                else f'rows no longer need a {clause} condition'
-            )
-        more = len(added) + len(removed) - shown
-        return found + (f', and {more} more filter{"s" if more != 1 else ""} change' if more > 0 else '')
+        exact = [p for p in said if p is not None]
+        if not exact:
+            return _FALLBACK['rows']
+        more = len(said) - 1
+        return exact[0] + (
+            f', and {more} more condition{"s" if more != 1 else ""} on its rows change' if more else ''
+        )
 
     def kind(self) -> str:
         """What kind of number it is, for a reader."""
@@ -677,6 +677,119 @@ def _condition(text: str) -> str:
     return 'condition'
 
 
+def _noun(label: str) -> str:
+    """What a filter of the clause ``label`` keeps, as a reader says it: never the clause's name
+    as Konstruct labels it (``LEFT JOIN WHERE``)."""
+    label = label.partition(' BEFORE ')[0]
+    if label == 'HAVING':
+        return 'groups'
+    if 'JOIN' in label:
+        return 'the rows it joins'
+    return 'rows'
+
+
+def _filter_changes(removed: list[str], added: list[str]) -> list[str | None]:
+    """What the change does to each filter, in a few words as markdown, or None for one that
+    cannot be shown exactly: a filter of one clause at both sides is one change, said by the parts
+    of it that differ (a condition added to it, one taken from it, or the smallest part that reads
+    otherwise); one at a side alone is added or removed."""
+    old = [c for c in removed if _condition(c) == 'filter']
+    new = [c for c in added if _condition(c) == 'filter']
+    said: list[str | None] = []
+
+    def clause(condition: str) -> str:
+        return condition.partition(': ')[0].partition(' BEFORE ')[0]
+
+    for condition in list(old):
+        label = clause(condition)
+        # A clause with one filter at each side changed it; with more, which became which is
+        # not known, so each is said as added or removed.
+        twins = [c for c in new if clause(c) == label]
+        if len(twins) != 1 or sum(clause(c) == label for c in old) != 1:
+            continue
+        twin = twins[0]
+        old.remove(condition)
+        new.remove(twin)
+        said.append(_changed_filter(_noun(label), _unlabelled(_bare(condition)), _unlabelled(_bare(twin))))
+    for condition in new:
+        shown = _short(_unlabelled(_bare(condition)), BRIEF)
+        said.append(
+            f'{_noun(condition.partition(": ")[0])} now need {code(shown)}' if shown is not None else None
+        )
+    for condition in old:
+        shown = _short(_unlabelled(_bare(condition)), BRIEF)
+        said.append(
+            f'{_noun(condition.partition(": ")[0])} no longer need {code(shown)}'
+            if shown is not None
+            else None
+        )
+    return said
+
+
+_LISTS = {'partition_by': 'partitions by', 'order': 'orders by', 'group': 'groups by'}
+
+
+def _changed_filter(noun: str, before: str, after: str) -> str | None:
+    """A filter that reads otherwise at the head, said exactly in a few words, or None."""
+    from sqlglot import exp
+
+    was, now = _parsed(before, None), _parsed(after, None)
+    if was is None or now is None:
+        return None
+    first = (
+        [c.sql(comments=False) for c in was.flatten()]
+        if isinstance(was, exp.And)
+        else [was.sql(comments=False)]
+    )
+    second = (
+        [c.sql(comments=False) for c in now.flatten()]
+        if isinstance(now, exp.And)
+        else [now.sql(comments=False)]
+    )
+    gained = [c for c in second if c not in first]
+    lost = [c for c in first if c not in second]
+    if gained and not lost and all(_fits(c, BRIEF) for c in gained):
+        return f'{noun} now also need {" and ".join(code(c) for c in gained)}'
+    if lost and not gained and all(_fits(c, BRIEF) for c in lost):
+        return f'{noun} no longer need {" and ".join(code(c) for c in lost)}'
+    if len(gained) != 1 or len(lost) != 1:
+        return None
+    if _fits(gained[0] + lost[0], BRIEF):
+        return f'{noun} now need {code(gained[0])} (was {code(lost[0])})'
+    part = _part(lost[0], gained[0], None)
+    if part is not None and part[0] and part[1] and _fits(part[0] + part[1], BRIEF):
+        return f'the condition on its {noun} has {code(part[1])} where it had {code(part[0])}'
+    listed = _listed_part(_parsed(lost[0], None), _parsed(gained[0], None))
+    return f'the condition on its {noun} {listed}' if listed is not None else None
+
+
+def _listed_part(was: Any, now: Any) -> str | None:
+    """Where two expressions differ only in a list that one has more of (a ``PARTITION BY`` that
+    gains a column), what it gains or loses, in a few words, or None."""
+    if was is None or now is None:
+        return None
+    for old, new in zip(was.walk(), now.walk(), strict=False):
+        if type(old) is not type(new):
+            return None
+        for key, verb in _LISTS.items():
+            a, b = old.args.get(key), new.args.get(key)
+            if not isinstance(a, list) or not isinstance(b, list) or a == b:
+                continue
+            gained = [n for n in b if n not in a]
+            lost = [n for n in a if n not in b]
+            if [n for n in a if n not in lost] != [n for n in b if n not in gained]:
+                return None
+            rest = old.copy(), new.copy()
+            rest[0].set(key, None)
+            rest[1].set(key, None)
+            items = gained or lost
+            text = ', '.join(n.sql(comments=False) for n in items)
+            if (gained and lost) or rest[0] != rest[1] or not _fits(text, BRIEF):
+                return None
+            return f'now also {verb} {code(text)}' if gained else f'no longer {verb} {code(text)}'
+    return None
+
+
 def _bare(text: str) -> str:
     return text.partition(': ')[2] or text
 
@@ -760,6 +873,11 @@ class Review:
     """The numbers Konstruct proposed at the base that it no longer proposes at the head though
     their column is still there (a measure the change adds over it now holds it), so they were not
     compared: no all clear while any is."""
+    rows: list[dict[str, Any]] = field(default_factory=list)
+    """The models whose row logic (a join or filter condition) the change alters, where no number
+    the review lists shows it, and whose rows reach columns: ``relation``, ``path``, ``added`` and
+    ``removed`` (the conditions, as SQL) and ``columns`` (how many columns, its own and those
+    downstream, it reaches). No all clear while any is."""
     warehouse: str | None = None
     """What the data effect ran on, once it ran."""
     command: str = ''
@@ -781,6 +899,7 @@ class Review:
             and not self.unread
             and not self.unreadable
             and not self.unchecked
+            and not self.rows
         )
 
     @property
@@ -816,6 +935,8 @@ class Review:
             found += f'; {_models(len(self.unreadable))} could not be read'
         if self.unchecked:
             found += f'; {len(self.unchecked)} proposed number{"s" if len(self.unchecked) != 1 else ""} could not be compared'
+        if self.rows:
+            found += f'; row logic changed in {_models(len(self.rows))}'
         return found + '.'
 
     def to_dict(self) -> dict[str, Any]:
@@ -829,6 +950,7 @@ class Review:
             'unread': self.unread,
             'unreadable': self.unreadable,
             'unchecked': self.unchecked,
+            'rows': self.rows,
             'warehouse': self.warehouse,
             'command': self.command,
             'diff': (
@@ -861,17 +983,21 @@ class Review:
             parts = []
             if self.unreadable:
                 count = len(self.unreadable)
+                new = sum(1 for u in self.unreadable if u.get('new'))
+                which = _models(count, 'new') if new == count else _models(count)
                 parts.append(
-                    f'{_models(count)} could not be read, so {"its" if count == 1 else "their"} numbers '
+                    f'{which} could not be read, so {"its" if count == 1 else "their"} numbers '
                     'were not checked'
                 )
             named = self._named(inferred)
-            parts += [f'{prose(c.short)}: {c.brief()}' for c in named]
+            parts += _naming(named)
             more = len(inferred) - len(named)
             if more:
+                models = len({c.model for c in inferred if c not in named})
+                where = f', in {models} models,' if more > MANY and models > 1 else ''
                 parts.append(
-                    f'{more} {"more " if named else ""}number{"s" if more != 1 else ""} computed in the SQL '
-                    'may change meaning (check each)'
+                    f'{more} {"more " if named else ""}number{"s" if more != 1 else ""} computed in the SQL'
+                    f'{where} may change meaning (check each)'
                 )
             if broken:
                 parts.append(broken)
@@ -882,6 +1008,8 @@ class Review:
                     if inferred
                     else f'{count} number{"s" if count != 1 else ""} Konstruct proposed could not be compared'
                 )
+            if self.rows and not inferred:
+                parts.append(self._rows())
             found = '; '.join(parts) or 'no business number changes meaning'
             return found[:1].upper() + found[1:]
         top = declared[0]
@@ -905,6 +1033,25 @@ class Review:
             found += f'; {broken}'
         return found
 
+    def _rows(self) -> str:
+        """The models whose row logic changed, as the first line says it: what changed, where it
+        can be shown exactly, and how many columns it reaches."""
+        reached = sum(int(r['columns']) for r in self.rows)
+        columns = f'{reached} column{"s" if reached != 1 else ""}'
+        if len(self.rows) == 1:
+            row = self.rows[0]
+            said = _filter_changes(row['removed'], row['added'])
+            conditions = [*row['removed'], *row['added']]
+            exact = (
+                len(said) == 1 and said[0] is not None and all(_condition(c) == 'filter' for c in conditions)
+            )
+            what = f': {said[0]}' if exact else ''
+            return f'row logic changed in {code(row["relation"])}{what}, which reaches {columns}; check the numbers computed over its rows'
+        names = ', '.join(code(r['relation']) for r in self.rows[:3]) + (
+            f' and {len(self.rows) - 3} more' if len(self.rows) > 3 else ''
+        )
+        return f'row logic changed in {_models(len(self.rows))} ({names}), which reach {columns}; check the numbers computed over their rows'
+
     @staticmethod
     def _named(inferred: list[MeaningChange]) -> list[MeaningChange]:
         """The numbers computed in the SQL the first line names: up to :data:`NAMED` whose kind of
@@ -915,6 +1062,8 @@ class Review:
         for change in sorted(inferred, key=MeaningChange.certainty):
             if len(named) == NAMED or change.certainty() > 1:
                 break
+            if not change.exact:
+                continue
             said = len(change.short) + len(change.brief()) + 4
             if named and length + said > TITLE:
                 break
@@ -935,13 +1084,30 @@ class Review:
         if self.unread and self.changes:
             lines += [f'**Not checked:** {self._unread()}.', '']
         for item in self.unreadable:
+            what = (
+                f'the new model {code(item["path"])}'
+                if item.get('new')
+                else f'{code(item["path"])} at the {item["side"]}'
+            )
             lines.append(
-                f'- **Not checked:** Konstruct could not read {code(item["path"])} at the {item["side"]} '
-                f'({prose(item["reason"])}), so its numbers were not checked.'
+                f'- **Not checked:** Konstruct could not read {what} '
+                f'({prose(item["reason"])}), so {"the numbers it computes were" if item.get("new") else "its numbers were"} not checked.'
             )
         for text in self.unchecked:
             lines.append(f'- **Not checked:** {prose(text)}.')
-        if self.unreadable or self.unchecked:
+        for row in self.rows:
+            said = [p for p in _filter_changes(row['removed'], row['added']) if p is not None]
+            what = (
+                '; '.join(said)
+                if said and len(said) == len(_filter_changes(row['removed'], row['added']))
+                else 'a join or filter condition changed'
+            )
+            count = int(row['columns'])
+            lines.append(
+                f'- **Rows:** in {code(row["relation"])} ({code(row["path"])}), {what}; it reaches '
+                f'{count} column{"s" if count != 1 else ""}, and no number listed here shows it.'
+            )
+        if self.unreadable or self.unchecked or self.rows:
             lines.append('')
         for item in self.breaking:
             readers = ', '.join(code(b) for b in item['breaks'])
@@ -1084,7 +1250,7 @@ class Review:
             lines += [
                 f'**Column-level changes:** {prose(detail)}',
                 '',
-                _unlabelled(self.diff.markdown().split('\n', 1)[1].strip()),
+                _table(self.diff.markdown().split('\n', 1)[1].strip()),
             ]
         for change in self.changes:
             if change.english:
@@ -1189,6 +1355,21 @@ def fitted(markdown: str, limit: int, rest: str = '') -> str:
     return '\n'.join(kept) + '\n'
 
 
+_MONEY = re.compile(
+    r'\b(amount|revenue|sales|total|price|cost|value|profit|margin|spend|balance|fee|tax|income|gmv|arr|mrr|ltv)s?\b'
+)
+_LABEL_WORDS = re.compile(r'\b(type|code|id|key|flag|status|category|name|label|is|has)\b')
+
+
+def _weight(name: str) -> int:
+    """Among numbers alike in all else, which a reader looks at first: an amount of money or a
+    total before other numbers, and those before what reads as a label (a type, a code, a flag)."""
+    lowered = name.lower()
+    if _MONEY.search(lowered):
+        return 0
+    return 2 if _LABEL_WORDS.search(lowered) else 1
+
+
 def _said(change: MeaningChange) -> str:
     """The change to a number in its readers' words, as markdown: each sentence short enough to
     read whole, and what the change does to it in a few words where none is."""
@@ -1199,14 +1380,34 @@ def _said(change: MeaningChange) -> str:
     return said + ('; and more, too long to show here' if len(kept) < len(change.plain) else '')
 
 
+def _naming(named: list[MeaningChange]) -> list[str]:
+    """The numbers the first line names, each with what the change does to it: one phrase for
+    numbers of one name that change alike in several models, and a number's model beside its name
+    where another it names has the same name."""
+    groups: dict[tuple[str, str], list[MeaningChange]] = {}
+    for change in named:
+        groups.setdefault((change.short.lower(), change.brief()), []).append(change)
+    names = [short for short, _ in groups]
+    found = []
+    for (_, brief), changes in groups.items():
+        short = prose(changes[0].short)
+        if len(changes) > 1:
+            found.append(f'{short} (in {len(changes)} models): {brief}')
+        elif names.count(changes[0].short.lower()) > 1 and changes[0].model:
+            found.append(f'{short} ({code(changes[0].model)}): {brief}')
+        else:
+            found.append(f'{short}: {brief}')
+    return found
+
+
 def _computed(count: int, declared: list[MeaningChange]) -> str:
     """How many numbers computed in the SQL, other than the declared ones, as a first line says it."""
     other = 'other ' if declared else ''
     return f'{count} {other}number{"s" if count != 1 else ""} computed in the SQL'
 
 
-def _models(count: int) -> str:
-    return f'{count} changed model{"s" if count != 1 else ""}'
+def _models(count: int, kind: str = 'changed') -> str:
+    return f'{count} {kind} model{"s" if count != 1 else ""}'
 
 
 def _unmark(line: str) -> str:
@@ -1273,6 +1474,7 @@ def review(
             'relation': r.label,
             'side': ' and '.join(side for side in ('base', 'head') if side in r.unread),
             'reason': _reason(next(iter(r.unread.values()))),
+            'new': r.status == 'added',
         }
         for r in changed.relations
         if r.unread
@@ -1340,7 +1542,83 @@ def review(
             f'be read at one side {"were" if skipped != 1 else "was"} not checked'
         )
     result.changes.sort(key=MeaningChange.rank)
+    shown = {f for c in result.changes for f in c.files}
+    result.rows = [
+        row
+        for row in _row_changes(graph, changed, dialect if isinstance(dialect, str) else None)
+        if row['path'] not in shown and row['relation'] not in unchecked
+    ]
     return result
+
+
+def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[str, Any]]:
+    """The models whose join or filter conditions the change alters and whose rows reach columns,
+    with each condition that reads otherwise once comments, the readings of a table, a table the
+    change renames with the same columns and a condition rewritten to keep the same rows are set
+    aside."""
+    found = []
+    for relation in changed.relations:
+        if not relation.conditions_added and not relation.conditions_removed:
+            continue
+        renumbered = _renumbered(relation.conditions_removed, relation.conditions_added)
+        old = _condition_keys(relation.conditions_removed, renumbered)
+        new = _condition_keys(relation.conditions_added, renumbered)
+        removed, added = _renamed(
+            [r for r in old if r not in new], [a for a in new if a not in old], graph, changed
+        )
+        removed, added = _alike(removed, added, dialect)
+        if not removed and not added:
+            continue
+        impact = relation.rows_impact or {}
+        target = (impact.get('target') or {}).get('id')
+        own = len(graph.columns_of(target)) if target and target in graph.nodes else 0
+        downstream = impact.get('columns') or []
+        reached = own + (len(downstream) if isinstance(downstream, list) else int(downstream))
+        if not reached:
+            continue
+        from konstruct.analysis.english import Plain
+
+        conditions = [_plain(c) for c in (*removed, *added)]
+        plain = Plain(dialect, [t for c in conditions for t in Plain.tables(_bare(c), dialect)])
+        found.append(
+            {
+                'relation': relation.label,
+                'path': relation.path,
+                'removed': [_unlabelled(plain.sql(_plain(r))) for r in removed],
+                'added': [_unlabelled(plain.sql(_plain(a))) for a in added],
+                'columns': reached,
+            }
+        )
+    return found
+
+
+_QUALIFIER = re.compile(r'(?<![\w$])([A-Za-z_][\w$]*)\.(?=["`]?[A-Za-z_][\w$]*["`]?(?![\w$."`]))')
+"""The table a column is named by, as in ``shop.main.orders.amount``: the part before the column."""
+
+
+def _renamed(
+    removed: list[str], added: list[str], graph: Graph, changed: Diff
+) -> tuple[list[str], list[str]]:
+    """``removed`` and ``added`` with a table the change renames read alike at both: a relation the
+    change adds, and one named at the base that the head no longer has, are both named
+    ``renamed``, as what each holds is compared where it is computed."""
+    new = {r.label.rpartition('.')[2] for r in changed.relations if r.status == 'added'}
+    present = {n.name for n in graph.relations()}
+
+    def gone(name: str) -> bool:
+        return name in new or name not in present
+
+    def alike(condition: str, names: set[str]) -> str:
+        return _QUALIFIER.sub(lambda m: 'renamed.' if m[1] in names else m[0], condition)
+
+    olds = {m[1] for c in removed for m in _QUALIFIER.finditer(c) if gone(m[1])}
+    news = {m[1] for c in added for m in _QUALIFIER.finditer(c) if m[1] in new}
+    if not olds or not news:
+        return removed, added
+    before, after = [alike(c, olds) for c in removed], [alike(c, news) for c in added]
+    return [c for c, k in zip(removed, before, strict=True) if k not in after], [
+        c for c, k in zip(added, after, strict=True) if k not in before
+    ]
 
 
 def _spelt(words: str) -> str:
@@ -1394,9 +1672,37 @@ def _plain(sql: str) -> str:
     return _READING.sub(r'\1', sql)
 
 
+_MACRO = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
+
+
 def _unlabelled(text: str) -> str:
-    """``text`` as a reader is shown it: each table by its name, without the reading of it."""
-    return _LABEL.sub(r'\2', text)
+    """``text`` as a reader is shown it: each table by its name, without the reading of it, and a
+    macro Konstruct could not render by what it is rather than by its placeholder."""
+    return _MACRO.sub('unrendered_macro(', _LABEL.sub(r'\2', text))
+
+
+def _table(markdown: str) -> str:
+    """The column-level review as a reader is shown it (:func:`_unlabelled`), without SQL
+    comments, and without a row whose two sides then read alike or a condition removed and added
+    alike: what tells them apart is not shown, so the row would say nothing changed."""
+    lines = [_unlabelled(re.sub(r'\s*/\*.*?\*/', '', line)) for line in markdown.split('\n')]
+    changed = re.compile(
+        r'^\| (?P<name>.+?) \| changed \| (?P<before>`+ ?.*? ?`+) → (?P<after>`+ ?.*? ?`+) \|'
+    )
+    condition = re.compile(r'^\| (?P<name>.+?) rows \| condition (?P<how>added|removed) \| (?P<body>.*?) \|')
+    found = {(m['name'], m['how'], m['body']) for line in lines if (m := condition.match(line))}
+    kept = []
+    for line in lines:
+        same = changed.match(line)
+        if same is not None and same['before'] == same['after']:
+            continue
+        moved = condition.match(line)
+        if moved is not None:
+            other = 'removed' if moved['how'] == 'added' else 'added'
+            if (moved['name'], other, moved['body']) in found:
+                continue
+        kept.append(line)
+    return '\n'.join(kept)
 
 
 def _meaning(
@@ -1452,15 +1758,18 @@ def _meaning(
     renumbered = _renumbered(was.get('rows'), now.get('rows'))
     old_rows = _condition_keys(was.get('rows'), renumbered)
     new_rows = _condition_keys(now.get('rows'), renumbered)
-    removed = list(dict.fromkeys(plain.sql(_plain(r)) for r in old_rows if r not in new_rows))
-    added = list(dict.fromkeys(plain.sql(_plain(r)) for r in new_rows if r not in old_rows))
+    removed, added = _alike(
+        [r for r in old_rows if r not in new_rows], [r for r in new_rows if r not in old_rows], dialect
+    )
+    removed = list(dict.fromkeys(plain.sql(_plain(r)) for r in removed))
+    added = list(dict.fromkeys(plain.sql(_plain(r)) for r in added))
     # A condition that reads alike on both sides once readings are not named has moved to
     # another model: the same filter, applied elsewhere.
     moved = [r for r in removed if r in added]
     removed = [r for r in removed if r not in moved]
     added = [r for r in added if r not in moved]
-    before = plain.sql(_plain(str(was['formula']))) if was.get('formula') else None
-    after = plain.sql(_plain(str(now['formula']))) if now.get('formula') else None
+    before = _cast_once(plain.sql(_plain(str(was['formula']))), dialect) if was.get('formula') else None
+    after = _cast_once(plain.sql(_plain(str(now['formula']))), dialect) if now.get('formula') else None
     # What reads alike to the people who read the number, once tables have their business names,
     # has not changed for them: two readings of one table, or the same conditions in other places.
     if change.status != 'removed':
@@ -1556,13 +1865,77 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
         return set(was.get('columns') or []) <= set(now.get('columns') or [])
     if fact == 'rows':
         renumbered = _renumbered(was.get('rows'), now.get('rows'))
-        return set(_condition_keys(was.get('rows'), renumbered)) == set(
-            _condition_keys(now.get('rows'), renumbered)
-        )
+        old, new = _condition_keys(was.get('rows'), renumbered), _condition_keys(now.get('rows'), renumbered)
+        removed, added = _alike([r for r in old if r not in new], [r for r in new if r not in old], dialect)
+        return not removed and not added
     if fact != 'formula' or not was.get('formula') or not now.get('formula'):
         return False
     verdict = _verdict(str(was['formula']), str(now['formula']), dialect)
     return verdict is not None and verdict.equal
+
+
+_TWICE = re.compile(r'CAST\(\s*\(*\s*CAST\(', re.IGNORECASE)
+
+
+def _cast_once(sql: str, dialect: str | None) -> str:
+    """``sql`` with a value cast twice to one type, as a cast in a model over one upstream composes,
+    cast once, which gives the same value and reads as one cast."""
+    if not _TWICE.search(sql):
+        return sql
+    from sqlglot import exp
+
+    tree = _parsed(sql, dialect)
+    if tree is None:
+        return sql
+
+    def once(node: exp.Expr) -> exp.Expr:
+        inner = node.this.unnest() if isinstance(node, exp.Cast) else None
+        if type(inner) is type(node) and isinstance(inner, exp.Cast) and inner.to == node.to:
+            return inner.copy()
+        return node
+
+    return str(tree.transform(once).sql(dialect=dialect))
+
+
+def _alike(removed: list[str], added: list[str], dialect: str | None) -> tuple[list[str], list[str]]:
+    """``removed`` and ``added`` (conditions, as :func:`_condition_key` gives them) less each pair
+    of one clause that keeps the same rows: conditions that compute the same truth for every row,
+    a missing value counting as false, as a filter reads it (a flag written as a CASE of TRUE and
+    FALSE, or a label a comparison cannot match spelt another way)."""
+    removed, added = list(removed), list(added)
+    for condition in list(removed):
+        label, _, body = condition.partition(': ')
+        match = next(
+            (
+                a
+                for a in added
+                if a.partition(': ')[0] == label and _same_rows(body, a.partition(': ')[2], dialect)
+            ),
+            None,
+        )
+        if match is not None:
+            removed.remove(condition)
+            added.remove(match)
+    return removed, added
+
+
+_NUMBERS = re.compile(r'(?<![\w.])\d+(?:\.\d*)?(?:e[+-]?\d+)?', re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=4096)
+def _same_rows(was: str, now: str, dialect: str | None) -> bool:
+    """Whether two conditions keep the same rows (:func:`_alike`)."""
+    from konstruct.analysis.identity import equivalent
+
+    before, after = (f'COALESCE(({_uncast(_uncommented(_plain(c)), dialect)}), FALSE)' for c in (was, now))
+    if sorted(_NUMBERS.findall(before)) != sorted(_NUMBERS.findall(after)):
+        # The identity test's arithmetic is exact, where SQL divides whole numbers to a whole
+        # number: ``x / 100`` and ``x / 100.0`` are kept apart.
+        return False
+    try:
+        return equivalent(before, after, dialect=dialect).equal
+    except ValueError:
+        return False
 
 
 def _verdict(was: str, now: str, dialect: str | None) -> Any:

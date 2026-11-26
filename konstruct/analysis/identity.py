@@ -640,6 +640,7 @@ class Formulas:
                 raise ValueError(f'cannot read {expression[:200]!r}') from error
         else:
             tree = expression
+        tree = _rewritten(tree)
 
         present = set(not_null)
 
@@ -1100,6 +1101,88 @@ def _split_and(text: str, dialect: Any) -> list[str]:
     if isinstance(tree, exp.And):
         return [t.sql(dialect=dialect) for t in tree.flatten() if not isinstance(t, exp.And)]
     return [text]
+
+
+def _rewritten(tree: exp.Expr) -> exp.Expr:
+    """``tree`` with two rewrites that keep its value, made before it is evaluated, where a
+    comparison would otherwise be an arbitrary function of what it compares: a CASE (or ``IF``)
+    that gives TRUE or FALSE is the predicate it tests with a missing value as FALSE
+    (``COALESCE(p, FALSE)``, or its negation); and a comparison of a CASE with constants is made in
+    each branch, so that a branch's constant it cannot match reads as no match, whatever its
+    spelling (``CASE WHEN p THEN 'Unknown' ELSE s END = 'Complete'`` is
+    ``CASE WHEN p THEN FALSE ELSE s = 'Complete' END``)."""
+
+    def flag(node: exp.Expr) -> exp.Expr | None:
+        if isinstance(node, exp.Case) and node.this is None and len(node.args.get('ifs') or []) == 1:
+            test, given, otherwise = (
+                node.args['ifs'][0].this,
+                node.args['ifs'][0].args.get('true'),
+                node.args.get('default'),
+            )
+        elif isinstance(node, exp.If) and node.args.get('false') is not None:
+            test, given, otherwise = node.this, node.args.get('true'), node.args.get('false')
+        else:
+            return None
+        kept = exp.Coalesce(this=test.copy(), expressions=[exp.false()])
+        if _truth(given) is True and _truth(otherwise) is False:
+            return kept
+        if _truth(given) is False and _truth(otherwise) is True:
+            return exp.Not(this=kept)
+        return None
+
+    def compared(node: exp.Expr) -> exp.Expr | None:
+        if isinstance(node, (exp.EQ, exp.NEQ)):
+            case, constant = node.this, node.expression
+            if isinstance(constant, exp.Case):
+                case, constant = constant, case
+            constants = [constant]
+        elif isinstance(node, exp.In) and not node.args.get('query'):
+            case, constants = node.this, list(node.expressions)
+        else:
+            return None
+        if not isinstance(case, exp.Case) or case.this is not None:
+            return None
+        if not all(isinstance(c, exp.Literal) for c in constants):
+            return None
+        branches = [i.args.get('true') for i in case.args.get('ifs') or []]
+        if not any(isinstance(b, exp.Literal) for b in [*branches, case.args.get('default')]):
+            return None
+
+        def against(value: exp.Expr | None) -> exp.Expr:
+            if value is None or isinstance(value, exp.Null):
+                return exp.Null()
+            if isinstance(value, exp.Literal):
+                matches = [_same_constant(value, c) for c in constants]
+                if None not in matches:
+                    found = any(matches)
+                    return exp.Boolean(this=found if not isinstance(node, exp.NEQ) else not found)
+            if isinstance(node, exp.In):
+                return exp.In(this=value.copy(), expressions=[c.copy() for c in constants])
+            return type(node)(this=value.copy(), expression=constants[0].copy())
+
+        ifs = [exp.If(this=i.this.copy(), true=against(i.args.get('true'))) for i in case.args['ifs']]
+        return exp.Case(ifs=ifs, default=against(case.args.get('default')))
+
+    def rewrite(node: exp.Expr) -> exp.Expr:
+        return flag(node) or compared(node) or node
+
+    return tree.transform(rewrite)
+
+
+def _truth(node: exp.Expr | None) -> bool | None:
+    return node.this if isinstance(node, exp.Boolean) and isinstance(node.this, bool) else None
+
+
+def _same_constant(a: exp.Literal, b: exp.Literal) -> bool | None:
+    """Whether two constants are equal, or None when one is text and the other a number."""
+    if a.is_string != b.is_string:
+        return None
+    if a.is_string:
+        return str(a.this) == str(b.this)
+    try:
+        return Fraction(str(a.this).replace('_', '')) == Fraction(str(b.this).replace('_', ''))
+    except (ValueError, ZeroDivisionError):
+        return None
 
 
 def _shown(value: str | None) -> str:
