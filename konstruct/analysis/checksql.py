@@ -2431,6 +2431,9 @@ class _Run:
         self.infos: dict[int, _ScopeInfo] = {}
         self.laterals: dict[int, Scope] = {}
         self.placed: dict[tuple[str, str, str], str | None] = {}
+        self.computed: set[str] = set()
+        """The columns a measure of the query reads as an approved term that holds them computes
+        it, so that a retired term on them is not what it reads."""
         self.catalog, self.db = checker.default_catalog, checker.default_db
         self.base = ''
         self.canon = Canonical(checker.sqlglot, self.catalog, self.db)
@@ -2475,9 +2478,9 @@ class _Run:
                     continue
                 self.result.statements += 1
                 self.names(lineage, query)
-                self.retired(self.read(lineage), query)
                 self.used(lineage)
                 self.statement(query)
+                self.retired(self.read(lineage), query)
             except _ANALYSIS_ERRORS as error:
                 # SQL sqlglot reads but cannot analyse (a PIVOT in a subquery, say) is not checked,
                 # and the result says so rather than claim it passed.
@@ -3128,8 +3131,10 @@ class _Run:
         checker = self.checker
         bound: dict[str, _Term] = {}
         sliced: dict[str, str] = {}
+        holding: dict[str, list[_Term]] = {}
         for node in site.reads:
             held = self._held_by(node)
+            holding[node.id] = [t for t in held if t.status != 'retired']
             for term in held:
                 if term.status != 'retired':
                     bound.setdefault(term.name, term)
@@ -3140,6 +3145,8 @@ class _Run:
                         f'{self.graph.label(node)} computes {term.name!r} as {self.graph.label(root)} does, '
                         f'over the rows where {" and ".join(c.text for c in extra)}'
                     )
+        for name in self.computes(site, holding, set(sliced)):
+            bound.pop(name)
         for term in bound.values():
             if term.measure:
                 # Read as a slice of the term's column, the term is the formula's, not a binding's.
@@ -3177,6 +3184,59 @@ class _Run:
         same = [c for c in checker.columns_named(site.output) if c.id not in ancestors]
         if same:
             self.compare(site, same, None)
+
+    def computes(self, site: _Site, holding: dict[str, list[_Term]], sliced: set[str]) -> list[str]:
+        """The terms holding the columns a measure reads that it does not compute, of those
+        ``holding`` lists by column: where the measure is named for one of them, every other term
+        on that term's columns; else, where it is an aggregate of a column with every filter an
+        approved term that holds the column requires (the sum of the price that ``Revenue`` holds,
+        unfiltered), the terms on that column whose filters it lacks, as it computes the one it
+        has (not ``Food revenue``, which filters the same price). The columns of each term it
+        computes, and those of a term whose filters it applies, are marked :attr:`computed`, unless
+        it is named for a retired term on them."""
+        checker = self.checker
+        named = {t.name for t in checker.terms_named(site.output)}
+        retired = {
+            n.id
+            for n in site.reads
+            if any(t.status == 'retired' and name_matches(site.output, *t.names) for t in self._held_by(n))
+        }
+        chosen: dict[str, set[str]] = {}  # column id: the terms computed on it
+        for column, terms in holding.items():
+            mine = {t.name for t in terms if t.name in named}
+            if not mine and not named & {t.name for ts in holding.values() for t in ts}:
+                mine = {
+                    t.name
+                    for t in terms
+                    if t.measure
+                    and t.status == 'approved'
+                    and t.name not in sliced
+                    and all(self.applies(c, site) for c in checker.required(t))
+                }
+            if mine:
+                chosen[column] = mine
+                if column not in retired:
+                    self.computed.add(column)
+        # A count of the rows a term's filters keep (COUNT(*) WHERE order_total >= 20) computes the
+        # term that holds the column they read, though its value reads none.
+        filtered = {n.id for c in site.rows.conditions.values() for n in c.columns.values()}
+        for column in filtered - retired - self.computed:
+            if any(
+                t.measure
+                and t.status == 'approved'
+                and (required := checker.required(t))
+                and all(self.applies(c, site) for c in required)
+                for t in self._held_by(self.graph.nodes[column])
+            ):
+                self.computed.add(column)
+        kept = {name for names in chosen.values() for name in names}
+        # Dropped where the measure computes another term on a column of it the measure reads: the
+        # price a share divides by is Revenue's, whatever the share filters its numerator by.
+        return [
+            name
+            for name in {t.name for ts in holding.values() for t in ts} - kept - sliced
+            if any(c in chosen and any(t.name == name for t in ts) for c, ts in holding.items())
+        ]
 
     def conflicting(self, site: _Site, term: _Term) -> bool:
         """Report a measure named for ``term`` that reads none of its columns, nor a column they
@@ -3678,6 +3738,15 @@ class _Run:
                 )
                 return
 
+    def applies(self, condition: _Condition, site: _Site) -> bool:
+        """Whether the rows the measure reads are filtered by ``condition``, however it is written,
+        and nothing the query writes contradicts it."""
+        present = site.rows.conditions
+        contradicted = any(p.written and p.key == condition.opposite for p in present.values())
+        return not contradicted and (
+            condition.key in present or self.scaled(condition, present) or self.not_null(condition, present)
+        )
+
     def missing(
         self,
         condition: _Condition,
@@ -3689,12 +3758,10 @@ class _Run:
     ) -> None:
         """Report ``condition`` if the rows the measure reads are not filtered by it; ``because``
         says why the term applies, when the query reads none of its columns."""
+        if self.applies(condition, site):
+            return
         present = site.rows.conditions
         contradicted = [p for p in present.values() if p.written and p.key == condition.opposite]
-        if (
-            condition.key in present or self.scaled(condition, present) or self.not_null(condition, present)
-        ) and not contradicted:
-            return
         name = term.name if term is not None else site.output
         if ('missing-filter', name, condition.key, site.output, str(id(site.scope))) in self.seen:
             return
@@ -3782,6 +3849,10 @@ class _Run:
     def retired(self, read: dict[str, Node], query: exp.Query) -> None:
         checker, graph = self.checker, self.graph
         for column in read.values():
+            if column.id in self.computed:
+                # A measure computes an approved term this column holds: the retired one is not what
+                # it reads the column as.
+                continue
             for term in checker.bound_to.get(column.id, []):
                 if term.status != 'retired':
                     continue

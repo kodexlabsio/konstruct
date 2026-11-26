@@ -408,7 +408,8 @@ def test_check_sql(
     for strict, expected in (([], 0), (['--strict'], 1)):
         monkeypatch.setattr(sys, 'stdin', io.StringIO(retired))
         code, out, _ = run(capsys, *project, '-', *strict)
-        assert (code, out.splitlines()[0]) == (expected, '0 errors, 1 warning, 0 notes in 1 statement.')
+        # The query is checked as written: the retired column computes what Net revenue's does.
+        assert (code, out.splitlines()[0]) == (expected, '0 errors, 1 warning, 1 note in 1 statement.')
     query.write_text(
         'select p.customer_id, p.returned from (pivot raw.orders on status using sum(amount) group by customer_id) p'
     )
