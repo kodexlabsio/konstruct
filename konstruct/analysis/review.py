@@ -1204,7 +1204,10 @@ def _uncast(sql: str, dialect: str | None) -> str:
         return sql
     for cast in list(tree.find_all(exp.Cast)):
         if cast.to.sql(dialect=dialect).upper() in _FLOATS and cast.this is not None:
-            cast.replace(cast.this)
+            if cast is tree:
+                tree = cast.this  # the whole formula is the cast, which has no parent to replace it in
+            else:
+                cast.replace(cast.this)
     return tree.sql(dialect=dialect)
 
 
