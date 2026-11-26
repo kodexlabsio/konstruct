@@ -1013,7 +1013,7 @@ class _Worlds:
 
 @functools.cache
 def _source() -> str:
-    """What the installed package's Python is, for a build that is not a release: the cache of
+    """What the installed package's Python and Rust core are, for a build that is not a release: the cache of
     worlds one version of Konstruct built is not read by another, and a version number alone does
     not tell two builds between releases apart."""
     from konstruct import __version__
@@ -1021,12 +1021,20 @@ def _source() -> str:
     if not re.search(r'dev|\+', __version__) and not (Path(__file__).parents[2] / '.git').exists():
         return ''
     found = hashlib.sha256()
-    package = Path(__file__).parents[1]
-    for path in sorted(package.rglob('*.py')):
+    for path in _hashed():
         with contextlib.suppress(OSError):
-            found.update(path.relative_to(package).as_posix().encode())
+            found.update(path.name.encode())
             found.update(path.read_bytes())
     return found.hexdigest()[:16]
+
+
+def _hashed() -> list[Path]:
+    """The files the cache key of a build between releases hashes: the package's Python and the
+    Rust core it loads, which composes formulas and renders Jinja."""
+    from konstruct import _core
+
+    package = Path(__file__).parents[1]
+    return [*sorted(p.resolve() for p in package.rglob('*.py')), Path(_core.__file__).resolve()]
 
 
 def _prune(directory: Path) -> None:

@@ -1701,6 +1701,7 @@ def seed_effects(
     Raises:
         LookupError: The project has no dbt seed, or its database name is not a plain name.
     """
+    from konstruct.analysis import seeds
     from konstruct.analysis.diff import file_at, run_git
     from konstruct.analysis.effect import Effect, compare
     from konstruct.analysis.history import Commit
@@ -1719,8 +1720,8 @@ def seed_effects(
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
     prefix = root.resolve().relative_to(top)
 
-    def at(ref: str, path: str) -> str | None:
-        return file_at(top, ref, (prefix / path).as_posix() if str(prefix) != '.' else path)
+    def at(ref: str, path: str, limit: int | None = None) -> str | None:
+        return file_at(top, ref, (prefix / path).as_posix() if str(prefix) != '.' else path, limit)
 
     from konstruct.inputs import dbt
 
@@ -1742,13 +1743,14 @@ def seed_effects(
         ):
             return None
         # Each side's files from git: the base's, and the head commit's, or the working tree's
-        # when the head is the working tree.
+        # when the head is the working tree. A seed is sized before it is read.
+        limit = seeds.SEED_BYTES if node.kind == 'seed' else None
         if side == 'base':
-            return at(result.base_commit, path)
+            return at(result.base_commit, path, limit)
         if result.head_commit:
-            return at(result.head_commit, path)
+            return at(result.head_commit, path, limit)
         if node.kind == 'seed':
-            data = read_seed(root, path)
+            data = read_seed(root, path, limit)
             return data.decode('utf-8', errors='replace') if data is not None else None
         file = inside(root, path)
         return file.read_text(encoding='utf-8', errors='replace') if file is not None else None

@@ -136,12 +136,39 @@ def changed_files(root: Path, base: str, head: str | None) -> dict[str, str]:
     return changes
 
 
-def file_at(repository: Path, ref: str | None, path: str) -> str | None:
-    """A file's text at ``ref``, or in the working tree when ``ref`` is None; None if absent."""
+class FileTooLarge(Exception):
+    """A file larger than the most bytes its reader takes, found before it is read."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__(f'{size:,} bytes')
+        self.size = size
+
+
+def file_at(repository: Path, ref: str | None, path: str, limit: int | None = None) -> str | None:
+    """A file's text at ``ref``, or in the working tree when ``ref`` is None; None if absent.
+
+    Raises:
+        FileTooLarge: The file holds more than ``limit`` bytes; its size is read before any of it.
+    """
     if ref is None:
         target = repository / path
+        if not target.is_file():
+            return None
+        if limit is not None and (size := target.stat().st_size) > limit:
+            raise FileTooLarge(size)
         # A binary file (a database beside the project, say) is not text to compare.
-        return target.read_text(encoding='utf-8', errors='replace') if target.is_file() else None
+        return target.read_text(encoding='utf-8', errors='replace')
+    if limit is not None:
+        sized = subprocess.run(
+            ['git', '-C', str(repository), 'cat-file', '-s', f'{check_ref(ref)}:{path}'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if sized.returncode != 0:
+            return None
+        if int(sized.stdout.strip() or 0) > limit:
+            raise FileTooLarge(int(sized.stdout.strip()))
     result = subprocess.run(
         ['git', '-C', str(repository), 'show', f'{check_ref(ref)}:{path}'],
         capture_output=True,

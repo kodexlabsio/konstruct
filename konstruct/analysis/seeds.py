@@ -57,6 +57,10 @@ SPILL_LIMIT = '1GB'
 """The most it may write to disk past its memory limit."""
 SECONDS = 300.0
 """How long one side's build may take before it is stopped."""
+SEED_BYTES = 256 << 20
+"""The most bytes of one seed that is loaded, sized before it is read or copied."""
+SEEDS_BYTES = 1 << 30
+"""The most bytes of all the seeds one side loads; a seed past it is not loaded."""
 DISK_LIMIT = 1 << 30
 """The most bytes one side's database file may hold: past it, no further model is built."""
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*')
@@ -97,6 +101,9 @@ class SeedData:
         if relation not in self.built.get(side, set()) or len(parts) != 3:
             raise LookupError(f'{relation} could not be built at the {side} from the seeds')
         con = duckdb.connect()
+        # Sorting by every column is as heavy as building, so it runs under the same limit.
+        timer = threading.Timer(SECONDS, con.interrupt)
+        timer.start()
         try:
             con.execute(f'ATTACH {_literal(str(getattr(self, side)))} AS {_name(self.catalog)} (READ_ONLY)')
             lock(con, Path(getattr(self, side)).parent)
@@ -108,7 +115,12 @@ class SeedData:
                 self.sampled.add(relation)
                 rows = rows[: self.max_rows]
             return [d[0].lower() for d in cursor.description], rows
+        except duckdb.InterruptException as error:
+            raise LookupError(
+                f'reading {relation} at the {side} was stopped after {SECONDS:.0f} s'
+            ) from error
         finally:
+            timer.cancel()
             con.close()
 
 
@@ -217,9 +229,15 @@ def inside(root: Path, relative: str) -> Path | None:
     return candidate if stat.S_ISREG(os.lstat(candidate).st_mode) else None
 
 
-def read_seed(root: Path, relative: str) -> bytes | None:
+def read_seed(root: Path, relative: str, limit: int | None = None) -> bytes | None:
     """The bytes of the seed at ``relative`` when :func:`inside` takes it, opened so that a link
-    put in its place after the check is not followed."""
+    put in its place after the check is not followed.
+
+    Raises:
+        konstruct.analysis.diff.FileTooLarge: The seed holds more than ``limit`` bytes.
+    """
+    from konstruct.analysis.diff import FileTooLarge
+
     path = inside(root, relative)
     if path is None:
         return None
@@ -228,9 +246,12 @@ def read_seed(root: Path, relative: str) -> bytes | None:
     except OSError:
         return None
     with os.fdopen(descriptor, 'rb') as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+        status = os.fstat(file.fileno())
+        if not stat.S_ISREG(status.st_mode):
             return None
-        return file.read()
+        if limit is not None and status.st_size > limit:
+            raise FileTooLarge(status.st_size)
+        return file.read(limit + 1 if limit is not None else -1)
 
 
 def _literal(text: str) -> str:
@@ -270,9 +291,27 @@ def _build(
     graph = context.graph
     path = getattr(result, side)
     directory = path.parent
+    from konstruct.analysis.diff import FileTooLarge
+
     copies: list[tuple[Node, Path]] = []
+    total = 0
     for index, seed in enumerate(seeds):
-        text = texts(seed, side)
+        try:
+            text = texts(seed, side)
+        except FileTooLarge as error:
+            result.notes.append(
+                f'the seed {graph.label(seed)} is larger than {SEED_BYTES:,} bytes at the {side} '
+                f'({error.size:,}), so it is not loaded'
+            )
+            continue
+        if text is not None:
+            total += len(text.encode('utf-8'))
+            if total > SEEDS_BYTES:
+                result.notes.append(
+                    f'the seed {graph.label(seed)} is not loaded at the {side}: with it the seeds '
+                    f'would be past {SEEDS_BYTES:,} bytes'
+                )
+                continue
         if text is None:
             if side == 'head':
                 result.notes.append(
