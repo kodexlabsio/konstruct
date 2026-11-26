@@ -317,28 +317,35 @@ def _metric_text(graph: Graph, conflict: Conflict) -> str:
     its name and file, then the model's column, and what each does that the other does not, the
     aggregation first, as a sum against a maximum is the difference whatever filters the two
     have. It says nothing of the numbers, which only ``konstruct verify --conflicts`` shows."""
+    from konstruct.analysis.conflicts import core
+
     metric, other = (conflict.a, conflict.b) if conflict.a.metric else (conflict.b, conflict.a)
     term = graph.nodes.get(str(metric.metric))
     name = term.name if term is not None else metric.label
     kind = 'dbt metric' if term is not None and term.attrs.get('dbt_project') else 'metric'
     said = f"the {kind} '{name}' ({metric.path})"
+    # Why the two are paired: the column is named like the metric, or a term of its name holds it.
+    column = graph.nodes.get(other.column)
+    names = [name, *(term.attrs.get('synonyms') or [])] if term is not None else [name]
+    alike = column is not None and core(column.name) in {core(n) for n in names}
+    paired = f'{other.label}, {"named like it" if alike else "held by a term of its name"},'
     for difference in conflict.differences:
         functions = difference.detail.split(' against ')
         if difference.kind == 'aggregation' and len(functions) == 2:
             mine, theirs = functions if metric is conflict.a else reversed(functions)
-            return f'{said} takes the {mine}; {other.label} takes the {theirs}'
+            return f'{said} takes the {mine}; {paired} takes the {theirs}'
     # An aggregate of an aggregate weighs each group alike, the other each row: that is the
     # difference whatever filters the two have.
     ours, others = _of_aggregates(metric), _of_aggregates(other)
     if ours is not None and others is not None and ours[2] != others[2]:
-        (function, column, inner), (outer, read, _) = ours, others
+        (function, held, inner), (outer, read, _) = ours, others
         if not inner:
             return (
-                f'{said} takes the {function} of {column}; {other.label} takes the {outer} of {read}, '
+                f'{said} takes the {function} of {held}; {paired} takes the {outer} of {read}, '
                 'itself an aggregate of other rows'
             )
         return (
-            f'{said} takes the {function} of {column}, itself an aggregate of other rows; {other.label} '
+            f'{said} takes the {function} of {held}, itself an aggregate of other rows; {paired} '
             f'takes the {outer} of {read}'
         )
     sides = ('a', 'b') if metric is conflict.a else ('b', 'a')
@@ -346,9 +353,9 @@ def _metric_text(graph: Graph, conflict: Conflict) -> str:
     if any(kept):
         return '; '.join(
             f'{who} keeps only {rows}' if rows else f'{who} keeps every row'
-            for who, rows in zip((said, other.label), kept, strict=True)
+            for who, rows in zip((said, paired), kept, strict=True)
         )
-    return f'{said} and {other.label}: {conflict.explanation().replace(metric.label, "the metric")}'
+    return f'{said} and {paired[:-1]}: {conflict.explanation().replace(metric.label, "the metric")}'
 
 
 def _of_aggregates(side: Side) -> tuple[str, str, bool] | None:
