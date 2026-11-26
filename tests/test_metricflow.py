@@ -1856,3 +1856,47 @@ def test_a_count_without_the_condition_its_metric_counts_under_lacks_it(tmp_path
     [found] = [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter']
     assert (found.term, found.severity) == ('Completed orders', 'warning')
     assert "status = 'completed'" in found.message
+
+
+def test_a_filter_that_only_drops_null_values_or_groups_is_no_difference_of_an_average(
+    tmp_path: Path,
+) -> None:
+    """An average skips the rows whose value is NULL, and a HAVING keeps or drops whole groups: a
+    model's average with only those is the metric at another grain, and leads no finding."""
+    project = make_project(
+        tmp_path,
+        metrics={'mean_amount': {'type': 'simple', 'type_params': {'measure': {'name': 'amount_mean'}}}},
+        measures=[{'name': 'amount_mean', 'agg': 'average', 'expr': 'amount'}],
+        models={
+            'by_customer': (
+                'select customer_id, avg(amount) as mean_amount from main.orders '
+                'where amount is not null group by customer_id having count(*) >= 2'
+            )
+        },
+    )
+    pairs = [
+        c for c in project.conflicts().conflicts if c.a.metric and 'by_customer.mean_amount' in c.b.label
+    ]
+    assert pairs and not any(c.confident for c in pairs)
+    assert not [f for f in project.findings().findings if 'by_customer.mean_amount' in f.subjects]
+
+
+def test_a_metric_conflict_names_an_average_of_averages(tmp_path: Path) -> None:
+    """Each customer's average order, averaged: the metric's average weighs every order alike,
+    the model's every customer alike, whatever filter either has."""
+    project = make_project(
+        tmp_path,
+        metrics={'mean_amount': {'type': 'simple', 'type_params': {'measure': {'name': 'amount_mean'}}}},
+        measures=[{'name': 'amount_mean', 'agg': 'average', 'expr': 'amount'}],
+        models={
+            'per_customer': 'select customer_id, avg(amount) as customer_mean from main.orders group by 1',
+            'summary': (
+                'select avg(customer_mean) as mean_amount from main.per_customer where customer_id is not null'
+            ),
+        },
+    )
+    [first] = [f for f in project.findings().findings if 'summary.mean_amount' in f.subjects]
+    assert first.text.endswith(
+        'compute it two ways: the metric takes the AVG of orders.amount, where summary.mean_amount '
+        'takes the AVG of per_customer.customer_mean, itself an aggregate of other rows'
+    )
