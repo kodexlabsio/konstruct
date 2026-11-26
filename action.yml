@@ -39,6 +39,13 @@ inputs:
       fails it, as `konstruct gate` does.
     required: false
     default: "false"
+  gate-name-only-listed:
+    description: >-
+      With `gate`, list a conflicting pair of columns that share only a name rather than fail on
+      it (`konstruct gate --name-only-listed`). By default every such pair fails it, as `konstruct
+      gate` does.
+    required: false
+    default: "false"
   build-args:
     description: >-
       Arguments for `konstruct build`. The default reads no warehouse and never runs dbt, so no
@@ -220,6 +227,7 @@ runs:
         BASE_REF: ${{ github.base_ref }}
         REPORT: ${{ steps.diff.outputs.report }}
         ONLY_NEW: ${{ inputs.gate-only-new }}
+        NAME_ONLY: ${{ inputs.gate-name-only-listed }}
       run: |
         base="$INPUT_BASE"
         if [ -z "$base" ] && [ -n "$BASE_REF" ]; then
@@ -229,10 +237,14 @@ runs:
         rm -f "$json"
         # The graph was built in the step before, with `build-args`; the gate uses it as it is.
         set +e
-        # A conflicting definition the base has as well is not this change's to fix.
+        # A conflicting definition the base has as well is not this change's to fix, and a pair of
+        # columns that share only a name is listed rather than failed on.
         new=()
         if [ "$ONLY_NEW" = "true" ]; then
           new=(--only-new)
+        fi
+        if [ "$NAME_ONLY" = "true" ]; then
+          new+=(--name-only-listed)
         fi
         konstruct gate ${base:+--base "$base"} --no-update "${new[@]}" --format markdown --json-file "$json" -q > "${RUNNER_TEMP}/konstruct-gate.md"
         set -e

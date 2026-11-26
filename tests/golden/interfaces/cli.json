@@ -391,6 +391,7 @@
  "konstruct gate --json-file": "option str",
  "konstruct gate --json-file default": "None",
  "konstruct gate --measure-conflicts-only": "flag",
+ "konstruct gate --name-only-listed": "flag",
  "konstruct gate --no-color": "flag",
  "konstruct gate --no-colour": "flag",
  "konstruct gate --no-dbt": "flag",

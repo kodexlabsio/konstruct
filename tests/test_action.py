@@ -390,15 +390,23 @@ def test_the_data_effect_is_left_out_by_default() -> None:
 def test_the_gate_fails_only_on_what_the_change_brings_when_asked(
     tmp_path: Path, only_new: str, given: bool
 ) -> None:
-    """The Action runs the gate with ``--only-new`` when `gate-only-new` is true, which it is not by
-    default, so a workflow that does not set it gates as before; it keeps the gate's JSON for the
-    comment."""
+    """The Action runs the gate with ``--only-new`` and ``--name-only-listed`` when `gate-only-new`
+    and `gate-name-only-listed` are true, which they are not by default, so a workflow that sets
+    neither gates as before; it keeps the gate's JSON for the comment."""
     (tmp_path / 'report.md').write_text('report\n')
-    env = {'INPUT_BASE': 'main', 'BASE_REF': '', 'REPORT': str(tmp_path / 'report.md'), 'ONLY_NEW': only_new}
+    env = {
+        'INPUT_BASE': 'main',
+        'BASE_REF': '',
+        'REPORT': str(tmp_path / 'report.md'),
+        'ONLY_NEW': only_new,
+        'NAME_ONLY': only_new,
+    }
     done, log = _run('Run the gate', tmp_path, {**env, 'REVIEW_JSON': json.dumps({'passed': True})})
     assert done.returncode == 0, done.stderr
     assert log[0].startswith('gate --base main --no-update') and ('--only-new' in log[0]) is given
+    assert ('--name-only-listed' in log[0]) is given
     assert 'gate=passed\n' in (tmp_path / 'output.txt').read_text()
     assert f'json={tmp_path / "runner" / "konstruct-gate.json"}\n' in (tmp_path / 'output.txt').read_text()
     action = yaml.safe_load((ROOT / 'action.yml').read_text(encoding='utf-8'))
     assert action['inputs']['gate-only-new']['default'] == 'false'
+    assert action['inputs']['gate-name-only-listed']['default'] == 'false'
