@@ -1108,3 +1108,23 @@ def test_a_value_of_no_source_column_keeps_the_filters_of_its_query(tmp_path: Pa
     assert [c for _, c, _ in pair.a.filters] == [pair.differences[0].detail] and pair.b.filters == []
     assert pair.a.counted == pair.a.filters
     assert pair.explanation() == "completed.order_count keeps only the rows where orders.status = 'completed'"
+
+
+@pytest.mark.parametrize(
+    ('condition', 'keeps'),
+    [
+        ('c.tier IS NULL', True),
+        ('NOT c.tier IS NOT NULL', True),
+        ('c.tier IS NOT NULL', False),
+        ('c.active IS TRUE', False),
+        ('c.active IS FALSE', False),
+        ('NOT c.active IS TRUE', True),
+        ("COALESCE(c.tier, 'none') = 'none'", True),
+        ("c.tier = 'gold' OR c.tier = 'silver'", True),
+        ("c.tier = 'gold'", False),
+    ],
+)
+def test_a_filter_keeps_null_only_where_a_missing_row_can_pass_it(condition: str, keeps: bool) -> None:
+    from konstruct.analysis.conflicts import _keeps_null
+
+    assert _keeps_null(condition, None) is keeps

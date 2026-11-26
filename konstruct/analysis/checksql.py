@@ -3339,10 +3339,16 @@ class _Run:
                     for c in _distinct_columns(f, self.checker.sqlglot)
                 )
         if repeated:
+            # A query that counts rows where the definition counts each value once counts a value
+            # again for each row that repeats it (a customer per order): likely wrong, unlike the
+            # other way round, where the rows are likely one per value.
+            once = any(_distinct_columns(theirs.formula, self.checker.sqlglot)) and not any(
+                _distinct_columns(mine.formula, self.checker.sqlglot)
+            )
             self.add(
                 Finding(
                     'formula-differs',
-                    'info',
+                    _capped(term.severity) if once else 'info',
                     f'{site.output} computes {term.name!r} as {site.shown}, and its definition ({term.where}) '
                     f'as {written}: the same where no two of its rows have one {" or ".join(dict.fromkeys(repeated))}',
                     'Count what the definition counts, or check that the value is one per row.',

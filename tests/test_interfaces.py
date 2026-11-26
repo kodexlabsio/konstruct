@@ -1054,6 +1054,9 @@ UNFILLED: dict[str, str] = {
     'json verify --conflicts .pairs[].term': (
         "only a pair with a metric of dbt's semantic layer fills it (tests/test_metricflow.py)"
     ),
+    'json verify --conflicts .pairs[].unkeyed': (
+        "only a metric's grain with a NULL or repeated value fills it (tests/test_metricflow.py)"
+    ),
     'json sensitivity .columns[].masking_policy': (
         'only a warehouse that reads masking policies (Snowflake, Databricks, BigQuery) fills it'
     ),

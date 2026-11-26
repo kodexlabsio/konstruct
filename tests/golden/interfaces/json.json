@@ -2521,6 +2521,7 @@
  "json verify --conflicts .pairs[].term": "null",
  "json verify --conflicts .pairs[].total_a": "float|null",
  "json verify --conflicts .pairs[].total_b": "float|null",
+ "json verify --conflicts .pairs[].unkeyed": "null",
  "json verify --conflicts .sampled": "bool",
  "json verify --conflicts .seconds": "float",
  "json verify --conflicts .sources": "list",
