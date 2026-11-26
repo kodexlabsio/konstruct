@@ -13,7 +13,7 @@
 
 | Column | Change | Detail | Downstream |
 |--------|--------|--------|------------|
-| `customers` rows | condition removed | `LEFT JOIN WHERE: NOT jaffle_shop.main."stg_orders#1/1".status IN ('returned', 'return_pending')` | 5 columns, 1 relation, 3 tests, 1 exposure, 3 tasks and 2 business terms downstream (exposures: customer_dashboard) |
+| `customers` rows | condition removed | `LEFT JOIN WHERE: NOT jaffle_shop.main.stg_orders.status IN ('returned', 'return_pending')` | 5 columns, 1 relation, 3 tests, 1 exposure, 3 tasks and 2 business terms downstream (exposures: customer_dashboard) |
 
 **dbt:** Build 1 of the 1 model state:modified+ would, and 3 tests.
 
