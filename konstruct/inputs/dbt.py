@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -139,11 +140,18 @@ built by production, so a model is read as a production target builds it, not as
 def profile_paths(project: DbtProject) -> list[Path]:
     """The profiles.yml files dbt reads the project's profile from, in dbt's order: the one in
     ``DBT_PROFILES_DIR`` (relative to the project, where dbt runs), the project's own, and
-    ``~/.dbt/profiles.yml``."""
+    ``~/.dbt/profiles.yml``. The project's own is left out when it is not a regular file of the
+    project (a symbolic link, or one that leads outside it), so a repository cannot have its
+    profile read from elsewhere on the machine; only the user chooses a file outside it."""
     found = []
     if os.environ.get('DBT_PROFILES_DIR'):
         found.append(project.root / os.environ['DBT_PROFILES_DIR'] / 'profiles.yml')
-    return [*found, project.root / 'profiles.yml', Path.home() / '.dbt' / 'profiles.yml']
+    own = project.root / 'profiles.yml'
+    try:
+        regular = stat.S_ISREG(os.lstat(own).st_mode) and own.resolve().is_relative_to(project.root.resolve())
+    except OSError:
+        regular = False
+    return [*found, *([own] if regular else []), Path.home() / '.dbt' / 'profiles.yml']
 
 
 def target_name(project: DbtProject, configured: str | None = None) -> str:
@@ -170,21 +178,26 @@ def target_name(project: DbtProject, configured: str | None = None) -> str:
     return DEFAULT_TARGET
 
 
-def target_environment() -> dict[str, Any]:
+def target_environment(root: Path | None = None) -> dict[str, Any]:
     """What of :func:`target_name` comes from outside a repository: ``DBT_TARGET``,
-    ``DBT_PROFILES_DIR`` and the user's own profiles.yml (by its digest), so that what is kept of
-    a reading of a commit is not used for another target."""
+    ``DBT_PROFILES_DIR`` and, by their digests, every profiles.yml it can read that is not in the
+    repository at ``root`` (the user's own, and the one in ``DBT_PROFILES_DIR``, relative to
+    ``root``), so that what is kept of a reading of a commit is not used for another target."""
     import hashlib
 
-    home = Path.home() / '.dbt' / 'profiles.yml'
-    try:
-        digest = hashlib.sha256(home.read_bytes()).hexdigest() if home.is_file() else None
-    except OSError:
-        digest = None
+    paths = [Path.home() / '.dbt' / 'profiles.yml']
+    if os.environ.get('DBT_PROFILES_DIR'):
+        paths.append((root or Path.cwd()) / os.environ['DBT_PROFILES_DIR'] / 'profiles.yml')
+    digests = {}
+    for path in paths:
+        try:
+            digests[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        except OSError:
+            digests[str(path)] = None
     return {
         'DBT_TARGET': os.environ.get('DBT_TARGET'),
         'DBT_PROFILES_DIR': os.environ.get('DBT_PROFILES_DIR'),
-        'profiles.yml': digest,
+        'profiles.yml': digests,
     }
 
 

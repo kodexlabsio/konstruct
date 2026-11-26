@@ -685,7 +685,7 @@ class _Worlds:
             _digest([(where, _lasting(m), _lasting(c), i, p) for where, m, c, i, p in self.manifests]),
             _digest(self.integrity),
             # The target a model is read for may come from outside the repository.
-            _digest(dbt.target_environment()),
+            _digest(dbt.target_environment(root)),
         ]
         self.directory = snapshot.user_cache('timeline') if cache else None
         if self.directory is not None and not snapshot.private_directory(self.directory):
