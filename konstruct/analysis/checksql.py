@@ -2473,6 +2473,33 @@ def _branches(scope: Scope) -> list[Scope]:
     return [b for child in scope.set_operation_scopes for b in _branches(child)]
 
 
+def _named_by(source: Scope, column: str) -> str | None:
+    """The name of the CTE ``source`` is, where it names ``column``: its one aggregate, beside the
+    keys it is grouped by; of several aggregates, it names none of them."""
+    cte = source.expression.parent
+    while isinstance(cte, (exp.SetOperation, exp.Subquery)):
+        cte = cte.parent
+    if not isinstance(cte, exp.CTE) or not cte.alias:
+        return None
+    columns = _names(source)
+    return (
+        cte.alias.lower() if column in columns and _aggregating(source) == {columns.index(column)} else None
+    )
+
+
+def _aggregating(scope: Scope) -> set[int]:
+    """The positions of a query's outputs that aggregate its rows, in any of its SELECTs."""
+    found = set()
+    for branch in _branches(scope):
+        select = branch.expression
+        assert isinstance(select, exp.Select)
+        own = {id(a) for a in _aggregates(select)} | {id(a) for _, a in _windowed(select)}
+        found |= {
+            i for i, e in enumerate(select.expressions) if any(id(a) in own for a in e.find_all(exp.AggFunc))
+        }
+    return found
+
+
 def _names(scope: Scope) -> list[str]:
     """The output names of a query: those of its first SELECT."""
     branches = _branches(scope)
@@ -2911,6 +2938,14 @@ class _Run:
         own = {id(a) for a in _aggregates(select)} | {id(a) for _, a in _windowed(select)}
         aggregates: list[exp.Expr] = [a for a in core.find_all(exp.AggFunc) if id(a) in own]
         if aggregates:
+            # A roll-up of a CTE's one aggregate is named by the CTE as that aggregate is.
+            read = {(c.table, c.name.lower()) for c in core.find_all(exp.Column)}
+            if len(read) == 1:
+                [(table, column)] = read
+                source = scope.sources.get(table)
+                named = _named_by(source, column) if isinstance(source, Scope) else None
+                if named is not None and named not in names:
+                    names += (named,)
             yield self.site(scope, core, aggregates, names)
 
     def through(self, source: Scope, column: str, names: tuple[str, ...], depth: int) -> Iterator[_Site]:
@@ -2918,16 +2953,8 @@ class _Run:
         if column not in columns:
             return
         index = columns.index(column)
-        cte = source.expression.parent
-        while isinstance(cte, (exp.SetOperation, exp.Subquery)):
-            cte = cte.parent
-        # A CTE's name names its one column; of several, it names none of them.
-        on = (
-            (column, cte.alias.lower())
-            if isinstance(cte, exp.CTE) and cte.alias and len(columns) == 1
-            else (column,)
-        )
-        names += tuple(n for n in on if n not in names)
+        named = _named_by(source, column)
+        names += tuple(n for n in (column, named) if n is not None and n not in names)
         for branch in _branches(source):
             select = branch.expression
             assert isinstance(select, exp.Select)
