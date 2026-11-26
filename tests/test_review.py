@@ -2664,3 +2664,39 @@ def test_a_model_on_the_right_of_a_left_join_renamed_word_for_word_changes_no_nu
     }
     result = _shop(tmp_path / 'shop', files, change).review('main')
     assert result.changes == [] and result.rows == [], [(c.name, c.plain) for c in result.changes]
+
+
+TRACKED = (
+    "{% macro runs_table() %}{% set t = var('runs_table', 'job_runs') %}{{ return(t) }}{% endmacro %}\n"
+    "{% macro models_table() %}{% set t = var('models_table', 'model_runs') %}{{ return(t) }}{% endmacro %}\n"
+    '{% macro runs_fqn() %}{% set t = shop.runs_table() %}'
+    "{{ return(adapter.quote_as_configured(t, 'identifier')) }}{% endmacro %}\n"
+    '{% macro models_fqn() %}{% set t = shop.models_table() %}'
+    "{{ return(adapter.quote_as_configured(t, 'identifier')) }}{% endmacro %}\n"
+)
+
+
+@pytest.mark.parametrize('materialized', ['ephemeral', 'view'])
+def test_a_deduplicating_cte_over_a_macro_moved_into_its_own_model_changes_no_number(
+    tmp_path: Path, materialized: str
+) -> None:
+    """Two tables a model reads through macros of the project's namespace (``shop.runs_fqn()``)
+    are two tables, not two readings of one: a CTE that deduplicates one of them, moved word for
+    word into a model of its own and left joined by its key as before, changes no number."""
+    runs = 'select run_id, environment_id from {{ shop.runs_fqn() }} group by 1, 2'
+    outer = (
+        'reused as (select m.model_name, r.environment_id, count(1) as reuse_count,\n'
+        '    count(distinct m.run_id) as unique_runs_reused\n'
+        '  from {{ shop.models_fqn() }} as m left join JOINED as r on r.run_id = m.run_id\n'
+        "  where m.status = 'reused' group by 1, 2)\n"
+        'select model_name, environment_id, reuse_count, unique_runs_reused from reused\n'
+    )
+    base = f'with runs as ({runs}),\n' + outer.replace('JOINED', 'runs')
+    head = 'with ' + outer.replace('JOINED', "{{ ref('deduplicated_runs') }}")
+    files = {'macros/tracked.sql': TRACKED, 'models/report.sql': base}
+    change = {
+        'models/report.sql': head,
+        'models/deduplicated_runs.sql': f"{{{{ config(materialized='{materialized}') }}}}\n{runs}\n",
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert result.changes == [], [(c.name, c.plain) for c in result.changes]
