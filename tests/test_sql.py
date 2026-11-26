@@ -3061,3 +3061,26 @@ def test_an_alias_that_shadows_its_own_source_column_is_read_as_that_column_else
         "create schema raw; create table raw.orders as select '2026-03-04' as order_date, 5 as amount"
     )
     assert con.execute(sql).fetchall() == [(datetime.date(2026, 3, 4), 2026, 5)]
+
+
+@pytest.mark.parametrize(
+    ('written', 'expression'),
+    [
+        ('date_trunc(session_date, isoweek)', "DATE_TRUNC('ISOWEEK', db.main.sessions.session_date)"),
+        ('date_trunc(s.session_date, month)', "DATE_TRUNC('MONTH', db.main.sessions.session_date)"),
+        ('timestamp_trunc(session_date, hour)', 'TIMESTAMP_TRUNC(db.main.sessions.session_date, HOUR)'),
+        ("date_trunc('month', week)", "DATE_TRUNC('MONTH', db.main.sessions.week)"),
+    ],
+)
+def test_a_truncation_with_its_date_part_last_reads_the_column_it_truncates(
+    written: str, expression: str
+) -> None:
+    """With no dialect known, BigQuery's ``DATE_TRUNC(session_date, ISOWEEK)`` was read as the
+    unit-first dialects write it: the part as a column, and the column as the unit."""
+    sql = f'select {written} as starts from db.main.sessions s'
+    schema = {'db.main.sessions': {'session_date': 'date', 'week': 'date'}}
+    found = one(sql, schema=schema, dialect=None)
+    assert found.expressions['starts'] == expression
+    assert {r.column for r in found.columns['starts']} == {
+        'week' if written.endswith(' week)') else 'session_date'
+    }
