@@ -176,7 +176,7 @@ runs:
         konstruct diff ${base:+--base "$base"} --format markdown --json-file "$json" -q > "$report"
         status=$?
         set -e
-        if [ ! -f "$json" ]; then
+        if [ "$status" -ne 0 ] || [ ! -f "$json" ]; then
           echo "::error::konstruct diff failed (exit status ${status})"
           cat "$report"
           exit 1
@@ -301,7 +301,7 @@ runs:
         fi
         status=$?
         set -e
-        if [ ! -f "$json" ]; then
+        if [ "$status" -ne 0 ] || [ ! -f "$json" ]; then
           # The column-level review still stands: a review that fails does not fail the check.
           echo "::warning::konstruct review failed (exit status ${status}); the comment shows the column-level review"
           { cat "$comment"; echo; } >&2
@@ -335,10 +335,18 @@ runs:
         # One comment per pull request, found by its marker and updated in place on each push.
         marker="<!-- konstruct-lineage-review -->"
         quiet="$(jq -r '.quiet' "$REVIEW")"
+        failed="$(jq -r '.failed // false' "$REVIEW")"
         text="$(cat "$COMMENT")"
         if [ "$GATE" = "failed" ] || { [ -n "$GATE" ] && [ "$quiet" != "true" ]; }; then
           quiet=false
-          text="$(printf '%s\n\n%s' "$text" "$(cat "$GATE_REPORT")")"
+          # A review that failed shows the column-level report, which already holds the gate's.
+          if [ "$failed" != "true" ]; then
+            text="$(printf '%s\n\n%s' "$text" "$(cat "$GATE_REPORT")")"
+          fi
+        fi
+        # A comment holds 65,536 characters: past what the marker leaves, the rest is cut.
+        if [ "${#text}" -gt 65000 ]; then
+          text="$(printf '%s\n\n%s' "${text:0:64800}" '<sub>The rest is cut, as a comment holds no more; the job summary has it.</sub>')"
         fi
         # Only a comment this token wrote is ours: anyone can start a comment with the marker.
         login="$(gh api user --jq .login 2>/dev/null || true)"
