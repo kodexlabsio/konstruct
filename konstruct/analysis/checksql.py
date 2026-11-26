@@ -442,9 +442,10 @@ class _Site:
     names: tuple[str, ...] = ()
     """What the measure is called: :attr:`output`, then its column and the CTE of each scope it
     passes through on the way up from where it is computed."""
-    chosen: bool = False
-    """Whether its one aggregate counts only some rows by a condition written into it
-    (``SUM(CASE WHEN NOT is_admission THEN 1 ELSE 0 END)``), however far that condition composes."""
+    chosen: frozenset[str] | None = None
+    """When its one aggregate counts only some rows by a condition written into it
+    (``SUM(CASE WHEN NOT is_admission THEN 1 ELSE 0 END)``), the columns that condition reads
+    (:meth:`Checker.choosing`); None when it counts every row."""
 
 
 _NEGATING = frozenset({'non', 'not', 'no', 'ex', 'excl', 'excluding', 'without', 'other', 'minus', 'less'})
@@ -1300,21 +1301,35 @@ class Checker:
         """The filters a term requires, each resolved against the project, and for a metric whose
         formula is one aggregate of only some rows (``COUNT(CASE WHEN c THEN order_id END)``), the
         condition ``c``, which a query of every row lacks as it would the filter. A measure
-        ``site`` that counts only some rows by a condition of its own chose them itself, maybe
-        the same rows by another column, so it is not held to ``c``."""
+        ``site`` that counts only some rows by a condition of its own on other columns than ``c``
+        reads chose them itself, maybe the same rows by another column, so it is not held to
+        ``c``; one on a column ``c`` reads is, as it keeps other rows unless the two are the same."""
         found = [
             c for text in term.node.attrs.get('filters', []) or [] for c in self._required(term, str(text))
         ]
-        if site is not None and site.chosen:
-            return found
         tree = self.parse(term.formula) if term.formula is not None else None
         condition = _formula(tree)[1] if tree is not None else None
-        for part in split_conjuncts(condition, between=True) if condition is not None else []:
+        if condition is None or term.formula is None:
+            return found
+        if site is not None and site.chosen is not None:
+            composed = self.form(self.counted(term.formula), reads=term.reads).conditions
+            if not site.chosen & self.choosing(condition, composed):
+                return found
+        for part in split_conjuncts(condition, between=True):
             made = self.condition(part, self.resolved, 'WHERE', f'term {term.name!r} ({term.where})')
             if made is not None and all(made.key != f.key for f in found):
                 made.text = self.short(part)
                 found.append(made)
         return found
+
+    def choosing(self, condition: exp.Expr, composed: list[_Condition]) -> frozenset[str]:
+        """The columns a condition written into an aggregate reads: each as written, by the column
+        whose values it copies, and each source column it is made of, from ``composed``, the
+        condition composed down to source columns (a flag computed upstream, ``is_done``, reads
+        the ``status`` it is computed from)."""
+        written = (self.resolved(c) for c in condition.find_all(exp.Column))
+        made = (n for c in composed for n in c.columns.values())
+        return frozenset(self.origin(n.id) for n in (*written, *made) if n is not None)
 
     def _required(self, term: _Term, text: str) -> list[_Condition]:
         """The conjuncts of one filter ``term`` requires, each resolved against the project."""
@@ -2928,10 +2943,9 @@ class _Run:
         form = _Form(None, frozenset(), False)
         shown = None
         reads: list[Node] = []
-        chosen = False
+        chosen: frozenset[str] | None = None
         if tree is not None:
             formula, condition = _formula(tree)
-            chosen = condition is not None
             for column in formula.find_all(exp.Column):
                 node = checker.resolved(column)
                 if node is not None and node not in reads:
@@ -2950,6 +2964,7 @@ class _Run:
                     for p in split_conjuncts(condition, between=True)
                 ]
                 conditions += [p for p in parts if p is not None]
+                chosen = checker.choosing(condition, form.conditions)
             for part in conditions:
                 part.written = True
                 rows.conditions.setdefault(part.key, part)
