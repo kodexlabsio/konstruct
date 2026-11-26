@@ -60,6 +60,25 @@ SAME = [
     # Where the CASE is not NULL, both are a + 1.
     ('CASE WHEN c > 0 THEN a END + 1', 'CASE WHEN c > 0 THEN a + 1 END'),
     ('2 * CASE WHEN c > 0 THEN NULL ELSE a END', 'CASE WHEN c > 0 THEN NULL ELSE a + a END'),
+    # A flag written as a CASE of TRUE and FALSE is the predicate with a missing value as FALSE.
+    ('CASE WHEN x IS NULL THEN TRUE ELSE FALSE END', 'COALESCE(x IS NULL, FALSE)'),
+    ("CASE WHEN r = 'R' THEN TRUE ELSE FALSE END", "COALESCE(r = 'R', FALSE)"),
+    ('IF(x > 0, TRUE, FALSE)', 'COALESCE(x > 0, FALSE)'),
+    ('CASE WHEN x > 0 THEN FALSE ELSE TRUE END', 'NOT COALESCE(x > 0, FALSE)'),
+    (
+        "SUM(CASE WHEN CASE WHEN r = 'R' THEN TRUE ELSE FALSE END THEN 1 ELSE 0 END)",
+        "SUM(CASE WHEN COALESCE(r = 'R', FALSE) THEN 1 ELSE 0 END)",
+    ),
+    # A label a comparison cannot match, whatever its spelling, is compared as no match.
+    (
+        "CASE WHEN a > 0 THEN 'Unknown' WHEN s IS NULL THEN 'Unknown' ELSE TRIM(s) END = 'Complete'",
+        "CASE WHEN a > 0 THEN 'Unkown' WHEN s IS NULL THEN 'Unkown' ELSE TRIM(s) END = 'Complete'",
+    ),
+    (
+        "CASE WHEN a > 0 THEN 'x' ELSE s END IN ('p', 'q')",
+        "CASE WHEN a > 0 THEN 'y' ELSE s END IN ('q', 'p')",
+    ),
+    ("CASE WHEN a > 0 THEN 'x' END <> 'p'", "CASE WHEN a > 0 THEN 'y' END <> 'p'"),
 ]
 
 # The same only when no source value is NULL and every group has rows.
@@ -126,6 +145,27 @@ def test_formulas_that_differ_say_why(a: str, b: str, kind: str) -> None:
     assert verdict.witness is not None
     assert verdict.witness.kind == kind, verdict
     assert fingerprint(a) != fingerprint(b)
+
+
+@pytest.mark.parametrize(
+    ('a', 'b'),
+    [
+        (
+            "CASE WHEN a > 0 THEN 'Unknown' ELSE s END = 'Unknown'",
+            "CASE WHEN a > 0 THEN 'Unkown' ELSE s END = 'Unknown'",
+        ),
+        (
+            "CASE WHEN a > 0 THEN 'x' ELSE s END IN ('x', 'q')",
+            "CASE WHEN a > 0 THEN 'y' ELSE s END IN ('x', 'q')",
+        ),
+        ('CASE WHEN a > 0 THEN 1 ELSE n END = 1', 'CASE WHEN a > 0 THEN 2 ELSE n END = 1'),
+        ('CASE WHEN x > 0 THEN TRUE ELSE FALSE END', 'x > 0'),
+    ],
+)
+def test_a_label_a_comparison_reads_still_counts(a: str, b: str) -> None:
+    """A label changed where a comparison can match it changes the comparison; a CASE of TRUE and
+    FALSE is not its predicate where that is NULL."""
+    assert not equivalent(a, b).equal
 
 
 def test_columns_known_not_to_be_null() -> None:
