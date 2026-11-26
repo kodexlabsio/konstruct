@@ -932,7 +932,10 @@ def review(
     dialect = graph.meta.get('dialect')
     # A number of a model that could not be read is not compared: the comment says it was not checked.
     unchecked = {r['relation'] for r in unreadable}
-    unreadable_paths = {str(r['path']) for r in unreadable}
+    # A model unread at one side only: what reads it is composed so far at that side and in full
+    # at the other, so its numbers read as changed whether or not they are. Unread at both, they
+    # are composed alike at both, and compared.
+    unreadable_paths = {str(r['path']) for r in unreadable if r['side'] != 'base and head'}
     skipped = 0
     # A number's formula or rows change through a file of the change on its way, or through what
     # reaches every model without being on any way: a macro, the project's configuration, a source's
@@ -952,7 +955,7 @@ def review(
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
         if set(meaning.files) & unreadable_paths:
-            # Computed from a model that could not be read at a side: it reads columns that side
+            # Computed from a model that could not be read at one side: it reads columns that side
             # does not know, which the comment says were not checked.
             skipped += 1
             continue
@@ -968,7 +971,7 @@ def review(
     if skipped:
         result.notes.append(
             f'{skipped} number{"s" if skipped != 1 else ""} computed from a changed model that could not '
-            f'be read {"were" if skipped != 1 else "was"} not checked'
+            f'be read at one side {"were" if skipped != 1 else "was"} not checked'
         )
     result.changes.sort(key=MeaningChange.rank)
     return result
