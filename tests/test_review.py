@@ -2700,3 +2700,22 @@ def test_a_deduplicating_cte_over_a_macro_moved_into_its_own_model_changes_no_nu
     }
     result = _shop(tmp_path / 'shop', files, change).review('main')
     assert result.changes == [], [(c.name, c.plain) for c in result.changes]
+
+
+def test_a_grouping_column_renamed_keeps_its_numbers_compared(tmp_path: Path) -> None:
+    """A column a model groups by, renamed, names each number of the model anew ("fare by order
+    year" as "fare by revenue month"): each is the number it was, renamed and compared, so those
+    whose formula the change alters too are said as changed, never as not checked."""
+    base = (
+        'select status, {{ date_trunc("month", "order_date") }} as order_year,\n'
+        '    round(sum(amount), 2) as fare, round(sum(id), 2) as extra\n'
+        'from {{ ref(\'raw_orders\') }} group by status, {{ date_trunc("month", "order_date") }}\n'
+    )
+    files = {'seeds/raw_orders.csv': ORDERS, 'models/monthly.sql': base}
+    head = base.replace('as order_year', 'as revenue_month').replace(', 2)', ', 3)')
+    result = _shop(tmp_path / 'shop', files, {'models/monthly.sql': head}).review('main')
+    assert result.unchecked == [], result.unchecked
+    assert [c.name for c in result.changes] == [
+        'extra by revenue month and status (monthly)',
+        'fare by revenue month and status (monthly)',
+    ], [(c.name, c.plain) for c in result.changes]
