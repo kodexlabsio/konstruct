@@ -537,7 +537,8 @@ def headed_seeds(
     """The project's seeds whose columns are all known without a catalog, each given the columns of
     its CSV header that its YAML does not list: the header names every column dbt loads, so
     ``select *`` over the seed, and over the models that read it, expands to known columns. Only a
-    regular file inside the project, reached through no link, is read, and only its first line."""
+    regular CSV file inside the project and outside ``.git``, reached through no link, is read, and
+    only its first line."""
     import csv
     import io
 
@@ -554,6 +555,8 @@ def headed_seeds(
             resolved = path.resolve()
             if resolved != path or not resolved.is_relative_to(root) or not resolved.is_file():
                 continue
+            if resolved.suffix.lower() != '.csv' or '.git' in resolved.relative_to(root).parts:
+                continue  # a seed is a CSV file, and nothing in git's own directory is one
             if keep is not None and not keep([resolved]):
                 continue
             with resolved.open('rb') as file:

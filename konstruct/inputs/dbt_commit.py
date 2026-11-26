@@ -349,8 +349,10 @@ def _typical(nodes: dict[str, Any], own: str) -> dict[str, Any] | None:
 def _default(project: dbt.DbtProject, own: str) -> dict[str, Any]:
     """Where a new model goes in a manifest that has none of the project's models, as when the
     project has no manifest at all: a database named after the project and its ``main`` schema,
-    the same at every commit, so two commits read alike."""
-    database = re.sub(r'\W', '_', project.name or own) or 'project'
+    the same at every commit, so two commits read alike. The name is a plain one, in ASCII and
+    starting with a letter or an underscore, so a database can be attached under it."""
+    database = re.sub(r'[^A-Za-z0-9_]', '_', project.name or own) or 'project'
+    database = f'_{database}' if database[0].isdigit() else database
     return {'database': database, 'schema': 'main', 'relation_name': f'"{database}"."main"."model"'}
 
 
