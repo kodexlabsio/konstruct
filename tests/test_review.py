@@ -1676,3 +1676,16 @@ def test_a_number_computed_from_a_model_that_cannot_be_read_is_not_compared(tmp_
     assert any('computed from a changed model that could not be read' in n for n in result.notes), (
         result.notes
     )
+
+
+def test_an_entity_counted_by_its_key_spelt_another_way_is_the_same_count() -> None:
+    from konstruct.analysis.review import _meaning
+    from konstruct.core.graph import Graph
+    from konstruct.semantics.world_facts import WorldChange
+
+    was = {'proposed': True, 'source': 'entity count', 'formula': 'COUNT(DISTINCT stg_customers.customer_id)'}
+    now = {**was, 'formula': 'COUNT(DISTINCT dim_customer.CustomerID)'}
+    change = WorldChange(
+        'metric', 'customer count', 'changed', was, now, {'formula': (was['formula'], now['formula'])}
+    )
+    assert _meaning(Graph(), change, {}, 'duckdb') is None
