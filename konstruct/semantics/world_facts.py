@@ -57,6 +57,9 @@ class World:
     """Each property column's formula digest (see :class:`Formulas`), by the column's label."""
     texts: dict[str, str] = field(default_factory=dict)
     """The composed formula of a digest, for those composed: not compared, only worded."""
+    conditions: dict[str, str] = field(default_factory=dict)
+    """Each condition on the rows of a metric, held once by its id (see :func:`condition_id`),
+    which the metrics' ``rows`` list: many metrics share one relation's conditions."""
 
     def of(self, kind: str) -> dict[str, dict[str, Any]]:
         """The facts of one kind (``entity``, ``relationship``, ``property`` or ``metric``)."""
@@ -73,6 +76,7 @@ class World:
             'notes': self.notes,
             'digests': self.digests,
             'texts': self.texts,
+            'conditions': self.conditions,
         }
 
     @classmethod
@@ -86,7 +90,15 @@ class World:
             notes=list(data.get('notes') or []),
             digests=dict(data.get('digests') or {}),
             texts=dict(data.get('texts') or {}),
+            conditions=dict(data.get('conditions') or {}),
         )
+
+    def resolved(self, facts: dict[str, Any]) -> dict[str, Any]:
+        """A metric's ``facts`` with its ``rows`` as the conditions' texts, not their ids."""
+        rows = facts.get('rows')
+        if not rows or not any(r in self.conditions for r in rows):
+            return facts
+        return {**facts, 'rows': [self.conditions.get(r, r) for r in rows]}
 
 
 def world_of(
@@ -167,7 +179,22 @@ def world_of(
         }
     found = all_metrics(graph, ontology)
     by_name: dict[str, list[dict[str, Any]]] = {}
+    rows_of: dict[str, list[str]] = {}
+
+    def rows(column: Node) -> list[str]:
+        # A relation's columns share most of their conditions, and a world holds each once.
+        if column.id not in rows_of:
+            ids = []
+            for text in sorted(_rows(graph, pinner, column)):
+                text = _bounded(text)
+                key = condition_id(text)
+                world.conditions[key] = text
+                ids.append(key)
+            rows_of[column.id] = ids
+        return rows_of[column.id]
+
     for metric in found:
+        held = [graph.nodes[c.id] for c in metric.columns if c.id in graph.nodes]
         by_name.setdefault(metric.name, []).append(
             {
                 'name': metric.name,
@@ -189,13 +216,11 @@ def world_of(
                 'synonyms': list(metric.synonyms),
                 'columns': sorted(c.column for c in metric.columns),
                 'rows': sorted(
-                    {
-                        c
-                        for column in metric.columns
-                        if column.id in graph.nodes
-                        for c in _rows(graph, pinner, graph.nodes[column.id])
-                    }
+                    {c for column in held for c in rows(column)}, key=world.conditions.__getitem__
                 ),
+                # A formula composed only so far (MAX_COMPOSED) reads alike past where it stops,
+                # so the digest of its whole way to source says whether it changed there.
+                'digest': _digest_of(formulas, held) if any(not c.complete for c in metric.columns) else None,
                 'evidence': _evidence(metric.evidence),
             }
         )
@@ -206,6 +231,33 @@ def world_of(
 
 _FILTERS = ('WHERE', 'HAVING', 'QUALIFY')
 """The clauses that keep some rows and leave out the rest."""
+MAX_CONDITION = 2000
+"""The longest condition on a metric's rows a world holds in full; a longer one is held by its
+clause and the digest of its text, as :data:`konstruct.core.sql.MAX_CANONICAL` holds a formula."""
+
+
+def condition_id(text: str) -> str:
+    """The id a world holds a condition under: the same text has the same id in every world."""
+    return hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:20]
+
+
+def _bounded(text: str) -> str:
+    """``text`` (``WHERE: ...``), or past :data:`MAX_CONDITION`, its clause and its digest."""
+    if len(text) <= MAX_CONDITION:
+        return text
+    from konstruct.core.sql import DIGEST
+
+    label, _, body = text.partition(': ')
+    digest = hashlib.sha256(body.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+    return f"{label}: {DIGEST}('{digest}')"
+
+
+def _digest_of(formulas: Formulas, columns: list[Node]) -> str | None:
+    """One digest of the whole way to source of ``columns``' formulas (see :class:`Formulas`)."""
+    if not columns:
+        return None
+    found = sorted(formulas.digest(c) for c in columns)
+    return hashlib.sha256('|'.join(found).encode()).hexdigest()
 
 
 def _rows(graph: Graph, pinner: Any, column: Node) -> set[str]:
@@ -516,6 +568,10 @@ def world_diff(a: World, b: World) -> list[WorldChange]:
     changes: list[WorldChange] = []
     for kind in KINDS:
         old, new = a.of(kind), b.of(kind)
+        if kind == 'metric':
+            # Compared by the texts of their conditions, which equal ids stand for alike.
+            old = {k: a.resolved(v) for k, v in old.items()}
+            new = {k: b.resolved(v) for k, v in new.items()}
         removed = sorted(set(old) - set(new))
         added = sorted(set(new) - set(old))
         by_signature: dict[str, tuple[list[str], list[str]]] = {}
