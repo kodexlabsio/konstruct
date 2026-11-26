@@ -17,6 +17,10 @@ fn tables() -> Tables {
 }
 
 fn renderer(own: &str, packages: &[(&str, &str)]) -> Renderer {
+    renderer_for(own, packages, "prod")
+}
+
+fn renderer_for(own: &str, packages: &[(&str, &str)], target: &str) -> Renderer {
     let macros = Macros {
         packages: packages
             .iter()
@@ -25,6 +29,7 @@ fn renderer(own: &str, packages: &[(&str, &str)]) -> Renderer {
         own: own.into(),
         project_name: Some("shop".into()),
         variables: vec![("region".into(), "eu".into())],
+        target_name: target.into(),
     };
     Renderer::new(tables(), "duckdb", macros)
 }
@@ -37,6 +42,18 @@ fn render(sql: &str) -> String {
 
 fn fails(sql: &str) -> bool {
     renderer("", &[]).render(sql).is_err()
+}
+
+#[test]
+fn target_name_is_the_one_given() {
+    // The profile's target, DBT_TARGET or konstruct.toml names it; `prod` when none does.
+    assert_eq!(render("{{ target.name }}"), "prod");
+    let dev = renderer_for("", &[], "dev");
+    assert_eq!(
+        dev.render("{{ target.name }}|{{ target.get('name') }}|{{ target['name'] }}")
+            .unwrap(),
+        "dev|dev|dev"
+    );
 }
 
 #[test]

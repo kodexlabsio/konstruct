@@ -684,6 +684,8 @@ class _Worlds:
             'rendered' if rendered else 'compiled',
             _digest([(where, _lasting(m), _lasting(c), i, p) for where, m, c, i, p in self.manifests]),
             _digest(self.integrity),
+            # The target a model is read for may come from outside the repository.
+            _digest(dbt.target_environment()),
         ]
         self.directory = snapshot.user_cache('timeline') if cache else None
         if self.directory is not None and not snapshot.private_directory(self.directory):
@@ -926,6 +928,7 @@ class _Worlds:
                 keep=config.inside,
                 compiled_from=None if self.rendered else inputs,
                 packages=packages,
+                target=dbt.target_name(project, config.dbt_target),
             )
             written.append(project.manifest_path)
             jsonio.write_text(project.manifest_path, jsonio.dumps(at.manifest))

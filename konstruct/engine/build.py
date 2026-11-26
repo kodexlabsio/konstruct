@@ -835,7 +835,13 @@ class Builder:
                 loaded = None  # the dbt artefacts link outside the project, which needs trust
             else:
                 self.watch(*artefacts)
-                loaded = dbt.load(project, self.graph, dialect=self.config.dialect, keep=self.config.inside)
+                loaded = dbt.load(
+                    project,
+                    self.graph,
+                    dialect=self.config.dialect,
+                    keep=self.config.inside,
+                    target=self.config.dbt_target,
+                )
             entry = {
                 'input': 'dbt',
                 'name': project.name,

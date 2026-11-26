@@ -68,7 +68,8 @@ def known_packages(project_root: Path, macro_packages: Iterable[str]) -> set[str
 
 
 class Renderer:
-    """Renders models of one dbt project, with its macros and its installed packages' macros."""
+    """Renders models of one dbt project, with its macros and its installed packages' macros, for
+    the target ``target_name`` (``prod`` by default: :func:`konstruct.inputs.dbt.target_name`)."""
 
     def __init__(
         self,
@@ -78,6 +79,7 @@ class Renderer:
         adapter_type: str | None = None,
         macro_paths: list[Path] | None = None,
         keep: Callable[[Iterable[Path]], list[Path]] | None = None,
+        target_name: str | None = None,
     ) -> None:
         macros = manifest.get('macros') or {}
         known = known_packages(
@@ -91,6 +93,7 @@ class Renderer:
             macro_paths=macro_paths,
             keep=keep,
             variables=project_vars(project_root, project_name, known),
+            target_name=target_name,
         )
         self.adapter_type: str = self._core.adapter_type
 
