@@ -1995,7 +1995,7 @@ def _rounded(node: exp.Expr | None) -> exp.AggFunc | None:
     constant factor or a ``FILTER``, which change it."""
     while node is not None and not isinstance(node, exp.AggFunc):
         if isinstance(node, (exp.Paren, exp.Cast, exp.TryCast, exp.Round)) or (
-            isinstance(node, exp.Coalesce) and len(node.expressions) == 1 and node.expressions[0].is_number
+            isinstance(node, exp.Coalesce) and len(node.expressions) == 1 and _nothing(node.expressions[0])
         ):
             node = node.this
         else:

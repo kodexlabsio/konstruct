@@ -1128,3 +1128,21 @@ def test_a_filter_keeps_null_only_where_a_missing_row_can_pass_it(condition: str
     from konstruct.analysis.conflicts import _keeps_null
 
     assert _keeps_null(condition, None) is keeps
+
+
+@pytest.mark.parametrize(
+    ('sql', 'through'),
+    [
+        ('ROUND(COALESCE(SUM(x), 0), 2)', True),
+        ('COALESCE(SUM(x), 0.0)', True),
+        # An empty group's sum is NULL, which COALESCE makes 5: another value, not a rounding.
+        ('COALESCE(SUM(x), 5)', False),
+        ('COALESCE(SUM(x), -1)', False),
+    ],
+)
+def test_a_roll_up_is_read_through_coalesce_to_zero_only(sql: str, through: bool) -> None:
+    import sqlglot
+
+    from konstruct.analysis.conflicts import _rounded
+
+    assert (_rounded(sqlglot.parse_one(sql)) is not None) is through
