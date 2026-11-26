@@ -974,6 +974,11 @@ def review(
     return result
 
 
+def _spelt(words: str) -> str:
+    """``words`` without case, spaces or underscores, as names that differ only so are one name."""
+    return re.sub(r'[\s_]', '', words).lower()
+
+
 def _resolves(graph: Graph, label: str) -> bool:
     """Whether ``label`` names a column of ``graph``."""
     from konstruct.analysis.query import QueryError, resolve_one
@@ -1082,8 +1087,13 @@ def _meaning(
         # A was and a now that read alike is no change for those who read the number: an entity
         # counted by its key in a new model that holds it (``the number of distinct values of
         # [customer id]`` at both) is the same count.
-        alike = before is not None and after is not None and plain.formula(before) == plain.formula(after)
-        same = alike and facts.get('source') == 'entity count'
+        # A key named in another case or spelling (``customer_id`` as ``CustomerID``) is one key.
+        same = (
+            before is not None
+            and after is not None
+            and facts.get('source') == 'entity count'
+            and _spelt(plain.formula(before)) == _spelt(plain.formula(after))
+        )
         if before is not None and (before == after or same) and not upstream:
             fields = [f for f in fields if f != 'formula']
         # The same condition, now in another model, keeps the rows the number is computed over.
