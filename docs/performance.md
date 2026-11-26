@@ -124,10 +124,10 @@ CPU time counts Konstruct's process and the worker processes the builds start; t
 
 | Run | CPU time | Wall time |
 |---|---:|---:|
-| `Project.review` against the commit before | 20.8 s | 13.4 s |
-| `Project.review_effect(seeds=True)`: the review and the data effect | 18.9 s | 11.0 s |
+| `Project.review` against the commit before | 24.5 s | 14.3 s |
+| `Project.review_effect(seeds=True)`: the review again, and the data effect | 25.6 s | 15.8 s |
 
-`uv run .kodex/scripts/review_benchmark.py` measures both on your machine; `--models` and `--rows` set the size.
+`uv run .kodex/scripts/review_benchmark.py` produced these, one run after the other in one process, and measures both on your machine; `--models` and `--rows` set the size.
 
 ## Checking Semantic Layers
 
