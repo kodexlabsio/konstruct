@@ -621,3 +621,39 @@ def test_a_column_description_that_is_not_text_is_read_as_its_text() -> None:
         'models:\n  - name: m\n    columns: [{name: c, description: [1]}, {name: d, description: 7}]\n'
     )
     assert facts['descriptions'] == {'m': '', 'm.c': '[1]', 'm.d': '7'}
+
+
+def _over_limit(levels: int, where: str = '') -> str:
+    parts = [f'c0 as (select customer_id, amount as a from raw.orders{where})']
+    parts += [
+        f'c{i} as (select l.customer_id, l.a + r.a as a from c{i - 1} l join c{i - 1} r on l.customer_id = r.customer_id)'
+        for i in range(1, levels + 1)
+    ]
+    return (
+        'create table main.ltv as with '
+        + ', '.join(parts)
+        + f' select customer_id, sum(a) as total from c{levels} group by 1'
+    )
+
+
+@pytest.mark.parametrize('kind', ['unparsed', 'past the reading limit'])
+def test_a_sql_file_that_cannot_be_read_at_a_side_is_unread_never_unchanged(repo: Path, kind: str) -> None:
+    """A SQL file whose head does not parse is not a relation removed while still there, and one
+    whose statement reads a relation past MAX_READINGS at both sides is not "no change": each is a
+    relation that could not be read at that side, which a check of breaking changes and the review
+    name, never an all clear."""
+    from konstruct.core.sql import MAX_READINGS
+
+    levels = MAX_READINGS.bit_length()
+    if kind == 'unparsed':
+        head = BASE_LTV.replace('sum(amount) as total', 'sum(amount as total')
+    else:
+        (repo / 'sql' / 'ltv.sql').write_text(_over_limit(levels))
+        git(repo, 'commit', '-qam', 'over the limit')
+        Project(repo).build()
+        head = _over_limit(levels, " where status <> 'void'")
+    (repo / 'sql' / 'ltv.sql').write_text(head)
+    result = Project(repo).diff(base='HEAD')
+    (change,) = [r for r in result.relations if r.label == 'ltv']
+    assert change.status == 'modified' and 'head' in change.unread, (change.status, change.unread)
+    assert not result.summary().startswith('No change')

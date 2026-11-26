@@ -1252,18 +1252,28 @@ def compare_model(
 def compare_sql_file(
     context: Context, path: str, before: str | None, after: str | None
 ) -> list[RelationChange]:
-    """How each relation a SQL file builds changed between two versions of the file."""
-    from konstruct.core.sql import strip_templating
+    """How each relation a SQL file builds changed between two versions of the file. A version
+    that does not parse, or a statement whose column lineage failed, is a relation that could not
+    be read at that side: its columns are unknown, never removed or unchanged."""
+    from konstruct.core.sql import LINEAGE_FAILED, strip_templating
 
     sides: dict[str, dict[str, StatementLineage]] = {'before': {}, 'after': {}}
+    # Why each relation, or the whole file (under None), could not be read at a side.
+    unread: dict[str, dict[str | None, str]] = {'before': {}, 'after': {}}
     for side, text in (('before', before), ('after', after)):
         if text is None:
             continue
         for statement in context.lineage(strip_templating(text), None, None, None):
-            if statement.target and statement.columns:
+            failed = [e for e in statement.errors if e.startswith(LINEAGE_FAILED)]
+            if statement.kind == 'unparsed':
+                unread[side][None] = statement.errors[0] if statement.errors else 'it does not parse'
+            elif statement.target and failed:
+                unread[side][statement.target] = failed[0]
+            elif statement.target and statement.columns:
                 sides[side][statement.target] = statement
+    named = {t for side in unread.values() for t in side if t is not None}
     changes = []
-    for target in sorted(set(sides['before']) | set(sides['after'])):
+    for target in sorted(set(sides['before']) | set(sides['after']) | named):
         node = context.graph.node_for_relation(target)
         label = context.graph.label(node) if node else target.rsplit('.', 1)[-1]
         old, new = sides['before'].get(target), sides['after'].get(target)
@@ -1275,6 +1285,15 @@ def compare_sql_file(
             node_id=node.id if node else None,
             read=bool(node is not None and context.graph.out_edges(node.id, 'feeds')),
         )
+        for side, name in (('before', 'base'), ('after', 'head')):
+            reason = unread[side].get(target) or unread[side].get(None)
+            if reason is not None:
+                change.unread[name] = reason
+                change.note = f'could not compare the {side} version: {reason}'
+        if change.unread:
+            change.status = 'modified'
+            changes.append(change)
+            continue
         _compare_statements(context, change, node, old, new, before if old else None, after if new else None)
         changes.append(change)
     return changes
