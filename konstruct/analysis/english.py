@@ -1251,11 +1251,14 @@ class Plain:
         return f'{label}{sep}{printed}' if sep else printed
 
     def formula(self, sql: str) -> str:
+        """``sql`` in words, or as its SQL in a code span where the words would nest past what a
+        reader follows (:func:`nesting`)."""
         try:
             tree = sqlglot.parse_one(sql, read=self.dialect)
         except PARSE_ERRORS:
             return f'`{sql}`'
-        return self.wording.sentence(tree)
+        said = self.wording.sentence(tree)
+        return f'`{self.wording.sql(tree)}`' if nesting(said) else said
 
     def filter(self, text: str) -> Filter | None:
         """``text``, a recorded condition, as a filter, or None for one that is not a filter of the
@@ -1377,6 +1380,30 @@ class Plain:
                 )
             return f'now {"leaves out" if found.excludes else "keeps only"} {found.rows} {found.which}'
         return None
+
+
+FORMULA_DEPTH = 3
+"""The most brackets inside brackets the words of a formula hold, and the most branches of a set
+operation past two they name, before the formula is shown as its SQL, which then reads more
+plainly than the words."""
+
+
+def nesting(words: str) -> bool:
+    """Whether ``words`` nest more deeply than :data:`FORMULA_DEPTH`: in brackets, outside code
+    spans and quoted text, or in the branches of a set operation."""
+    depth = deepest = 0
+    quoted: str | None = None
+    for character in words:
+        if quoted is not None:
+            quoted = None if character == quoted else quoted
+        elif character in "`'":
+            quoted = character
+        elif character == '(':
+            depth += 1
+            deepest = max(deepest, depth)
+        elif character == ')':
+            depth -= 1
+    return deepest > FORMULA_DEPTH or words.count('or, in another branch,') > FORMULA_DEPTH - 1
 
 
 _LABELLED = re.compile(r'^[A-Z][A-Z ,]*: ')

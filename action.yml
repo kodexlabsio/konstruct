@@ -347,24 +347,51 @@ runs:
         quiet="$(jq -r '.quiet' "$REVIEW")"
         failed="$(jq -r '.failed // false' "$REVIEW")"
         text="$(cat "$COMMENT")"
-        if [ "$GATE" = "failed" ] || { [ -n "$GATE" ] && [ "$quiet" != "true" ]; }; then
-          quiet=false
-          # A review that failed shows the column-level report, which already holds the gate's.
-          if [ "$failed" != "true" ]; then
-            text="$(printf '%s\n\n%s' "$text" "$(cat "$GATE_REPORT")")"
-          fi
+        # A reviewer reads a short comment: past about 10 KB, it is cut at a paragraph, closing a
+        # collapsed section the cut leaves open, and points to the job summary, which holds it all.
+        budget=10000
+        if [ -n "${GITHUB_RUN_ID:-}" ]; then
+          rest="<sub>The rest is in the [job summary](${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${GITHUB_RUN_ID}).</sub>"
+        else
+          rest='<sub>The rest is in the job summary.</sub>'
         fi
-        # A comment holds 65,536 characters: past what the marker leaves, the rest is cut, at a
-        # line, closing a collapsed section the cut leaves open.
-        if [ "${#text}" -gt 65000 ]; then
-          cut="${text:0:64780}"
-          cut="${cut%$'\n'*}"
+        # The text cut at a paragraph before LIMIT characters (at a line, if that leaves too little),
+        # with a collapsed section the cut leaves open closed.
+        shorten() {
+          if [ "${#1}" -le "$2" ]; then
+            printf '%s' "$1"
+            return
+          fi
+          local cut="${1:0:$2}" paragraph
+          paragraph="${cut%$'\n\n'*}"
+          if [ "${#paragraph}" -gt $(($2 / 2)) ]; then cut="$paragraph"; else cut="${cut%$'\n'*}"; fi
+          local opened closed
           opened="$(grep -c '<details>' <<< "$cut" || true)"
           closed="$(grep -c '</details>' <<< "$cut" || true)"
           if [ "$opened" -gt "$closed" ]; then
             cut="$(printf '%s\n\n</details>' "$cut")"
           fi
-          text="$(printf '%s\n\n%s' "$cut" '<sub>The rest is cut, as a comment holds no more; the job summary has it.</sub>')"
+          printf '%s' "$cut"
+        }
+        whole="$text"
+        gate=""
+        if [ "$GATE" = "failed" ] || { [ -n "$GATE" ] && [ "$quiet" != "true" ]; }; then
+          quiet=false
+          # A review that failed shows the column-level report, which already holds the gate's.
+          if [ "$failed" != "true" ]; then
+            gate="$(cat "$GATE_REPORT")"
+          fi
+        fi
+        if [ -n "$gate" ]; then
+          # The gate's findings always follow the review, which is cut to leave room for them.
+          room=$((budget - ${#gate} - 300))
+          text="$(shorten "$text" $((room > 2000 ? room : 2000)))"
+          whole="$(printf '%s\n\n%s' "$whole" "$gate")"
+          text="$(printf '%s\n\n%s' "$text" "$gate")"
+        fi
+        text="$(shorten "$text" "$budget")"
+        if [ "${#text}" -lt "${#whole}" ]; then
+          text="$(printf '%s\n\n%s' "$text" "$rest")"
         fi
         # Only a comment this token wrote is ours: anyone can start a comment with the marker.
         login="$(gh api user --jq .login 2>/dev/null || true)"

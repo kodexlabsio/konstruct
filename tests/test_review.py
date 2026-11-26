@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -671,7 +672,9 @@ def test_changes_are_ranked_by_consequence() -> None:
     text = review.markdown()
     # The approved definition, departed from, is shown whatever the data says; changes the data
     # shows moving nothing are collapsed, and an unmoved proposal is not counted in the title.
-    assert [line.split('**')[1] for line in text.splitlines() if line.startswith('**')] == [
+    assert [
+        line.split('**')[1] for line in text.splitlines() if line.startswith('**') and line[-3:] != ':**'
+    ] == [
         'approved',
         'big',
         'small',
@@ -683,8 +686,8 @@ def test_changes_are_ranked_by_consequence() -> None:
     assert '<details><summary>More numbers whose meaning changes: read, agreed</summary>' in text
     assert '<details><summary>Checked, no change on the data: still, unmoved</summary>' in text
     assert (
-        '<details><summary>1 other number may change meaning (proposed from the SQL, check each)</summary>'
-        '\n\n- **proposal** is now b.\n'
+        '**1 other number computed in the SQL may change meaning (proposed by Konstruct, check each):**'
+        '\n\n- **proposal**: is now b.\n'
     ) in text
     assert review.to_dict()['changes'][0]['declared'] is True
     assert review.to_dict()['changes'][-1]['declared'] is False
@@ -700,54 +703,146 @@ def test_a_proposal_a_dashboard_reads_is_not_declared() -> None:
         'main', 'working tree', changes=sorted([other, read], key=MeaningChange.rank), command='c'
     )
     assert not read.declared and [c.name for c in review.changes] == ['read', 'other']
-    assert review.title().startswith('No declared business number changes meaning; 2 numbers')
+    assert review.title() == '2 numbers computed in the SQL may change meaning (check each)'
     assert _change('measure', readers=[Reader('Dash', 'Looker')]).declared  # a BI tool's own measure
 
 
-def test_with_no_declared_number_the_first_line_asserts_no_change_of_meaning() -> None:
-    """A number Konstruct proposes from the SQL is right about half the time on pull requests it
-    was not tuned on, so the first line only says how many may change meaning; the comment lists
-    them collapsed, one line each, and never gives the all clear while a changed model was not read."""
-    proposals = [_change(f'n{i}', proposed=True, columns=[f'mart.n{i}']) for i in range(4)]
-    review = Review('main', 'working tree', changes=proposals, command='c')
-    assert (
-        review.title()
-        == 'No declared business number changes meaning; 4 numbers computed in the SQL may (check each)'
+def _likely(name: str, kind: str) -> MeaningChange:
+    """A number Konstruct proposes, with a change of ``kind``: a filter, a formula, a join, a cast
+    or a condition moved to another model."""
+    model = f'mart.{name.replace(" ", "_")}'
+    facts: dict[str, Any] = {'proposed': True, 'columns': [model], 'headline': 'is computed over other rows'}
+    if kind == 'filter':
+        facts |= {'fields': ['rows'], 'rows_added': ["WHERE: orders.status = 'completed'"]}
+    elif kind == 'formula':
+        facts |= {
+            'formula_before': 'SUM(orders.amount)',
+            'formula_after': 'SUM(orders.amount) / 100',
+            'headline': 'is now (the sum of [amount]) divided by 100, not the sum of [amount]',
+        }
+    elif kind == 'join':
+        facts |= {'fields': ['rows'], 'rows_added': ['LEFT JOIN ON: orders.id = payments.order_id']}
+    elif kind == 'cast':
+        facts |= {
+            'formula_before': 'SUM(orders.amount)',
+            'formula_after': 'SUM(CAST(orders.amount AS DECIMAL(10, 2)))',
+            'cast_only': True,
+            'headline': 'is now the sum of ([amount] as a number with 2 decimal places), not the sum of [amount]',
+        }
+    elif kind == 'moved':
+        facts |= {'fields': ['rows'], 'rows_moved': ["WHERE: orders.status = 'completed'"]}
+    return _change(name, **facts)
+
+
+def test_with_no_declared_number_the_first_line_names_the_likeliest_changes() -> None:
+    """Konstruct's proposals are right about half the time on pull requests it was not tuned on,
+    but some kinds of change far more often than others: the first line names up to three numbers
+    whose change is a filter or a formula, each with the change itself, then how many more may
+    change; a join, a cast or a condition moved elsewhere is only counted, and listed after."""
+    changes = [
+        _likely('moved total', 'moved'),
+        _likely('cast total', 'cast'),
+        _likely('joined total', 'join'),
+        _likely('average order value', 'filter'),
+        _likely('revenue', 'formula'),
+    ]
+    review = Review('main', 'working tree', changes=sorted(changes, key=MeaningChange.rank), command='c')
+    assert [c.name for c in review.changes] == [
+        'average order value',
+        'revenue',
+        'joined total',
+        'cast total',
+        'moved total',
+    ]
+    assert review.title() == (
+        "Average order value: rows now need `orders.status = 'completed'`; "
+        'revenue: is now (the sum of \\[amount\\]) divided by 100, not the sum of \\[amount\\]; '
+        '3 more numbers computed in the SQL may change meaning (check each)'
     )
-    assert review.summary() == (
-        'No declared business number changes meaning; 4 numbers computed in the SQL may change meaning.'
-    )
+    assert review.summary() == '5 numbers computed in the SQL may change meaning.'
     text = review.markdown()
     assert (
-        '<details><summary>4 numbers may change meaning (proposed from the SQL, check each)</summary>' in text
-    )
-    assert '- **n0** is now b.\n- **n1** is now b.\n' in text
-    assert not any(line.startswith('**n') for line in text.splitlines())
+        '**5 numbers computed in the SQL may change meaning (proposed by Konstruct, check each):**\n\n'
+        "- **average order value** (`mart`): rows now need `orders.status = 'completed'`.\n"
+    ) in text
+    assert '- **cast total** (`mart`): is now the sum of' in text
     review.unreadable = [{'path': 'models/x.sql', 'relation': 'x', 'side': 'head', 'reason': 'bad'}]
-    assert review.title() == (
-        '1 changed model could not be read, so its numbers were not checked; '
-        '4 numbers computed in the SQL may change meaning (check each)'
+    assert review.title().startswith(
+        '1 changed model could not be read, so its numbers were not checked; average order value: '
     )
     review.unreadable = []
     review.unchecked = ['n9 is no longer proposed as a number at the head, though mart.n9 is still there']
     # A proposal that could not be compared comes after the numbers that may change, not before.
-    assert review.title() == (
-        'No declared business number changes meaning; 4 numbers computed in the SQL may (check each); '
-        '1 more proposed number was not compared'
-    )
+    assert review.title().endswith('(check each); 1 more proposed number was not compared')
+    unlikely = Review('main', 'working tree', changes=changes[:3], command='c')
+    assert unlikely.title() == '3 numbers computed in the SQL may change meaning (check each)'
     alone = Review('main', 'working tree', unchecked=review.unchecked, command='c')
     assert alone.title() == '1 number Konstruct proposed could not be compared' and not alone.quiet
-    many = Review(
-        'main',
-        'working tree',
-        changes=[_change(f'n{i}', proposed=True, columns=[f'm{i % 2}.n{i}']) for i in range(31)],
-        command='c',
-    )
-    assert (
-        '<summary>31 numbers may change meaning (proposed from the SQL, check each), in 2 models</summary>'
-        in many.markdown()
-    )
     assert Review('main', 'working tree', command='c').title() == 'No business number changes meaning'
+
+
+def test_a_filter_replaced_names_what_the_rows_needed() -> None:
+    change = _likely('average order value', 'filter')
+    change.rows_removed = ["WHERE: orders.status <> 'cancelled'"]
+    assert change.certainty() == 0
+    assert change.brief() == (
+        "rows now need `orders.status = 'completed'` (was `orders.status <> 'cancelled'`)"
+    )
+    change.rows_added.append('HAVING: COUNT(*) > 1')
+    assert change.brief().endswith(', and 2 more filters change')
+    change.rows_added.append('LEFT JOIN ON: orders.id = payments.order_id')
+    assert change.certainty() == 2  # a join changed beside the filter
+
+
+def test_the_comment_lists_five_numbers_and_the_rest_by_model() -> None:
+    """A reviewer reads a short list: five numbers one line each, by their short names, and the
+    rest by model, collapsed."""
+    many = [
+        _change(f'n{i} by day and store (m{i % 2})', proposed=True, columns=[f'm{i % 2}.n{i}'])
+        for i in range(31)
+    ]
+    text = Review('main', 'working tree', changes=many, command='c').markdown()
+    listed = [line for line in text.splitlines() if line.startswith('- **')]
+    assert listed[0] == '- **n0** (`m0`): is now b.' and len(listed) == 5
+    assert '<details><summary>26 more, in 2 models</summary>' in text
+    assert '- `m1` (13): n5, n7, n9,' in text
+
+
+def test_a_formula_nested_past_what_a_reader_follows_is_shown_as_sql() -> None:
+    words = Plain('duckdb')
+    assert words.formula('UNION(FALSE, FALSE, FALSE, FALSE)') == '`UNION(FALSE, FALSE, FALSE, FALSE)`'
+    assert (
+        words.formula('UNION(a.x, a.y, a.z)') == '[x] or, in another branch, [y] or, in another branch, [z]'
+    )
+    deep = 'ROUND(0.75 * (0.6 * (AVG(a.t) - (0.5 * MAX(a.t)))), 2)'
+    assert words.formula(deep) == f'`{deep}`'
+    assert (
+        words.formula('SUM(a.amount) / COUNT(a.id)')
+        == '(the sum of [amount]) divided by (the number of rows in which [id] has a value)'
+    )
+
+
+def test_the_comment_never_names_a_reading_or_cuts_sql() -> None:
+    """How Konstruct tells two readings of a table apart is not shown, and a piece of SQL too long
+    to show whole is not shown at all."""
+    long = 'SUM(' + ' + '.join(f'orders.amount_{i}' for i in range(60)) + ')'
+    change = _change(
+        'idle ratio',
+        term=True,
+        proposed=False,
+        formula_before='SUM(orders.amount)',
+        formula_after=long,
+        columns=['mart.idle_ratio'],
+        rows_added=['WHERE: "metering_history#(stg_metering_history#1/1)".credits > 0'],
+        english=['it was `SUM(snowflake."metering_history#(stg_metering_history#1/1)".credits)`'],
+    )
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert '#(' not in text and '#1/1' not in text and 'metering_history.credits' in text
+    assert '...' not in text
+    assert (
+        'The formula changed; it is too long to show here, and `konstruct explain mart.idle_ratio` shows it.'
+        in text
+    )
 
 
 def test_the_comment_fits_a_github_comment() -> None:
@@ -761,8 +856,9 @@ def test_the_comment_fits_a_github_comment() -> None:
 
 def test_the_comment_leads_with_the_number_and_keeps_its_detail_short() -> None:
     """The first line says the number and what changed, never the expanded lineage; the detail
-    cuts a subquery and a long sentence short; past ten, the rest are listed by model."""
-    from konstruct.analysis.review import HEADLINE, SENTENCE
+    cuts a subquery short and leaves out a sentence too long to read; past five, the rest are
+    listed by model."""
+    from konstruct.analysis.review import SENTENCE
 
     subquery = 'DATEADD((SELECT TRIM(s.id) AS id, TRIM(s.customer_id) FROM db.main.subscriptions AS s), 1, x)'
     top = _change(
@@ -777,10 +873,10 @@ def test_the_comment_leads_with_the_number_and_keeps_its_detail_short() -> None:
     )
     rest = [_change(f'n{i}', plain=['p'], columns=[f'mart_{i % 2}.n{i}'], term=True) for i in range(14)]
     review = Review('main', 'working tree', changes=[top, *rest], command='c')
-    title = review.title()
-    assert len(title) < HEADLINE + 80 and title.startswith('churn rate is now the sum of') and '...' in title
+    assert review.title() == 'churn rate has a new formula, and 14 more numbers change meaning'
     text = review.markdown()
     assert 'FROM db.main.subscriptions' not in text and '(SELECT ...)' in text
+    assert 'z z' not in text and '; and more, too long to show here.' in text
     assert all(len(line) < SENTENCE * 3 for line in text.splitlines())
     assert '<summary>12 more numbers whose meaning changes, in 2 models</summary>' in text
     assert '- `mart_0` (6): n2, n4, n6, n8, n10, n12\n- `mart_1` (6): n3, n5, n7, n9, n11, n13\n' in text

@@ -234,6 +234,7 @@ def _comment(
     login: str = '',
     text: str = '### Konstruct: 1 business number changes meaning.\n',
     failed: bool = False,
+    run: str = '',
 ) -> list[str]:
     tmp_path.mkdir(exist_ok=True)
     (tmp_path / 'review.md').write_text(text)
@@ -251,6 +252,8 @@ def _comment(
         'REPO': 'acme/data',
         'COMMENTS': existing,
         'LOGIN': login,
+        'GITHUB_SERVER_URL': 'https://github.com',
+        'GITHUB_RUN_ID': run,
     }
     done, log = _run('Comment on the pull request', tmp_path, env)
     assert done.returncode == 0, done.stderr
@@ -326,7 +329,24 @@ def test_the_comment_with_the_gate_fits_a_github_comment(tmp_path: Path) -> None
     assert len(body) < 65_536 and 'Gate failed' in body
     log = _comment(tmp_path / 'long', quiet=False, gate='failed', text='y\n' * 40_000)
     body = '\n'.join(log).split('--method POST', 1)[1]
-    assert len(body) < 65_536 and body.rstrip().endswith('the job summary has it.</sub>')
+    assert len(body) < 65_536 and 'Gate failed' in body
+
+
+def test_a_long_review_is_cut_short_and_points_to_the_job_summary(tmp_path: Path) -> None:
+    """A reviewer reads a short comment: past about 10 KB, the review is cut at a paragraph, a
+    collapsed section the cut leaves open is closed, the gate's findings still follow, and the
+    last line points to the job summary, which holds the whole review."""
+    paragraphs = '\n\n'.join(f'paragraph {i} ' + 'w' * 300 for i in range(100))
+    text = f'### Konstruct: n\n\n<details><summary>For engineers</summary>\n\n{paragraphs}\n\n</details>\n'
+    log = _comment(tmp_path, quiet=False, gate='failed', text=text, run='42')
+    body = '\n'.join(log).split('--method POST', 1)[1]
+    assert 9_000 < len(body) < 10_500
+    head, _, note = body.rpartition('<sub>The rest is in the [job summary]')
+    assert note.startswith('(https://github.com/acme/data/actions/runs/42).</sub>')
+    assert head.count('<details>') == head.count('</details>') and 'Gate failed: 1 finding.' in head
+    assert head.split('\n\n</details>')[0].rstrip().endswith('w' * 300)
+    short = _comment(tmp_path / 'short', quiet=False, text='### Konstruct: n\n\nshort\n')
+    assert 'job summary' not in '\n'.join(short)
 
 
 def test_a_failed_review_shows_the_gate_once(tmp_path: Path) -> None:
@@ -377,8 +397,8 @@ def test_a_comment_cut_short_closes_the_section_it_cuts(tmp_path: Path) -> None:
     text = '### Konstruct: n\n\n<details><summary>many</summary>\n\n' + 'a long line of the section\n' * 4_000
     log = _comment(tmp_path, quiet=False, gate='', text=text)
     body = '\n'.join(log).split('--method POST', 1)[1]
-    head, _, note = body.rpartition('<sub>The rest is cut')
-    assert len(body) < 65_536 and note
+    head, _, note = body.rpartition('<sub>The rest is in the job summary')
+    assert len(body) < 10_500 and note
     assert head.rstrip().endswith('a long line of the section\n\n</details>')
     assert head.count('<details>') == head.count('</details>')
 

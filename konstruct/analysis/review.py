@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Collection
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
@@ -55,21 +55,31 @@ MEANING = ('formula', 'rows', 'filters', 'definition', 'grain', 'columns', 'unit
 alone is not a change of meaning."""
 SHOWN = 3
 """How many changes the markdown shows in full; the rest are listed in one line each, collapsed."""
-LISTED = 10
-"""How many of the rest are listed one by one; past it, they are listed by model."""
-POSSIBLE = 30
-"""How many of the numbers Konstruct proposes from the SQL are listed one line each; past it, they
-are listed by model."""
+LISTED = 5
+"""How many numbers the comment lists one by one, those shown in full among them; past it, the
+rest are listed by model, collapsed, so that a reviewer reads a short list."""
+NAMED = 3
+"""How many numbers the first line names when the project declares none: those whose kind of
+change is most often a real one (:meth:`MeaningChange.certainty`)."""
+TITLE = 320
+"""The most characters of the numbers the first line names; it names fewer rather than more."""
+BRIEF = 90
+"""The most characters of SQL that the first line and the list show of a change; longer SQL is
+not shown there, and never cut."""
 HEADLINE = 160
 """The most characters of what the first line says a change does to its number."""
 SENTENCE = 400
-"""The most characters of one sentence or piece of SQL in the detail."""
+"""The most characters of one sentence or piece of SQL in the detail; longer ones are left out,
+never cut."""
 LIMIT = 60_000
 """The most characters of the markdown, below the 65,536 a GitHub comment holds."""
 SEEDS = "the repository's sample data (dbt seeds, not production)"
 """What the data effect ran on when it ran on the seeds."""
 _READING = re.compile(r'"([A-Za-z_][\w$]*)#\([^"]*\)"')
 """A table named with the reading it was reached through (``"raw_orders#(stg_orders#1/1)"``)."""
+_LABEL = re.compile(r'(["`]?)([A-Za-z_][\w$]*)#(?=[\d(])(?:\d+(?:/\d+)*)?(?:\([^()"`]*\))*\1')
+"""A table named with any reading of it, quoted or not (``"orders#(stg_orders#1/1)"``,
+``orders#1/2``): how Konstruct tells readings apart, which a reader is not shown."""
 WITHOUT_NULLS = 'the two are equal on every input where no value is missing and every group has rows'
 """What the review adds to a new formula equal to the old one but for missing values and empty
 groups (``COUNT(*) FILTER (WHERE p)`` and ``SUM(CASE WHEN p THEN 1 ELSE 0 END)``)."""
@@ -275,6 +285,8 @@ class MeaningChange:
     """Whether a column that holds it is in the graph, so the models on its way are known."""
     direct: bool = field(default=False, repr=False, compare=False)
     """Whether the change alters the model that computes it, not only models on its way."""
+    cast_only: bool = field(default=False, repr=False, compare=False)
+    """Whether its formula changes only in what it casts its values to."""
 
     @property
     def departs(self) -> bool:
@@ -332,7 +344,8 @@ class MeaningChange:
         return not (self.proposed and self.definition is None and self.moved is False)
 
     def rank(self) -> tuple[Any, ...]:
-        """The order of consequence, as a sort key: smaller first."""
+        """The order of consequence, as a sort key: smaller first. Among numbers alike in all
+        else, a kind of change that is more often a real one comes first."""
         moved = {True: 0, None: 1, False: 2}[self.moved]
         governed = self.definition is not None and self.definition.status in ('approved', 'agreed')
         return (
@@ -342,10 +355,69 @@ class MeaningChange:
             not self.readers,
             not governed,
             self.proposed,
+            self.certainty(),
             not self.direct,
             -self.size,
             self.name,
         )
+
+    def certainty(self) -> int:
+        """How often a change of this kind is a real change of the number's meaning, as a rank,
+        smaller first: ``0`` a filter added or removed with no join or grouping changed beside it,
+        ``1`` a formula changed other than in its casts, ``2`` any other change of its rows (a
+        join, a grouping, or a filter beside them), ``3`` a formula changed only in its casts, or
+        a condition moved to another model. On the public dbt pull requests the review was
+        measured on, the first two were real changes about nine times in ten and eight in ten,
+        the third about half the time, and the last almost never."""
+        conditions = [*self.rows_added, *self.rows_removed]
+        filters = [c for c in conditions if _condition(c) == 'filter']
+        if self.rows_moved:
+            return 3
+        if filters:
+            return 0 if len(filters) == len(conditions) else 2
+        if 'formula' in self.fields and self.formula_before != self.formula_after:
+            return 3 if self.cast_only else 1
+        return 2
+
+    @property
+    def short(self) -> str:
+        """Its name in a few words: for a number Konstruct proposes, without the grain and the
+        relation its name gives (``gross profit`` for ``gross profit by day (daily_sales)``)."""
+        if not self.proposed:
+            return self.name
+        found = re.sub(r'\s*\([^()]*\)$', '', self.name).split(' by ', 1)[0].strip()
+        return found or self.name
+
+    @property
+    def model(self) -> str:
+        """The relation of the first column that holds it, or nothing."""
+        return self.columns[0].rpartition('.')[0] if self.columns else ''
+
+    def brief(self) -> str:
+        """What the change does to the number in a few words, as markdown, for the first line and
+        the list: a filter as the condition the rows now need or no longer need, a formula as
+        what it is now and was, in words when they are short and plain or else as SQL, and
+        otherwise what kind of change it is. SQL is shown whole or not at all."""
+        added = [_unlabelled(_bare(c)) for c in self.rows_added if _condition(c) == 'filter']
+        removed = [_unlabelled(_bare(c)) for c in self.rows_removed if _condition(c) == 'filter']
+        found = None
+        if len(added) == 1 and len(removed) == 1 and _fits(added[0] + removed[0], BRIEF):
+            found = f'rows now need {code(added[0])} (was {code(removed[0])})'
+        elif added and _fits(added[0], BRIEF):
+            found = f'rows now need {code(added[0])}'
+        elif removed and _fits(removed[0], BRIEF):
+            found = f'rows no longer need {code(removed[0])}'
+        if found is not None:
+            more = len(added) + len(removed) - (2 if '(was ' in found else 1)
+            return found + (f', and {more} more filter{"s" if more != 1 else ""} change' if more else '')
+        formula = 'formula' in self.fields and self.formula_before != self.formula_after
+        if self.headline and _fits(self.headline, HEADLINE) and not _nested(self.headline):
+            return prose(self.headline)
+        if formula and self.formula_before and self.formula_after:
+            before, after = _short(_unlabelled(self.formula_before)), _short(_unlabelled(self.formula_after))
+            if before is not None and after is not None and _fits(before + after, BRIEF):
+                return f'is now {code(after)} (was {code(before)})'
+        return ' and '.join(_FALLBACK[f] for f in self.fields or ['definition'])
 
     def kind(self) -> str:
         """What kind of number it is, for a reader."""
@@ -377,23 +449,41 @@ class MeaningChange:
         return found
 
     def change(self) -> str:
-        """The change as SQL and where it is, as markdown, each piece of SQL cut short."""
+        """The change as SQL and where it is, as markdown; a piece of SQL too long to show whole
+        is left out, never cut."""
         where = f'in {", ".join(code(f) for f in self.files)}, ' if self.files else ''
-        parts = [f'the {_condition(c)} {code(_short(_bare(c)))} was removed' for c in self.rows_removed]
-        parts += [f'the {_condition(c)} {code(_short(_bare(c)))} was added' for c in self.rows_added]
-        parts += [
-            f'the {_condition(c)} {code(_short(_bare(c)))} moved to another model' for c in self.rows_moved
-        ]
+
+        def condition(text: str, done: str) -> str:
+            shown = _short(_unlabelled(_bare(text)))
+            kind = _condition(text)
+            return (
+                f'the {kind} {code(shown)} {done}'
+                if shown is not None
+                else f'a {kind} too long to show here {done}'
+            )
+
+        parts = [condition(c, 'was removed') for c in self.rows_removed]
+        parts += [condition(c, 'was added') for c in self.rows_added]
+        parts += [condition(c, 'moved to another model') for c in self.rows_moved]
+        before, after = (
+            _short(_unlabelled(f)) if f else 'none' for f in (self.formula_before, self.formula_after)
+        )
+        explain = code(f'konstruct explain {self.columns[0]}') if self.columns else code('konstruct explain')
         formula = ''
         if 'formula' in self.fields and self.formula_before == self.formula_after:
-            formula = f'The formula changes upstream of {code(_short(self.formula_after or "none"))}.'
+            formula = (
+                f'The formula changes upstream of {code(after)}.'
+                if after is not None
+                else f'The formula changes upstream of what {explain} shows.'
+            )
         elif 'formula' in self.fields:
             formula = (
-                f'The formula changed from {code(_short(self.formula_before or "none"))} to '
-                f'{code(_short(self.formula_after or "none"))}.'
+                f'The formula changed from {code(before)} to {code(after)}.'
+                if before is not None and after is not None
+                else f'The formula changed; it is too long to show here, and {explain} shows it.'
             )
-        elif self.formula_after:
-            formula = f'The formula {code(_short(self.formula_after))} is unchanged.'
+        elif self.formula_after and after is not None:
+            formula = f'The formula {code(after)} is unchanged.'
         said = (where + '; '.join(parts)) if parts else where.rstrip(', ')
         if said:
             said = said[:1].upper() + said[1:] + '.'
@@ -511,9 +601,10 @@ class MeaningChange:
 _SUBQUERY = re.compile(r'\(\s*SELECT\b', re.IGNORECASE)
 
 
-def _short(text: str, limit: int = SENTENCE) -> str:
-    """``text`` with each subquery in it as ``(SELECT ...)`` and, past ``limit`` characters, cut at
-    a word with ``...``: the detail says what changed, not every step of it."""
+def _short(text: str, limit: int = SENTENCE) -> str | None:
+    """``text`` with each subquery in it as ``(SELECT ...)``, or None when that is still longer
+    than ``limit`` characters: the detail says what changed, not every step of it, and shows a
+    piece of SQL whole or not at all."""
     found = str(text)
     start = 0
     while (match := _SUBQUERY.search(found, start)) is not None:
@@ -527,9 +618,19 @@ def _short(text: str, limit: int = SENTENCE) -> str:
             break
         found = f'{found[: match.start()]}(SELECT ...){found[end + 1 :]}'
         start = match.start() + len('(SELECT ...)')
-    if len(found) <= limit:
-        return found
-    return found[:limit].rsplit(' ', 1)[0].rstrip(' ,;(') + ' ...'
+    return found if len(found) <= limit else None
+
+
+def _fits(text: str, limit: int) -> bool:
+    return _short(text, limit) is not None
+
+
+def _nested(words: str) -> bool:
+    """Whether ``words`` nest more deeply than a reader follows: brackets inside brackets past
+    :data:`konstruct.analysis.english.FORMULA_DEPTH`, outside code and quotes."""
+    from konstruct.analysis.english import nesting
+
+    return nesting(words)
 
 
 def _condition(text: str) -> str:
@@ -666,13 +767,13 @@ class Review:
         if declared:
             found = f'{len(declared)} business number{"s" if len(declared) != 1 else ""} change{"" if len(declared) != 1 else "s"} meaning'
         elif inferred:
-            found = 'No declared business number changes meaning'
+            found = f'{_computed(len(inferred), [])} may change meaning'
         else:
             found = 'No business number changes meaning'
         departs = sum(1 for c in declared if c.departs)
         if departs:
             found += f', {departs} departing from {"an approved definition" if departs == 1 else "approved definitions"}'
-        if inferred:
+        if inferred and declared:
             found += f'; {_computed(len(inferred), declared)} may change meaning'
         if self.breaking:
             found += f', and {len(self.breaking)} breaking change{"s" if len(self.breaking) != 1 else ""}'
@@ -713,44 +814,48 @@ class Review:
 
     def title(self) -> str:
         """The first line: the most consequential number the project declares, which way it moved
-        and whether it departs from its definition; with none, that no declared number changes
-        meaning and how many computed in the SQL may, never an all clear while a changed model
-        could not be read."""
+        and whether it departs from its definition. With none declared, up to :data:`NAMED`
+        numbers computed in the SQL whose kind of change is most often a real one, each with what
+        the change does to it, then how many more may change; first, the models that could not be
+        read, and never an all clear while one could not."""
         declared, inferred = self.declared, self.inferred
         breaking = len(self.breaking)
         broken = f'{breaking} breaking change{"s" if breaking != 1 else ""}' if breaking else ''
         if not declared:
             if self.unread:
                 found = self._unread()
-            elif self.unreadable:
+                return found[:1].upper() + found[1:]
+            parts = []
+            if self.unreadable:
                 count = len(self.unreadable)
-                found = (
+                parts.append(
                     f'{_models(count)} could not be read, so {"its" if count == 1 else "their"} numbers '
                     'were not checked'
                 )
-            elif inferred:
-                found = 'no declared business number changes meaning'
-            elif self.unchecked:
-                count = len(self.unchecked)
-                found = f'{count} number{"s" if count != 1 else ""} Konstruct proposed could not be compared'
-            else:
-                found = 'no business number changes meaning'
-            if broken and not self.unread:
-                found += f', and {broken}'
-            if inferred and not self.unread:
-                # Konstruct proposed these from the SQL: the first line asserts no change of meaning.
-                plain = not self.unreadable and not broken
-                found += (
-                    f'; {_computed(len(inferred), [])} may{"" if plain else " change meaning"} (check each)'
+            named = self._named(inferred)
+            parts += [f'{prose(c.short)}: {c.brief()}' for c in named]
+            more = len(inferred) - len(named)
+            if more:
+                parts.append(
+                    f'{more} {"more " if named else ""}number{"s" if more != 1 else ""} computed in the SQL '
+                    'may change meaning (check each)'
                 )
-                if self.unchecked:
-                    count = len(self.unchecked)
-                    found += (
-                        f'; {count} more proposed number{"s were" if count != 1 else " was"} not compared'
-                    )
+            if broken:
+                parts.append(broken)
+            if self.unchecked:
+                count = len(self.unchecked)
+                parts.append(
+                    f'{count} more proposed number{"s were" if count != 1 else " was"} not compared'
+                    if inferred
+                    else f'{count} number{"s" if count != 1 else ""} Konstruct proposed could not be compared'
+                )
+            found = '; '.join(parts) or 'no business number changes meaning'
             return found[:1].upper() + found[1:]
         top = declared[0]
-        found = f'{prose(top.name)} {prose(_short(top.headline, HEADLINE))}'
+        said = (
+            top.headline if _fits(top.headline, HEADLINE) else ' and '.join(_FALLBACK[f] for f in top.fields)
+        )
+        found = f'{prose(top.name)} {prose(said)}'
         if top.departs:
             found += ', against its approved definition'
         moved = top.movement()
@@ -766,6 +871,23 @@ class Review:
         if broken:
             found += f'; {broken}'
         return found
+
+    @staticmethod
+    def _named(inferred: list[MeaningChange]) -> list[MeaningChange]:
+        """The numbers computed in the SQL the first line names: up to :data:`NAMED` whose kind of
+        change is a real one most often (a filter, or a formula changed other than in its casts),
+        as long as the line stays within :data:`TITLE` characters."""
+        named: list[MeaningChange] = []
+        length = 0
+        for change in sorted(inferred, key=MeaningChange.certainty):
+            if len(named) == NAMED or change.certainty() > 1:
+                break
+            said = len(change.short) + len(change.brief()) + 4
+            if named and length + said > TITLE:
+                break
+            named.append(change)
+            length += said
+        return sorted(named, key=inferred.index)
 
     def markdown(self) -> str:
         """The review as markdown, for a pull request comment: one line when there is nothing for
@@ -802,7 +924,7 @@ class Review:
         unmoved = [c for c in self.changes if c.moved is False and all(c is not s for s in shown)]
         rest = [c for c in declared if all(c is not s for s in [*shown, *unmoved])]
         if rest:
-            lines += self._rest(rest, 'More numbers whose meaning changes', LISTED)
+            lines += self._rest(rest, 'More numbers whose meaning changes')
         if unmoved:
             names = ', '.join(prose(c.name) for c in unmoved)
             lines += [
@@ -813,13 +935,7 @@ class Review:
             lines += ['', '</details>', '']
         possible = [c for c in self.changes if not c.declared and all(c is not u for u in unmoved)]
         if possible:
-            count = len(possible)
-            other = ' other' if declared else ''
-            label = (
-                f'{count}{other} number{"s" if count != 1 else ""} may change meaning '
-                '(proposed from the SQL, check each)'
-            )
-            lines += self._rest(possible, label, POSSIBLE, self._line)
+            lines += self._possible(possible, bool(declared), max(LISTED - len(shown), 0))
         engineers = self._engineers(detail)
         if engineers:
             lines += [
@@ -841,9 +957,24 @@ class Review:
             )
         return found
 
+    def _possible(self, possible: list[MeaningChange], other: bool, room: int) -> list[str]:
+        """The numbers Konstruct proposes from the SQL that may change meaning: the first ``room``
+        listed one line each, and the rest by model, collapsed."""
+        count = len(possible)
+        label = (
+            f'{count}{" other" if other else ""} number{"s" if count != 1 else ""} computed in the SQL may '
+            'change meaning (proposed by Konstruct, check each)'
+        )
+        visible, rest = possible[:room], possible[room:]
+        lines: list[str] = []
+        if visible:
+            lines += [f'**{label}:**', '', *(f'- {self._line(c)}' for c in visible), '']
+        if rest:
+            lines += self._by_model(rest, f'{len(rest)} more' if visible else label)
+        return lines
+
     def _full(self, change: MeaningChange) -> list[str]:
-        said_plain = '; '.join(_short(p, SENTENCE) for p in change.plain)
-        lines = [f'**{prose(change.name)}** {prose(said_plain)}.', '']
+        lines = [f'**{prose(change.name)}** {_said(change)}.', '']
         # The command that works the effect out is said once, at the end, not for every number.
         if change.effect is not None or (change.target is None and change.column_id is None):
             lines.append(f'- {change.data(self.warehouse, self.command)}')
@@ -859,8 +990,7 @@ class Review:
         return lines
 
     def _short(self, change: MeaningChange) -> str:
-        said = _short('; '.join(change.plain), SENTENCE)
-        found = f'**{prose(change.name)}** ({prose(change.kind())}): {prose(said)}.'
+        found = f'**{prose(change.name)}** ({prose(change.kind())}): {_said(change)}.'
         if change.effect is not None:
             found += ' ' + change.data(self.warehouse, self.command)
         if change.readers:
@@ -868,37 +998,30 @@ class Review:
         return found
 
     def _line(self, change: MeaningChange) -> str:
-        """A number Konstruct proposes from the SQL, in one line: what the change may do to it."""
-        found = f'**{prose(change.name)}** {prose(_short(change.headline, HEADLINE))}'
+        """A number Konstruct proposes from the SQL, in one line: its short name, its model and
+        what the change may do to it."""
+        model = f' ({code(change.model)})' if change.model else ''
+        found = f'**{prose(change.short)}**{model}: {change.brief()}'
         moved = change.movement()
         return found + (f'; {prose(moved)}' if moved else '') + '.'
 
-    def _rest(
-        self,
-        rest: list[MeaningChange],
-        label: str,
-        listed: int,
-        line: Callable[[MeaningChange], str] | None = None,
-    ) -> list[str]:
-        """``rest`` collapsed under ``label``, one line each, or past ``listed``, by model."""
-        line = line or self._short
-        if len(rest) <= listed:
-            if line == self._short:
-                label = f'{label}: {", ".join(prose(c.name) for c in rest)}'
-            lines = [f'<details><summary>{label}</summary>', '']
-            return [*lines, *(f'- {line(c)}' for c in rest), '', '</details>', '']
+    def _rest(self, rest: list[MeaningChange], label: str) -> list[str]:
+        """``rest`` collapsed under ``label``, one line each, or past :data:`LISTED`, by model."""
+        if len(rest) > LISTED:
+            return self._by_model(rest, f'{len(rest)} {label[:1].lower()}{label[1:]}')
+        lines = [f'<details><summary>{label}: {", ".join(prose(c.name) for c in rest)}</summary>', '']
+        return [*lines, *(f'- {self._short(c)}' for c in rest), '', '</details>', '']
+
+    @staticmethod
+    def _by_model(rest: list[MeaningChange], label: str) -> list[str]:
+        """``rest`` collapsed under ``label``, by model, each by its short name."""
         by_model: dict[str, list[MeaningChange]] = {}
         for change in rest:
-            model = change.columns[0].rpartition('.')[0] if change.columns else ''
-            by_model.setdefault(model or 'no model', []).append(change)
-        if line == self._short:
-            label = f'{len(rest)} {label[:1].lower()}{label[1:]}'
-        lines = [
-            f'<details><summary>{label}, in {len(by_model)} model{"s" if len(by_model) != 1 else ""}</summary>',
-            '',
-        ]
+            by_model.setdefault(change.model or 'no model', []).append(change)
+        count = len(by_model)
+        lines = [f'<details><summary>{label}, in {count} model{"s" if count != 1 else ""}</summary>', '']
         for model, changes in sorted(by_model.items(), key=lambda m: (-len(m[1]), m[0])):
-            names = ', '.join(prose(c.name.removesuffix(f' ({model})')) for c in changes)
+            names = ', '.join(prose(c.short.removesuffix(f' ({model})')) for c in changes)
             lines.append(f'- {code(model)} ({len(changes)}): {names}')
         return [*lines, '', '</details>', '']
 
@@ -908,7 +1031,7 @@ class Review:
             lines += [
                 f'**Column-level changes:** {prose(detail)}',
                 '',
-                self.diff.markdown().split('\n', 1)[1].strip(),
+                _unlabelled(self.diff.markdown().split('\n', 1)[1].strip()),
             ]
         for change in self.changes:
             if change.english:
@@ -916,7 +1039,7 @@ class Review:
                     *([''] if lines else []),
                     f'**{prose(change.name)}**, composed down to its sources:',
                 ]
-                lines += [f'- {prose(e)}' for e in change.english]
+                lines += [f'- {prose(_unlabelled(e))}' for e in change.english]
         if self.notes:
             lines += [*([''] if lines else []), 'Notes:', '', *(f'- {prose(n)}' for n in self.notes)]
         return lines
@@ -938,6 +1061,16 @@ class Review:
 
     def __str__(self) -> str:
         return self.text()
+
+
+def _said(change: MeaningChange) -> str:
+    """The change to a number in its readers' words, as markdown: each sentence short enough to
+    read whole, and what the change does to it in a few words where none is."""
+    kept = [found for p in change.plain if (found := _short(p, SENTENCE)) is not None]
+    if not kept:
+        return change.brief()
+    said = prose('; '.join(kept))
+    return said + ('; and more, too long to show here' if len(kept) < len(change.plain) else '')
 
 
 def _computed(count: int, declared: list[MeaningChange]) -> str:
@@ -1135,6 +1268,11 @@ def _plain(sql: str) -> str:
     return _READING.sub(r'\1', sql)
 
 
+def _unlabelled(text: str) -> str:
+    """``text`` as a reader is shown it: each table by its name, without the reading of it."""
+    return _LABEL.sub(r'\2', text)
+
+
 def _meaning(
     graph: Graph, change: WorldChange, altered: dict[str, Node], dialect: str | None
 ) -> MeaningChange | None:
@@ -1270,6 +1408,10 @@ def _meaning(
         columns=[str(c) for c in facts.get('columns') or []],
         unit=unit,
         definition=_definition(graph, change),
+        cast_only=before is not None
+        and after is not None
+        and before != after
+        and _without_casts(before, dialect) == _without_casts(after, dialect),
     )
     _measure(graph, result, altered)
     return result
@@ -1350,6 +1492,25 @@ def _uncast(sql: str, dialect: str | None) -> str:
             else:
                 cast.replace(cast.this)
     return tree.sql(dialect=dialect)
+
+
+def _without_casts(sql: str, dialect: str | None) -> str:
+    """``sql`` with every cast replaced by what it casts, to tell a formula that changes only in
+    its casts."""
+    import sqlglot
+    from sqlglot import exp
+
+    from konstruct.core.sql import PARSE_ERRORS
+
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect)
+    except PARSE_ERRORS:
+        return sql
+    bare = tree.transform(
+        lambda node: node.this if isinstance(node, exp.Cast) and node.this is not None else node
+    )
+    found: str = bare.sql(dialect=dialect, comments=False)
+    return found
 
 
 def _counted(cast: Any) -> bool:
