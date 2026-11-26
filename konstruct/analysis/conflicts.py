@@ -410,7 +410,7 @@ class Conflict:
                 named = {source.lower(): source for source in mine.sources}
                 added = sorted(named.get(v, v) for v in assessed.values if v in named)
                 if added:
-                    return f'{label[side]} also adds {_few(added)}'
+                    return f'{label[side]} also {_does(mine, added)} {_few(added)}'
         if assessed is not None and self.kind in (MEASURE, SEGMENT):
             of = {'a': self.a, 'b': self.b}
             chosen = (
@@ -675,6 +675,39 @@ def _strict(value: exp.Expr, column: str) -> bool:
     if isinstance(value, (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.IntDiv)):
         return _strict(value.this, column) or _strict(value.expression, column)
     return False
+
+
+def _does(side: Side, columns: list[str]) -> str:
+    """What a side's formula does with source ``columns`` the other side does not read: adds,
+    subtracts, multiplies or divides by them, as the operator over each says (a column summed on
+    its own is added up), or, of none or several of those, reads them."""
+    try:
+        tree = sqlglot.parse_one(without_readings(side.composed)) if side.composed else None
+    except PARSE_ERRORS:
+        tree = None
+    wanted = {c.lower() for c in columns}
+    verbs = set()
+    for column in tree.find_all(exp.Column) if tree is not None else []:
+        name = _dotted(column)
+        if not any(name == w or name.endswith(f'.{w}') for w in wanted):
+            continue
+        node: exp.Expr = column
+        while isinstance(node.parent, (exp.Paren, exp.Cast, exp.Sum)):
+            node = node.parent
+        parent = node.parent
+        if parent is None and isinstance(node, exp.Sum):
+            verbs.add('adds')
+        elif isinstance(parent, exp.Mul):
+            verbs.add('multiplies by')
+        elif isinstance(parent, exp.Div) and parent.expression is node:
+            verbs.add('divides by')
+        elif isinstance(parent, exp.Sub) and parent.expression is node:
+            verbs.add('subtracts')
+        elif isinstance(parent, (exp.Add, exp.Sub)):
+            verbs.add('adds')
+        else:
+            verbs.add('reads')
+    return verbs.pop() if len(verbs) == 1 else 'reads'
 
 
 def _dotted(column: exp.Column) -> str:
