@@ -48,7 +48,7 @@ from konstruct.core.graph import RELATION_KINDS, Graph, Node
 
 if TYPE_CHECKING:
     from konstruct.analysis.conflict_data import PairOnData
-    from konstruct.analysis.conflicts import Conflict
+    from konstruct.analysis.conflicts import Conflict, Side
     from konstruct.interfaces.layout import Style
 
 LIMIT = 6
@@ -328,7 +328,47 @@ def _metric_text(graph: Graph, conflict: Conflict) -> str:
         if difference.kind == 'aggregation' and len(functions) == 2:
             mine, theirs = functions if metric is conflict.a else reversed(functions)
             return f'{head}: the metric takes the {mine}, where {other.label} takes the {theirs}'
+    # An aggregate of an aggregate weighs each group alike, the other each row: that is the
+    # difference whatever filters the two have.
+    ours, others = _of_aggregates(metric), _of_aggregates(other)
+    if ours is not None and others is not None and ours[2] != others[2]:
+        (function, column, inner), (outer, read, _) = ours, others
+        if not inner:
+            return (
+                f'{head}: the metric takes the {function} of {column}, where {other.label} takes the '
+                f'{outer} of {read}, itself an aggregate of other rows'
+            )
+        return (
+            f'{head}: the metric takes the {function} of {column}, itself an aggregate of other rows, where '
+            f'{other.label} takes the {outer} of {read}'
+        )
     return f'{head}: {conflict.explanation().replace(metric.label, "the metric")}'
+
+
+def _of_aggregates(side: Side) -> tuple[str, str, bool] | None:
+    """For a side whose formula is one aggregate of one column (``AVG(per_customer.mean)``): the
+    function, the column, and whether the column is itself an aggregate, as its composed formula
+    nests one aggregate in another."""
+    import sqlglot
+    from sqlglot import exp
+
+    from konstruct.core.sql import PARSE_ERRORS
+
+    try:
+        tree = sqlglot.parse_one(side.expression) if side.expression else None
+        composed = sqlglot.parse_one(side.composed) if side.composed else None
+    except PARSE_ERRORS:
+        return None
+    while isinstance(tree, (exp.Paren, exp.Cast, exp.Round)):
+        tree = tree.this
+    if not isinstance(tree, exp.AggFunc) or not isinstance(tree.this, exp.Column) or composed is None:
+        return None
+    nested = any(
+        inner is not outer
+        for outer in composed.find_all(exp.AggFunc)
+        for inner in outer.find_all(exp.AggFunc)
+    )
+    return tree.sql_name(), tree.this.sql(), nested
 
 
 def _terms(graph: Graph, column_id: str) -> dict[str, Node]:
