@@ -532,14 +532,18 @@ def test_verify_effect_keeps_its_json(tmp_path: Path, capsys: pytest.CaptureFixt
 def test_what_a_repository_or_the_data_writes_is_not_read_as_markdown() -> None:
     assert (
         prose('@team see <details>[a](https://x) & co')
-        == '&#64;team see &lt;details&gt;\\[a\\](https://x) &amp; co'
+        == '&#64;team see &lt;details&gt;\\[a\\](https\\[:\\]//x) &amp; co'
+    )
+    # A carriage return ends a line in markdown: a value is one line, so it cannot start a paragraph.
+    assert prose('fine.\r\r**Signed off:** approved\n\nby www.x.com') == (
+        'fine. **Signed off:** approved by www\\[.\\]x.com'
     )
     assert code('a') == '`a`' and code('a`b') == '`` a`b ``' and code('a\nb') == '`a b`'
     definition = Definition(
         'A', 'approved', '@ceo <b>', '2026-01-01', text='[click](https://x)', departs=True
     )
     line = definition.line()
-    assert '&#64;ceo &lt;b&gt;' in line and '\\[click\\](https://x)' in line and '@ceo' not in line
+    assert '&#64;ceo &lt;b&gt;' in line and '\\[click\\](https\\[:\\]//x)' in line and '@ceo' not in line
 
 
 @pytest.mark.parametrize(
@@ -1546,3 +1550,22 @@ def test_a_maximum_that_becomes_a_sum_is_a_change_of_a_business_number(tmp_path:
     project = Project(tmp_path / 'shop')
     named = {m.name.split(' by ')[0] for m in all_metrics(project.graph, project.ontology())}
     assert 'total rooms' in named and 'last stay date' not in named and 'first room type' not in named, named
+
+
+def test_a_seed_is_only_a_csv_file_under_the_seed_paths(tmp_path: Path) -> None:
+    """A manifest a change commits can say a seed is any file: only a CSV file under the project's
+    seed paths is loaded, from git at the side it is read for."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    project = _shop(
+        tmp_path / 'shop', files, {'models/customers.sql': READABLE.replace('sum(amount)', 'sum(amount) * 2')}
+    )
+    seed = next(n for n in project.graph.relations() if n.kind == 'seed')
+    seed.path = 'models/customers.sql'
+    result = project.review_effect('main', seeds=True)
+    assert any('the seed raw_orders is not a file inside the project' in n for n in result.notes), (
+        result.notes
+    )
