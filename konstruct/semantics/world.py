@@ -504,9 +504,8 @@ def _aggregation(formula: str | None, graph: Graph) -> tuple[str | None, bool | 
     if not formula or not re.search(r'\b(?:SUM|COUNT|AVG|MAX|MIN)\s*\(', formula, re.IGNORECASE):
         return None, None
     dialect = graph.meta.get('dialect')
-    try:
-        node = sqlglot.parse_one(formula, read=dialect if isinstance(dialect, str) else None)
-    except PARSE_ERRORS:
+    node = _parsed(formula, dialect if isinstance(dialect, str) else None)
+    if node is None:
         # A BI tool's formula (LookML's ${TABLE}) is not SQL: read its outermost function alone.
         outer = _OUTER.match(formula.strip())
         if outer is None or not _balanced(outer[2]):
@@ -542,9 +541,8 @@ def _extreme_number(column: Node, expression: str, graph: Graph) -> bool:
     if column.data_type is not None and not _NUMERIC.search(column.data_type.strip()):
         return False
     dialect = graph.meta.get('dialect')
-    try:
-        tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
-    except PARSE_ERRORS:
+    tree = _parsed(expression, dialect if isinstance(dialect, str) else None)
+    if tree is None:
         return False
     found = tree.find(exp.Max, exp.Min)
     inner = found.this if found is not None else None
@@ -573,9 +571,8 @@ def _row_level(expression: Any, graph: Graph) -> bool:
     if not isinstance(expression, str):
         return True
     dialect = graph.meta.get('dialect')
-    try:
-        tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
-    except PARSE_ERRORS:
+    tree = _parsed(expression, dialect if isinstance(dialect, str) else None)
+    if tree is None:
         return False
     return tree.find(exp.AggFunc, exp.Window) is None
 
@@ -870,13 +867,22 @@ def _rollup_name(column: Node, grouping: list[str] | None, relation: Node) -> st
     return f'{words} ({relation.name})'
 
 
+@functools.lru_cache(maxsize=8192)
+def _parsed(sql: str, dialect: str | None) -> exp.Expr | None:
+    """``sql`` parsed once, for every test of what a column computes to read; None when it does not
+    parse. The tree is shared, so no caller changes it."""
+    try:
+        return sqlglot.parse_one(sql, read=dialect)
+    except PARSE_ERRORS:
+        return None
+
+
 def _of_aggregates(expression: str, graph: Graph) -> bool:
     """Whether a column's SQL is arithmetic of aggregates with no window: a rate, a share or a
     ratio of totals, which is a number of its relation's grain."""
     dialect = graph.meta.get('dialect')
-    try:
-        tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
-    except PARSE_ERRORS:
+    tree = _parsed(expression, dialect if isinstance(dialect, str) else None)
+    if tree is None:
         return False
     tree = _unwrapped(tree)
     # Arithmetic at the top, or a CASE choosing between such numbers (a rate where its denominator
@@ -906,9 +912,8 @@ def _flag(column: Node, expression: str, graph: Graph) -> bool:
     """Whether a column's own SQL marks rows one by one: a CASE or IF whose every result is 0, 1,
     true or false, or any SQL with no aggregate in a column named as a flag (``is_paid``)."""
     dialect = graph.meta.get('dialect')
-    try:
-        tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
-    except PARSE_ERRORS:
+    tree = _parsed(expression, dialect if isinstance(dialect, str) else None)
+    if tree is None:
         return False
     if tree.find(exp.AggFunc, exp.Window) is not None:
         return False

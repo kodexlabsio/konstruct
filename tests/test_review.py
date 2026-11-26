@@ -1931,3 +1931,30 @@ def test_reading_the_seed_data_stops_at_the_time_limit(
     monkeypatch.setattr(seeds, 'SECONDS', 0.05)
     with pytest.raises(LookupError, match='stopped after'):
         data.read('base', 'base.main.t')
+
+
+def test_a_column_shaped_by_every_condition_of_its_relation_records_no_positions(tmp_path: Path) -> None:
+    """``shaped_by`` is written only for a column some condition of its relation does not shape (a
+    filter in a CTE beside the one it reads): for every other column it would list every position,
+    which a graph reads the same as no list, at 0.6 MB a 500-model graph."""
+    beside = (
+        "with paid as (select customer_id, sum(amount) as paid from {{ ref('raw_orders') }} where status = 'paid'"
+        ' group by customer_id),\n'
+        "every as (select customer_id, count(id) as orders from {{ ref('raw_orders') }} group by customer_id)\n"
+        'select e.customer_id, e.orders, p.paid from every e left join paid p on e.customer_id = p.customer_id\n'
+    )
+    files = {
+        'seeds/raw_orders.csv': ORDERS_CSV,
+        'models/customers.sql': CUSTOMERS_SQL,
+        'models/beside.sql': beside,
+    }
+    graph = _shop(tmp_path / 'shop', files, {'models/beside.sql': beside + '\n'}).graph
+    customers = graph.node_for_relation('shop.main.customers')
+    assert customers is not None
+    assert all('shaped_by' not in c.attrs for c in graph.columns_of(customers.id))
+    relation = graph.node_for_relation('shop.main.beside')
+    assert relation is not None
+    shaped = {c.name: c.attrs.get('shaped_by') for c in graph.columns_of(relation.id)}
+    conditions = relation.attrs['conditions']
+    assert shaped['orders'] is not None and len(shaped['orders']) < len(conditions)
+    assert not any("status = 'paid'" in conditions[i] for i in shaped['orders'])

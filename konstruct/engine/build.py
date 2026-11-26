@@ -623,7 +623,11 @@ class Builder:
                 column.attrs['row_conditions'] = [i for i, text in enumerate(conditions) if text in found]
             if conditions and column.name in shape.shaped:
                 found = shape.shaped[column.name]
-                column.attrs['shaped_by'] = [i for i, text in enumerate(conditions) if text in found]
+                positions = [i for i, text in enumerate(conditions) if text in found]
+                # Every condition shaping it reads as no list (world_facts._rows), so only a column
+                # some condition of its relation does not shape records one.
+                if len(positions) < len(conditions):
+                    column.attrs['shaped_by'] = positions
 
     def apply(
         self,
