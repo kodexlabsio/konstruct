@@ -369,3 +369,15 @@ def test_a_changed_model_something_reads_that_is_unread_at_the_head_fails_the_ch
     outputs = (tmp_path / 'output.txt').read_text()
     assert 'breaking=0\n' in outputs and f'unknown={unknown}\n' in outputs
     assert "steps.diff.outputs.unknown != '0'" in _step('Fail on breaking changes')['if']
+
+
+def test_a_comment_cut_short_closes_the_section_it_cuts(tmp_path: Path) -> None:
+    """Past what a comment holds, the comment is cut at a line, and a collapsed section the cut
+    leaves open is closed, so the note after it is not hidden inside the section."""
+    text = '### Konstruct: n\n\n<details><summary>many</summary>\n\n' + 'a long line of the section\n' * 4_000
+    log = _comment(tmp_path, quiet=False, gate='', text=text)
+    body = '\n'.join(log).split('--method POST', 1)[1]
+    head, _, note = body.rpartition('<sub>The rest is cut')
+    assert len(body) < 65_536 and note
+    assert head.rstrip().endswith('a long line of the section\n\n</details>')
+    assert head.count('<details>') == head.count('</details>')
