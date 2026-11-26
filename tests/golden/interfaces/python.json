@@ -520,6 +520,7 @@
  "python konstruct.TermDefinition.grain": "field str | None",
  "python konstruct.TermDefinition.id": "field str",
  "python konstruct.TermDefinition.iri": "field str | None",
+ "python konstruct.TermDefinition.lacking": "field list[str]",
  "python konstruct.TermDefinition.line": "field int | None",
  "python konstruct.TermDefinition.metric_type": "field str | None",
  "python konstruct.TermDefinition.name": "field str",

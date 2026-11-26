@@ -982,6 +982,9 @@ EMPTY: dict[str, str] = {
     'json status .ingestion_files': 'the projects have no loader configuration files',
     'json status .repositories[].inputs.ingestion_files': 'the projects have no loader configuration files',
     'json sensitivity .unmasked': 'only a warehouse that reads masking policies (Snowflake, Databricks, BigQuery) fills it',
+    'json define .terms[].lacking': 'the example semantic layer reads only columns its models have; each '
+    'is a column name (tests/test_metricflow.py)',
+    'json query .definitions[].lacking': 'the same field as define .terms[].lacking',
     'json graph.json .meta.watched_siblings[].exclude': "the projects' konstruct.toml sets no exclude patterns; "
     'each is a string (tests/test_build.py)',
 }
