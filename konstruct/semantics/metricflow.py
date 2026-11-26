@@ -185,9 +185,15 @@ class _Layer:
     """One project's semantic layer read against the graph."""
 
     def __init__(
-        self, graph: Graph, layer: dict[str, Any], dialect: str | None, render: Callable[[str], str]
+        self,
+        graph: Graph,
+        layer: dict[str, Any],
+        dialect: str | None,
+        render: Callable[[str], str],
+        complete: frozenset[str],
     ) -> None:
         self.graph = graph
+        self.complete = complete
         self.layer = layer
         self.dialect = dialect
         self.render_template = render
@@ -247,10 +253,11 @@ class _Layer:
         return tree.transform(name), read
 
     def lacking(self, text: str, relation: Node) -> list[str]:
-        """The columns ``text`` names that ``relation`` does not have, when the graph records the
-        relation's columns: none for a relation whose SQL could not be read."""
+        """The columns ``text`` names that ``relation`` does not have, when the graph holds all the
+        relation's columns: none for a relation whose SQL could not be read or selects a star over
+        a relation of unknown columns, as the graph then has only the columns its YAML names."""
         tree = self.parse(text)
-        if tree is None or not self.graph.columns_of(relation.id):
+        if tree is None or relation.relation not in self.complete:
             return []
         names = [c.name for c in tree.find_all(exp.Column) if not c.table]
         return list(dict.fromkeys(n for n in names if self.graph.column(relation.id, n) is None))
@@ -725,16 +732,19 @@ def _same_rows(parts: list[_Composed]) -> Node | None:
     return next(iter(rows.values())) if len(rows) == 1 and all(p.rows is not None for p in parts) else None
 
 
-def terms(graph: Graph, layer: dict[str, Any], dialect: str | None) -> tuple[list[LayerTerm], list[Node]]:
+def terms(
+    graph: Graph, layer: dict[str, Any], dialect: str | None, complete: frozenset[str]
+) -> tuple[list[LayerTerm], list[Node]]:
     """The business terms of one project's semantic layer (:func:`konstruct.inputs.dbt.semantic_layer`):
     each metric, then each measure that no metric shares a name with and no simple metric gives
-    unfiltered under another name; and the columns of its primary and unique entities."""
+    unfiltered under another name; and the columns of its primary and unique entities. ``complete``
+    holds the relations whose every column the graph has."""
     from konstruct.inputs.jinja import Renderer
     from konstruct.semantics.definitions import slug
 
     # A filter template sees only what the prelude defines: no macro, and nothing of dbt's. Each
     # renders with a budget of its own, so that one that does too much work costs no other its read.
-    read = _Layer(graph, layer, dialect, lambda text: Renderer.bare().render(text))
+    read = _Layer(graph, layer, dialect, lambda text: Renderer.bare().render(text), complete)
     found: list[LayerTerm] = []
     for metric in layer['metrics']:
         term = read.term(metric['name'], metric, metric['type'], read.composed(metric['name']))
