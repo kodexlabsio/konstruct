@@ -1972,3 +1972,38 @@ def test_a_column_shaped_by_every_condition_of_its_relation_records_no_positions
     conditions = relation.attrs['conditions']
     assert shaped['orders'] is not None and len(shaped['orders']) < len(conditions)
     assert not any("status = 'paid'" in conditions[i] for i in shaped['orders'])
+
+
+FCT_BASE = (
+    "select status, count(*) as order_count, sum(amount) as revenue from {{ ref('raw_orders') }} group by 1\n"
+)
+ACC = (
+    "select customer_id, amount as rate from {{ ref('raw_orders') }} where customer_id is not null "
+    'qualify row_number() over (partition by customer_id order by id desc) = 1'
+)
+
+
+@pytest.mark.parametrize('inline', [False, True])
+def test_a_left_join_to_one_row_per_key_changes_no_number_of_the_left_side(
+    tmp_path: Path, inline: bool
+) -> None:
+    """A left join to a model or CTE with one row per joined key (unique by its tests, or by a
+    QUALIFY that keeps the first row of each key) keeps every row of the left side: the right
+    side's own filters do not leave out orders (the second study's #32; probes e1 and e2)."""
+    joined = '(' + ACC + ')' if inline else "{{ ref('acc') }}"
+    head = (
+        'select o.status, count(*) as order_count, sum(o.amount) as revenue, max(acc.rate) as top_rate '
+        f"from {{{{ ref('raw_orders') }}}} o left join {joined} acc on o.customer_id = acc.customer_id group by 1\n"
+    )
+    files = {'seeds/raw_orders.csv': ORDERS_CSV, 'models/fct.sql': FCT_BASE}
+    change: dict[str, str] = {'models/fct.sql': head}
+    if not inline:
+        change['models/acc.sql'] = ACC + '\n'
+        change['models/acc.yml'] = (
+            'version: 2\nmodels:\n  - name: acc\n    columns:\n      - name: customer_id\n'
+            '        data_tests: [unique, not_null]\n'
+        )
+    result = _shop(tmp_path / 'shop', files, change).review(base='main')
+    assert [c.name for c in result.changes if 'revenue' in c.name or 'order count' in c.name] == [], [
+        (c.name, c.rows_added) for c in result.changes
+    ]
