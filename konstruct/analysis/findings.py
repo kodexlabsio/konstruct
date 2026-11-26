@@ -278,16 +278,14 @@ def _conflicts(
                     subjects,
                 )
             )
-        elif entry is None and _runs(graph, conflict, built, seeds):
-            found.append(
-                Finding(
-                    'conflict',
-                    text + more,
-                    'compare them on the data',
-                    'konstruct verify --conflicts',
-                    subjects,
-                )
+        elif entry is None and (_led(conflict) or _runs(graph, conflict, built, seeds)):
+            # A metric pair says what the SQL shows; whether the numbers differ is the data's to say.
+            action = (
+                'check whether the numbers differ on the data'
+                if _led(conflict)
+                else 'compare them on the data'
             )
+            found.append(Finding('conflict', text + more, action, 'konstruct verify --conflicts', subjects))
         else:
             # Not runnable on the data, or the last run could not run it: the SQL says the rest.
             found.append(
@@ -315,19 +313,20 @@ def _led(conflict: Conflict) -> bool:
 
 
 def _metric_text(graph: Graph, conflict: Conflict) -> str:
-    """A metric pair (:func:`_led`) in one sentence: the metric by its name and file, the column,
-    and what tells them apart, the aggregation first, as a sum against a maximum is the
-    difference whatever filters the two have."""
+    """A metric pair (:func:`_led`) in one sentence of what the SQL of each shows: the metric by
+    its name and file, then the model's column, and what each does that the other does not, the
+    aggregation first, as a sum against a maximum is the difference whatever filters the two
+    have. It says nothing of the numbers, which only ``konstruct verify --conflicts`` shows."""
     metric, other = (conflict.a, conflict.b) if conflict.a.metric else (conflict.b, conflict.a)
     term = graph.nodes.get(str(metric.metric))
     name = term.name if term is not None else metric.label
     kind = 'dbt metric' if term is not None and term.attrs.get('dbt_project') else 'metric'
-    head = f"the {kind} '{name}' ({metric.path}) and {other.label} compute it two ways"
+    said = f"the {kind} '{name}' ({metric.path})"
     for difference in conflict.differences:
         functions = difference.detail.split(' against ')
         if difference.kind == 'aggregation' and len(functions) == 2:
             mine, theirs = functions if metric is conflict.a else reversed(functions)
-            return f'{head}: the metric takes the {mine}, where {other.label} takes the {theirs}'
+            return f'{said} takes the {mine}; {other.label} takes the {theirs}'
     # An aggregate of an aggregate weighs each group alike, the other each row: that is the
     # difference whatever filters the two have.
     ours, others = _of_aggregates(metric), _of_aggregates(other)
@@ -335,14 +334,21 @@ def _metric_text(graph: Graph, conflict: Conflict) -> str:
         (function, column, inner), (outer, read, _) = ours, others
         if not inner:
             return (
-                f'{head}: the metric takes the {function} of {column}, where {other.label} takes the '
-                f'{outer} of {read}, itself an aggregate of other rows'
+                f'{said} takes the {function} of {column}; {other.label} takes the {outer} of {read}, '
+                'itself an aggregate of other rows'
             )
         return (
-            f'{head}: the metric takes the {function} of {column}, itself an aggregate of other rows, where '
-            f'{other.label} takes the {outer} of {read}'
+            f'{said} takes the {function} of {column}, itself an aggregate of other rows; {other.label} '
+            f'takes the {outer} of {read}'
         )
-    return f'{head}: {conflict.explanation().replace(metric.label, "the metric")}'
+    sides = ('a', 'b') if metric is conflict.a else ('b', 'a')
+    kept = [conflict.keeps(side) for side in sides]
+    if any(kept):
+        return '; '.join(
+            f'{who} keeps only {rows}' if rows else f'{who} keeps every row'
+            for who, rows in zip((said, other.label), kept, strict=True)
+        )
+    return f'{said} and {other.label}: {conflict.explanation().replace(metric.label, "the metric")}'
 
 
 def _of_aggregates(side: Side) -> tuple[str, str, bool] | None:
