@@ -200,7 +200,7 @@ def manifest_at(
                 attached = by_name.get((test.resource, test.owner))
             if attached is not None:
                 _test(nodes, own, path, attached, test, by_name, by_source)
-    _semantic_layer(written, documents, own, files, nodes, sources)
+    _semantic_layer(written, documents, own, files, nodes, sources, _Enabled.of(project, own))
     for node_id, header in headers.items():
         if node_id in nodes:
             nodes[node_id]['columns'] = {**header, **nodes[node_id].get('columns', {})}
@@ -605,12 +605,14 @@ def _semantic_layer(
     files: dict[str, str],
     nodes: dict[str, Any],
     sources: dict[str, Any],
+    enabled: _Enabled | None = None,
 ) -> None:
     """The project's semantic models, metrics and exposures as the commit's YAML declares them, in
     the shape of dbt's manifest, with each ``ref()`` and ``source()`` resolved as a model's are
-    (:func:`_depends_on`). Today's of the project are kept only where the commit's YAML could
-    declare them some other way: their file is there and has no list of its kind. An installed
-    package's are today's."""
+    (:func:`_depends_on`), but those ``enabled`` says dbt disables. Today's of the project are
+    kept only where the commit's YAML could declare them some other way: their file is there and
+    has no list of its kind. An installed package's are today's."""
+    on = enabled or _Enabled({}, own, {}, [])
     declared: dict[str, dict[str, Any]] = {section: {} for section, _ in _DECLARED}
 
     def add(section: str, kind: str, path: str, item: dict[str, Any]) -> None:
@@ -639,6 +641,8 @@ def _semantic_layer(
             if isinstance(data.get(section), list):
                 listing[section].add(path)
         for entry in _named(data.get('semantic_models')):
+            if not on('semantic_models', path, entry):
+                continue
             model = _semantic_model(entry)
             model['depends_on'] = {'nodes': refs(entry.get('model')), 'macros': []}
             add('semantic_models', 'semantic_model', path, model)
@@ -663,7 +667,8 @@ def _semantic_layer(
                         },
                     )
         for entry in _named(data.get('metrics')):
-            add('metrics', 'metric', path, _metric(entry))
+            if on('metrics', path, entry):
+                add('metrics', 'metric', path, _metric(entry))
         for entry in _named(data.get('models')):
             # dbt's newer spec: a model's own entry declares its semantic model, from its columns,
             # and the metrics over it.
@@ -686,6 +691,8 @@ def _semantic_layer(
                     }
                 add('metrics', 'metric', path, item)
         for entry in _named(data.get('exposures')):
+            if not on('exposures', path, entry):
+                continue
             listed = entry.get('depends_on')
             exposure: dict[str, Any] = {
                 k: entry[k] for k in ('type', 'label', 'maturity', 'url', 'owner') if k in entry
@@ -709,6 +716,104 @@ def _semantic_layer(
                 found[key] = item
         if found or isinstance(today, dict):
             manifest[section] = found
+
+
+_PROJECT_KEYS = {
+    'semantic_models': ('semantic-models', 'semantic_models'),
+    'metrics': ('metrics',),
+    'exposures': ('exposures',),
+}
+_VAR_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+
+@dataclass
+class _Enabled:
+    """Whether dbt enables a semantic model, metric or exposure the commit's YAML declares: by the
+    entry's own ``config: {enabled: ...}``, else by ``+enabled`` in the commit's dbt_project.yml,
+    under the section, the project's name and the folders of the file (its fqn), the innermost
+    setting winning. A value that is a template is rendered with the commit's vars, as dbt
+    renders it; one that cannot be rendered here leaves the entry enabled."""
+
+    config: dict[str, Any]
+    own: str
+    variables: dict[str, Any]
+    resource_paths: list[str]
+
+    @classmethod
+    def of(cls, project: dbt.DbtProject, own: str) -> _Enabled:
+        from konstruct.inputs.jinja import known_packages, project_vars
+
+        try:
+            config = yamlio.read(project.root / 'dbt_project.yml')
+        except (OSError, yaml.YAMLError):
+            config = None
+        root = project.root.resolve()
+        paths = [
+            p.resolve().relative_to(root).as_posix()
+            for p in project.paths.get('model', [])
+            if p.resolve().is_relative_to(root)
+        ]
+        variables = project_vars(project.root, own, known_packages(project.root, ()))
+        return cls(config if isinstance(config, dict) else {}, own, variables, paths)
+
+    def __call__(self, section: str, path: str, entry: dict[str, Any]) -> bool:
+        given = entry.get('config')
+        if isinstance(given, dict) and 'enabled' in given:
+            return self.truth(given['enabled'])
+        folder = next(
+            (path[len(p) + 1 :] for p in self.resource_paths if p != '.' and path.startswith(p + '/')), path
+        )
+        fqn = [self.own, *folder.split('/')[:-1], str(entry['name'])]
+        value: Any = True
+        for key in _PROJECT_KEYS[section]:
+            node = self.config.get(key)
+            for part in [None, *fqn]:
+                node = node if part is None else node.get(part) if isinstance(node, dict) else None
+                if not isinstance(node, dict):
+                    break
+                for name in ('+enabled', 'enabled'):
+                    if name in node and not isinstance(node[name], dict):
+                        value = node[name]
+                        break
+        return self.truth(value)
+
+    def truth(self, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if not isinstance(value, str):
+            return value is not None and value != 0
+        if '{{' in value or '{%' in value:
+            value = self.rendered(value)
+        return value.strip().lower() not in ('false', 'no', 'off', '0')
+
+    def rendered(self, text: str) -> str:
+        """``text`` rendered with the commit's vars and nothing else of dbt's; ``text`` itself,
+        which reads as enabled, when it cannot be."""
+        import json
+
+        from konstruct.inputs.jinja import Renderer
+
+        def literal(value: Any) -> str | None:
+            if isinstance(value, bool):
+                return 'true' if value else 'false'
+            if isinstance(value, (int, float)):
+                return repr(value)
+            return json.dumps(value) if isinstance(value, str) else 'none' if value is None else None
+
+        pairs = ', '.join(
+            f'{json.dumps(k)}: {shown}'
+            for k, v in sorted(self.variables.items())
+            if _VAR_NAME.match(k) and (shown := literal(v)) is not None
+        )
+        prelude = (
+            '{%- set _konstruct_vars = {' + pairs + '} -%}'
+            '{%- macro var(name, default=none) -%}'
+            '{{ _konstruct_vars[name] if name in _konstruct_vars else default }}{%- endmacro -%}'
+        )
+        try:
+            return Renderer.bare().render(prelude + text)
+        except ValueError:
+            return 'true'
 
 
 def _named(value: Any) -> list[dict[str, Any]]:

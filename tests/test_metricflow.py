@@ -1556,22 +1556,70 @@ def test_verify_conflicts_joins_a_dimension_outer_as_metricflow_does(tmp_path: P
     assert (pair.total_a, pair.total_b) == (11.0, 22.0)
 
 
-def test_a_semantic_model_or_metric_dbt_disables_is_not_read_at_a_commit(tmp_path: Path) -> None:
+_SEMANTIC = (
+    'semantic_models:\n'
+    "  - {name: orders, model: ref('orders'), measures: [{name: total, agg: sum, expr: amount}]}\n"
+    'metrics:\n'
+    '  - {name: revenue, type: simple, type_params: {measure: total}}\n'
+)
+
+
+@pytest.mark.parametrize(
+    ('project_yml', 'extra', 'models', 'metrics'),
+    [
+        # In the YAML: the entry's own config.
+        (
+            '',
+            '  - {name: old, type: simple, config: {enabled: false}, type_params: {measure: total}}\n',
+            ['orders'],
+            ['revenue'],
+        ),
+        (
+            'vars: {legacy: false}\n',
+            '  - {name: old, type: simple, config: {enabled: "{{ var(\'legacy\') }}"}, type_params: {measure: total}}\n',
+            ['orders'],
+            ['revenue'],
+        ),
+        (
+            '',
+            '  - {name: old, type: simple, config: {enabled: "{{ var(\'legacy\', false) }}"}, type_params: {measure: total}}\n',
+            ['orders'],
+            ['revenue'],
+        ),
+        (
+            'vars: {legacy: true}\n',
+            '  - {name: old, type: simple, config: {enabled: "{{ var(\'legacy\', false) }}"}, type_params: {measure: total}}\n',
+            ['orders'],
+            ['old', 'revenue'],
+        ),
+        # In dbt_project.yml, by the project and the folders of the file, or for every one.
+        (
+            'metrics:\n  shop:\n    marts:\n      old:\n        +enabled: false\n',
+            '  - {name: old, type: simple, type_params: {measure: total}}\n',
+            ['orders'],
+            ['revenue'],
+        ),
+        ('metrics:\n  +enabled: false\n', '', ['orders'], []),
+        ('semantic-models:\n  shop:\n    marts:\n      +enabled: false\n', '', [], ['revenue']),
+        # The entry's own config wins over the project's.
+        (
+            'metrics:\n  +enabled: false\n',
+            '  - {name: old, type: simple, config: {enabled: true}, type_params: {measure: total}}\n',
+            ['orders'],
+            ['old'],
+        ),
+    ],
+)
+def test_a_semantic_model_or_metric_dbt_disables_is_not_read_at_a_commit(
+    tmp_path: Path, project_yml: str, extra: str, models: list[str], metrics: list[str]
+) -> None:
     from konstruct.inputs import dbt as dbt_input
     from konstruct.inputs.dbt_commit import manifest_at
 
-    (tmp_path / 'models').mkdir()
-    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'marts').mkdir(parents=True)
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n' + project_yml)
     (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id, 2 as amount')
-    (tmp_path / 'models' / 's.yml').write_text(
-        'semantic_models:\n'
-        "  - {name: old_orders, model: ref('orders'), config: {enabled: false},"
-        ' measures: [{name: amt, agg: sum, expr: amount}]}\n'
-        "  - {name: orders, model: ref('orders'), measures: [{name: total, agg: sum, expr: amount}]}\n"
-        'metrics:\n'
-        '  - {name: old_revenue, type: simple, config: {enabled: false}, type_params: {measure: amt}}\n'
-        '  - {name: revenue, type: simple, type_params: {measure: total}}\n'
-    )
+    (tmp_path / 'models' / 'marts' / 's.yml').write_text(_SEMANTIC + extra)
     project = dbt_input.read_project(tmp_path)
     assert project is not None
     today = {
@@ -1588,8 +1636,8 @@ def test_a_semantic_model_or_metric_dbt_disables_is_not_read_at_a_commit(tmp_pat
         'sources': {},
     }
     at = manifest_at(today, None, project).manifest
-    assert list(at['semantic_models']) == ['semantic_model.shop.orders']
-    assert list(at['metrics']) == ['metric.shop.revenue']
+    assert [k.rsplit('.', 1)[1] for k in at.get('semantic_models') or {}] == models
+    assert sorted(k.rsplit('.', 1)[1] for k in at.get('metrics') or {}) == metrics
 
 
 @pytest.mark.parametrize(
