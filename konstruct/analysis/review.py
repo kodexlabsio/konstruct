@@ -727,21 +727,26 @@ class Review:
                     f'{_models(count)} could not be read, so {"its" if count == 1 else "their"} numbers '
                     'were not checked'
                 )
+            elif inferred:
+                found = 'no declared business number changes meaning'
             elif self.unchecked:
                 count = len(self.unchecked)
                 found = f'{count} number{"s" if count != 1 else ""} Konstruct proposed could not be compared'
-            elif inferred:
-                found = 'no declared business number changes meaning'
             else:
                 found = 'no business number changes meaning'
             if broken and not self.unread:
                 found += f', and {broken}'
             if inferred and not self.unread:
                 # Konstruct proposed these from the SQL: the first line asserts no change of meaning.
-                plain = not self.unreadable and not self.unchecked and not broken
+                plain = not self.unreadable and not broken
                 found += (
                     f'; {_computed(len(inferred), [])} may{"" if plain else " change meaning"} (check each)'
                 )
+                if self.unchecked:
+                    count = len(self.unchecked)
+                    found += (
+                        f'; {count} more proposed number{"s were" if count != 1 else " was"} not compared'
+                    )
             return found[:1].upper() + found[1:]
         top = declared[0]
         found = f'{prose(top.name)} {prose(_short(top.headline, HEADLINE))}'
