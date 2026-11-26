@@ -826,7 +826,9 @@ def test_a_ratio_of_row_counts_of_two_semantic_models_has_no_formula(tmp_path: P
         assert 'formula' not in attrs(project.graph, name), name
         assert 'metric_expression' not in attrs(project.graph, name), name
     # Of one semantic model's rows, the count is of those rows.
-    assert attrs(project.graph, 'revenue_per_order')['formula'] == '(SUM(orders.amount)) / NULLIF((SUM(1)), 0)'
+    assert (
+        attrs(project.graph, 'revenue_per_order')['formula'] == '(SUM(orders.amount)) / NULLIF((SUM(1)), 0)'
+    )
 
 
 @pytest.fixture(scope='module')
@@ -1390,7 +1392,7 @@ def test_a_metric_conflict_leads_the_findings(tmp_path: Path) -> None:
     # What the SQL of each says, and how to see whether the numbers differ: nothing yet says they do.
     assert first.text == (
         "the dbt metric 'Revenue' (models/metrics.yml) keeps only the rows where orders.status = 'completed'; "
-        "finance.revenue keeps only the rows where orders.status <> 'returned'"
+        "finance.revenue, named like it, keeps only the rows where orders.status <> 'returned'"
     )
     assert (first.action, first.command) == (
         'check whether the numbers differ on the data',
@@ -1424,7 +1426,7 @@ def test_a_metric_conflict_names_the_aggregation_that_differs(tmp_path: Path) ->
     )
     [first] = [f for f in project.findings().findings if 'monthly.revenue' in f.subjects]
     assert first.text == (
-        "the dbt metric 'Revenue' (models/metrics.yml) takes the SUM; monthly.revenue takes the MAX"
+        "the dbt metric 'Revenue' (models/metrics.yml) takes the SUM; monthly.revenue, named like it, takes the MAX"
     )
     assert first.command == 'konstruct verify --conflicts'
     assert 'two ways' not in first.text and 'differ' not in first.text
@@ -1990,6 +1992,24 @@ def test_a_filter_on_the_nulls_of_a_coalesced_factor_still_tells_a_sum_apart(tmp
     assert any('quantity IS NOT NULL' in c.explanation() for c in pairs)
 
 
+def test_a_metric_pair_says_what_the_formula_does_with_a_column_only_one_side_reads(tmp_path: Path) -> None:
+    """The metric multiplies the price by the quantity, where the model adds up the price alone:
+    the sentence says it multiplies by it, not that it adds it."""
+    project = make_project(
+        tmp_path,
+        models={
+            'finance': (
+                "select customer_id, sum(price) as revenue from raw.orders where status = 'completed' group by 1"
+            ),
+            'agreed': 'select 1 as x',
+        },
+    )
+    [pair] = [c for c in project.conflicts().conflicts if c.a.metric and c.b.label == 'finance.revenue']
+    assert pair.explanation() == 'orders.amount (Revenue) also multiplies by orders.quantity'
+    [first] = [f for f in project.findings().findings if 'finance.revenue' in f.subjects]
+    assert 'the metric also multiplies by orders.quantity' in first.text
+
+
 def test_a_metric_conflict_names_an_average_of_averages(tmp_path: Path) -> None:
     """Each customer's average order, averaged: the metric's average weighs every order alike,
     the model's every customer alike, whatever filter either has."""
@@ -2006,8 +2026,8 @@ def test_a_metric_conflict_names_an_average_of_averages(tmp_path: Path) -> None:
     )
     [first] = [f for f in project.findings().findings if 'summary.mean_amount' in f.subjects]
     assert first.text == (
-        "the dbt metric 'mean_amount' (models/metrics.yml) takes the AVG of orders.amount; summary.mean_amount "
-        'takes the AVG of per_customer.customer_mean, itself an aggregate of other rows'
+        "the dbt metric 'mean_amount' (models/metrics.yml) takes the AVG of orders.amount; summary.mean_amount, "
+        'named like it, takes the AVG of per_customer.customer_mean, itself an aggregate of other rows'
     )
 
 
