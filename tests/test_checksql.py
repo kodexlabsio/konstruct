@@ -3865,10 +3865,7 @@ terms:
 """
 
 
-@pytest.fixture(scope='module')
-def siblings(tmp_path_factory: pytest.TempPathFactory) -> Checker:
-    """Approved terms that share a column: one with no filter, and siblings that filter it."""
-    root = tmp_path_factory.mktemp('siblings')
+def _siblings(root: Path, terms: str) -> Checker:
     con = duckdb.connect(str(root / 'shop.duckdb'))
     con.execute(
         'create schema raw; '
@@ -3885,8 +3882,28 @@ def siblings(tmp_path_factory: pytest.TempPathFactory) -> Checker:
     (root / 'mart' / 'orders.sql').write_text(
         'create table mart.orders as select order_id, total as order_total from raw.orders'
     )
-    (root / 'definitions.yml').write_text(SIBLINGS)
+    (root / 'definitions.yml').write_text(terms)
     return Checker(Project(root).build(run_dbt=False).graph)
+
+
+@pytest.fixture(scope='module')
+def siblings(tmp_path_factory: pytest.TempPathFactory) -> Checker:
+    """Approved terms that share a column: one with no filter, and siblings that filter it."""
+    return _siblings(tmp_path_factory.mktemp('siblings'), SIBLINGS)
+
+
+@pytest.fixture(scope='module')
+def margin(tmp_path_factory: pytest.TempPathFactory) -> Checker:
+    """The siblings, and an approved term with no filter over two columns, one of them a filtered
+    term's."""
+    gross_margin = (
+        '  - name: Gross margin\n'
+        '    kind: measure\n'
+        '    status: approved\n'
+        '    columns: [order_items.product_price, order_items.supply_cost]\n'
+        '    related: [Revenue, Supply cost]\n'
+    )
+    return _siblings(tmp_path_factory.mktemp('margin'), SIBLINGS + gross_margin)
 
 
 @pytest.mark.parametrize(
@@ -3924,6 +3941,27 @@ def test_a_query_named_for_a_sibling_or_a_retired_term_is_held_to_it(siblings: C
         siblings.check('select sum(product_price) - sum(supply_cost) from mart.order_items'), 'missing-filter'
     )
     assert finding.term == 'Supply cost'
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'select sum(supply_cost) from mart.order_items',
+        'select sum(supply_cost) as total_cost from mart.order_items',
+    ],
+)
+def test_a_term_over_more_columns_than_a_query_reads_is_not_what_it_computes(
+    margin: Checker, sql: str
+) -> None:
+    """Gross margin, approved with no filter, holds the supply cost and the price: a sum of the
+    cost alone does not compute it, so it is held to the filter of Supply cost."""
+    finding = only(margin.check(sql), 'missing-filter')
+    assert (finding.term, finding.severity) == ('Supply cost', 'error')
+
+
+def test_a_query_of_every_column_of_a_term_computes_it(margin: Checker) -> None:
+    sql = 'select (sum(product_price) - sum(supply_cost)) * 100 / sum(product_price) from mart.order_items'
+    assert loud(margin.check(sql)) == []
 
 
 def test_a_measure_read_many_ways_up_a_chain_of_ctes_is_placed_in_linear_time(shop: Checker) -> None:
