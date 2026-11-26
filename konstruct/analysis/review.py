@@ -110,7 +110,8 @@ def prose(value: Any) -> str:
     one_line = ' '.join(str(value).split())
     defanged = _LINK.sub(lambda m: f'{m[1]}[:]//' if m[1] else f'{m[2]}[.]', one_line)
     return (
-        defanged.replace('&', '&amp;')
+        defanged.replace('\\', '\\\\')
+        .replace('&', '&amp;')
         .replace('<', '&lt;')
         .replace('>', '&gt;')
         .replace('@', '&#64;')
@@ -952,7 +953,7 @@ def _models(count: int) -> str:
 def _unmark(line: str) -> str:
     """A markdown line as plain text."""
     line = line.replace('**', '').replace('&lt;', '<').replace('&gt;', '>').replace('&#64;', '@')
-    line = line.replace('\\[', '[').replace('\\]', ']').replace('&amp;', '&')
+    line = line.replace('\\[', '[').replace('\\]', ']').replace('\\\\', '\\').replace('&amp;', '&')
     return re.sub(r'`+ ?([^`]*?) ?`+', r'\1', line)
 
 
@@ -1153,6 +1154,10 @@ def _meaning(
         if facts.get('proposed'):
             return None  # a column removed, which the column-level review reports
     elif not fields:
+        return None
+    if facts.get('proposed') and not facts.get('columns'):
+        # A proposal no column holds (an entity counted by its key alone) is no number the SQL
+        # computes: what reads differently is how the key was found.
         return None
     if facts.get('proposed') and not was.get('formula'):
         # A column Konstruct proposes as a metric that nothing in the SQL computed at the base: a
