@@ -4897,61 +4897,77 @@ class _Run:
         self.rewritten = True
         return replacement.sql(dialect=self.checker.sqlglot)
 
-    def alone(self, scope: Scope, site: _Site, depth: int = 0) -> bool:
+    def alone(self, scope: Scope, site: _Site, depth: int = 0, seen: dict[int, bool] | None = None) -> bool:
         """Whether filtering the rows of ``scope`` changes the measure ``site`` and nothing else:
-        every aggregate those rows reach is the measure's, and none reach the result unaggregated."""
+        every aggregate those rows reach is the measure's, and none reach the result unaggregated.
+        Each scope is looked at once (``seen``), however many paths lead to it."""
         select = scope.expression
         if depth > 20:
             return False
+        seen = {} if seen is None else seen
+        if id(scope) in seen:
+            return seen[id(scope)]
         if isinstance(select, exp.Select) and (
             select.args.get('group') is not None or any(_aggregates(select))
         ):
             mine = {id(a) for a in site.aggregates}
-            return all(id(a) in mine for a in _aggregates(select))
-        readers = self.readers.get(id(scope), [])
-        return bool(readers) and all(self.alone(r, site, depth + 1) for r in readers)
+            found = all(id(a) in mine for a in _aggregates(select))
+        else:
+            readers = self.readers.get(id(scope), [])
+            found = bool(readers) and all(self.alone(r, site, depth + 1, seen) for r in readers)
+        seen[id(scope)] = found
+        return found
 
-    def ranks(self, scope: Scope, site: _Site, depth: int = 0, names: set[str] | None = None) -> bool:
+    def ranks(self, scope: Scope, site: _Site) -> bool:
         """Whether the measure decides which rows the result keeps or how it orders them: through
         HAVING, QUALIFY, ORDER BY with LIMIT or a window over it, in its scope, or a filter or join
-        on it in a scope that reads it. A correction would change those rows too, so none is made."""
+        on it in a scope that reads it. A correction would change those rows too, so none is made.
+        Each scope that reads it is looked at once, however many paths lead to it: a chain of CTEs
+        that each read the one before twice has paths that double at every level."""
         select = scope.expression
-        if depth > 20:
-            return True
-        if names is None:
-            # The measure's own output, by the name the query gives it and the one it has here.
-            names = {site.output}
-            if isinstance(select, exp.Select):
-                names |= {
-                    e.alias_or_name.lower()
-                    for e in select.expressions
-                    if any(n is site.core for n in e.walk())
-                }
+        # The measure's own output, by the name the query gives it and the one it has here.
+        names = {site.output}
         if isinstance(select, exp.Select):
-            mine = {a.sql() for a in site.aggregates}
-            windows = [w for w in select.find_all(exp.Window) if _owner(w) is select]
-            clauses = [select.args.get('having')]
-            if depth:
-                clauses += [
-                    select.args.get('where'),
-                    *(j.args.get('on') for j in select.args.get('joins') or []),
-                ]
-            read = [
-                n for c in clauses if isinstance(c, exp.Expr) for n in c.find_all(exp.AggFunc, exp.Column)
-            ]
-            if (
-                select.args.get('qualify') is not None
-                or (select.args.get('order') is not None and select.args.get('limit') is not None)
-                or any(a.sql() in mine for w in windows for a in w.find_all(exp.AggFunc))
-                or any(c.name.lower() in names for w in windows for c in w.find_all(exp.Column))
-                or any(
-                    (isinstance(n, exp.AggFunc) and n.sql() in mine)
-                    or (isinstance(n, exp.Column) and n.name.lower() in names)
-                    for n in read
-                )
-            ):
+            names |= {
+                e.alias_or_name.lower() for e in select.expressions if any(n is site.core for n in e.walk())
+            }
+        mine = {a.sql() for a in site.aggregates}
+        pending, seen = [(scope, 0)], set()
+        while pending:
+            current, depth = pending.pop()
+            if depth > 20:
                 return True
-        return any(self.ranks(r, site, depth + 1, names) for r in self.readers.get(id(scope), []))
+            if (id(current), depth > 0) in seen:
+                continue
+            seen.add((id(current), depth > 0))
+            if self._ranks_in(current.expression, depth, names, mine):
+                return True
+            pending += [(r, depth + 1) for r in self.readers.get(id(current), [])]
+        return False
+
+    @staticmethod
+    def _ranks_in(select: exp.Expr, depth: int, names: set[str], mine: set[str]) -> bool:
+        """Whether one scope of :meth:`ranks` decides rows by the measure: in the measure's own
+        scope (``depth`` 0) by HAVING, QUALIFY, ORDER BY with LIMIT or a window, and in one that
+        reads it also by a filter or a join."""
+        if not isinstance(select, exp.Select):
+            return False
+        windows = [w for w in select.find_all(exp.Window) if _owner(w) is select]
+        clauses = [select.args.get('having')]
+        if depth:
+            clauses += [select.args.get('where'), *(j.args.get('on') for j in select.args.get('joins') or [])]
+        read = [n for c in clauses if isinstance(c, exp.Expr) for n in c.find_all(exp.AggFunc, exp.Column)]
+        return bool(
+            select.args.get('qualify') is not None
+            or (select.args.get('order') is not None and select.args.get('limit') is not None)
+            or any(a.sql() in mine for w in windows for a in w.find_all(exp.AggFunc))
+            or any(c.name.lower() in names for w in windows for c in w.find_all(exp.Column))
+            or any(
+                (isinstance(n, exp.AggFunc) and n.sql() in mine)
+                or (isinstance(n, exp.Column) and n.name.lower() in names)
+                for n in read
+            )
+        )
 
     def visible(self, scope: Scope, wanted: set[str]) -> dict[str, tuple[str, str]] | None:
         """For each column in ``wanted`` (by the column it copies), the one source of ``scope`` and
