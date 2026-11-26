@@ -3971,6 +3971,10 @@ def test_a_query_of_every_column_of_a_term_computes_it(margin: Checker) -> None:
         'select sum(product_price) as total_food_revenue from mart.order_items',
         'select sum(product_price) / count(distinct order_id) as food_revenue_per_order from mart.order_items',
         'with food_revenue as (select sum(product_price) as v from mart.order_items) select v from food_revenue',
+        'with food_revenue as (select order_id, sum(product_price) as v from mart.order_items group by 1) '
+        'select order_id, v from food_revenue',
+        'with food_revenue as (select order_id, sum(product_price) as total from mart.order_items group by 1) '
+        'select sum(total) from food_revenue',
         'with a as (select sum(product_price) as food_revenue from mart.order_items) '
         'select a.food_revenue as fr from a',
         'with r as (select * from mart.order_items), a as (select sum(product_price) as food_revenue from r), '
@@ -3988,8 +3992,9 @@ def test_a_measure_named_for_a_term_in_its_own_scope_or_within_a_longer_name_is_
     assert findings and {(f.term, f.severity) for f in findings} == {('Food revenue', 'error')}, sql
 
 
-def test_a_cte_of_several_columns_names_none_of_them(siblings: Checker) -> None:
-    """A CTE's name names the CTE: of one column, that column, and of several, none of them."""
+def test_a_cte_of_several_aggregates_names_none_of_them(siblings: Checker) -> None:
+    """A CTE's name names the CTE: of one aggregate, that one, beside the keys it is grouped by,
+    and of several, none of them."""
     sql = (
         'with food_revenue as (select order_id, sum(product_price) as total, count(distinct item_id) as items '
         'from mart.order_items group by 1) select items from food_revenue'
