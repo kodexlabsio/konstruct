@@ -53,6 +53,12 @@ MEANING = ('formula', 'rows', 'filters', 'definition', 'grain', 'columns', 'unit
 alone is not a change of meaning."""
 SHOWN = 3
 """How many changes the markdown shows in full; the rest are listed in one line each, collapsed."""
+LISTED = 10
+"""How many of the rest are listed one by one; past it, they are listed by model."""
+HEADLINE = 160
+"""The most characters of what the first line says a change does to its number."""
+SENTENCE = 400
+"""The most characters of one sentence or piece of SQL in the detail."""
 LIMIT = 60_000
 """The most characters of the markdown, below the 65,536 a GitHub comment holds."""
 SEEDS = "the repository's sample data (dbt seeds, not production)"
@@ -346,23 +352,52 @@ class MeaningChange:
         return found
 
     def change(self) -> str:
-        """The change as SQL and where it is, as markdown."""
+        """The change as SQL and where it is, as markdown, each piece of SQL cut short."""
         where = f'in {", ".join(code(f) for f in self.files)}, ' if self.files else ''
-        parts = [f'the {_condition(c)} {code(_bare(c))} was removed' for c in self.rows_removed]
-        parts += [f'the {_condition(c)} {code(_bare(c))} was added' for c in self.rows_added]
-        parts += [f'the {_condition(c)} {code(_bare(c))} moved to another model' for c in self.rows_moved]
+        parts = [f'the {_condition(c)} {code(_short(_bare(c)))} was removed' for c in self.rows_removed]
+        parts += [f'the {_condition(c)} {code(_short(_bare(c)))} was added' for c in self.rows_added]
+        parts += [
+            f'the {_condition(c)} {code(_short(_bare(c)))} moved to another model' for c in self.rows_moved
+        ]
         formula = ''
-        if 'formula' in self.fields:
+        if 'formula' in self.fields and self.formula_before == self.formula_after:
+            formula = f'The formula changes upstream of {code(_short(self.formula_after or "none"))}.'
+        elif 'formula' in self.fields:
             formula = (
-                f'The formula changed from {code(self.formula_before or "none")} to '
-                f'{code(self.formula_after or "none")}.'
+                f'The formula changed from {code(_short(self.formula_before or "none"))} to '
+                f'{code(_short(self.formula_after or "none"))}.'
             )
         elif self.formula_after:
-            formula = f'The formula {code(self.formula_after)} is unchanged.'
+            formula = f'The formula {code(_short(self.formula_after))} is unchanged.'
         said = (where + '; '.join(parts)) if parts else where.rstrip(', ')
         if said:
             said = said[:1].upper() + said[1:] + '.'
         return ' '.join(p for p in (said, formula) if p)
+
+    def movement(self) -> str | None:
+        """Which way the data moved the number, in a few words, once its data effect ran."""
+        effect = self.effect
+        if effect is None or effect.skipped or self.moved is not True:
+            return None
+        name = (self.measured_at or '').rsplit('.', 1)[-1].lower()
+        column = next((c for c in effect.columns if c.column == name), None)
+        if (
+            column is not None
+            and column.total_before is not None
+            and column.total_after is not None
+            and column.total_before != column.total_after
+        ):
+            before, after = column.total_before, column.total_after
+            direction = 'rises' if after > before else 'falls'
+            share = f' by {abs(after - before) / abs(before) * 100:.1f}%,' if before else ''
+            unit = f' {self.unit}' if self.unit else ''
+            return f'its total {direction}{share} from {_number(before)} to {_number(after)}{unit}'
+        if column is not None and column.changed:
+            noun = _nouns(effect.key)[0]
+            return f'{column.changed:,} of {column.matched or 0:,} {noun} get a new value'
+        if effect.rows_before != effect.rows_after:
+            return f'its rows go from {effect.rows_before or 0:,} to {effect.rows_after or 0:,}'
+        return None
 
     def data(self, where: str | None, command: str) -> str:
         """The data effect in a sentence, as markdown, or what would work it out."""
@@ -445,6 +480,30 @@ class MeaningChange:
             'missing': self.missing,
             'effect': self.effect.to_dict() if self.effect is not None else None,
         }
+
+
+_SUBQUERY = re.compile(r'\(\s*SELECT\b', re.IGNORECASE)
+
+
+def _short(text: str, limit: int = SENTENCE) -> str:
+    """``text`` with each subquery in it as ``(SELECT ...)`` and, past ``limit`` characters, cut at
+    a word with ``...``: the detail says what changed, not every step of it."""
+    found = str(text)
+    start = 0
+    while (match := _SUBQUERY.search(found, start)) is not None:
+        depth, end = 0, None
+        for at in range(match.start(), len(found)):
+            depth += {'(': 1, ')': -1}.get(found[at], 0)
+            if depth == 0:
+                end = at
+                break
+        if end is None:
+            break
+        found = f'{found[: match.start()]}(SELECT ...){found[end + 1 :]}'
+        start = match.start() + len('(SELECT ...)')
+    if len(found) <= limit:
+        return found
+    return found[:limit].rsplit(' ', 1)[0].rstrip(' ,;(') + ' ...'
 
 
 def _condition(text: str) -> str:
@@ -617,9 +676,12 @@ class Review:
                 found = self._unread()
             return found[:1].upper() + found[1:]
         top = counted[0]
-        found = f'{prose(top.name)} {prose(top.headline)}'
+        found = f'{prose(top.name)} {prose(_short(top.headline, HEADLINE))}'
         if top.departs:
             found += ', against its approved definition'
+        moved = top.movement()
+        if moved:
+            found += f'; {moved}'
         more = len(counted) - 1
         if more:
             found += (
@@ -667,10 +729,7 @@ class Review:
             lines += [f'- {self._short(c)}' for c in unmoved]
             lines += ['', '</details>', '']
         if rest:
-            names = ', '.join(prose(c.name) for c in rest)
-            lines += [f'<details><summary>More numbers whose meaning changes: {names}</summary>', '']
-            lines += [f'- {self._short(c)}' for c in rest]
-            lines += ['', '</details>', '']
+            lines += self._rest(rest)
         engineers = self._engineers(detail)
         if engineers:
             lines += [
@@ -693,16 +752,16 @@ class Review:
         return found
 
     def _full(self, change: MeaningChange) -> list[str]:
-        lines = [f'**{prose(change.name)}** {prose("; ".join(change.plain))}.', '']
-        lines.append(f'- {change.data(self.warehouse, self.command)}')
+        said_plain = '; '.join(_short(p, SENTENCE) for p in change.plain)
+        lines = [f'**{prose(change.name)}** {prose(said_plain)}.', '']
+        # The command that works the effect out is said once, at the end, not for every number.
+        if change.effect is not None or (change.target is None and change.column_id is None):
+            lines.append(f'- {change.data(self.warehouse, self.command)}')
         if change.definition is not None:
             lines.append(f'- {change.definition.line()}')
         readers = ', '.join(prose(r.text()) for r in change.readers)
-        lines.append(
-            f'- **Shown on:** {readers}.'
-            if readers
-            else '- **Shown on:** no dashboard or report Konstruct reads.'
-        )
+        if readers:
+            lines.append(f'- **Shown on:** {readers}.')
         said = change.change()
         if said:
             lines.append(f'- **The change:** {said}')
@@ -710,12 +769,33 @@ class Review:
         return lines
 
     def _short(self, change: MeaningChange) -> str:
-        found = f'**{prose(change.name)}** ({prose(change.kind())}): {prose("; ".join(change.plain))}.'
+        said = _short('; '.join(change.plain), SENTENCE)
+        found = f'**{prose(change.name)}** ({prose(change.kind())}): {prose(said)}.'
         if change.effect is not None:
             found += ' ' + change.data(self.warehouse, self.command)
         if change.readers:
             found += f' Shown on {prose(", ".join(r.name for r in change.readers))}.'
         return found
+
+    def _rest(self, rest: list[MeaningChange]) -> list[str]:
+        """The numbers not shown in full, one line each, or past :data:`LISTED`, by model."""
+        if len(rest) <= LISTED:
+            names = ', '.join(prose(c.name) for c in rest)
+            lines = [f'<details><summary>More numbers whose meaning changes: {names}</summary>', '']
+            return [*lines, *(f'- {self._short(c)}' for c in rest), '', '</details>', '']
+        by_model: dict[str, list[MeaningChange]] = {}
+        for change in rest:
+            model = change.columns[0].rpartition('.')[0] if change.columns else ''
+            by_model.setdefault(model or 'no model', []).append(change)
+        lines = [
+            f'<details><summary>{len(rest)} more numbers whose meaning changes, in '
+            f'{len(by_model)} model{"s" if len(by_model) != 1 else ""}</summary>',
+            '',
+        ]
+        for model, changes in sorted(by_model.items(), key=lambda m: (-len(m[1]), m[0])):
+            names = ', '.join(prose(c.name.removesuffix(f' ({model})')) for c in changes)
+            lines.append(f'- {code(model)} ({len(changes)}): {names}')
+        return [*lines, '', '</details>', '']
 
     def _engineers(self, detail: str) -> list[str]:
         lines: list[str] = []
@@ -975,6 +1055,11 @@ def _meaning(
             fields = [f for f in fields if f != 'rows']
         if not fields:
             return None
+    # The condition a title names is one on the relations the number's formula reads, before one
+    # that reaches it only through the model's other queries.
+    read = [f'{t}.' for f in formulas for t in Plain.tables(_plain(f), dialect)]
+    removed.sort(key=lambda r: not any(t in r for t in read))
+    added.sort(key=lambda r: not any(t in r for t in read))
     sentences = [plain.removed(r) for r in removed] + [plain.added(r) for r in added]
     sentences += [plain.moved(r) for r in moved]
     headline = plain.headline(removed, added) or ''
@@ -1121,7 +1206,7 @@ def _condition_key(condition: str) -> str:
     alone, not where it stands against a window (``DISTINCT BEFORE WINDOW`` is ``DISTINCT``), as
     adding a window to a query keeps the rows its other clauses keep; with each relation by its
     name, not by which reading of it a query makes (``"orders#1/2"`` is ``orders``), as a second
-    reading added beside the first renumbers them; and with the two sides of an equality in one
+    reading added beside the first renumbers them; and with the columns a join sets equal in one
     order. Empty for what is not a condition on rows: how dbt materialises the model."""
     label, colon, body = _uncommented(condition).partition(': ')
     label = label.partition(' BEFORE ')[0]
@@ -1130,15 +1215,15 @@ def _condition_key(condition: str) -> str:
     if label in _CONFIG:
         return ''
     body = _NUMBERED.sub(r'\2', body)
-    if label.endswith('JOIN ON') or label in _FILTERS:
-        parts = body.split(' AND ') if '(' not in body else [body]
+    if label.endswith('JOIN ON') and '(' not in body and ' BETWEEN ' not in body:
+        # A join of columns written the other way round is the same join.
         parts = [
-            ' = '.join(sorted(p.split(' = ')))
-            if p.count(' = ') == 1 and ' ' not in p.replace(' = ', '')
+            ' = '.join(sorted(sides))
+            if len(sides := p.split(' = ')) == 2 and all(map(_BARE.match, sides))
             else p
-            for p in parts
+            for p in body.split(' AND ')
         ]
-        body = ' AND '.join(sorted(parts)) if len(parts) > 1 else parts[0]
+        body = ' AND '.join(sorted(parts))
     return f'{label}{colon}{body}'
 
 

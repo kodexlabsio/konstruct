@@ -1,4 +1,4 @@
-### Konstruct: Customer lifetime value now includes orders whose status is 'return_pending' or 'returned', against its approved definition
+### Konstruct: Customer lifetime value now includes orders whose status is 'return_pending' or 'returned', against its approved definition; its total rises by 5.5%, from 1,585 to 1,672 AUD
 
 **Customer lifetime value** no longer leaves out payments on orders whose status is 'return_pending' or 'returned'.
 
