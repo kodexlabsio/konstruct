@@ -188,8 +188,9 @@ def test_a_change_upstream_is_in_the_data_effect_on_the_seeds(
     moved: Project, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Both sides are built with every model on their way, so a filter moved from lifetime value's
-    model to the staging of orders leaves lifetime value as it was, and takes the returned orders
-    out of the count of orders: 99 before and 93 after, which the seeds hold."""
+    model to the staging of orders takes the returned orders out of the count of orders: 99 before
+    and 93 after, which the seeds hold. Lifetime value is computed over the same rows at both, its
+    filter applied in another model, so its meaning does not change."""
     result = moved.review_effect('main', seeds=True)
     by_name = {c.name: c for c in result.changes}
     count = by_name['number of orders']
@@ -197,16 +198,8 @@ def test_a_change_upstream_is_in_the_data_effect_on_the_seeds(
     (column,) = count.effect.columns
     assert (column.total_before, column.total_after) == (99, 93)
     assert count.moved is True and count.files == ['models/customers.sql', 'models/staging/stg_orders.sql']
-    value = by_name['Customer lifetime value']
-    assert value.moved is False and value.departs
-    assert value.plain == [
-        "still leaves out payments on orders whose status is 'return_pending' or 'returned', now in another model"
-    ]
-    assert sorted(value.files) == ['models/customers.sql', 'models/staging/stg_orders.sql']
-    # Departed from, it is shown in full whatever the data says; the count moved, so it is counted.
-    text = result.markdown()
-    assert '**Customer lifetime value** still leaves out payments' in text
-    assert 'number of orders' in result.title() or 'more number' in result.title()
+    assert 'Customer lifetime value' not in by_name
+    assert result.title().startswith('Order amount now leaves out payments on orders whose status is')
 
 
 @pytest.mark.dbt
@@ -214,14 +207,14 @@ def test_on_a_warehouse_a_change_further_up_is_named_and_clears_nothing(
     moved: Project, jaffle_built_graph: Path
 ) -> None:
     """A warehouse holds the models upstream as they are now: the change to the staging of orders
-    is not in the effect measured at lifetime value's model, which says so and clears nothing."""
+    is not in the effect measured at the count's own model, which says so and clears nothing."""
     result = moved.review_effect('main', warehouse=jaffle_built_graph / 'jaffle_shop.duckdb')
-    value = next(c for c in result.changes if c.name == 'Customer lifetime value')
-    assert value.measured_at == 'customers.customer_lifetime_value' and value.missing == ['stg_orders']
+    value = next(c for c in result.changes if c.name == 'number of orders')
+    assert value.measured_at == 'customers.number_of_orders' and value.missing == ['stg_orders']
     assert value.effect is not None and value.moved is None
     line = value.data(result.warehouse, result.command)
     assert 'This does not include the change to `stg_orders` upstream' in line
-    assert 'Checked, no change' not in result.markdown().split('Customer lifetime value')[0]
+    assert 'Checked, no change' not in result.markdown().split('number of orders')[0]
 
 
 @pytest.mark.dbt
@@ -1369,3 +1362,116 @@ def test_a_model_something_reads_that_cannot_be_read_at_the_head_fails_closed(
     assert any(
         f.rule == 'breaking' and 'customers could not be read at the head' in f.message for f in gate.findings
     ), [f.message for f in gate.findings]
+
+
+# Phantom changes: a change that leaves a number's rows and formula alone changes no number.
+
+SHOP_SOURCES = (
+    'version: 2\nsources:\n  - name: raw\n    tables:\n'
+    '      - name: orders\n        columns: [{name: order_id}, {name: customer_id}, {name: status},'
+    ' {name: amount}, {name: order_date}]\n'
+    '      - name: refunds\n        columns: [{name: id}, {name: customer_id}, {name: amount}]\n'
+    '      - name: customers\n        columns: [{name: customer_id}, {name: name}]\n'
+    'models:\n  - name: stg_orders\n    columns:\n      - name: order_id\n        data_tests: [unique]\n'
+)
+MART = (
+    "with orders as (select * from {{ source('raw', 'orders') }}),\n"
+    'metrics as (select customer_id, count(*) as total_orders, sum(amount) as lifetime_value\n'
+    '    from orders group by customer_id)\n'
+    'select c.customer_id, c.name, coalesce(m.total_orders, 0) as total_orders, m.lifetime_value\n'
+    "from {{ source('raw', 'customers') }} c left join metrics m on c.customer_id = m.customer_id\n"
+)
+SECOND_READING = (
+    MART.replace(
+        '    from orders group by customer_id)\n',
+        '    from orders group by customer_id),\n'
+        "firsts as (select customer_id, min(order_id) as first_order_id from orders where status = 'completed'\n"
+        '    group by customer_id)\n',
+    )
+    .replace('m.lifetime_value\n', 'm.lifetime_value, f.first_order_id\n')
+    .replace(
+        'c.customer_id = m.customer_id\n',
+        'c.customer_id = m.customer_id\nleft join firsts f on c.customer_id = f.customer_id\n',
+    )
+)
+STG_ORDERS = "select order_id, customer_id, order_date, amount from {{ source('raw', 'orders') }}\n"
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        pytest.param({'models/mart_customers.sql': SECOND_READING}, id='a second reading joined on its key'),
+        pytest.param(
+            {
+                'models/stg_orders.sql': "{{ config(materialized='incremental', unique_key='order_id') }}\n"
+                + STG_ORDERS
+                + '{% if is_incremental() %}where order_date >= (select max(order_date) from {{ this }}){% endif %}\n'
+            },
+            id='materialised incrementally',
+        ),
+        pytest.param(
+            {
+                'models/stg_refunds.sql': "select id as order_id, customer_id, -amount as amount from {{ source('raw', 'refunds') }}\n",
+                'models/fct_orders.sql': "select order_id, customer_id, amount from {{ ref('stg_orders') }}\nunion all\n"
+                "select order_id, customer_id, amount from {{ ref('stg_refunds') }}\n",
+                'models/fct_schema.yml': 'version: 2\nmodels:\n  - name: fct_orders\n    columns:\n'
+                '      - name: order_id\n        data_tests: [unique]\n',
+            },
+            id='a new model that holds the same numbers',
+        ),
+        pytest.param(
+            {
+                'models/dim_customers.sql': "select customer_id, name from {{ source('raw', 'customers') }}\n",
+                'models/dim_schema.yml': 'version: 2\nmodels:\n  - name: dim_customers\n    columns:\n'
+                '      - name: customer_id\n        data_tests: [unique]\n',
+                'models/stg_orders.sql': 'select o.order_id, o.customer_id, o.order_date, o.amount, d.name\n'
+                "from {{ source('raw', 'orders') }} o left join {{ ref('dim_customers') }} d\n"
+                '    on o.customer_id = d.customer_id\n',
+            },
+            id='a left join to a dimension unique on its key',
+        ),
+    ],
+)
+def test_a_change_that_leaves_the_rows_alone_changes_no_number(
+    tmp_path: Path, change: dict[str, str]
+) -> None:
+    files = {
+        'models/schema.yml': SHOP_SOURCES,
+        'models/mart_customers.sql': MART,
+        'models/stg_orders.sql': STG_ORDERS,
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert [c for c in result.changes if c.counted] == [], [(c.name, c.plain) for c in result.changes]
+    assert 'MATERIALIZED' not in result.markdown()
+
+
+def test_a_left_join_that_can_repeat_rows_still_changes_them(tmp_path: Path) -> None:
+    """A left join to a relation not known to be unique on its key may repeat rows: it stays."""
+    files = {
+        'models/schema.yml': SHOP_SOURCES,
+        'models/mart_customers.sql': MART,
+        'models/stg_orders.sql': STG_ORDERS,
+    }
+    change = {
+        'models/stg_orders.sql': 'select o.order_id, o.customer_id, o.order_date, o.amount, r.amount as refund\n'
+        "from {{ source('raw', 'orders') }} o left join {{ source('raw', 'refunds') }} r\n"
+        '    on o.customer_id = r.customer_id\n'
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert any('rows' in c.fields for c in result.changes), [(c.name, c.plain) for c in result.changes]
+
+
+def test_a_cast_to_a_double_keeps_the_number_and_a_null_only_difference_is_said() -> None:
+    from konstruct.analysis.review import WITHOUT_NULLS, _kept, _verdict
+
+    def kept(before: str, after: str) -> bool:
+        return _kept('formula', {'formula': before}, {'formula': after}, 'duckdb', True)
+
+    assert kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DOUBLE))')
+    assert not kept('SUM(orders.amount)', 'SUM(CAST(orders.amount AS DECIMAL(10, 2)))')
+    assert not kept('orders.amount / 100', 'ROUND(orders.amount / 100, 2)')
+    verdict = _verdict(
+        'COUNT(*) FILTER(WHERE orders.paid)', 'SUM(CASE WHEN orders.paid THEN 1 ELSE 0 END)', 'duckdb'
+    )
+    assert verdict is not None and not verdict.equal and verdict.equal_without_nulls
+    assert 'equal on every input' in WITHOUT_NULLS

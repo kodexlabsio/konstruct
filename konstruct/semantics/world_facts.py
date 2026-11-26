@@ -94,11 +94,18 @@ class World:
         )
 
     def resolved(self, facts: dict[str, Any]) -> dict[str, Any]:
-        """A metric's ``facts`` with its ``rows`` as the conditions' texts, not their ids."""
+        """A metric's ``facts`` with its ``rows``, and each column's, as the conditions' texts, not
+        their ids."""
         rows = facts.get('rows')
         if not rows or not any(r in self.conditions for r in rows):
             return facts
-        return {**facts, 'rows': [self.conditions.get(r, r) for r in rows]}
+        found = {**facts, 'rows': [self.conditions.get(r, r) for r in rows]}
+        if isinstance(facts.get('by_column'), dict):
+            found['by_column'] = {
+                label: {**item, 'rows': [self.conditions.get(r, r) for r in item.get('rows') or []]}
+                for label, item in facts['by_column'].items()
+            }
+        return found
 
 
 def world_of(
@@ -221,6 +228,16 @@ def world_of(
                 # A formula composed only so far (MAX_COMPOSED) reads alike past where it stops,
                 # so the digest of its whole way to source says whether it changed there.
                 'digest': _digest_of(formulas, held) if any(not c.complete for c in metric.columns) else None,
+                # Each column's own formula and rows, so a number another model joins (a new
+                # model whose column proposes the same number) is compared by the columns that
+                # held it before.
+                'by_column': {
+                    c.column: {'formula': c.formula, 'rows': rows(graph.nodes[c.id])}
+                    for c in metric.columns
+                    if c.id in graph.nodes
+                }
+                if len(metric.columns) > 1
+                else None,
                 'evidence': _evidence(metric.evidence),
             }
         )
@@ -490,8 +507,8 @@ class WorldChange:
             'headline': self.headline(),
             'renamed_from': self.renamed_from,
             'fields': [{'name': k, 'before': b, 'after': a} for k, (b, a) in self.fields.items()],
-            'before': self.before,
-            'after': self.after,
+            'before': _shown(self.before),
+            'after': _shown(self.after),
             'english': self.english,
             'approval': self.approval.to_dict() if self.approval is not None else None,
             'effect': self.effect.to_dict() if self.effect is not None else None,
@@ -517,12 +534,23 @@ def _signature(kind: str, facts: dict[str, Any]) -> str | None:
     return jsonio.dumps(found, sort_keys=True, default=str) if found is not None else None
 
 
+_HELD = frozenset({'by_column'})
+"""Facts a world keeps to compare a metric by, which are not facts of its own."""
+_UNSHOWN = _HELD | {'digest'}
+"""Facts a world keeps that its JSON does not show with a thing's facts: a digest is shown only
+where it changed, among the fields that did."""
+
+
+def _shown(facts: dict[str, Any] | None) -> dict[str, Any] | None:
+    return {k: v for k, v in facts.items() if k not in _UNSHOWN} if facts is not None else None
+
+
 def _fields(kind: str, before: dict[str, Any], after: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
     own = _NAMES.get(kind)
     return {
         k: (before.get(k), after.get(k))
         for k in sorted(set(before) | set(after))
-        if k != own and before.get(k) != after.get(k)
+        if k != own and k not in _HELD and before.get(k) != after.get(k)
     }
 
 
