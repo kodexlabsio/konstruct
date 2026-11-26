@@ -22,8 +22,21 @@ IDENTITY = ('size', 'mtime_ns', 'ctime_ns', 'device', 'inode')
 
 
 def watched_files(seen: dict[str, list[int]]) -> list[dict[str, Any]]:
-    """``watched_files`` as graph.json holds it: each file, as the build found it."""
-    return [{'path': path, **dict(zip(IDENTITY, found, strict=True))} for path, found in sorted(seen.items())]
+    """``watched_files`` as graph.json holds it: each file, as the build found it, but one whose
+    name is not UTF-8, which JSON cannot hold."""
+    return [
+        {'path': path, **dict(zip(IDENTITY, found, strict=True))}
+        for path, found in sorted(seen.items())
+        if _utf8(path)
+    ]
+
+
+def _utf8(name: str) -> bool:
+    try:
+        name.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def seen_files(meta: dict[str, Any]) -> dict[str, list[Any]] | None:

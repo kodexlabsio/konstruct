@@ -1569,3 +1569,44 @@ def test_a_seed_is_only_a_csv_file_under_the_seed_paths(tmp_path: Path) -> None:
     assert any('the seed raw_orders is not a file inside the project' in n for n in result.notes), (
         result.notes
     )
+
+
+def test_a_number_no_longer_proposed_whose_column_remains_is_named(tmp_path: Path) -> None:
+    """A number Konstruct proposed at the base that it no longer proposes at the head, while its
+    column is still there, was not compared: the notes say so rather than leave it out."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    # The column now holds the latest date, which is not a number, so it is no longer proposed.
+    change = {
+        'models/customers.sql': READABLE.replace(
+            'count(id) as number_of_orders', 'max(order_date) as number_of_orders'
+        )
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert any(n.startswith('number of orders is no longer proposed') for n in result.notes), result.notes
+
+
+def test_a_file_name_that_is_not_utf8_is_left_out(tmp_path: Path) -> None:
+    """A model whose name is not UTF-8 is not read, at the head or at a commit, and the review of
+    the rest goes on."""
+    import os
+
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    root = tmp_path / 'shop'
+    root.mkdir()
+    # A name that is not UTF-8, as bytes: Path cannot name it.
+    models = os.fsencode(root / 'models')
+    os.mkdir(models)  # noqa: PTH102
+    descriptor = os.open(models + b'/caf\xe9.sql', os.O_WRONLY | os.O_CREAT, 0o644)
+    os.write(descriptor, b"select 1 as x from {{ ref('customers') }}\n")
+    os.close(descriptor)
+    change = {'models/customers.sql': READABLE.replace('sum(amount)', 'sum(amount) * 2')}
+    result = _shop(root, files, change).review('main')
+    assert [c.name for c in result.changes if 'formula' in c.fields] == ['lifetime value']
