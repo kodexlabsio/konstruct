@@ -702,6 +702,9 @@ class TermDefinition:
     metric_type: str | None = None
     """For a metric of a semantic layer, its type there (``simple``, ``ratio``, ``derived``,
     ``cumulative``, ``conversion``, or ``measure`` for a measure)."""
+    lacking: list[str] = field(default_factory=list)
+    """For a metric of a semantic layer, the columns its measure reads that its semantic model's
+    relation does not have, so it has no formula."""
     exceptions: str | None = None
     """Known exceptions to the definition."""
     path: str | None = None
@@ -793,6 +796,7 @@ def term_definition(graph: Graph, node: Node) -> TermDefinition:
         source=attrs.get('declared_in'),
         formula=attrs.get('formula'),
         metric_type=(attrs.get('dbt_metric') or {}).get('type'),
+        lacking=[str(c) for c in attrs.get('lacking_columns') or []],
     )
 
 

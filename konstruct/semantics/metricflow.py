@@ -113,8 +113,10 @@ class LayerTerm:
     unread: list[str] = field(default_factory=list)
     """Filters that name what no semantic model's columns give, as dbt writes them."""
     note: str | None = None
-    """Why it has no formula, when that is something to warn of: a metric made of itself, or one too
-    large to compose."""
+    """Why it has no formula, when that is something to warn of: a metric made of itself, one too
+    large to compose, or a measure of a column its model lacks."""
+    lacking: list[str] = field(default_factory=list)
+    """The columns its measure reads that the semantic model's relation does not have."""
     holds: list[Node] = field(default_factory=list)
     """The column that holds it."""
     reads: list[Node] = field(default_factory=list)
@@ -136,6 +138,8 @@ class _Composed:
     rows: Node | None = None
     joins: list[exp.Expr] = field(default_factory=list)
     note: str | None = None
+    lacking: list[str] = field(default_factory=list)
+    """The columns its measure's expression reads that the semantic model's relation lacks."""
     size: int = 0
     """How many SQL nodes the tree has."""
     depth: int = 0
@@ -241,6 +245,15 @@ class _Layer:
             return item
 
         return tree.transform(name), read
+
+    def lacking(self, text: str, relation: Node) -> list[str]:
+        """The columns ``text`` names that ``relation`` does not have, when the graph records the
+        relation's columns: none for a relation whose SQL could not be read."""
+        tree = self.parse(text)
+        if tree is None or not self.graph.columns_of(relation.id):
+            return []
+        names = [c.name for c in tree.find_all(exp.Column) if not c.table]
+        return list(dict.fromkeys(n for n in names if self.graph.column(relation.id, n) is None))
 
     def grains(self, model: dict[str, Any]) -> list[str]:
         """The columns of the model's relation that its entities and dimensions name: the grains a
@@ -411,7 +424,16 @@ class _Layer:
             return _Composed(None)
         found = self.qualified(measure['expr'], relation)
         if found is None:
-            return _Composed(None, rows=relation)
+            lacking = self.lacking(measure['expr'], relation)
+            if not lacking:
+                return _Composed(None, rows=relation)
+            # Written for another model, or for a column since renamed: dbt parses it, and only a
+            # query fails.
+            note = (
+                f'its expression {measure["expr"]!r} reads {", ".join(lacking)}, which '
+                f'{self.graph.label(relation)} does not have'
+            )
+            return _Composed(None, rows=relation, note=note, lacking=lacking)
         value, read = found
         if measure.get('non_additive'):
             # Semi-additive (a balance at the end of each period): it adds up over every dimension
@@ -638,6 +660,7 @@ class _Layer:
         term.joins = [t for j in composed.joins if (t := self.text(j, qualified=False))]
         term.unread = composed.unread
         term.note = composed.note
+        term.lacking = composed.lacking
         term.holds = [composed.holds] if composed.holds is not None else []
         term.reads = [c for c in composed.reads if c not in term.holds]
         term.rows = composed.rows.id if composed.rows is not None else None
@@ -826,6 +849,7 @@ def attach(
             'filters': term.filters,
             'joins': term.joins,
             'unread_filters': term.unread,
+            'lacking_columns': term.lacking,
             'metric_expression': term.expression,
             'metric_rows': term.rows,
             'dbt_metric': {'name': term.metric, **term.raw},

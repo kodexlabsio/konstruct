@@ -1283,6 +1283,40 @@ def test_a_metric_conflict_names_the_aggregation_that_differs(tmp_path: Path) ->
     )
 
 
+def test_a_measure_of_a_column_its_model_lacks_is_warned_of_and_a_finding(tmp_path: Path) -> None:
+    project = make_project(
+        tmp_path,
+        metrics={
+            'total_revenue': {
+                'label': 'Total Revenue',
+                'type': 'simple',
+                'type_params': {'measure': {'name': 'revenue_total'}},
+            },
+            'orders_placed': {'type': 'simple', 'type_params': {'measure': {'name': 'order_count'}}},
+        },
+        # Neither column is one of orders': the semantic model was written for another model.
+        measures=[
+            {'name': 'revenue_total', 'agg': 'sum', 'expr': 'total_amount'},
+            {'name': 'invoices', 'agg': 'count_distinct', 'expr': 'coalesce(invoice_id, order_id)'},
+        ],
+    )
+    warned = [w for w in project.graph.warnings if 'does not have' in w]
+    assert warned == [
+        "dbt: models/metrics.yml: simple 'total_revenue': its expression 'total_amount' reads "
+        'total_amount, which orders does not have; it has no formula',
+        "dbt: models/semantic.yml: measure 'invoices': its expression 'coalesce(invoice_id, order_id)' "
+        'reads invoice_id, which orders does not have; it has no formula',
+    ]
+    [found] = [f for f in project.findings().findings if f.kind == 'definition']
+    assert found.text == (
+        "the dbt metric 'Total Revenue' (models/metrics.yml) reads total_amount, which orders does "
+        'not have, so it has no formula; 1 more term of the semantic layer reads a column its model lacks'
+    )
+    assert found.command == "konstruct define 'Total Revenue'"
+    shown = str(project.define('Total Revenue'))
+    assert 'formula      none: it reads total_amount, which its model does not have' in shown
+
+
 def test_a_metric_pair_that_differs_only_in_grain_is_no_finding(tmp_path: Path) -> None:
     project = make_project(
         tmp_path,
