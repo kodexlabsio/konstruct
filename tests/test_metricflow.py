@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -790,6 +791,42 @@ CUSTOMERS: dict[str, Any] = {
         'measures': [],
     }
 }
+
+
+def test_a_ratio_of_row_counts_of_two_semantic_models_has_no_formula(tmp_path: Path) -> None:
+    # SUM(1) over SUM(1) does not say whose rows each counts: a query of one table's rows is not it.
+    customers = copy.deepcopy(CUSTOMERS)
+    customers['customers']['measures'] = [{'name': 'customer_rows', 'agg': 'sum', 'expr': '1'}]
+    project = make_project(
+        tmp_path,
+        {
+            'n_orders': {'type': 'simple', 'type_params': {'measure': {'name': 'order_rows'}}},
+            'n_customers': {'type': 'simple', 'type_params': {'measure': {'name': 'customer_rows'}}},
+            'orders_per_customer': {
+                'type': 'ratio',
+                'type_params': {'numerator': {'name': 'n_orders'}, 'denominator': {'name': 'n_customers'}},
+            },
+            'revenue_per_customer': {
+                'type': 'ratio',
+                'type_params': {'numerator': {'name': 'revenue'}, 'denominator': {'name': 'n_customers'}},
+            },
+            'revenue': {'type': 'simple', 'type_params': {'measure': {'name': 'order_total'}}},
+            'revenue_per_order': {
+                'type': 'ratio',
+                'type_params': {'numerator': {'name': 'revenue'}, 'denominator': {'name': 'n_orders'}},
+            },
+        },
+        measures=[{'name': 'order_rows', 'agg': 'sum', 'expr': '1'}],
+        semantic_models=customers,
+        models={
+            'cust': 'select campaign_id as customer_id, cast(revenue as varchar) as tier from raw.campaigns'
+        },
+    )
+    for name in ('orders_per_customer', 'revenue_per_customer'):
+        assert 'formula' not in attrs(project.graph, name), name
+        assert 'metric_expression' not in attrs(project.graph, name), name
+    # Of one semantic model's rows, the count is of those rows.
+    assert attrs(project.graph, 'revenue_per_order')['formula'] == '(SUM(orders.amount)) / (SUM(1))'
 
 
 @pytest.fixture(scope='module')
