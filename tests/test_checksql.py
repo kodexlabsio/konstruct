@@ -3964,6 +3964,53 @@ def test_a_query_of_every_column_of_a_term_computes_it(margin: Checker) -> None:
     assert loud(margin.check(sql)) == []
 
 
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'select sum(product_price) as food_revenue_usd from mart.order_items',
+        'select sum(product_price) as total_food_revenue from mart.order_items',
+        'select sum(product_price) / count(distinct order_id) as food_revenue_per_order from mart.order_items',
+        'with food_revenue as (select sum(product_price) as v from mart.order_items) select v from food_revenue',
+        'with a as (select sum(product_price) as food_revenue from mart.order_items) '
+        'select a.food_revenue as fr from a',
+        'with r as (select * from mart.order_items), a as (select sum(product_price) as food_revenue from r), '
+        'b as (select sum(product_price) as food_revenue from r) '
+        'select a.food_revenue, b.food_revenue as food_revenue_2 from a cross join b',
+    ],
+)
+def test_a_measure_named_for_a_term_in_its_own_scope_or_within_a_longer_name_is_held_to_it(
+    siblings: Checker, sql: str
+) -> None:
+    """The alias a measure has where it is computed, the CTE it is computed in, and an output name
+    that holds a term's name on word boundaries name the measure for that term, the longest such
+    name winning: each of these is food revenue, and lacks its filter."""
+    findings = [f for f in siblings.check(sql).findings if f.rule == 'missing-filter']
+    assert findings and {(f.term, f.severity) for f in findings} == {('Food revenue', 'error')}, sql
+
+
+def test_a_measure_two_outputs_read_lacks_its_filter_once(siblings: Checker) -> None:
+    sql = (
+        'with m as (select order_id, sum(product_price) as food_revenue from mart.order_items group by 1) '
+        'select a.food_revenue, b.food_revenue as fr from m a join m b on a.order_id = b.order_id'
+    )
+    finding = only(siblings.check(sql), 'missing-filter')
+    assert finding.term == 'Food revenue'
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'select sum(product_price) as revenue_usd from mart.order_items',
+        'select sum(product_price) as non_food_revenue from mart.order_items',
+        'select sum(product_price) as total_revenue_excluding_food_revenue from mart.order_items',
+    ],
+)
+def test_a_name_holding_only_an_unfiltered_term_or_negating_one_is_not_named_for_the_sibling(
+    siblings: Checker, sql: str
+) -> None:
+    assert loud(siblings.check(sql)) == [], sql
+
+
 def test_a_measure_read_many_ways_up_a_chain_of_ctes_is_placed_in_linear_time(shop: Checker) -> None:
     """Each CTE reads the one before twice, so the paths from the measure up to the result double
     at each level; the scopes that read it are each looked at once, not once per path."""
