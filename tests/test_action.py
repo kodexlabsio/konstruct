@@ -109,7 +109,7 @@ REVIEW_ENV = {
 }
 
 
-def test_the_data_effect_runs_on_the_seeds_by_default(tmp_path: Path) -> None:
+def test_the_data_effect_runs_on_the_seeds_when_asked(tmp_path: Path) -> None:
     done, log = _run('Review the meaning', tmp_path, REVIEW_ENV)
     assert done.returncode == 0, done.stderr
     (call,) = log
@@ -381,3 +381,10 @@ def test_a_comment_cut_short_closes_the_section_it_cuts(tmp_path: Path) -> None:
     assert len(body) < 65_536 and note
     assert head.rstrip().endswith('a long line of the section\n\n</details>')
     assert head.count('<details>') == head.count('</details>')
+
+
+def test_the_data_effect_is_left_out_by_default() -> None:
+    """The seeds rarely hold the rows a change moves (one of 18 seeded pull requests in a study),
+    so the Action reviews without a data effect unless `effect` asks for one."""
+    action = yaml.safe_load((ROOT / 'action.yml').read_text(encoding='utf-8'))
+    assert action['inputs']['effect']['default'] == 'none'
