@@ -2416,13 +2416,15 @@ class Builder:
         from konstruct.semantics.definitions import slug
 
         layers = []
+        semantic = [(loaded, loaded.semantic) for loaded in self.loads if loaded.semantic is not None]
+        if not semantic:
+            return  # the columns below are worked out only for a semantic layer to read
         schema = self.schema_columns()
         # A measure names a column its model lacks only where the graph has all the model's columns.
         complete = frozenset(schema) - frozenset(self.guessed(schema))
-        for loaded in self.loads:
-            if loaded.semantic is not None:
-                found, keys = metricflow.terms(self.graph, loaded.semantic, loaded.dialect, complete)
-                layers.append((loaded, found, keys))
+        for loaded, layer in semantic:
+            found, keys = metricflow.terms(self.graph, layer, loaded.dialect, complete)
+            layers.append((loaded, found, keys))
         declared = Counter(name for _, found, _ in layers for name in {slug(t.name) for t in found})
         shared = frozenset(name for name, count in declared.items() if count > 1)
         for loaded, found, keys in layers:
