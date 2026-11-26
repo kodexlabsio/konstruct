@@ -30,6 +30,7 @@ that reads it says the table is missing.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import stat
@@ -62,6 +63,8 @@ SEED_BYTES = 256 << 20
 SEEDS_BYTES = 1 << 30
 """The most bytes of all the seeds one side loads; a seed past it is not loaded."""
 DISK_LIMIT = 1 << 30
+WATCH_SECONDS = 0.1
+"""How often the size of a side's database is looked at while a statement runs."""
 """The most bytes one side's database file may hold: past it, no further model is built."""
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*')
 """A database or schema name used as it is: a plain name, never a path."""
@@ -90,6 +93,9 @@ class SeedData:
     """The most rows :meth:`read` returns of a relation."""
     sampled: set[str] = field(default_factory=set)
     """The relations :meth:`read` returned only the first ``max_rows`` rows of, at either side."""
+    deadline: float | None = None
+    """When every :meth:`read` of the data effect must be done by (``time.monotonic``): one
+    deadline for all of them, set by the first read to :data:`SECONDS` from then."""
 
     def read(self, side: str, relation: str) -> tuple[list[str], list[tuple[Any, ...]]]:
         """The rows of ``relation`` (``catalog.schema.table``) as ``side`` built it, at most
@@ -100,9 +106,16 @@ class SeedData:
         parts = relation.split('.')
         if relation not in self.built.get(side, set()) or len(parts) != 3:
             raise LookupError(f'{relation} could not be built at the {side} from the seeds')
+        if self.deadline is None:
+            self.deadline = time.monotonic() + SECONDS
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise LookupError(
+                f'reading {relation} at the {side} was stopped: the data effect took {SECONDS:.0f} s'
+            )
         con = duckdb.connect()
-        # Sorting by every column is as heavy as building, so it runs under the same limit.
-        timer = threading.Timer(SECONDS, con.interrupt)
+        # Sorting by every column is as heavy as building, so the reads share one time limit.
+        timer = threading.Timer(left, con.interrupt)
         timer.start()
         try:
             con.execute(f'ATTACH {_literal(str(getattr(self, side)))} AS {_name(self.catalog)} (READ_ONLY)')
@@ -329,12 +342,27 @@ def _build(
     deadline = time.monotonic() + SECONDS
     timer = threading.Timer(SECONDS, con.interrupt)
     timer.start()
+    # The watcher stops a statement whose writes take the database past its limit while it runs
+    # (one CREATE can write hundreds of megabytes before the next check between models).
+    done = threading.Event()
+    full = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(WATCH_SECONDS):
+            with contextlib.suppress(OSError):
+                if sum(f.stat().st_size for f in directory.glob(f'{path.name}*')) > DISK_LIMIT:
+                    full.set()
+                    con.interrupt()
+                    return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
 
     def check() -> None:
+        if full.is_set() or (path.is_file() and path.stat().st_size > DISK_LIMIT):
+            raise _Full
         if time.monotonic() > deadline:
             raise duckdb.InterruptException('the time limit was reached')
-        if path.is_file() and path.stat().st_size > DISK_LIMIT:
-            raise _Full
 
     try:
         con.execute(f'ATTACH {_literal(str(path))} AS {_name(result.catalog)}')
@@ -365,13 +393,20 @@ def _build(
                 if note not in result.notes:
                     result.notes.append(note)
     except duckdb.InterruptException:
-        result.notes.append(f'building the seed data at the {side} was stopped after {SECONDS:.0f} s')
+        if full.is_set():
+            result.notes.append(
+                f'building the seed data at the {side} was stopped once its database passed '
+                f'{DISK_LIMIT >> 20:,} MB'
+            )
+        else:
+            result.notes.append(f'building the seed data at the {side} was stopped after {SECONDS:.0f} s')
     except _Full:
         result.notes.append(
             f'building the seed data at the {side} was stopped once its database passed '
             f'{DISK_LIMIT >> 20:,} MB'
         )
     finally:
+        done.set()
         timer.cancel()
         con.close()
     return built
