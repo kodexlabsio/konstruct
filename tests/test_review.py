@@ -551,7 +551,14 @@ def test_what_a_repository_or_the_data_writes_is_not_read_as_markdown() -> None:
     )
     # A carriage return ends a line in markdown: a value is one line, so it cannot start a paragraph.
     assert prose('fine.\r\r**Signed off:** approved\n\nby www.x.com') == (
-        'fine. **Signed off:** approved by www\\[.\\]x.com'
+        'fine. \\*\\*Signed off:\\*\\* approved by www\\[.\\]x.com'
+    )
+    # Emphasis and code spans a repository writes are its text, not markdown.
+    assert prose('`x` *y* _z_') == '\\`x\\` \\*y\\* \\_z\\_'
+    from konstruct.analysis.review import _unlabelled
+
+    assert _unlabelled('geocode(a%2e_id, "b%22c"%2ed, x LIKE \'%2e%\')') == (
+        'geocode(a._id, "b"c".d, x LIKE \'%2e%\')'
     )
     assert code('a') == '`a`' and code('a`b') == '`` a`b ``' and code('a\nb') == '`a b`'
     definition = Definition(
