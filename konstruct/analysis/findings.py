@@ -232,6 +232,15 @@ def _conflicts(
 
     declared = [(c, said) for c in find_conflicts(graph).conflicts if (said := _declared(graph, c))]
     recorded = _recorded(out_dir, notes) if declared else {}
+
+    def disagree(conflict: Conflict) -> bool:
+        entry = recorded.get((conflict.a.column, conflict.b.column, conflict.a.composed, conflict.b.composed))
+        run = _pair(graph, entry, conflict) if entry is not None else None
+        return run is not None and run.skipped is None and run.agrees is False
+
+    # A metric of dbt's semantic layer is compared only within its own project, and is asked for at
+    # any grain of its semantic model: a pair of one is a finding once the data shows it differs.
+    declared = [(c, said) for c, said in declared if not (c.a.metric or c.b.metric) or disagree(c)]
     found = []
     for index, (conflict, said) in enumerate(declared[:CONFLICTS]):
         subjects = [conflict.a.label, conflict.b.label]

@@ -37,7 +37,7 @@ The `owl`, `semantic-view` and `metric-view` files open with comments that list 
 
 Konstruct does not record the rows a `PIVOT` or `UNPIVOT` makes or a recursive CTE adds, so a measure composed through one is not left out for them; a query whose SQL Konstruct could not analyse records nothing to check: its formula does not reach source columns, so its measure is left out for that reason.
 
-A measure is composed from another column bound to it when its first column's way down changes the rows. A measure that aggregates an aggregate (`AVG(SUM(...))`), as a formula composed across two grains does, or that combines the rows of a `UNION ALL`, is left out too.
+A measure is composed from another column bound to it when its first column's way down changes the rows. A measure that aggregates an aggregate (`AVG(SUM(...))`), as a formula composed across two grains does, or that combines the rows of a `UNION ALL`, is left out too. So is a metric of dbt's semantic layer, which dbt's own tools write out with its filters.
 
 ```text
 konstruct export owl -o shop.ttl --namespace https://example.com/shop

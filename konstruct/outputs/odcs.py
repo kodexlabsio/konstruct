@@ -231,9 +231,17 @@ def facts(
         for entity in ontology.entities
     ]
     held_measures: list[dict[str, Any]] = []
+    # A column a metric only reads (an input of its formula or its filters) does not hold it.
+    inputs = {
+        (graph.nodes[e.source].name, e.target)
+        for e in graph.edges
+        if e.kind == 'defines' and e.attrs.get('role') == 'input' and e.source in graph.nodes
+    }
     for measure in ontology.measures:
         held_columns = []
         for held in measure.columns:
+            if (measure.name, held.id) in inputs:
+                continue
             where = place(held.id) if held.id else None
             if where is not None:
                 held_columns.append(

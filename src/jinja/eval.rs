@@ -106,6 +106,9 @@ impl Function {
 #[derive(Default)]
 pub struct Host {
     pub names: HashMap<String, Value>,
+    /// Whether a name that is not defined, or an undefined value written or called, is an error
+    /// rather than nothing: for a template that may use only the names it is given.
+    pub strict: bool,
 }
 
 #[derive(Default)]
@@ -269,6 +272,11 @@ impl Interp {
         }
     }
 
+    /// Whether this render may use only the names it is given (:attr:`Host::strict`).
+    pub(crate) fn strict(&self) -> bool {
+        self.host.strict
+    }
+
     fn tick(&mut self) -> Result<(), Error> {
         self.charge(1)
     }
@@ -336,6 +344,9 @@ impl Interp {
             }
             Stmt::Output(expr, escape) => {
                 let value = self.eval(expr, scope)?;
+                if self.host.strict && matches!(value, Value::Undefined) {
+                    return Err(Error::new("an undefined value is written"));
+                }
                 let escaped = match escape {
                     Esc::Off => false,
                     Esc::On => true,
@@ -552,7 +563,12 @@ impl Interp {
         self.tick()?;
         Ok(match expr {
             Expr::Const(value) => value.clone(),
-            Expr::Name(name) => self.lookup(name, scope),
+            Expr::Name(name) => match self.lookup(name, scope) {
+                Value::Undefined if self.host.strict => {
+                    return Err(Error::new(format!("'{name}' is undefined")));
+                }
+                found => found,
+            },
             Expr::Tuple(items) => Value::tuple(self.eval_all(items, scope)?),
             Expr::List(items) => Value::list(self.eval_all(items, scope)?),
             Expr::Dict(pairs) => {
@@ -611,7 +627,11 @@ impl Interp {
             Expr::Concat(parts, constant) => {
                 let mut values = Vec::with_capacity(parts.len());
                 for part in parts {
-                    values.push(self.eval(part, scope)?);
+                    let value = self.eval(part, scope)?;
+                    if self.host.strict && matches!(value, Value::Undefined) {
+                        return Err(Error::new("an undefined value is joined"));
+                    }
+                    values.push(value);
                 }
                 // Where output is escaped, a join that has Markup in it is Markup, and escapes
                 // the rest.
@@ -676,7 +696,13 @@ impl Interp {
                 builtins::filter(self, name, &value, &positional, &named)?
             }
             Expr::Test(subject, name, args, negated) => {
-                let value = self.eval(subject, scope)?;
+                // `x is defined` asks of a name a strict render does not define without failing.
+                let value = match subject.as_ref() {
+                    Expr::Name(found) if matches!(name.as_str(), "defined" | "undefined") => {
+                        self.lookup(found, scope)
+                    }
+                    _ => self.eval(subject, scope)?,
+                };
                 let (positional, named) = self.eval_args(args, scope)?;
                 let result = builtins::test(self, name, &value, &positional, &named)?;
                 Value::Bool(result != *negated)
@@ -876,6 +902,7 @@ impl Callable for Interp {
                     ))),
                 }
             }
+            Value::Undefined if self.host.strict => Err(Error::new("an undefined value is called")),
             Value::Undefined => Ok(builtins::lenient_call(args, kwargs)),
             other => Err(Error::new(format!(
                 "'{}' object is not callable",

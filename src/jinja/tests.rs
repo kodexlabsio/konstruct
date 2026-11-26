@@ -352,3 +352,38 @@ fn a_macro_calls_another_by_its_package_name() {
         .unwrap();
     assert_eq!(rendered, "main.orders|main.orders|amount / 100");
 }
+
+#[test]
+fn a_bare_render_sees_only_what_it_defines() {
+    let bare = Renderer::bare();
+    let strict = |text: &str| bare.render(text).ok();
+    assert_eq!(
+        strict("{%- macro D(n) -%}{{ n|lower }}{%- endmacro -%}{{ D('A') }} = {{ range(2)|list }}")
+            .as_deref(),
+        Some("a = [0, 1]")
+    );
+    // None of dbt's context: each of these is a name the template does not define.
+    for text in [
+        "{{ var('region', 'eu') }}",
+        "{{ env_var('HOME', 'x') }}",
+        "{{ run_query('select 1') }}",
+        "{{ adapter.get_relation('a', 'b', 'c') }}",
+        "{{ dbt_utils.star('x') }}",
+        "{{ missing }}",
+        "{{ 'x' ~ missing }}",
+        "{{ ''.__class__ }}",
+        "{{ 'x'.nothing() }}",
+        "{{ 'x' ~ ''.nothing }}",
+        "{{ 'x' ~ range(1)[0].nothing }}",
+    ] {
+        assert_eq!(strict(text), None, "{text}");
+    }
+    // Whether a name is defined may be asked.
+    assert_eq!(
+        strict("{{ missing is defined }} {{ missing is undefined }} {{ range is defined }}")
+            .as_deref(),
+        Some("False True True")
+    );
+    // The dbt renderer, by contrast, gives each of them a value.
+    assert_eq!(render("{{ var('region') }}"), "eu");
+}

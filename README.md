@@ -314,7 +314,7 @@ Composed formulas are evaluated on the data and must match the final model row f
 | **Warehouses** | DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino, and Iceberg through any PyIceberg catalogue |
 | **Dashboards** | dbt exposures, Looker views field by field from LookML, and Power BI semantic models from TMDL |
 | **Ingestion** | The tables two dozen loaders land, known by the marks each leaves or a dbt source's `loader:` (Fivetran, Airbyte, dlt, Singer, Meltano, Stitch, Debezium, Datastream, Openflow, Estuary, Segment, Snowplow and more), and lineage from the source systems in Fivetran's lineage tables, dlt's `_dlt_version`, dlt pipelines, `meltano.yml`, Singer catalogs, Airbyte connections, Fivetran and Airbyte Terraform, Debezium and Kafka Connect connectors, Estuary catalogs, Sling replications, Lakeflow Connect bundles and DMS table mappings |
-| **Meaning** | Business terms in `definitions.yml` and SKOS or OWL vocabularies, with a concept hierarchy, 274 ontology packs for the source systems teams land (Stripe, Shopify, Salesforce, HubSpot, Zendesk, Jira, Google Ads and hundreds more) bound automatically, and column usage from Snowflake, BigQuery and Databricks query history |
+| **Meaning** | Business terms in `definitions.yml`, the metrics of dbt's semantic layer (MetricFlow) with their formulas and filters, and SKOS or OWL vocabularies, with a concept hierarchy, 274 ontology packs for the source systems teams land (Stripe, Shopify, Salesforce, HubSpot, Zendesk, Jira, Google Ads and hundreds more) bound automatically, and column usage from Snowflake, BigQuery and Databricks query history |
 
 ## Features
 

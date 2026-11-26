@@ -694,6 +694,14 @@ class TermDefinition:
     """The wider concepts this term is a kind of."""
     narrower: list[str] = field(default_factory=list)
     """The terms that are kinds of this one."""
+    source: str | None = None
+    """Where a term the project declares outside definitions.yml comes from, such as ``dbt semantic
+    layer``."""
+    formula: str | None = None
+    """The formula its definition gives, over the columns it reads (a metric's)."""
+    metric_type: str | None = None
+    """For a metric of a semantic layer, its type there (``simple``, ``ratio``, ``derived``,
+    ``cumulative``, ``conversion``, or ``measure`` for a measure)."""
     exceptions: str | None = None
     """Known exceptions to the definition."""
     path: str | None = None
@@ -782,6 +790,9 @@ def term_definition(graph: Graph, node: Node) -> TermDefinition:
         path=node.path,
         line=attrs.get('line'),
         iri=attrs.get('iri'),
+        source=attrs.get('declared_in'),
+        formula=attrs.get('formula'),
+        metric_type=(attrs.get('dbt_metric') or {}).get('type'),
     )
 
 

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -73,7 +74,7 @@ BUILTIN_COUNTS = frozenset(
     {
         'airflow_dags', 'dagster_assets', 'dagster_ops', 'dbt_models', 'dbt_projects', 'definitions',
         'fivetran_source_tables', 'landed_tables', 'loader_source_tables', 'ontology_pack_terms', 'ossie_metrics',
-        'powerbi_tables', 'spark_jobs', 'spark_statements', 'sql_files', 'warehouses',
+        'powerbi_tables', 'semantic_layer_terms', 'spark_jobs', 'spark_statements', 'sql_files', 'warehouses',
     }
 )  # fmt: skip
 """The counts the build itself gives in :attr:`BuildResult.inputs`, which an input's counts
@@ -767,7 +768,9 @@ class Builder:
         self.load_inputs()
         self.load_powerbi()
         self.load_definitions()
+        # Ossie before the semantic layer: an authored Ossie metric is the project's own definition.
         self.load_ossie()
+        self.load_semantic_layer()
         self.load_usage()
         # On the graph, so that what reads it later (diff, the lockfile) takes the same relations'
         # columns as guessed.
@@ -2402,6 +2405,41 @@ class Builder:
         terms.extend(self.vocabulary_terms(terms))
         self.add_terms(terms)
         self.inputs['definitions'] = len(terms)
+
+    def load_semantic_layer(self) -> None:
+        """Business terms from each dbt project's semantic layer (MetricFlow): a metric, or a measure
+        no metric is named for, bound to the column its measure reads (see
+        :mod:`konstruct.semantics.metricflow`). A term of definitions.yml, a vocabulary or Ossie of
+        the same name is the project's own definition and is kept, and a name two projects declare
+        is a term of each."""
+        from konstruct.semantics import metricflow
+        from konstruct.semantics.definitions import slug
+
+        layers = []
+        for loaded in self.loads:
+            if loaded.semantic is not None:
+                found, keys = metricflow.terms(self.graph, loaded.semantic, loaded.dialect)
+                layers.append((loaded, found, keys))
+        declared = Counter(name for _, found, _ in layers for name in {slug(t.name) for t in found})
+        shared = frozenset(name for name, count in declared.items() if count > 1)
+        for loaded, found, keys in layers:
+            count = metricflow.attach(
+                self.graph,
+                found,
+                keys,
+                loaded.project.name,
+                path=self.rel_path(loaded.project.root),
+                shared=shared,
+            )
+            if count:
+                self.sources.append(
+                    {
+                        'input': 'dbt semantic layer',
+                        'name': loaded.project.name,
+                        'detail': f'{count} term{"s" if count != 1 else ""}',
+                    }
+                )
+                self.inputs['semantic_layer_terms'] = self.inputs.get('semantic_layer_terms', 0) + count
 
     def add_terms(self, terms: list[definitions.Term]) -> None:
         """Term nodes for ``terms``, with their columns, filters and related terms."""

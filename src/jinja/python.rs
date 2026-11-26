@@ -328,6 +328,17 @@ impl Renderer {
         })
     }
 
+    /// A renderer of a template that may use only Jinja2's own globals and what it defines
+    /// itself: no dbt context, no macro of a project or a package, and a name it does not define
+    /// is an error.
+    #[staticmethod]
+    fn bare() -> Self {
+        Renderer {
+            engine: Engine::bare(),
+            adapter_type: "default".to_string(),
+        }
+    }
+
     /// The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that
     /// does not parse or fails as it runs.
     fn render(&self, sql: &str) -> PyResult<String> {

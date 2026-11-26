@@ -14,7 +14,15 @@ from sqlglot.errors import SqlglotError
 
 from konstruct.core.graph import Graph, Node, column_id, relation_key
 from konstruct.core.sql import dialect_for
-from konstruct.inputs.dbt import RELATION_TYPES, DbtLoad, DbtProject, ModelSql, render_refs, semantic_metrics
+from konstruct.inputs.dbt import (
+    RELATION_TYPES,
+    DbtLoad,
+    DbtProject,
+    ModelSql,
+    render_refs,
+    semantic_layer,
+    semantic_metrics,
+)
 from konstruct.inputs.jinja import Renderer, render_model
 
 
@@ -265,6 +273,7 @@ def load(
             _add_test(graph, item, rel_path(item))
 
     semantic = semantic_metrics(manifest, rel_path)
+    layer = semantic_layer(manifest, rel_path)
     if semantic:
         graph.meta.setdefault('dbt_metrics', []).extend(semantic)
 
@@ -289,6 +298,7 @@ def load(
                 ('exposure', manifest.get('exposures', {})),
             )
         },
+        semantic=layer if layer['models'] or layer['metrics'] else None,
     )
 
 

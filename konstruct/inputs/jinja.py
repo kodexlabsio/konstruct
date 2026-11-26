@@ -97,6 +97,17 @@ class Renderer:
         )
         self.adapter_type: str = self._core.adapter_type
 
+    @classmethod
+    def bare(cls) -> Renderer:
+        """A renderer of a template that may use only Jinja2's own globals and what it defines
+        itself, such as a filter of dbt's semantic layer: none of dbt's context (``var``,
+        ``env_var``, ``run_query``, ``adapter``), no macro of the project or of a package, and a name
+        it does not define, or an undefined value it writes or calls, fails the render."""
+        renderer = cls.__new__(cls)
+        renderer._core = _core.Renderer.bare()
+        renderer.adapter_type = renderer._core.adapter_type
+        return renderer
+
     def render(self, sql: str) -> str:
         """The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that does
         not parse or fails as it runs."""

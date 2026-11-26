@@ -67,7 +67,7 @@ from sqlglot.schema import MappingSchema
 
 from konstruct.analysis.conflicts import top_function
 from konstruct.analysis.explain import Explainer
-from konstruct.core.graph import Graph, Node
+from konstruct.core.graph import RELATION_KINDS, Graph, Node
 from konstruct.core.sql import (
     PARSE_ERRORS,
     Canonical,
@@ -283,6 +283,14 @@ class _Term:
     bound: list[Node]
     roots: list[Node]
     """The bound columns not derived from another bound column: the ones that define it."""
+    formula: str | None = None
+    """For a metric of a semantic layer, its formula over the warehouse's relations, which a
+    measure named for it is compared with."""
+    reads: list[str] = field(default_factory=list)
+    """For a metric of a semantic layer, the columns its formula and filters read."""
+    project: str | None = None
+    """For a metric of a semantic layer, the dbt project that declares it: a query of another
+    project's relations is not compared with it."""
 
     @property
     def name(self) -> str:
@@ -428,6 +436,8 @@ class _Site:
     """The formula as people read it."""
     reads: list[Node]
     """The graph columns the aggregate's value reads."""
+    written: str | None = None
+    """The aggregate over fully qualified columns, as :meth:`Checker.form` composes it."""
 
 
 def _from_pack(relationship: Relationship) -> str:
@@ -485,6 +495,9 @@ class Checker:
         self._ended: dict[str, frozenset[str]] = {}
         self._untold: dict[str, bool] = {}
         self._forms: dict[str, _Form] = {}
+        self._project: Callable[[Node], str | None] | None = None
+        self._not_null: set[str] | None = None
+        self._unique: set[str] | None = None
         self._keys: dict[str, list[frozenset[str]]] = {}
         self._filled: dict[str, list[frozenset[str]]] = {}
         self._by_name: dict[str, set[tuple[str, str]]] | None = None
@@ -534,7 +547,24 @@ class Checker:
             ids = {c.id for c in bound}
             roots = [c for c in bound if not (self.upstream(c.id) & ids)]
             status = str(node.attrs.get('status', 'draft'))
-            terms.append(_Term(node, status, node.name in measures, bound, roots))
+            formula = node.attrs.get('metric_expression')
+            project = node.attrs.get('dbt_project')
+            terms.append(
+                _Term(
+                    node,
+                    status,
+                    node.name in measures,
+                    bound,
+                    roots,
+                    formula if isinstance(formula, str) else None,
+                    [
+                        e.target
+                        for e in self.graph.out_edges(node.id, 'defines')
+                        if e.target in self.graph.nodes
+                    ],
+                    project if isinstance(project, str) else None,
+                )
+            )
         return terms
 
     def upstream(self, column_id: str) -> set[str]:
@@ -575,6 +605,54 @@ class Checker:
             if parent is not None:
                 relations.setdefault(parent.id, parent)
         return list(relations.values())
+
+    def compared(self, term: _Term, site: _Site) -> bool:
+        """Whether a measure is compared with the semantic layer's metric ``term``: when it reads
+        a column of the metric's dbt project. Another project's metric is another project's."""
+        read = [*site.reads, *(relation for _, _, relation in site.rows.tables)]
+        if not read:
+            return False
+        if term.project is None:
+            return True
+        if self._project is None:
+            from konstruct.semantics.metricflow import project_of
+
+            self._project = project_of(self.graph)
+        return any(self._project(node) == term.project for node in read)
+
+    def shares_lineage(self, term: _Term, site: _Site) -> bool:
+        """Whether a measure shares a source relation with the metric ``term``: reads a relation
+        the metric's columns are made of, made into, or come from in the end. One that shares none
+        (a supplier's spend named like a customer's) is another concept with the name."""
+        if not site.reads:
+            return True
+        graph = self.graph
+
+        def sources(ids: set[str]) -> set[str]:
+            found = ids.union(*(self.upstream(i) for i in ids))
+            return {
+                n.parent
+                for i in found
+                if (n := graph.nodes.get(i)) is not None
+                and n.parent
+                and not graph.out_edges(i, 'derived_from')
+                # A computed column of no input (COUNT(*)) is not a source.
+                and not isinstance(n.attrs.get('expression'), str)
+            }
+
+        mine = sources({c.id for c in site.reads})
+        # A count of rows (COUNT(*)) is made of no source column: nothing tells it apart.
+        return not mine or bool(mine & sources(set(term.reads)))
+
+    def made_of(self, term: _Term, site: _Site) -> bool:
+        """Whether a measure is the SQL of the model the metric's semantic model reads: an output
+        that model has, computed from the columns that column of the model is made of."""
+        rows = term.node.attrs.get('metric_rows')
+        column = self.graph.column(rows, site.output) if isinstance(rows, str) else None
+        if column is None or not site.reads:
+            return False
+        made = self.upstream(column.id)
+        return all(c.id in made for c in site.reads)
 
     def terms_named(self, output: str) -> list[_Term]:
         """The terms an output column is named for: exactly, or by a declared synonym."""
@@ -1194,10 +1272,16 @@ class Checker:
         if tree is None:
             return []
         relations = [p for c in term.bound if (p := self.graph.parent_of(c)) is not None]
+        # A metric's filter names the columns it reads, which another relation's may share a label
+        # with (each dbt project's orders).
+        own = {self.graph.label(n): n for i in term.reads if (n := self.graph.nodes.get(i)) is not None}
 
         def resolve(column: exp.Column) -> Node | None:
             if column.table:
-                matches = self.graph.resolve('.'.join(p.name for p in column.parts))
+                named = '.'.join(p.name for p in column.parts)
+                if named in own:
+                    return own[named]
+                matches = self.graph.resolve(named)
                 return next((m for m in matches if m.kind == 'column'), None)
             return next(
                 (c for r in relations if (c := self.graph.column(r.id, column.name)) is not None), None
@@ -1388,16 +1472,19 @@ class Checker:
 
     # Formulas
 
-    def form(self, text: str | None, node: Node | None = None) -> _Form:
+    def form(self, text: str | None, node: Node | None = None, reads: list[str] | None = None) -> _Form:
         """A formula over fully qualified columns, composed down to source columns; with ``node``,
-        that graph column's own formula, worked out once."""
+        that graph column's own formula, worked out once. ``reads`` are the columns a formula
+        made outside the graph reads, which its relation names stand for where several relations
+        have one name."""
         if node is not None and node.id in self._forms:
             return self._forms[node.id]
         if node is None:
             self._virtual += 1
-            node = Node(
-                id=f'checksql:{self._virtual}', kind='column', name='query', attrs={'expression': text}
-            )
+            attrs: dict[str, Any] = {'expression': text}
+            if reads is not None:
+                attrs['composed_from'] = reads
+            node = Node(id=f'checksql:{self._virtual}', kind='column', name='query', attrs=attrs)
         composed = self.composer.compose(node)
         found = _Form(None, composed.sources, composed.complete)
         if composed.tree is not None:
@@ -1421,6 +1508,119 @@ class Checker:
         if not node.id.startswith('checksql:'):
             self._forms[node.id] = found
         return found
+
+    def same_formula(self, a: str, b: str) -> list[str] | None:
+        """Whether two composed formulas compute the same values, by the identity test, with the
+        columns known never to be NULL (:meth:`not_null`) taken as such: ``AVG(x)`` is
+        ``SUM(x) / COUNT(x)`` however each is written, and a count of a key is a count of rows.
+        An empty list when they are the same; the columns whose NULLs alone would tell them apart
+        (``COUNT(customer_id)`` against ``COUNT(*)``) when they are the same but for those; None
+        when they differ. Only a group with no rows, where a sum is NULL and a count 0, does not
+        tell them apart: a query's groups have rows."""
+        from konstruct.analysis.identity import Formulas
+
+        try:
+            trees = [sqlglot.parse_one(f, read=self.sqlglot) for f in (a, b)]
+        except PARSE_ERRORS:
+            return None
+        names: dict[str, Node | None] = {}
+        for tree in trees:
+            for column in tree.find_all(exp.Column):
+                names['.'.join(p.name for p in column.parts)] = self.resolved(column)
+        known = self.not_null()
+        never = [n for n, node in names.items() if node is not None and node.id in known]
+
+        def verdict(present: list[str]) -> tuple[bool, bool]:
+            formulas = Formulas(dialect=self.dialect, conditions=False)
+            found = formulas.compare(formulas.add(a, not_null=present), formulas.add(b, not_null=present))
+            trusted = found.error_bound < 1
+            return trusted and found.equal, trusted and found.equal_without_nulls
+
+        try:
+            if a == b or verdict(never)[0]:
+                return []
+            equal, without_nulls = verdict(list(names))
+            if not equal:
+                return [] if without_nulls else None
+            nullable = [n for n in names if n not in never]
+            # The columns whose NULLs matter: each, the only one that may be NULL, still tells them
+            # apart.
+            matter = [n for n in nullable if not verdict([m for m in names if m != n])[0]]
+        except ValueError:
+            return None
+        shown = [self.graph.label(node) if (node := names[n]) is not None else n for n in matter or nullable]
+        return sorted(shown)
+
+    def counted(self, formula: str) -> str:
+        """``formula``, over fully qualified columns, with each ``COUNT(x)`` of a column known never
+        to be NULL (:meth:`not_null`) written ``COUNT(*)``."""
+        try:
+            tree = sqlglot.parse_one(formula, read=self.sqlglot)
+        except PARSE_ERRORS:
+            return formula
+        known = self.not_null()
+        for count in list(tree.find_all(exp.Count)):
+            value = count.this
+            # A count of distinct values of a key, unique and never NULL, is a count of rows too.
+            distinct = isinstance(value, exp.Distinct) and len(value.expressions) == 1
+            if distinct:
+                value = value.expressions[0]
+                branches = value.args.get('ifs') if isinstance(value, exp.Case) else None
+                if branches and len(branches) == 1 and not value.this and _null(value.args.get('default')):
+                    # COUNT(DISTINCT CASE WHEN c THEN key END) counts the rows where c holds.
+                    key = branches[0].args.get('true')
+                    if (
+                        isinstance(key, exp.Column)
+                        and (found := self.resolved(key)) is not None
+                        and found.id in known
+                        and found.id in self.unique_keys()
+                    ):
+                        count.set(
+                            'this',
+                            exp.Case(ifs=[exp.If(this=branches[0].this.copy(), true=exp.Literal.number(1))]),
+                        )
+                    continue
+            if (
+                isinstance(value, exp.Column)
+                and (node := self.resolved(value)) is not None
+                and node.id in known
+                and (not distinct or node.id in self.unique_keys())
+            ):
+                count.set('this', exp.Star())
+        return tree.sql(dialect=self.sqlglot)
+
+    def unique_keys(self) -> set[str]:
+        """The columns known to be unique (:func:`~konstruct.semantics.ontology.unique_columns`)."""
+        if self._unique is None:
+            from konstruct.semantics.ontology import unique_columns
+
+            self._unique = unique_columns(self.graph)
+        return self._unique
+
+    def not_null(self) -> set[str]:
+        """The columns known never to be NULL: a semantic model's primary or unique entity, a
+        column with a ``not_null`` test or an enforced primary key, and each column they copy as
+        it is, upstream."""
+        if self._not_null is None:
+            from konstruct.semantics.ontology import enforced_key
+
+            graph = self.graph
+            found = set(self.derived.ontology.tests.not_null)
+            for node in graph.nodes.values():
+                if node.kind == 'column' and node.attrs.get('semantic_key'):
+                    found.add(node.id)
+                elif node.kind in RELATION_KINDS:
+                    names = enforced_key(graph, node)
+                    if len(names) == 1 and (key := graph.column(node.id, names[0])) is not None:
+                        found.add(key.id)
+            stack = list(found)
+            while stack:
+                for edge in graph.out_edges(stack.pop(), 'derived_from'):
+                    if edge.attrs.get('transform') == 'direct' and edge.target not in found:
+                        found.add(edge.target)
+                        stack.append(edge.target)
+            self._not_null = found
+        return self._not_null
 
     def check(self, sql: str) -> SqlCheck:
         """Check ``sql`` against the project."""
@@ -1736,6 +1936,41 @@ def _unwrap(node: exp.Expr) -> exp.Expr | None:
     return inner if isinstance(inner, exp.Expr) else None
 
 
+# How tightly each operator binds, for the brackets a formula needs once its own are taken out.
+_BINDING: dict[type[exp.Expr], int] = {
+    exp.Or: 1,
+    exp.And: 2,
+    **dict.fromkeys((exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE), 3),
+    **dict.fromkeys((exp.Add, exp.Sub, exp.DPipe), 4),
+    **dict.fromkeys((exp.Mul, exp.Div, exp.Mod, exp.IntDiv), 5),
+}
+
+
+_ASSOCIATIVE = frozenset({'add', 'mul', 'and', 'or', 'dpipe'})
+
+
+def _bracketed(tree: exp.Expr) -> exp.Expr:
+    """A copy of ``tree`` with the brackets its operators need to be read as it computes:
+    ``amount * (1 - discount)``, once :func:`_strip` has taken the written ones out."""
+    tree = tree.copy()
+    for node in list(tree.walk()):
+        outer = _BINDING.get(type(node))
+        if outer is None:
+            continue
+        for key in ('this', 'expression'):
+            child = node.args.get(key)
+            inner = _BINDING.get(type(child)) if isinstance(child, exp.Expr) else None
+            if inner is None or inner > outer:
+                continue
+            # The right side of an operator that binds as tightly needs them unless the two are one
+            # associative operator: a - (b - c), but a + b + c.
+            if inner < outer or (
+                key == 'expression' and not (type(child) is type(node) and node.key in _ASSOCIATIVE)
+            ):
+                node.set(key, exp.Paren(this=child))
+    return tree
+
+
 def _strip(node: exp.Expr) -> exp.Expr:
     while (inner := _unwrap(node)) is not None:
         node = inner
@@ -1769,7 +2004,7 @@ def _formula(tree: exp.Expr, exact: bool | None = None) -> tuple[exp.Expr, exp.E
         where = tree.expression
         condition = where.this if isinstance(where, exp.Where) else where
         tree = tree.this
-    if isinstance(tree, exp.AggFunc) and not isinstance(tree.this, exp.Distinct):
+    if isinstance(tree, exp.AggFunc):
         picked = _conditional(tree)
         if picked is not None:
             tree, when = picked
@@ -1829,6 +2064,71 @@ def _decimal(node: exp.Expr | None) -> Decimal | None:
     return None
 
 
+def _rolled_up(formula: str, dialect: str | None) -> bool:
+    """Whether a formula aggregates an aggregate, outside a window."""
+    try:
+        tree = sqlglot.parse_one(formula, read=dialect)
+    except PARSE_ERRORS:
+        return False
+    return any(
+        node.find_ancestor(exp.AggFunc) is not None and node.find_ancestor(exp.Window) is None
+        for node in tree.find_all(exp.AggFunc)
+    )
+
+
+def _distinct_columns(formula: str, dialect: Any) -> list[exp.Column]:
+    """The columns a formula counts the distinct values of."""
+    try:
+        tree = sqlglot.parse_one(formula, read=dialect)
+    except PARSE_ERRORS:
+        return []
+    return [
+        c
+        for count in tree.find_all(exp.Count)
+        if isinstance(count.this, exp.Distinct)
+        for e in count.this.expressions
+        if isinstance(c := e, exp.Column)
+    ]
+
+
+def _undistinct(formula: str, dialect: Any) -> str:
+    """``formula`` with each ``COUNT(DISTINCT x)`` of one column written ``COUNT(x)``."""
+    if not _distinct_columns(formula, dialect):
+        return formula
+    tree = sqlglot.parse_one(formula, read=dialect)
+    for count in list(tree.find_all(exp.Count)):
+        value = count.this
+        if (
+            isinstance(value, exp.Distinct)
+            and len(value.expressions) == 1
+            and isinstance(value.expressions[0], exp.Column)
+        ):
+            count.set('this', value.expressions[0].copy())
+    return tree.sql(dialect=dialect)
+
+
+def _filtered_inside(formula: str, dialect: str | None) -> bool:
+    """Whether an aggregate of the formula keeps only some rows: ``SUM(CASE WHEN c THEN x END)``,
+    with no ``ELSE`` or ``ELSE NULL``, or ``FILTER (WHERE c)``."""
+    try:
+        tree = sqlglot.parse_one(formula, read=dialect)
+    except PARSE_ERRORS:
+        return False
+    for agg in tree.find_all(exp.AggFunc):
+        if any(isinstance(n, exp.Filter) for n in agg.iter_expressions()):
+            return True
+        for case in agg.find_all(exp.Case):
+            default = case.args.get('default')
+            # A sum leaves out the rows a CASE gives 0 as surely as those it gives NULL.
+            if (
+                default is None
+                or isinstance(default, exp.Null)
+                or (isinstance(agg, exp.Sum) and _zero(default))
+            ):
+                return True
+    return isinstance(tree, exp.Filter) or any(isinstance(n, exp.Filter) for n in tree.find_all(exp.Filter))
+
+
 def _aggregate_of(formula: str | None, dialect: str | None) -> str | None:
     """The aggregate a formula applies last, through a constant factor: ``SUM`` for ``SUM(x) / 100``."""
     try:
@@ -1846,7 +2146,22 @@ def _aggregate_of(formula: str | None, dialect: str | None) -> str | None:
 
 
 def _conditional(agg: exp.AggFunc) -> tuple[exp.Expr, exp.Expr] | None:
-    """An aggregate of ``CASE WHEN c THEN x END`` as the aggregate of ``x`` and ``c``."""
+    """An aggregate of ``CASE WHEN c THEN x END`` as the aggregate of ``x`` and ``c``, and
+    ``COUNT_IF(c)`` as ``COUNT(*)`` and ``c``."""
+    if isinstance(agg, exp.CountIf) and isinstance(agg.this, exp.Expr):
+        return exp.Count(this=exp.Star()), agg.this.copy()
+    if isinstance(agg.this, exp.Distinct):
+        # COUNT(DISTINCT CASE WHEN c THEN x END) counts the distinct x of the rows where c holds.
+        inner = _strip(agg.this.expressions[0]) if len(agg.this.expressions) == 1 else None
+        if not isinstance(agg, exp.Count) or not isinstance(inner, exp.Case) or inner.this:
+            return None
+        if len(inner.args.get('ifs') or []) != 1 or not _null(inner.args.get('default')):
+            return None
+        branch = inner.args['ifs'][0]
+        value = branch.args.get('true')
+        if not isinstance(value, exp.Expr) or _null(value):
+            return None
+        return exp.Count(this=exp.Distinct(expressions=[value.copy()])), branch.this.copy()
     argument = _strip(agg.this) if isinstance(agg.this, exp.Expr) else None
     if isinstance(argument, exp.Case) and not argument.this and len(argument.args.get('ifs') or []) == 1:
         branch = argument.args['ifs'][0]
@@ -2548,21 +2863,26 @@ class _Run:
                 node = checker.resolved(column)
                 if node is not None and node not in reads:
                     reads.append(node)
-            shown = checker.short(formula)
+            shown = checker.short(_bracketed(formula))
             # Composed whole, so that the columns of a FILTER or CASE count among its sources, as
             # they do for the graph's columns.
-            form = checker.form(tree.sql(dialect=checker.sqlglot))
-            conditions = form.conditions
-            if form.formula is None and condition is not None:
+            written = tree.sql(dialect=checker.sqlglot)
+            form = checker.form(written)
+            conditions = list(form.conditions)
+            if condition is not None:
+                # The condition as the query writes it too, over the columns it reads: a term's filter
+                # on a column computed upstream (``is_completed``) is that column's, not its sources'.
                 parts = [
                     checker.condition(p, checker.resolved, 'WHERE')
                     for p in split_conjuncts(condition, between=True)
                 ]
-                conditions = [p for p in parts if p is not None]
+                conditions += [p for p in parts if p is not None]
             for part in conditions:
                 part.written = True
                 rows.conditions.setdefault(part.key, part)
-        return _Site(name, scope, core, aggregates, rows, form, shown, reads)
+        return _Site(
+            name, scope, core, aggregates, rows, form, shown, reads, written if tree is not None else None
+        )
 
     def rows(self, scope: Scope, columns: list[exp.Column] | None, depth: int = 0) -> _Rows:
         """The filters on the rows that ``columns`` of ``scope`` come from (every row, for None) and
@@ -2826,9 +3146,23 @@ class _Run:
                 severity = _capped(term.severity) if term.name in sliced else term.severity
                 for condition in checker.required(term):
                     self.missing(condition, term, site, severity, None, sliced.get(term.name))
-        named = [t for t in checker.terms_named(site.output) if t.name not in bound]
+        # A metric's formula is its own, so a measure named for it is compared with that formula
+        # whether or not it reads the column the metric holds.
+        named = [
+            t
+            for t in checker.terms_named(site.output)
+            if (t.name not in bound and t.formula is None)
+            or (t.formula is not None and checker.compared(t, site))
+        ]
         for term in named:
-            verdict = self.compare(site, term.roots, term) if term.measure else None
+            if term.formula is not None and (
+                checker.made_of(term, site) or not checker.shares_lineage(term, site)
+            ):
+                continue
+            if term.formula is not None:
+                verdict = self.compare_metric(site, term)
+            else:
+                verdict = self.compare(site, term.roots, term) if term.measure else None
             # A formula compared with the term's says how it differs; one that cannot be compared
             # is checked for reading other terms' columns instead.
             if verdict is None and self.conflicting(site, term):
@@ -2905,6 +3239,113 @@ class _Run:
                 )
                 return True
         return False
+
+    def compare_metric(self, site: _Site, term: _Term) -> str | None:
+        """Compare a measure named for a semantic layer's metric with the metric's own formula:
+        ``same`` when it computes it the same way from the same sources, ``differs`` when it does not,
+        None when either cannot be read to source columns. Its filters are checked as required."""
+        assert term.formula is not None
+        checker = self.checker
+        # A count of a column known never to be NULL (a key) counts rows, which composing it down to
+        # the columns it is made of (a surrogate key's MD5(...)) would no longer show.
+        mine = site.form if site.written is None else checker.form(checker.counted(site.written))
+        theirs = checker.form(checker.counted(term.formula), reads=term.reads)
+        if mine.formula is None or not mine.complete or theirs.formula is None or not theirs.complete:
+            return None
+        dialect = self.checker.dialect
+        if any(
+            _rolled_up(f, dialect) or _filtered_inside(f, dialect) for f in (theirs.formula, mine.formula)
+        ):
+            # An aggregate of an aggregate (a sum of each customer's order count) gives the same
+            # value as the inner one at the grain it was made at, and a filter written into one of
+            # several aggregates is the query's WHERE written elsewhere: the formulas do not show it.
+            return None
+        nullable = self.checker.same_formula(mine.formula, theirs.formula)
+        written = term.node.attrs.get('formula') or term.formula
+        if nullable == []:
+            return 'same'
+        repeated = None
+        if nullable is None:
+            # A count of distinct values against a count of rows: the same where each row has a value
+            # of its own (one first order per customer), which the formulas cannot show.
+            undistinct = [_undistinct(f, self.checker.sqlglot) for f in (mine.formula, theirs.formula)]
+            changed = undistinct[0] != mine.formula or undistinct[1] != theirs.formula
+            if changed and self.checker.same_formula(*undistinct) is not None:
+                repeated = sorted(
+                    self.checker.short(
+                        exp.column(c.name, table=c.table, db=c.args.get('db'), catalog=c.args.get('catalog'))
+                    )
+                    for f in (mine.formula, theirs.formula)
+                    for c in _distinct_columns(f, self.checker.sqlglot)
+                )
+        if repeated:
+            self.add(
+                Finding(
+                    'formula-differs',
+                    'info',
+                    f'{site.output} computes {term.name!r} as {site.shown}, and its definition ({term.where}) '
+                    f'as {written}: the same where no two of its rows have one {" or ".join(dict.fromkeys(repeated))}',
+                    'Count what the definition counts, or check that the value is one per row.',
+                    column=_shown(site.output),
+                    term=term.name,
+                    detail=site.shown,
+                    evidence=[f'{term.name!r} ({term.where}) = {written}'],
+                ),
+                site.output,
+                term.name,
+            )
+            return 'differs'
+        if nullable is not None:
+            # The same but where a column the check does not know is never NULL is NULL: not passed
+            # as the same, and not shown to differ.
+            self.add(
+                Finding(
+                    'formula-differs',
+                    'info',
+                    f'{site.output} computes {term.name!r} as {site.shown}, and its definition ({term.where}) '
+                    f'as {written}: the same unless {" or ".join(nullable)} is NULL',
+                    f'Count what the definition counts, or test that {" and ".join(nullable)} is never NULL.',
+                    column=_shown(site.output),
+                    term=term.name,
+                    detail=site.shown,
+                    evidence=[f'{term.name!r} ({term.where}) = {written}'],
+                ),
+                site.output,
+                term.name,
+            )
+            return 'differs'
+        graph = self.graph
+        differences = []
+        only_mine = sorted(
+            graph.label(graph.nodes[s]) for s in mine.sources - theirs.sources if s in graph.nodes
+        )
+        only_theirs = sorted(
+            graph.label(graph.nodes[s]) for s in theirs.sources - mine.sources if s in graph.nodes
+        )
+        if only_mine:
+            differences.append(f'reads {", ".join(only_mine)}, which the definition does not')
+        if only_theirs:
+            differences.append(f'leaves out {", ".join(only_theirs)}')
+        top_mine = _aggregate_of(mine.formula, self.checker.dialect)
+        top_theirs = _aggregate_of(theirs.formula, self.checker.dialect)
+        if top_mine != top_theirs:
+            differences.append(f'aggregates with {top_mine or "no aggregate"} against {top_theirs or "none"}')
+        self.add(
+            Finding(
+                'formula-differs',
+                _capped(term.severity),
+                f'{site.output} computes {term.name!r} as {site.shown}, but its definition ({term.where}) '
+                f'computes it as {written}',
+                f'Compute it as {written}, or name the column for what it computes.',
+                column=_shown(site.output),
+                term=term.name,
+                detail=site.shown,
+                evidence=[f'{term.name!r} ({term.where}) = {written}', *differences],
+            ),
+            site.output,
+            term.name,
+        )
+        return 'differs'
 
     def compare(self, site: _Site, candidates: list[Node], term: _Term | None) -> str | None:
         """Compare a measure with the columns that hold the idea it is named for: ``same`` when one

@@ -468,8 +468,15 @@ def measured(tmp_path_factory: pytest.TempPathFactory) -> Path:
         'name': 'orders',
         'original_file_path': 'models/semantic.yml',
         'depends_on': {'nodes': ['model.shop.orders']},
+        'entities': [{'name': 'order', 'type': 'primary', 'expr': 'order_id'}],
         'measures': [
-            {'name': 'order_total', 'agg': 'sum', 'expr': 'amount', 'non_additive_dimension': {'name': 'day'}}
+            {
+                'name': 'order_total',
+                'agg': 'sum',
+                'expr': 'amount',
+                'non_additive_dimension': {'name': 'day'},
+            },
+            {'name': 'order_count', 'agg': 'count', 'expr': 'order_id'},
         ],
     }
     revenue = {
@@ -1034,6 +1041,15 @@ UNFILLED: dict[str, str] = {
     ),
     'json lock --check .consumer': (
         "only the gate checks a consumer's lockfile from its producer; `lock --check` checks the project's own"
+    ),
+    **{
+        f'json conflicts .conflicts[].{side}.metric': (
+            "only a pair with a metric of dbt's semantic layer fills it (tests/test_metricflow.py)"
+        )
+        for side in ('a', 'b')
+    },
+    'json verify --conflicts .pairs[].term': (
+        "only a pair with a metric of dbt's semantic layer fills it (tests/test_metricflow.py)"
     ),
     'json sensitivity .columns[].masking_policy': (
         'only a warehouse that reads masking policies (Snowflake, Databricks, BigQuery) fills it'

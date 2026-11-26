@@ -12,6 +12,9 @@ manifest and changes it to what the commit's files say:
   whose file is new is added, with the dependencies its refs and sources name;
 - documented columns, descriptions, constraints, configuration and generic tests are those of the
   commit's YAML, and a source is there only when the commit's YAML declares it;
+- the semantic layer (``semantic_models:`` and ``metrics:``) and the exposures are those the
+  commit's YAML declares, in the shape dbt's manifest gives them, with their refs resolved as a
+  model's are;
 - the catalog's entry for a model or snapshot whose file differs from today's is left out, so its
   columns are those its SQL at the commit gives rather than today's warehouse.
 
@@ -197,6 +200,7 @@ def manifest_at(
                 attached = by_name.get((test.resource, test.owner))
             if attached is not None:
                 _test(nodes, own, path, attached, test, by_name, by_source)
+    _semantic_layer(written, documents, own, files, nodes, sources)
     for node_id, header in headers.items():
         if node_id in nodes:
             nodes[node_id]['columns'] = {**header, **nodes[node_id].get('columns', {})}
@@ -311,15 +315,17 @@ def _config_call(raw: str) -> dict[str, Any]:
 
 
 def _depends_on(
-    raw: str, nodes: dict[str, Any], sources: dict[str, Any], own: str, today: Any
+    raw: str,
+    nodes: dict[str, Any],
+    sources: dict[str, Any],
+    own: str,
+    today: Any,
+    names: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, Any]:
     """What a model's SQL refers to: the nodes its ``ref()`` calls and ``source()`` calls name, with
-    the macros today's manifest says it calls."""
-    names = {
-        (str(i.get('package_name')), str(i.get('name'))): k
-        for k, i in nodes.items()
-        if i.get('resource_type') in _RELATIONS
-    }
+    the macros today's manifest says it calls. ``names`` is :func:`_relation_names` of ``nodes``,
+    for a caller that resolves many texts against the same nodes."""
+    names = _relation_names(nodes) if names is None else names
     found: list[str] = []
     for match in _CALL_REF.finditer(raw):
         package, name = (match[1], match[2]) if match[2] else (own, match[1])
@@ -335,6 +341,15 @@ def _depends_on(
             found.append(source)
     macros = (today or {}).get('macros') if isinstance(today, dict) else None
     return {'nodes': found, 'macros': list(macros or [])}
+
+
+def _relation_names(nodes: dict[str, Any]) -> dict[tuple[str, str], str]:
+    """The models, seeds and snapshots of ``nodes`` by package and name."""
+    return {
+        (str(i.get('package_name')), str(i.get('name'))): k
+        for k, i in nodes.items()
+        if i.get('resource_type') in _RELATIONS
+    }
 
 
 def _typical(nodes: dict[str, Any], own: str) -> dict[str, Any] | None:
@@ -577,6 +592,231 @@ def _sources(
             'columns': _columns(table),
             'description': table.get('description') or '',
         }
+
+
+# The sections of dbt's semantic layer and its exposures, each with the kind its ids start with.
+_DECLARED = (('semantic_models', 'semantic_model'), ('metrics', 'metric'), ('exposures', 'exposure'))
+
+
+def _semantic_layer(
+    manifest: dict[str, Any],
+    documents: list[tuple[str, dict[str, Any]]],
+    own: str,
+    files: dict[str, str],
+    nodes: dict[str, Any],
+    sources: dict[str, Any],
+) -> None:
+    """The project's semantic models, metrics and exposures as the commit's YAML declares them, in
+    the shape of dbt's manifest, with each ``ref()`` and ``source()`` resolved as a model's are
+    (:func:`_depends_on`). Today's of the project are kept only where the commit's YAML could
+    declare them some other way: their file is there and has no list of its kind. An installed
+    package's are today's."""
+    declared: dict[str, dict[str, Any]] = {section: {} for section, _ in _DECLARED}
+
+    def add(section: str, kind: str, path: str, item: dict[str, Any]) -> None:
+        unique_id = f'{kind}.{own}.{item["name"]}'
+        declared[section].setdefault(
+            unique_id,
+            {
+                'unique_id': unique_id,
+                'resource_type': kind,
+                'package_name': own,
+                'original_file_path': path,
+                **item,
+            },
+        )
+
+    names = _relation_names(nodes)
+
+    def refs(*texts: Any) -> list[str]:
+        text = ' '.join(t for t in texts if isinstance(t, str))
+        found = _depends_on(text, nodes, sources, own, None, names)
+        return list(found['nodes'])
+
+    listing: dict[str, set[str]] = {section: set() for section, _ in _DECLARED}
+    for path, data in documents:
+        for section, _ in _DECLARED:
+            if isinstance(data.get(section), list):
+                listing[section].add(path)
+        for entry in _named(data.get('semantic_models')):
+            model = _semantic_model(entry)
+            model['depends_on'] = {'nodes': refs(entry.get('model')), 'macros': []}
+            add('semantic_models', 'semantic_model', path, model)
+            for measure in model['measures']:
+                if measure.get('create_metric') is True:
+                    # dbt makes a simple metric of a measure that asks for one.
+                    add(
+                        'metrics',
+                        'metric',
+                        path,
+                        {
+                            'name': measure['name'],
+                            'label': measure.get('label'),
+                            'description': measure.get('description')
+                            or f'Metric created from measure {measure["name"]}',
+                            'type': 'simple',
+                            'type_params': {
+                                'measure': _metric_input(measure['name']),
+                                'expr': str(measure.get('expr') or measure['name']),
+                            },
+                            'filter': None,
+                        },
+                    )
+        for entry in _named(data.get('metrics')):
+            add('metrics', 'metric', path, _metric(entry))
+        for entry in _named(data.get('models')):
+            # dbt's newer spec: a model's own entry declares its semantic model, from its columns,
+            # and the metrics over it.
+            own_model = _own_semantic_model(entry)
+            if own_model is None:
+                continue
+            listing['semantic_models'].add(path)
+            own_model['depends_on'] = {'nodes': refs(own_model['model']), 'macros': []}
+            add('semantic_models', 'semantic_model', path, own_model)
+            for metric in _named(entry.get('metrics')):
+                listing['metrics'].add(path)
+                item = _metric(metric)
+                if item['type'] == 'simple' and metric.get('agg'):
+                    item['type_params']['metric_aggregation_params'] = {
+                        'semantic_model': own_model['name'],
+                        'agg': metric['agg'],
+                        'agg_time_dimension': metric.get('agg_time_dimension')
+                        or entry.get('agg_time_dimension'),
+                        'non_additive_dimension': metric.get('non_additive_dimension'),
+                    }
+                add('metrics', 'metric', path, item)
+        for entry in _named(data.get('exposures')):
+            listed = entry.get('depends_on')
+            exposure: dict[str, Any] = {
+                k: entry[k] for k in ('type', 'label', 'maturity', 'url', 'owner') if k in entry
+            }
+            exposure.update(
+                name=str(entry['name']),
+                description=entry.get('description') or '',
+                depends_on={'nodes': refs(*(listed if isinstance(listed, list) else [])), 'macros': []},
+            )
+            add('exposures', 'exposure', path, exposure)
+    for section, _ in _DECLARED:
+        today = manifest.get(section)
+        found = declared[section]
+        for key, item in (today if isinstance(today, dict) else {}).items():
+            if not isinstance(item, dict) or key in found:
+                continue
+            path = str(item.get('original_file_path') or '')
+            # Declared some other way than a list in a YAML file (in a model's own entry, say):
+            # what today's manifest has is what Konstruct can know of it.
+            if item.get('package_name', own) != own or (path in files and path not in listing[section]):
+                found[key] = item
+        if found or isinstance(today, dict):
+            manifest[section] = found
+
+
+def _named(value: Any) -> list[dict[str, Any]]:
+    """The named entries of a YAML list, but those its ``config`` disables, which dbt leaves out."""
+    if not isinstance(value, list):
+        return []
+    return [
+        e
+        for e in value
+        if isinstance(e, dict)
+        and e.get('name')
+        and not (isinstance(e.get('config'), dict) and e['config'].get('enabled') is False)
+    ]
+
+
+def _filter(value: Any) -> dict[str, Any] | None:
+    """A semantic-layer ``filter`` as dbt's manifest has it: each template a ``where_filter``."""
+    templates = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    wheres = [{'where_sql_template': t} for t in templates if isinstance(t, str) and t.strip()]
+    return {'where_filters': wheres} if wheres else None
+
+
+def _metric_input(value: Any) -> dict[str, Any] | None:
+    """A metric's input (a measure, a numerator, a metric a derived metric reads), named or given
+    whole, with its filter as the manifest has it."""
+    if isinstance(value, str):
+        return {'name': value, 'filter': None, 'alias': None}
+    if not isinstance(value, dict) or not value.get('name'):
+        return None
+    return {**value, 'name': str(value['name']), 'filter': _filter(value.get('filter'))}
+
+
+def _semantic_model(entry: dict[str, Any]) -> dict[str, Any]:
+    keys = ('label', 'primary_entity', 'defaults')
+    return {
+        **{k: entry[k] for k in keys if k in entry},
+        'name': str(entry['name']),
+        'description': entry.get('description') or '',
+        'model': entry.get('model'),
+        'entities': _named(entry.get('entities')),
+        'dimensions': _named(entry.get('dimensions')),
+        'measures': _named(entry.get('measures')),
+    }
+
+
+def _own_semantic_model(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """The semantic model a model's entry declares in dbt's newer spec (``semantic_model:``), its
+    entities and dimensions its columns' ``entity`` and ``dimension``; None when it declares none."""
+    config = entry.get('semantic_model')
+    given = config if isinstance(config, dict) else {}
+    if not config or given.get('enabled') is False:
+        return None
+    found: dict[str, list[dict[str, Any]]] = {'entity': [], 'dimension': []}
+    for column in _named(entry.get('columns')):
+        for kind, items in found.items():
+            spec = column.get(kind)
+            spec = {'type': spec} if isinstance(spec, str) else spec
+            if not isinstance(spec, dict):
+                continue
+            item = {**spec, 'name': str(spec.get('name') or column['name']), 'expr': str(column['name'])}
+            if kind == 'dimension' and column.get('granularity'):
+                item['type_params'] = {'time_granularity': column['granularity']}
+            items.append(item)
+    time = entry.get('agg_time_dimension')
+    return {
+        'name': str(given.get('name') or entry['name']),
+        'description': entry.get('description') or '',
+        'model': f"ref('{entry['name']}')",
+        'primary_entity': given.get('primary_entity') or entry.get('primary_entity'),
+        'defaults': {'agg_time_dimension': time} if time else None,
+        'entities': found['entity'],
+        'dimensions': found['dimension'],
+        'measures': [],
+    }
+
+
+# What dbt's newer spec writes on a metric itself, rather than under ``type_params``.
+_PARAMS = ('measure', 'numerator', 'denominator', 'expr', 'metrics', 'window', 'grain_to_date')
+
+
+def _metric(entry: dict[str, Any]) -> dict[str, Any]:
+    given = entry.get('type_params')
+    params = dict(given) if isinstance(given, dict) else {}
+    for key in _PARAMS:
+        if key not in params and key in entry:
+            params[key] = entry[key]
+    if 'metrics' not in params and isinstance(entry.get('input_metrics'), list):
+        params['metrics'] = entry['input_metrics']
+    if entry.get('input_metric') is not None:
+        # A cumulative metric of the newer spec names the metric it accumulates.
+        cumulative = params.get('cumulative_type_params')
+        params['cumulative_type_params'] = {
+            **(cumulative if isinstance(cumulative, dict) else {}),
+            'metric': _metric_input(entry['input_metric']),
+        }
+    for key in ('measure', 'numerator', 'denominator'):
+        if key in params:
+            params[key] = _metric_input(params[key])
+    if isinstance(params.get('metrics'), list):
+        params['metrics'] = [i for i in map(_metric_input, params['metrics']) if i is not None]
+    return {
+        **{k: entry[k] for k in ('label', 'time_granularity', 'config') if k in entry},
+        'name': str(entry['name']),
+        'description': entry.get('description') or '',
+        'type': str(entry.get('type') or '').lower(),
+        'type_params': params,
+        'filter': _filter(entry.get('filter')),
+    }
 
 
 def _columns(entry: dict[str, Any]) -> dict[str, Any]:
