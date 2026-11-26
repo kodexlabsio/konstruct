@@ -2416,9 +2416,12 @@ class Builder:
         from konstruct.semantics.definitions import slug
 
         layers = []
+        schema = self.schema_columns()
+        # A measure names a column its model lacks only where the graph has all the model's columns.
+        complete = frozenset(schema) - frozenset(self.guessed(schema))
         for loaded in self.loads:
             if loaded.semantic is not None:
-                found, keys = metricflow.terms(self.graph, loaded.semantic, loaded.dialect)
+                found, keys = metricflow.terms(self.graph, loaded.semantic, loaded.dialect, complete)
                 layers.append((loaded, found, keys))
         declared = Counter(name for _, found, _ in layers for name in {slug(t.name) for t in found})
         shared = frozenset(name for name, count in declared.items() if count > 1)
