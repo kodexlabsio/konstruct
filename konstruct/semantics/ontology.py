@@ -414,12 +414,13 @@ def column_tests(graph: Graph) -> ColumnTests:
 def unique_columns(graph: Graph) -> set[str]:
     """The ids of the columns known to be unique, each on its own: a ``unique`` test that fails on
     any row (:func:`unique_tested`), a single-column primary key something enforces
-    (:func:`enforced_key`), or an Ossie dataset's primary key."""
+    (:func:`enforced_key`), an Ossie dataset's primary key, or the primary or unique entity of a
+    dbt semantic model (``semantic_key``)."""
     found: set[str] = set()
     for node in graph.nodes.values():
         if node.kind == 'test':
             found.update(column.id for column in unique_tested(graph, node))
-        elif node.kind == 'column' and node.attrs.get('ossie_key'):
+        elif node.kind == 'column' and (node.attrs.get('ossie_key') or node.attrs.get('semantic_key')):
             found.add(node.id)
         elif node.kind in RELATION_KINDS:
             names = enforced_key(graph, node)

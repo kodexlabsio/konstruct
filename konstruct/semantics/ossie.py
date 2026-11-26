@@ -908,7 +908,10 @@ def export(graph: Graph, ontology: Any, name: str | None = None) -> str:
         # A first pass with placeholders, so a measure that is not exported adds no dataset.
         trial = measure_tree(graph, explainer, measure, placeholder, rows)
         reason = None
-        if trial is None:
+        if term is not None and term.attrs.get('dbt_metric'):
+            # Its formula and filters are dbt's, over the model's columns; dbt writes it out itself.
+            reason = "it is a metric of dbt's semantic layer"
+        elif trial is None:
             reason = (
                 'its expression does not resolve'
                 if imported or _from_ossie(term)

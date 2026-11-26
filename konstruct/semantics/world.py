@@ -427,7 +427,9 @@ def all_metrics(
         return any(named_as(n) for n in (title, *synonyms)) or wanted in (c.lower() for c in columns)
 
     holders = entity_holders(graph, ontology)
-    defined = [_from_measure(graph, m) for m in ontology.measures]
+    # The terms of dbt's semantic layer are listed as its metrics (:func:`_semantic_layer`), once.
+    layer = {n.name for n in graph.nodes.values() if n.kind == 'term' and n.attrs.get('dbt_metric')}
+    defined = [_from_measure(graph, m) for m in ontology.measures if m.name not in layer]
     defined = [m for m in defined if keep(m.name, m.synonyms, [c.column for c in m.columns], m.entity)]
     column_of: Callable[[Node], MeasureColumn] = (
         functools.partial(measure_column, graph, Explainer(graph))

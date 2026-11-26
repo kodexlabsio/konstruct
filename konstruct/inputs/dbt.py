@@ -85,6 +85,9 @@ class DbtLoad:
     counts: dict[str, int] = field(default_factory=dict)
     catalogued: set[str] = field(default_factory=set)
     """The nodes whose columns the catalog lists."""
+    semantic: dict[str, Any] | None = None
+    """The project's semantic layer (MetricFlow), as :func:`semantic_layer` reads it, when it
+    declares one."""
 
 
 def find_projects(root: Path, tree: Tree | None = None) -> list[DbtProject]:
@@ -589,7 +592,8 @@ def load(
         return os.path.relpath(root / str(path), str(graph_root))
 
     sections = {k: v for k in ('semantic_models', 'metrics') if isinstance(v := manifest.section(k), dict)}
-    semantic = semantic_metrics(sections, rel_path)
+    layer = semantic_layer(sections, rel_path)
+    semantic = _layer_metrics(layer)
     if semantic:
         graph.meta.setdefault('dbt_metrics', []).extend(semantic)
     return DbtLoad(
@@ -602,6 +606,7 @@ def load(
         has_catalog=catalog is not None,
         catalogued=found['catalogued'],
         counts=found['counts'],
+        semantic=layer if layer['models'] or layer['metrics'] else None,
     )
 
 
@@ -649,6 +654,133 @@ def headed_seeds(
     return found
 
 
+def semantic_layer(
+    manifest: dict[str, Any], rel_path: Callable[[dict[str, Any]], str | None]
+) -> dict[str, Any]:
+    """dbt's semantic layer (MetricFlow) as the manifest has it, as plain data: each semantic model
+    with the dbt node it reads, its entities, dimensions and measures, and each metric with its
+    type, the measure or metrics it is made of and the filters it and each input apply, as dbt
+    writes them (``{{ Dimension('order__status') }} = 'done'``). Only read, never run:
+    :mod:`konstruct.semantics.metricflow` makes business terms of it, and the ontology's metrics
+    show the metrics (:func:`semantic_metrics`)."""
+    models: list[dict[str, Any]] = []
+    for model in (manifest.get('semantic_models') or {}).values():
+        if not isinstance(model, dict) or not model.get('name'):
+            continue
+        nodes = [str(n) for n in (model.get('depends_on') or {}).get('nodes') or []]
+        defaults = model.get('defaults')
+        models.append(
+            {
+                'name': str(model['name']),
+                'model': nodes[0] if nodes else None,
+                'path': rel_path(model),
+                'primary_entity': _text(model.get('primary_entity')),
+                'agg_time_dimension': _text(defaults.get('agg_time_dimension'))
+                if isinstance(defaults, dict)
+                else None,
+                'entities': _elements(model.get('entities'), ('type',)),
+                'dimensions': _elements(model.get('dimensions'), ('type',)),
+                'measures': [
+                    {
+                        **item,
+                        'agg': _text(raw.get('agg')),
+                        'label': _text(raw.get('label')),
+                        'description': _description(raw.get('description')),
+                        'agg_time_dimension': _text(raw.get('agg_time_dimension')),
+                        'non_additive': _named(raw.get('non_additive_dimension')),
+                    }
+                    for raw, item in zip(
+                        [m for m in model.get('measures') or [] if isinstance(m, dict) and m.get('name')],
+                        _elements(model.get('measures'), ()),
+                        strict=True,
+                    )
+                ],
+            }
+        )
+    metrics: list[dict[str, Any]] = []
+    for metric in (manifest.get('metrics') or {}).values():
+        if not isinstance(metric, dict) or not metric.get('name'):
+            continue
+        given = metric.get('type_params')
+        params: dict[str, Any] = given if isinstance(given, dict) else {}
+        aggregation = params.get('metric_aggregation_params')
+        cumulative = params.get('cumulative_type_params')
+        entry = {
+            'name': str(metric['name']),
+            'label': _text(metric.get('label')),
+            'description': _description(metric.get('description')),
+            'type': str(metric.get('type') or 'metric'),
+            'path': rel_path(metric),
+            'filters': _where_filters(metric.get('filter')),
+            'measure': _input(params.get('measure')),
+            'expr': _text(params.get('expr')),
+            'numerator': _input(params.get('numerator')),
+            'denominator': _input(params.get('denominator')),
+            'inputs': [i for i in map(_input, params.get('metrics') or []) if i is not None],
+            # A metric made directly over a semantic model, with no measure (dbt's newer spec).
+            'aggregation': {
+                'semantic_model': _text(aggregation.get('semantic_model')),
+                'agg': _text(aggregation.get('agg')),
+                'agg_time_dimension': _text(aggregation.get('agg_time_dimension')),
+                'non_additive': _named(aggregation.get('non_additive_dimension')),
+            }
+            if isinstance(aggregation, dict)
+            else None,
+            'cumulative': _input(cumulative.get('metric')) if isinstance(cumulative, dict) else None,
+            'windowed': bool(params.get('window') or params.get('grain_to_date'))
+            or (
+                isinstance(cumulative, dict)
+                and bool(cumulative.get('window') or cumulative.get('grain_to_date'))
+            ),
+        }
+        metrics.append(entry)
+    return {
+        'models': sorted(models, key=lambda m: m['name']),
+        'metrics': sorted(metrics, key=lambda m: m['name']),
+    }
+
+
+def _elements(items: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The named entities, dimensions or measures of a semantic model, each with its expression
+    (its name when it has none) and ``keys``."""
+    found = []
+    for item in items or []:
+        if isinstance(item, dict) and item.get('name'):
+            found.append(
+                {
+                    'name': str(item['name']),
+                    'expr': str(item.get('expr') if item.get('expr') not in (None, '') else item['name']),
+                    **{k: _text(item.get(k)) for k in keys},
+                }
+            )
+    return found
+
+
+def _named(value: Any) -> str | None:
+    return str(value['name']) if isinstance(value, dict) and value.get('name') else None
+
+
+def _text(value: Any) -> str | None:
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip():
+        return str(value).strip()
+    return None
+
+
+def _input(value: Any) -> dict[str, Any] | None:
+    """A metric's input (a measure, a numerator, a metric of a derived metric) with its alias,
+    its filters and whether it is offset in time."""
+    if isinstance(value, str) and value.strip():
+        return {'name': value.strip(), 'alias': None, 'filters': [], 'offset': False}
+    if not isinstance(value, dict) or not value.get('name'):
+        return None
+    return {
+        'name': str(value['name']),
+        'alias': _text(value.get('alias')),
+        'filters': _where_filters(value.get('filter')),
+        'offset': bool(value.get('offset_window') or value.get('offset_to_grain')),
+    }
+
+
 def semantic_metrics(
     manifest: dict[str, Any], rel_path: Callable[[dict[str, Any]], str | None]
 ) -> list[dict[str, Any]]:
@@ -656,41 +788,34 @@ def semantic_metrics(
     model and non-additive dimension of the measure a simple metric names, and every filter the
     metric and its measure input apply. A measure no metric names is not a metric, so it is not
     listed. Only read, never run: the ontology's metrics show them with what they read."""
+    return _layer_metrics(semantic_layer(manifest, rel_path))
+
+
+def _layer_metrics(layer: dict[str, Any]) -> list[dict[str, Any]]:
     measures: dict[str, dict[str, Any]] = {}
-    for model in (manifest.get('semantic_models') or {}).values():
-        if not isinstance(model, dict):
-            continue
-        nodes = (model.get('depends_on') or {}).get('nodes') or []
-        for measure in model.get('measures') or []:
-            if isinstance(measure, dict) and measure.get('name'):
-                dimension = measure.get('non_additive_dimension')
-                measures[str(measure['name'])] = {
-                    'agg': measure.get('agg'),
-                    'expr': str(measure.get('expr') or measure['name']),
-                    'model': nodes[0] if nodes else None,
-                    'non_additive': str(dimension.get('name'))
-                    if isinstance(dimension, dict) and dimension.get('name')
-                    else None,
-                }
+    for model in layer['models']:
+        for measure in model['measures']:
+            measures[measure['name']] = {
+                'agg': measure['agg'],
+                'expr': measure['expr'],
+                'model': model['model'],
+                'non_additive': measure['non_additive'],
+            }
     found: list[dict[str, Any]] = []
-    for metric in (manifest.get('metrics') or {}).values():
-        if not isinstance(metric, dict) or not metric.get('name'):
-            continue
-        params = metric.get('type_params') or {}
-        measure = params.get('measure') or {}
-        base = measures.get(str(measure.get('name'))) if isinstance(measure, dict) else None
+    for metric in layer['metrics']:
+        measure = metric['measure']
+        base = measures.get(measure['name']) if measure is not None else None
         entry = {
-            'name': str(metric['name']),
-            'label': metric.get('label'),
-            'description': _description(metric.get('description')),
-            'type': str(metric.get('type') or 'metric'),
-            **(base or {'expr': params.get('expr')}),
-            'filters': _where_filters(metric.get('filter'))
-            + (_where_filters(measure.get('filter')) if isinstance(measure, dict) else []),
-            'path': rel_path(metric),
+            'name': metric['name'],
+            'label': metric['label'],
+            'description': metric['description'],
+            'type': metric['type'],
+            **(base or {'expr': metric['expr']}),
+            'filters': metric['filters'] + (measure['filters'] if measure is not None else []),
+            'path': metric['path'],
         }
         found.append({k: v for k, v in entry.items() if v not in (None, '', [])})
-    return sorted(found, key=lambda m: str(m['name']))
+    return found
 
 
 def _where_filters(value: Any) -> list[str]:

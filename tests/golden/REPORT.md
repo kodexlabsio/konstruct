@@ -59,7 +59,7 @@ Columns with the most direct dependants (derived columns and joins).
 
 ## Business terms
 
-From definitions.yml. Problems with them are listed under Warnings.
+From definitions.yml, and those the project declares elsewhere (a vocabulary, an Ossie model, dbt's semantic layer). Problems with them are listed under Warnings.
 
 | Term | Status | Owner | Columns |
 |------|--------|-------|---------|

@@ -579,6 +579,11 @@ class Renderer:
         variables: dict[str, Any] | None = None,
         target_name: str | None = None,
     ) -> None: ...
+    @staticmethod
+    def bare() -> Renderer:
+        """A renderer of a template that may use only Jinja2's own globals and what it defines
+        itself: no dbt context, no macro of a project or a package, and a name it does not define,
+        or an undefined value it writes or calls, is an error."""
     def render(self, sql: str) -> str:
         """The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that does
         not parse or fails as it runs."""

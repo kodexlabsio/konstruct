@@ -132,6 +132,8 @@ class PairOnData:
     """Up to five rows that differ, the largest difference first."""
     skipped: str | None = None
     """Why the pair was not run, when it was not."""
+    term: str | None = None
+    """The business term of dbt's semantic layer a side is the metric of, when one is."""
     additive: bool = True
     """Whether both sides add up over rows (a sum, a count or an amount per row), so that their
     totals mean something. An average, a rate, a price or a maximum does not: its totals are not
@@ -544,6 +546,8 @@ class _Runner:
         self.sensitive = sensitive_columns(graph, settings)
         self.trees: list[tuple[PairOnData, Node, Node, Any, Any]] = []
         self._keys: dict[str, list[str]] | None = None
+        self.keys_of: dict[int, list[str]] = {}
+        """For a pair with a metric side, the grain its rows are matched by."""
 
     def compose(self, chosen: list[Conflict], result: ConflictsOnData) -> None:
         from sqlglot.errors import SqlglotError
@@ -562,12 +566,100 @@ class _Runner:
             )
             result.pairs.append(pair)
             columns = [self.graph.nodes[conflict.a.column], self.graph.nodes[conflict.b.column]]
+            sides = ((conflict.a, conflict.b), (conflict.b, conflict.a))
             try:
-                trees = [self._tree(column) for column in columns]
-            except (QueryError, SqlglotError, ValueError) as error:
+                trees = []
+                for (side, other), column in zip(sides, columns, strict=True):
+                    if side.metric:
+                        pair.term = self.graph.nodes[side.metric].name
+                        tree, keys = self._metric(side, other, pair.additive)
+                        self.keys_of[id(pair)] = keys
+                        trees.append(tree)
+                    else:
+                        trees.append(self._tree(column))
+            except (QueryError, SqlglotError, ValueError, LookupError) as error:
                 pair.skipped = _reason(error)
                 continue
             self.trees.append((pair, columns[0], columns[1], trees[0], trees[1]))
+
+    def _metric(self, side: Side, other: Side, additive: bool) -> tuple[Any, list[str]]:
+        """A metric of dbt's semantic layer as a query of its semantic model's rows: its formula
+        over the relation it reads, joined to the semantic models its filters read, with its
+        filters, at the other side's grain where the semantic model has that grain, and as one
+        grand total where it does not and both sides add up. The grain's columns are returned, to
+        match the rows by."""
+        import sqlglot
+        from sqlglot import exp
+
+        graph = self.graph
+        term = graph.nodes[side.metric or '']
+        held = graph.nodes[side.column]
+        dialect = graph.meta.get('dialect')
+        read = dialect if isinstance(dialect, str) else None
+        layer = term.attrs.get('dbt_metric') or {}
+        given = layer.get('dimensions') if isinstance(layer, dict) else None
+        dimensions = {str(d).lower() for d in given} if isinstance(given, list) else set()
+        grain = [g.lower() for g in other.grain or []]
+        if grain and not set(grain) <= dimensions:
+            grain = []
+        if not grain and not additive:
+            raise LookupError(
+                f'{term.name!r} is asked for at no grain of {other.label} its semantic model has, and the '
+                'two do not add up over rows to compare as totals'
+            )
+        reads = [
+            n for e in graph.out_edges(term.id, 'defines') if (n := graph.nodes.get(e.target)) is not None
+        ]
+        owner = graph.parent_of(held)
+        relations = {owner.id: owner} if owner is not None else {}
+        for column in reads:
+            parent = graph.parent_of(column)
+            if parent is not None:
+                relations.setdefault(parent.id, parent)
+        alias = {rid: f'kp_m{i}' for i, rid in enumerate(relations)}
+        by_name: dict[str, str] = {}
+        for rid, relation in relations.items():
+            by_name[graph.label(relation).lower()] = alias[rid]
+            if relation.relation:
+                by_name[relation.relation.lower()] = alias[rid]
+
+        def rewritten(text: str) -> exp.Expr:
+            tree = sqlglot.parse_one(text, read=read)
+            for column in list(tree.find_all(exp.Column)):
+                named = '.'.join(p.name for p in column.parts[:-1]).lower()
+                if named not in by_name:
+                    raise LookupError(f'{text[:120]} reads {named}, which the metric does not')
+                column.replace(exp.column(column.name, by_name[named]))
+            return tree
+
+        value = rewritten(str(term.attrs['metric_expression']))
+        first = next(iter(relations))
+        query = exp.select(*(exp.column(g, alias[first]) for g in grain), exp.alias_(value, held.name))
+        query = query.from_(
+            exp.Subquery(
+                this=self._tree(held).copy(), alias=exp.TableAlias(this=exp.to_identifier(alias[first]))
+            )
+        )
+        for text in term.attrs.get('joins') or []:
+            condition = rewritten(text)
+            joined = [r for r in relations if r != first and alias[r] in condition.sql()]
+            for rid in joined:
+                column = next(c for c in reads if c.parent == rid)
+                query = query.join(
+                    exp.Subquery(
+                        this=self._tree(column).copy(),
+                        alias=exp.TableAlias(this=exp.to_identifier(alias[rid])),
+                    ),
+                    on=condition,
+                    # MetricFlow joins a dimension's semantic model outer, keeping the metric's rows.
+                    join_type='left',
+                )
+        filters = [rewritten(t) for t in term.attrs.get('filters') or []]
+        if filters:
+            query = query.where(exp.and_(*filters) if len(filters) > 1 else filters[0])
+        if grain:
+            query = query.group_by(*(exp.column(g, alias[first]) for g in grain))
+        return query, grain
 
     def _tree(self, column: Node) -> Any:
         owner = self.graph.parent_of(column)
@@ -630,7 +722,9 @@ class _Runner:
             if name not in columns:
                 label = pair.a if side == 0 else pair.b
                 raise LookupError(f'{label} is not among the columns its model returns')
-        keys = self._candidates(first, second, names)
+        grain = self.keys_of.get(id(pair), [])
+        keys = [*(g for g in grain if all(g in n for n in names)), *self._candidates(first, second, names)]
+        keys = list(dict.fromkeys(keys))
         outputs = []
         for query, name in zip(queries, wanted, strict=True):
             listed = [*keys, name] if name not in keys else keys

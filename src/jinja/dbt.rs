@@ -493,6 +493,7 @@ impl Renderer {
         let mut modules = Vec::new();
         let base = Rc::new(Host {
             names: names.clone(),
+            strict: false,
         });
 
         // The packages' macros, in the order they are read: the first package to define a name
@@ -531,10 +532,30 @@ impl Renderer {
         context.extend(macro_names);
         context.extend(packages);
         Renderer {
-            host: Rc::new(Host { names: context }),
+            host: Rc::new(Host {
+                names: context,
+                strict: false,
+            }),
             base,
             modules,
             budget,
+        }
+    }
+
+    /// A renderer of a template that sees only Jinja2's own globals and what it defines itself:
+    /// none of dbt's context (`var`, `env_var`, `run_query`, `adapter`), no macro of a project or
+    /// a package, and a name it does not define, or an undefined value it writes or calls, is an
+    /// error rather than nothing.
+    pub fn bare() -> Renderer {
+        let host = Rc::new(Host {
+            names: builtins::globals(),
+            strict: true,
+        });
+        Renderer {
+            host: Rc::clone(&host),
+            base: host,
+            modules: Vec::new(),
+            budget: Rc::new(Budget::default()),
         }
     }
 

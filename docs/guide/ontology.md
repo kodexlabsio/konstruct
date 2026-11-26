@@ -83,7 +83,7 @@ It exits with status 3 when either name is no entity or no relationship connects
 |--------|------------|
 | The ontology's measures: `definitions.yml`, a vocabulary, an Ossie model | `declared`, or `verified` as above |
 | An ontology pack's measures | `inferred` |
-| dbt's semantic layer: each metric, with the aggregation, expression and model of the measure a simple metric names, its filters and its measure input's, and whether the measure is non-additive. A measure no metric names is not listed | `declared` |
+| dbt's semantic layer: each metric, with the aggregation, expression and model of the measure a simple metric names, its filters and its measure input's, and whether the measure is non-additive. A measure no metric names is not listed. Each metric is also a business term (see [dbt's Semantic Layer](definitions.md#dbts-semantic-layer)), listed here once | `declared` |
 | The measures of Looker views and Power BI semantic models, with the warehouse columns each reads and, for Looker, its `filters` as required filters | `declared` |
 | The measures a plugin's input gives an exposure, named for that input | `inferred` |
 | Proposals, read from the code where nothing defines a metric | `inferred` |

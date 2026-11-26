@@ -663,6 +663,14 @@ pub fn lenient_call(args: &[Value], kwargs: &Kwargs) -> Value {
     }
 }
 
+/// A call of what is not defined: [`lenient_call`], or an error in a strict render.
+fn lenient(interp: &Interp, args: &[Value], kwargs: &Kwargs) -> Result<Value, Error> {
+    if interp.strict() {
+        return Err(type_error("an undefined value is called"));
+    }
+    Ok(lenient_call(args, kwargs))
+}
+
 fn call_method_plain(
     interp: &mut Interp,
     object: &Value,
@@ -671,7 +679,7 @@ fn call_method_plain(
     kwargs: &Kwargs,
 ) -> Result<Value, Error> {
     if name.starts_with('_') || matches!(object, Value::Undefined) {
-        return Ok(lenient_call(args, kwargs));
+        return lenient(interp, args, kwargs);
     }
     let known = match object {
         Value::Str(text) => str_method(interp, text, name, args, kwargs).transpose()?,
@@ -691,7 +699,7 @@ fn call_method_plain(
         return Ok(value);
     }
     match get_attr(object, name) {
-        Value::Undefined => Ok(lenient_call(args, kwargs)),
+        Value::Undefined => lenient(interp, args, kwargs),
         stored => interp.call_value(&stored, args, kwargs),
     }
 }

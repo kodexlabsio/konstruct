@@ -422,6 +422,10 @@ class _Emitter:
             self.out.append('(sum ' if type(node) is exp.Sum else '(avg ')
             self.emit(argument)
             self.out.append(')')
+        elif type(node) is exp.CountIf and not distinct and isinstance(argument, exp.Expr):
+            # COUNT_IF(c) counts the rows where c is true: COUNT(CASE WHEN c THEN 1 END).
+            condition = exp.Case(ifs=[exp.If(this=argument.copy(), true=exp.Literal.number(1))])
+            self.aggregate(exp.Count(this=condition))
         elif type(node) is exp.Count and not distinct and not node.expressions:
             if argument is None or isinstance(argument, (exp.Star, exp.Literal)):
                 self.out.append('(count)')
