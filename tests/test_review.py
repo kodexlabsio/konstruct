@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -802,7 +803,9 @@ def test_a_filter_replaced_names_what_the_rows_needed() -> None:
         "rows now need `orders.status = 'completed'` (was `orders.status <> 'cancelled'`)"
     )
     change.rows_added.append('HAVING: COUNT(*) > 1')
-    assert change.brief().endswith(', and 2 more filters change')
+    assert change.brief().endswith(', and 1 more condition on its rows change')
+    assert change.certainty() == 2  # two changes, which the first line does not name as one
+    change.rows_added.pop()
     change.rows_added.append('LEFT JOIN ON: orders.id = payments.order_id')
     assert change.certainty() == 2  # a join changed beside the filter
 
@@ -833,12 +836,61 @@ def test_a_long_formula_is_said_by_the_part_of_it_that_changed() -> None:
     assert not _without_casts('a / (b / c)', None, 'a / b / c')
 
 
-def test_a_filter_too_long_to_show_is_named_by_its_clause() -> None:
+def test_a_filter_too_long_to_show_is_not_named() -> None:
+    """A filter whose change cannot be shown exactly is said only as a change of the rows, and the
+    first line does not name its number."""
     change = _likely('gross profit', 'filter')
     change.rows_added = [
         'QUALIFY: ROW_NUMBER() OVER (PARTITION BY ' + ', '.join(f'f.c{i}' for i in range(30)) + ') = 1'
     ]
-    assert change.brief() == 'rows now need a new QUALIFY condition'
+    assert change.brief() == 'is computed over other rows' and change.certainty() == 2
+
+
+WINDOW = 'WHERE: (ROW_NUMBER() OVER (PARTITION BY {} ORDER BY CAST(f.filed AS DATE) DESC)) = 1'
+COLUMNS = ', '.join(f'CAST(f.c{i} AS VARCHAR)' for i in range(6))
+
+
+@pytest.mark.parametrize(
+    ('removed', 'added', 'said'),
+    [
+        # A filter changed in one place is one change, said by what changed in it.
+        (
+            WINDOW.format(COLUMNS),
+            WINDOW.format(COLUMNS + ', CAST(f.start AS DATE)'),
+            'the condition on its rows now also partitions by `CAST(f.start AS DATE)`',
+        ),
+        (
+            "WHERE: CASE WHEN f.code IN ('DV-3', 'DV3') THEN 'dv' ELSE 'other' END = 'dv' AND "
+            + 'f.x > 0 AND ' * 6
+            + 'f.y > 0',
+            "WHERE: CASE WHEN f.code IN ('C-DV3', 'DV-3', 'DV3') THEN 'dv' ELSE 'other' END = 'dv' AND "
+            + 'f.x > 0 AND ' * 6
+            + 'f.y > 0',
+            "the condition on its rows has `f.code IN ('C-DV3', 'DV-3', 'DV3')` where it had `f.code IN ('DV-3', 'DV3')`",
+        ),
+        (
+            'WHERE: f.a > 0 AND f.b > 0',
+            'WHERE: f.a > 0 AND f.b > 0 AND f.c IS NULL',
+            'rows now also need `f.c IS NULL`',
+        ),
+        (
+            'HAVING: SUM(f.a) > 0 AND COUNT(*) > 1',
+            'HAVING: SUM(f.a) > 0',
+            'groups no longer need `COUNT(*) > 1`',
+        ),
+        (
+            "LEFT JOIN WHERE: o.status = 'x'",
+            "LEFT JOIN WHERE: o.status = 'y'",
+            "the rows it joins now need `o.status = 'y'` (was `o.status = 'x'`)",
+        ),
+    ],
+)
+def test_a_changed_filter_is_said_by_what_changed_in_it(removed: str, added: str, said: str) -> None:
+    """Never "a new WHERE condition, and 1 more filter change" for one condition that changed, nor
+    the clause as Konstruct labels it: what changed in it, exactly, and the first line names it."""
+    change = _likely('value', 'filter')
+    change.rows_removed, change.rows_added = [removed], [added]
+    assert change.brief() == said and change.certainty() == 0
 
 
 def test_the_comment_lists_five_numbers_and_the_rest_by_model() -> None:
@@ -1053,7 +1105,9 @@ UNIQUE_CUSTOMER = (
 )
 
 
-def _shop(root: Path, files: dict[str, str], change: dict[str, str], *, parse: bool = False) -> Project:
+def _shop(
+    root: Path, files: dict[str, str], change: Mapping[str, str | None], *, parse: bool = False
+) -> Project:
     """A dbt project in git with ``files`` on main and ``change`` on a branch, built as the Action
     builds it, or after ``dbt parse`` with ``parse``."""
     root.mkdir(parents=True, exist_ok=True)
@@ -1070,6 +1124,9 @@ def _shop(root: Path, files: dict[str, str], change: dict[str, str], *, parse: b
     commit(root, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
     git(root, 'checkout', '-q', '-b', 'change')
     for path, edited in change.items():
+        if edited is None:
+            (root / path).unlink()
+            continue
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(edited)
     commit(root, 'Change the shop', 'Sam', '2026-02-01T10:00:00+00:00')
@@ -2337,3 +2394,137 @@ def test_the_comment_holds_the_gate_and_stays_within_the_budget() -> None:
         '<sub>The rest is in the [job summary](https://github.com/o/r/actions/runs/1).</sub>'
     )
     assert Gate.from_dict(failed.to_dict()) == failed
+
+
+FLAGGED = (
+    'select customer_id, sum(case when {flag} then amount else 0 end) as paid_value\n'
+    "from {{{{ ref('raw_orders') }}}} group by customer_id\n"
+)
+LABELLED = (
+    'with labelled as (\n    select customer_id, amount,\n'
+    "        case when status is null then '{label}' when status = '' then '{label}' else status end as state\n"
+    "    from {{{{ ref('raw_orders') }}}}\n)\n"
+    "select customer_id, sum(amount) as lifetime_value from labelled where state = 'paid' group by customer_id\n"
+)
+
+
+@pytest.mark.parametrize(
+    ('before', 'after'),
+    [
+        (
+            FLAGGED.format(flag="case when status = 'paid' then true else false end"),
+            FLAGGED.format(flag="coalesce(status = 'paid', false)"),
+        ),
+        (LABELLED.format(label='Unkown'), LABELLED.format(label='Unknown')),
+    ],
+)
+def test_a_rewrite_that_keeps_every_value_changes_no_number(tmp_path: Path, before: str, after: str) -> None:
+    """A flag written as a CASE of TRUE and FALSE rewritten as COALESCE, and a label spelt anew in
+    a CASE branch that no comparison can match, keep every value: no number changes meaning."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': before,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    result = _shop(tmp_path / 'shop', files, {'models/customers.sql': after}).review('main')
+    assert result.changes == [], [(c.name, c.plain) for c in result.changes]
+    changed = _shop(
+        tmp_path / 'other', files, {'models/customers.sql': before.replace("'paid'", "'refunded'")}
+    ).review('main')
+    assert changed.changes, 'a filter that keeps other rows still changes the number'
+
+
+STAGED = "select id, customer_id, amount from {{ ref('raw_orders') }} where status = 'paid'\n"
+
+
+def test_a_filter_no_number_shows_is_never_an_all_clear(tmp_path: Path) -> None:
+    """A staging model whose filter the change removes changes the rows of every amount over it,
+    though Konstruct proposes no number there: the first line says which model's row logic changed,
+    what changed and how many columns it reaches, never that nothing changes."""
+    files = {'seeds/raw_orders.csv': ORDERS, 'models/stg_orders.sql': STAGED}
+    result = _shop(
+        tmp_path / 'shop', files, {'models/stg_orders.sql': STAGED.replace(" where status = 'paid'", '')}
+    ).review('main')
+    assert not result.quiet and result.changes == []
+    (row,) = result.rows
+    assert row['relation'] == 'stg_orders' and row['columns'] == 3
+    assert result.title() == (
+        "Row logic changed in `stg_orders`: rows no longer need `orders.status = 'paid'`, which "
+        'reaches 3 columns; check the numbers computed over its rows'
+    )
+    assert '- **Rows:** in `stg_orders` (`models/stg_orders.sql`)' in result.markdown()
+    renamed = _shop(
+        tmp_path / 'renamed',
+        {**files, 'models/paid.sql': "select * from {{ ref('stg_orders') }} where amount > 0\n"},
+        {
+            'models/paid.sql': "select * from {{ ref('stg_paid') }} where amount > 0\n",
+            'models/stg_orders.sql': None,
+            'models/stg_paid.sql': STAGED,
+        },
+    ).review('main')
+    assert renamed.rows == [], renamed.rows
+
+
+def test_the_first_line_names_each_number_once_and_by_its_model_where_names_collide() -> None:
+    """Numbers of one name changed alike in several models are one phrase; two of one name changed
+    otherwise are told apart by their models; a number whose change is only a kind of change
+    (``has a new formula``) is not named; and past ten numbers not named, the line says how many
+    models they are in."""
+
+    def number(name: str, model: str, kind: str = 'filter') -> MeaningChange:
+        change = _likely(name, kind)
+        change.columns = [f'{model}.{name.replace(" ", "_")}']
+        return change
+
+    alike = [number('horizon days', f'm{i}') for i in range(3)]
+    assert Review('main', 'working tree', changes=alike, command='c').title() == (
+        "Horizon days (in 3 models): rows now need `orders.status = 'completed'`"
+    )
+    other = number('total revenue', 'top')
+    other.rows_added = ["WHERE: orders.status = 'shipped'"]
+    pair = [number('total revenue', 'by_store'), other]
+    assert Review('main', 'working tree', changes=pair, command='c').title() == (
+        "Total revenue (`by_store`): rows now need `orders.status = 'completed'`; "
+        "total revenue (`top`): rows now need `orders.status = 'shipped'`"
+    )
+    vague = number('horizon days', 'm9', 'formula')
+    vague.part = None
+    vague.formula_before, vague.formula_after = 'SUM(' + 'a + ' * 40 + 'b)', 'SUM(c)'
+    vague.headline = 'has a new formula'
+    assert not vague.exact
+    many = [vague] + [number(f'n{i}', f'model{i % 4}', 'join') for i in range(12)]
+    assert Review('main', 'working tree', changes=many, command='c').title() == (
+        '13 numbers computed in the SQL, in 5 models, may change meaning (check each)'
+    )
+
+
+def test_an_amount_comes_before_a_label_among_numbers_alike() -> None:
+    changes = [_likely(n, 'filter') for n in ('payment type', 'passenger count', 'total amount')]
+    assert [c.name for c in sorted(changes, key=MeaningChange.rank)] == [
+        'total amount',
+        'passenger count',
+        'payment type',
+    ]
+
+
+def test_the_engineers_table_shows_only_what_reads_otherwise() -> None:
+    """In the column-level table a row whose two sides read alike once tables are named without
+    their readings, and a condition removed and added alike, are left out; SQL comments and the
+    placeholder of a macro Konstruct could not render are not shown as such."""
+    from konstruct.analysis.review import _cast_once, _table
+
+    table = '\n'.join(
+        [
+            '| Column | Change | Detail | Downstream |',
+            '|--------|--------|--------|------------|',
+            '| `m.a` | changed | `SUM("o#1".x)` → `SUM("o#2".x)` |  |',
+            '| `m.b` | changed | `SUM(o.x)` → `SUM(o.y)` |  |',
+            '| `m` rows | condition removed | `WHERE: "o#1".s = 1` |  |',
+            '| `m` rows | condition added | `WHERE: "o#2".s = 1 /* a note */` |  |',
+            '| `m` rows | condition added | `QUALIFY: KONSTRUCT_MACRO(o.k) = 1` |  |',
+        ]
+    )
+    shown = _table(table)
+    assert '`m.a`' not in shown and '`m.b`' in shown and 'condition removed' not in shown
+    assert 'note' not in shown and '`QUALIFY: unrendered_macro(o.k) = 1`' in shown
+    assert _cast_once('SUM(CAST(CAST(o.a AS FLOAT) AS FLOAT))', None) == 'SUM(CAST(o.a AS FLOAT))'
