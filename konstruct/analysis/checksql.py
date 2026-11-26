@@ -1294,10 +1294,20 @@ class Checker:
         return self.explainer.namer.text(tree.sql(dialect=self.sqlglot))
 
     def required(self, term: _Term) -> list[_Condition]:
-        """The filters a term requires, each resolved against the project."""
-        return [
+        """The filters a term requires, each resolved against the project, and for a metric whose
+        formula is one aggregate of only some rows (``COUNT(CASE WHEN c THEN order_id END)``), the
+        condition ``c``, which a query of every row lacks as it would the filter."""
+        found = [
             c for text in term.node.attrs.get('filters', []) or [] for c in self._required(term, str(text))
         ]
+        tree = self.parse(term.formula) if term.formula is not None else None
+        condition = _formula(tree)[1] if tree is not None else None
+        for part in split_conjuncts(condition, between=True) if condition is not None else []:
+            made = self.condition(part, self.resolved, 'WHERE', f'term {term.name!r} ({term.where})')
+            if made is not None and all(made.key != f.key for f in found):
+                made.text = self.short(part)
+                found.append(made)
+        return found
 
     def _required(self, term: _Term, text: str) -> list[_Condition]:
         """The conjuncts of one filter ``term`` requires, each resolved against the project."""
@@ -1586,7 +1596,8 @@ class Checker:
 
     def counted(self, formula: str) -> str:
         """``formula``, over fully qualified columns, with each ``COUNT(x)`` of a column known never
-        to be NULL (:meth:`not_null`) written ``COUNT(*)``."""
+        to be NULL (:meth:`not_null`) written ``COUNT(*)``, and each ``COUNT(CASE WHEN c THEN x
+        END)`` of one ``COUNT(CASE WHEN c THEN 1 END)``."""
         try:
             tree = sqlglot.parse_one(formula, read=self.sqlglot)
         except PARSE_ERRORS:
@@ -1598,21 +1609,22 @@ class Checker:
             distinct = isinstance(value, exp.Distinct) and len(value.expressions) == 1
             if distinct:
                 value = value.expressions[0]
-                branches = value.args.get('ifs') if isinstance(value, exp.Case) else None
-                if branches and len(branches) == 1 and not value.this and _null(value.args.get('default')):
-                    # COUNT(DISTINCT CASE WHEN c THEN key END) counts the rows where c holds.
-                    key = branches[0].args.get('true')
-                    if (
-                        isinstance(key, exp.Column)
-                        and (found := self.resolved(key)) is not None
-                        and found.id in known
-                        and found.id in self.unique_keys()
-                    ):
-                        count.set(
-                            'this',
-                            exp.Case(ifs=[exp.If(this=branches[0].this.copy(), true=exp.Literal.number(1))]),
-                        )
-                    continue
+            branches = value.args.get('ifs') if isinstance(value, exp.Case) else None
+            if branches and len(branches) == 1 and not value.this and _null(value.args.get('default')):
+                # COUNT(CASE WHEN c THEN key END) counts the rows where c holds, and so does a count
+                # of its distinct values where the key is unique too.
+                key = branches[0].args.get('true')
+                if (
+                    isinstance(key, exp.Column)
+                    and (found := self.resolved(key)) is not None
+                    and found.id in known
+                    and (not distinct or found.id in self.unique_keys())
+                ):
+                    count.set(
+                        'this',
+                        exp.Case(ifs=[exp.If(this=branches[0].this.copy(), true=exp.Literal.number(1))]),
+                    )
+                continue
             if (
                 isinstance(value, exp.Column)
                 and (node := self.resolved(value)) is not None
