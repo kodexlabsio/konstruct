@@ -229,8 +229,9 @@ def gate(
     project's, and ``conform`` the ``conform.json`` recorded before the change. With
     ``measure_conflicts_only``, the checks see only the measure conflicts, not the pairs that share
     only a name or are one measure at another grain. With ``only_new``, a conflicting definition
-    the base, built from its files, has as well, word for word, does not stop the change: it is
-    kept in :attr:`Gate.existing`. When the base cannot be built, every finding counts. With
+    the base, built from its files, has as well, between the same two columns (a column of a model
+    the change renames standing for what it was) with the same idea and differences, does not
+    stop the change: it is kept in :attr:`Gate.existing`. When the base cannot be built, every finding counts. With
     ``name_only_listed``, a conflicting definition between columns that share only a name does not
     stop the change either: it is kept in :attr:`Gate.name_only`."""
     from konstruct.plugins.registry import Plugins
@@ -251,7 +252,7 @@ def gate(
     if only_new and root is not None and any(f.rule == CONFLICTING for f in result.findings):
         held = _held_at_base(graph, root, diff, measure_conflicts_only)
         if held is not None:
-            old = {(f.message, f.path) for f, key in _conflicting(context) if key in held}
+            old = {(f.message, f.path) for f, key in _conflicting(context) if _is_held(key, *held)}
             result.existing = [
                 f for f in result.findings if f.rule == CONFLICTING and (f.message, f.path) in old
             ]
@@ -270,9 +271,10 @@ CONFLICTING = 'conflicting-definition'
 
 def _held_at_base(
     graph: Graph, root: Path, diff: Diff, measure_conflicts_only: bool
-) -> set[tuple[Any, ...]] | None:
+) -> tuple[set[tuple[Any, ...]], dict[str, str]] | None:
     """The conflicting definitions the base has among the columns the change alters, each as
-    :func:`_conflicting` keys it; None when the base cannot be built from its files."""
+    :func:`_conflict_key` keys it, with the name of each column of them the head no longer has;
+    None when the base cannot be built from its files."""
     previous = sensitivity.base_graph(root, diff.base_commit or diff.base, sensitivity.base_cache())
     if previous is None:
         return None
@@ -283,13 +285,45 @@ def _held_at_base(
     conflicts = find_conflicts(previous, touching=touching)
     if measure_conflicts_only:
         conflicts = replace(conflicts, conflicts=conflicts.measures)
-    return {_conflict_key(conflict) for conflict in conflicts.conflicts}
+    keys = {_conflict_key(conflict) for conflict in conflicts.conflicts}
+    here = {_column_key(i) for i, n in graph.nodes.items() if n.kind == 'column'}
+    gone = {i: i.rpartition('#')[2] for key in keys for i in key[-1] if i not in here}
+    return keys, gone
+
+
+def _column_key(column: str) -> str:
+    """A column's id as it reads at either commit: by the last two parts of its relation's name and
+    its own, as the base built from its files may name the database otherwise
+    (``table.main.ltv#revenue`` for ``table.shop.main.ltv#revenue``)."""
+    relation, mark, name = column.partition('#')
+    return '.'.join(relation.split('.')[-2:]) + mark + name
 
 
 def _conflict_key(conflict: Conflict) -> tuple[Any, ...]:
-    """What makes a conflict the same at another commit: its business idea and every difference
-    between the two columns, not their names, so a model the change renames keeps its conflict."""
-    return conflict.kind, conflict.idea, tuple(sorted({(d.kind, d.detail) for d in conflict.differences}))
+    """What makes a conflict the same at another commit: its kind, its business idea, every
+    difference between the two columns and the two columns themselves (:func:`_is_held` maps a
+    column of a model the change renames to what it was)."""
+    differences = tuple(sorted({(d.kind, d.detail) for d in conflict.differences}))
+    columns = frozenset(_column_key(c) for c in (conflict.a.column, conflict.b.column))
+    return conflict.kind, conflict.idea, differences, columns
+
+
+def _is_held(key: tuple[Any, ...], held: set[tuple[Any, ...]], gone: dict[str, str]) -> bool:
+    """Whether the base has the conflict ``key`` names: between the same two columns, where a
+    column only the head has stands for one of its name only the base has (a model renamed or
+    moved), with the same kind, idea and differences."""
+    if key in held:
+        return True
+    *what, columns = key
+    for kind, idea, differences, theirs in held:
+        if (kind, idea, differences) != tuple(what):
+            continue
+        left = [c for c in columns if c not in theirs]
+        right = [c for c in theirs if c not in columns]
+        names = sorted(c.rpartition('#')[2] for c in left)
+        if names == sorted(gone.get(c, '') for c in right):
+            return True
+    return False
 
 
 def _run(plugin: Plugin, context: CheckContext) -> list[Finding]:

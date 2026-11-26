@@ -317,6 +317,22 @@ def test_only_new_does_not_count_a_conflict_the_base_has_too(repo: Path) -> None
     assert not Project(repo).gate(base='HEAD', only_new=True).passed
 
 
+def test_only_new_counts_a_new_copy_of_a_conflicting_column(repo: Path) -> None:
+    """A conflict is the base's when it is between the same two columns (a model the change
+    renames keeps its columns): a new column that copies one side of a conflict the base has makes
+    a conflict of its own with the other side, which the change brings."""
+    (repo / 'definitions.yml').write_text(DEFINITIONS.replace('status: approved', 'status: draft'))
+    second = 'create table b.ltv as select customer_id, sum(amount) as revenue from raw.orders group by customer_id'
+    (repo / 'sql' / 'b.sql').write_text(second)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-qm', 'a second ltv')
+    Project(repo).build()
+    (repo / 'sql' / 'c.sql').write_text(second.replace('b.ltv', 'c.ltv'))
+    new = Project(repo).gate(base='HEAD', only_new=True)
+    assert not new.passed and [f.rule for f in new.findings] == ['conflicting-definition'], new.existing
+    assert 'c.ltv' in new.findings[0].message
+
+
 def test_name_only_listed_does_not_count_a_pair_that_shares_only_a_name(repo: Path) -> None:
     """With ``name_only_listed``, as the GitHub Action runs it, a new column that shares only a
     name with an existing one is listed under ``name_only`` and does not stop the change; without
