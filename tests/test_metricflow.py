@@ -1887,6 +1887,61 @@ def test_a_filter_that_only_drops_null_values_or_groups_is_no_difference_of_an_a
     assert not [f for f in project.findings().findings if 'by_customer.mean_amount' in f.subjects]
 
 
+@pytest.mark.parametrize(
+    'condition',
+    ['quantity is not null', 'price is not null and quantity is not null'],
+)
+def test_a_filter_that_only_drops_nulls_of_a_factor_is_no_difference_of_a_sum(
+    tmp_path: Path, condition: str
+) -> None:
+    """``price * quantity`` is NULL wherever ``quantity`` is, so a sum of it skips those rows
+    anyway: a filter that drops only them changes no sum and leads no finding."""
+    project = make_project(
+        tmp_path,
+        metrics={
+            'revenue': {
+                'type': 'simple',
+                'label': 'Revenue',
+                'type_params': {'measure': {'name': 'order_total'}},
+            }
+        },
+        models={
+            'finance': (
+                'select o.customer_id, sum(o.price * o.quantity) as revenue from raw.orders o '
+                f'where {condition.replace("quantity", "o.quantity")} group by 1'
+            ),
+            'agreed': 'select 1 as x',
+        },
+    )
+    pairs = [c for c in project.conflicts().conflicts if c.a.metric and 'finance.revenue' in c.b.label]
+    assert pairs and not any(c.confident for c in pairs)
+    assert not [f for f in project.findings().findings if 'finance.revenue' in f.subjects]
+
+
+def test_a_filter_on_the_nulls_of_a_coalesced_factor_still_tells_a_sum_apart(tmp_path: Path) -> None:
+    """``COALESCE(quantity, 1)`` has a value where ``quantity`` is NULL, so a filter that drops
+    those rows drops values the sum would add."""
+    project = make_project(
+        tmp_path,
+        metrics={
+            'revenue': {
+                'type': 'simple',
+                'label': 'Revenue',
+                'type_params': {'measure': {'name': 'order_total'}},
+            }
+        },
+        models={
+            'finance': (
+                'select customer_id, sum(price * coalesce(quantity, 1)) as revenue from raw.orders '
+                'where quantity is not null group by 1'
+            ),
+            'agreed': 'select 1 as x',
+        },
+    )
+    pairs = [c for c in project.conflicts().conflicts if c.a.metric and 'finance.revenue' in c.b.label]
+    assert any('quantity IS NOT NULL' in c.explanation() for c in pairs)
+
+
 def test_a_metric_conflict_names_an_average_of_averages(tmp_path: Path) -> None:
     """Each customer's average order, averaged: the metric's average weighs every order alike,
     the model's every customer alike, whatever filter either has."""
