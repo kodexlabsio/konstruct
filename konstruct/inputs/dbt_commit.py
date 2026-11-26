@@ -173,7 +173,7 @@ def manifest_at(
         result.moved.append(str(item.get('name')))
     result.moved.sort()
     documents = _documents(project, files)
-    _sources(sources, documents, own, like)
+    _sources(sources, documents, own, like, _template_renderer(project, keep))
     by_name = {
         (str(i.get('resource_type')), str(i.get('name'))): node_id
         for node_id, i in nodes.items()
@@ -460,14 +460,47 @@ def _yaml(text: str) -> Any:
         return None
 
 
+def _template_renderer(
+    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]]
+) -> Callable[[str], str]:
+    """A renderer of the short templates a source's YAML may hold (``{{ env_var('RAW', 'raw')
+    }}``, ``{{ target.schema }}``), by the sandbox with its defaults, made once it is needed."""
+    made: list[Any] = []
+
+    def render(text: str) -> str:
+        from konstruct.inputs.jinja import Renderer
+
+        if not made:
+            made.append(Renderer(project.root, {'metadata': {'project_name': project.name}}, keep=keep))
+        found: str = made[0].render(text)
+        return found
+
+    return render
+
+
+def _rendered(value: Any, render: Callable[[str], str], default: Any) -> Any:
+    """``value`` with its Jinja rendered, or where it renders to nothing (``target.schema``, which
+    only a profile gives) or fails, ``default``."""
+    if not isinstance(value, str) or ('{{' not in value and '{%' not in value):
+        return value
+    try:
+        found = ' '.join(render(value).split())
+    except ValueError:
+        found = ''
+    return found or default
+
+
 def _sources(
     sources: dict[str, Any],
     documents: list[tuple[str, dict[str, Any]]],
     own: str,
     like: dict[str, Any] | None,
+    render: Callable[[str], str] = str,
 ) -> None:
     """Today's sources of the project kept only where the commit's YAML declares them, and a
-    source for each table it declares that today's manifest does not have."""
+    source for each table it declares that today's manifest does not have. A schema, database or
+    identifier written as a template is rendered by the sandbox; one it renders to nothing is
+    where the project's models are (a profile's schema, which dbt's ``target.schema`` gives)."""
     declared: dict[tuple[str, str], tuple[str, dict[str, Any], dict[str, Any]]] = {}
     for path, data in documents:
         for source in data.get('sources') or []:
@@ -488,9 +521,9 @@ def _sources(
         present.add(name)
         _, source, table = declared[name]
         # Where the table is, as the commit's YAML says, quoted as today's relation name is.
-        identifier = str(table.get('identifier') or name[1])
-        schema = str(source.get('schema') or name[0])
-        database = source.get('database') or item.get('database')
+        identifier = str(_rendered(table.get('identifier'), render, None) or name[1])
+        schema = str(_rendered(source.get('schema'), render, item.get('schema')) or name[0])
+        database = _rendered(source.get('database'), render, item.get('database')) or item.get('database')
         relation = _relation_name(item, identifier, schema, database) if item.get('relation_name') else None
         item.update(
             identifier=identifier,
@@ -502,9 +535,11 @@ def _sources(
     for (source_name, table_name), (path, source, table) in sorted(declared.items()):
         if (source_name, table_name) in present:
             continue
-        identifier = str(table.get('identifier') or table_name)
-        schema = str(source.get('schema') or source_name)
-        database = source.get('database') or (like or {}).get('database')
+        identifier = str(_rendered(table.get('identifier'), render, None) or table_name)
+        schema = str(_rendered(source.get('schema'), render, (like or {}).get('schema')) or source_name)
+        database = _rendered(source.get('database'), render, (like or {}).get('database')) or (
+            like or {}
+        ).get('database')
         unique_id = f'source.{own}.{source_name}.{table_name}'
         sources[unique_id] = {
             'unique_id': unique_id,
