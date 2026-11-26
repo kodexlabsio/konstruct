@@ -932,6 +932,8 @@ def review(
     dialect = graph.meta.get('dialect')
     # A number of a model that could not be read is not compared: the comment says it was not checked.
     unchecked = {r['relation'] for r in unreadable}
+    unreadable_paths = {str(r['path']) for r in unreadable}
+    skipped = 0
     # A number's formula or rows change through a file of the change on its way, or through what
     # reaches every model without being on any way: a macro, the project's configuration, a source's
     # YAML. With none of those changed, a number with no altered model on its way reads differently
@@ -949,6 +951,11 @@ def review(
         meaning = _meaning(graph, item, altered, dialect if isinstance(dialect, str) else None)
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
+        if set(meaning.files) & unreadable_paths:
+            # Computed from a model that could not be read at a side: it reads columns that side
+            # does not know, which the comment says were not checked.
+            skipped += 1
+            continue
         if (
             meaning.traced
             and not meaning.files
@@ -958,6 +965,11 @@ def review(
         ):
             continue
         result.changes.append(meaning)
+    if skipped:
+        result.notes.append(
+            f'{skipped} number{"s" if skipped != 1 else ""} computed from a changed model that could not '
+            f'be read {"were" if skipped != 1 else "was"} not checked'
+        )
     result.changes.sort(key=MeaningChange.rank)
     return result
 
@@ -1074,7 +1086,8 @@ def _meaning(
         same = alike and facts.get('source') == 'entity count'
         if before is not None and (before == after or same) and not upstream:
             fields = [f for f in fields if f != 'formula']
-        if not removed and not added and not moved:
+        # The same condition, now in another model, keeps the rows the number is computed over.
+        if not removed and not added:
             fields = [f for f in fields if f != 'rows']
         if not fields:
             return None
@@ -1084,7 +1097,6 @@ def _meaning(
     removed.sort(key=lambda r: not any(t in r for t in read))
     added.sort(key=lambda r: not any(t in r for t in read))
     sentences = [plain.removed(r) for r in removed] + [plain.added(r) for r in added]
-    sentences += [plain.moved(r) for r in moved]
     headline = plain.headline(removed, added) or ''
     if upstream:
         sentences.insert(0, UPSTREAM)
@@ -1106,8 +1118,6 @@ def _meaning(
     sentences += [line for f in other for line in change.worded.get(f, [])]
     if change.status == 'removed':
         sentences, headline = ['is no longer computed'], 'is no longer computed'
-    if not headline and moved and not removed and not added and fields == ['rows']:
-        headline = 'keeps its filter, now applied in another model'
     if not headline:
         headline = ' and '.join(_FALLBACK[f] for f in fields or ['definition'])
     unit = (
