@@ -2642,3 +2642,25 @@ def test_a_joined_cte_moved_word_for_word_into_its_own_model_changes_no_number(
     assert not [c for c in result.changes if c.name.startswith('total revenue')], [
         (c.name, c.plain) for c in result.changes
     ]
+
+
+def test_a_model_on_the_right_of_a_left_join_renamed_word_for_word_changes_no_number(tmp_path: Path) -> None:
+    """A model a left join reads, renamed with its SQL as it was, joins the same rows: no number
+    over the join is computed over other rows, as no row of the model's logic changed."""
+    lines = "select id as order_id, amount as line_amount from {{ ref('raw_orders') }}\n"
+    fct = (
+        'select o.customer_id, sum(o.amount) as revenue, sum(l.line_amount) as line_revenue\n'
+        "from {{ ref('raw_orders') }} o left join {{ ref('LINES') }} l on o.id = l.order_id group by o.customer_id\n"
+    )
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/int_lines.sql': lines,
+        'models/fct.sql': fct.replace('LINES', 'int_lines'),
+    }
+    change = {
+        'models/int_lines.sql': None,
+        'models/int_order_lines.sql': lines,
+        'models/fct.sql': fct.replace('LINES', 'int_order_lines'),
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert result.changes == [] and result.rows == [], [(c.name, c.plain) for c in result.changes]
