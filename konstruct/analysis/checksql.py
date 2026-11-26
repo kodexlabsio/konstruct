@@ -442,6 +442,9 @@ class _Site:
     names: tuple[str, ...] = ()
     """What the measure is called: :attr:`output`, then its column and the CTE of each scope it
     passes through on the way up from where it is computed."""
+    chosen: bool = False
+    """Whether its one aggregate counts only some rows by a condition written into it
+    (``SUM(CASE WHEN NOT is_admission THEN 1 ELSE 0 END)``), however far that condition composes."""
 
 
 _NEGATING = frozenset({'non', 'not', 'no', 'ex', 'excl', 'excluding', 'without', 'other', 'minus', 'less'})
@@ -1302,7 +1305,7 @@ class Checker:
         found = [
             c for text in term.node.attrs.get('filters', []) or [] for c in self._required(term, str(text))
         ]
-        if site is not None and site.form.conditions:
+        if site is not None and site.chosen:
             return found
         tree = self.parse(term.formula) if term.formula is not None else None
         condition = _formula(tree)[1] if tree is not None else None
@@ -2925,8 +2928,10 @@ class _Run:
         form = _Form(None, frozenset(), False)
         shown = None
         reads: list[Node] = []
+        chosen = False
         if tree is not None:
             formula, condition = _formula(tree)
+            chosen = condition is not None
             for column in formula.find_all(exp.Column):
                 node = checker.resolved(column)
                 if node is not None and node not in reads:
@@ -2959,6 +2964,7 @@ class _Run:
             reads,
             written if tree is not None else None,
             names,
+            chosen,
         )
 
     def rows(self, scope: Scope, columns: list[exp.Column] | None, depth: int = 0) -> _Rows:
