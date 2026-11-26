@@ -2299,9 +2299,10 @@ def _same_join(graph: Graph, relation: str, keys: set[str], old: set[str]) -> bo
 
 def _reads(text: str, relation: str) -> bool:
     """Whether ``text`` names a column of ``relation``: of the relation itself, quoted or not, or of
-    a source read through it (``raw."orders#(shop.main.d)".id`` for ``shop.main.d``)."""
+    a source read through it (``raw."orders#(shop.main.d)".id`` or ``raw."orders#1/2(shop.main.d)".id``
+    for ``shop.main.d``)."""
     plain = text.replace('"', '').replace('`', '')
-    return f'{relation}.' in plain or f'#({relation})' in plain
+    return f'{relation}.' in plain or re.search(rf'#[\d/]*\({re.escape(relation)}\)', plain) is not None
 
 
 def _grouped_by(graph: Graph, relation: str, pairs: list[list[str]]) -> bool:

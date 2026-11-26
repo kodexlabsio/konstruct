@@ -2726,3 +2726,16 @@ def test_a_grouping_column_renamed_keeps_its_numbers_compared(tmp_path: Path) ->
         'extra by revenue month and status (monthly)',
         'fare by revenue month and status (monthly)',
     ], [(c.name, c.plain) for c in result.changes]
+
+
+def test_a_column_read_through_a_numbered_reading_of_a_model_is_of_that_model() -> None:
+    """A source column read through a model names it after its reading's number when the source is
+    read more than once (``"events#1/2(shop.main.sessions)"``): it is of that model all the same, so
+    a left join to one row per key of it is told by its ON."""
+    from konstruct.analysis.review import _reads
+
+    for text in ('raw."events#1/2(shop.main.sessions)".user_id', 'raw."events#(shop.main.sessions)".id'):
+        assert _reads(text, 'shop.main.sessions'), text
+    assert _reads('shop.main.sessions.id', 'shop.main.sessions')
+    assert not _reads('raw."events#1/2(shop.main.sessions_v2)".id', 'shop.main.sessions')
+    assert not _reads('raw."events#1/2".id', 'shop.main.sessions')
