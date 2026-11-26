@@ -728,6 +728,15 @@ def test_with_no_declared_number_the_first_line_asserts_no_change_of_meaning() -
         '1 changed model could not be read, so its numbers were not checked; '
         '4 numbers computed in the SQL may change meaning (check each)'
     )
+    review.unreadable = []
+    review.unchecked = ['n9 is no longer proposed as a number at the head, though mart.n9 is still there']
+    # A proposal that could not be compared comes after the numbers that may change, not before.
+    assert review.title() == (
+        'No declared business number changes meaning; 4 numbers computed in the SQL may (check each); '
+        '1 more proposed number was not compared'
+    )
+    alone = Review('main', 'working tree', unchecked=review.unchecked, command='c')
+    assert alone.title() == '1 number Konstruct proposed could not be compared' and not alone.quiet
     many = Review(
         'main',
         'working tree',
