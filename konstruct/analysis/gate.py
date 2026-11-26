@@ -258,6 +258,18 @@ def _breaking(context: CheckContext) -> list[Finding]:
                         relation.path,
                     )
                 )
+    for relation in context.diff.unread_at_head:
+        # Unread is not unchanged: a model something reads that cannot be read at the head may
+        # remove a column, so the gate fails closed on it.
+        if relation.node_id and context.graph.out_edges(relation.node_id, 'feeds'):
+            found.append(
+                Finding(
+                    'breaking',
+                    f'{relation.label} could not be read at the head ({relation.unread["head"]}), so '
+                    'whether it removes a column something reads is not known',
+                    relation.path,
+                )
+            )
     return found
 
 
