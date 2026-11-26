@@ -814,6 +814,11 @@ def cmd_diff(args: argparse.Namespace, console: Console) -> int:
     if args.fail_on_breaking and result.unread_at_head and not result.breaking:
         names = ', '.join(r.path for r in result.unread_at_head)
         console.error(f'could not read {names} at the head, so whether it breaks anything is not known')
+    if args.fail_on_breaking and result.unread_at_both:
+        names = ', '.join(r.path for r in result.unread_at_both)
+        console.warn(
+            f'could not read {names} at the base or the head, so it is not checked for breaking changes'
+        )
     return 1 if args.fail_on_breaking and (result.breaking or result.unread_at_head) else 0
 
 

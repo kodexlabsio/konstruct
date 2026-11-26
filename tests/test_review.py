@@ -1700,6 +1700,41 @@ def test_a_model_something_reads_that_cannot_be_read_at_the_head_fails_closed(
     ), [f.message for f in gate.findings]
 
 
+def test_a_model_unread_at_both_sides_fails_no_check_of_breaking_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A model Konstruct could read at neither side is not one the change made unreadable: a
+    comment added to it fails neither ``diff --fail-on-breaking`` nor the gate (as before unread
+    models were told apart), which say it was not read at either side. A new model that cannot
+    be read is still a failure, as nothing was read before it."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': UNREADABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'models/top.sql': "select customer_id, lifetime_value from {{ ref('customers') }}\n",
+    }
+    project = _shop(tmp_path / 'shop', files, {'models/customers.sql': '-- a note\n' + UNREADABLE})
+    root = str(project.root)
+    assert main(['--no-color', '-q', '-C', root, 'diff', '--base', 'main', '--fail-on-breaking']) == 0
+    err = capsys.readouterr().err
+    assert 'could not read models/customers.sql at the base or the head' in err, err
+    assert project.diff('main').unread_at_head == []
+    gate = project.gate('main', update=False)
+    assert not [f for f in gate.findings if f.rule == 'breaking'], [f.message for f in gate.findings]
+
+    added = {
+        'models/new.sql': UNREADABLE,
+        'models/top.sql': "select customer_id, lifetime_value from {{ ref('new') }}\n",
+    }
+    fresh = _shop(tmp_path / 'fresh', {**files, 'models/customers.sql': READABLE}, added)
+    assert (
+        main(['--no-color', '-q', '-C', str(fresh.root), 'diff', '--base', 'main', '--fail-on-breaking']) == 1
+    )
+    (finding,) = [f for f in fresh.gate('main', update=False).findings if f.rule == 'breaking']
+    assert 'new could not be read at the head' in finding.message
+    assert 'Keep the column' not in finding.fix, finding.fix
+
+
 def test_a_model_nothing_reads_that_cannot_be_read_at_the_head_breaks_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
