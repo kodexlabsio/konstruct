@@ -359,6 +359,7 @@ def _breaking(context: CheckContext) -> list[Finding]:
                 f'{relation.label} could not be read at the head ({relation.unread["head"]}), so '
                 'whether it removes a column something reads is not known',
                 relation.path,
+                UNREAD_FIX,
             )
         )
     return found
@@ -573,6 +574,13 @@ def _pinned_in(graph: Graph, column: str, altered: set[str]) -> bool:
     node = find(graph, column)
     return node is None or node.id in altered
 
+
+UNREAD_FIX = (
+    'Write the model so Konstruct can read it (the reason is in the finding), or check by hand '
+    'that it keeps every column the models downstream read.'
+)
+"""The fix of a model the change made unreadable: no column is known to be removed, so keeping one
+is not the fix. A model unread at both sides is not a finding (`Diff.unread_at_head`)."""
 
 BREAKING = BuiltinCheck(
     'a removed column that something downstream still reads',

@@ -697,10 +697,18 @@ class Diff:
 
     @property
     def unread_at_head(self) -> list[RelationChange]:
-        """The models the change alters that could not be read at the head and that something
-        downstream reads: whether they remove a column it reads is not known, so a check of
-        breaking changes fails on them. One nothing reads can break nothing."""
-        return [r for r in self.relations if 'head' in r.unread and r.read]
+        """The models the change made unreadable, or adds unreadable, that something downstream
+        reads: read at the base (or new) and not at the head, so whether they remove a column it
+        reads is not known, and a check of breaking changes fails on them. One nothing reads can
+        break nothing, and one unread at both sides is not the change's doing (`unread_at_both`)."""
+        return [r for r in self.relations if r.unread.keys() == {'head'} and r.read]
+
+    @property
+    def unread_at_both(self) -> list[RelationChange]:
+        """The changed models that something downstream reads and that could be read at neither
+        side: whether they break it was not known before the change either, so a check of
+        breaking changes says so and does not fail on them."""
+        return [r for r in self.relations if r.unread.keys() == {'base', 'head'} and r.read]
 
     def counts(self) -> dict[str, int]:
         columns = [c for r in self.relations for c in r.columns]
