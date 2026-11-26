@@ -91,7 +91,10 @@ def _run(
 
 REVIEW = {
     'quiet': False,
-    'changes': [{'name': 'Revenue', 'departs': True}, {'name': 'Orders', 'departs': False}],
+    'changes': [
+        {'name': 'Revenue', 'departs': True, 'declared': True},
+        {'name': 'Orders', 'departs': False, 'declared': False},
+    ],
 }
 REVIEW_ENV = {
     'INPUT_BASE': '',
@@ -112,7 +115,7 @@ def test_the_data_effect_runs_on_the_seeds_by_default(tmp_path: Path) -> None:
     (call,) = log
     assert call.startswith('verify --effect --base origin/main --seeds --format markdown --json-file ')
     outputs = (tmp_path / 'output.txt').read_text()
-    assert 'meaning=2\n' in outputs and 'departs=1\n' in outputs
+    assert 'meaning=2\n' in outputs and 'departs=1\n' in outputs and 'declared=1\n' in outputs
     assert '**Konstruct:** the review' in (tmp_path / 'summary.md').read_text()
 
 

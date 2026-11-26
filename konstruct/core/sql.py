@@ -107,6 +107,44 @@ def dialect_for(name: str | None) -> str | None:
     return DIALECTS.get(name.lower(), name.lower())
 
 
+_KEEPS_NUMBER = frozenset(
+    {
+        exp.DType.DOUBLE,
+        exp.DType.UDOUBLE,
+        exp.DType.FLOAT,
+        exp.DType.DECIMAL,
+        exp.DType.UDECIMAL,
+        exp.DType.BIGDECIMAL,
+        exp.DType.DECIMAL32,
+        exp.DType.DECIMAL64,
+        exp.DType.DECIMAL128,
+        exp.DType.DECIMAL256,
+        exp.DType.DECFLOAT,
+    }
+)
+_KEEPS_TEXT = frozenset({exp.DType.VARCHAR, exp.DType.NVARCHAR, exp.DType.TEXT})
+_FLOATING = frozenset({exp.DType.DOUBLE, exp.DType.UDOUBLE, exp.DType.FLOAT})
+
+
+def keeps_value(to: exp.Expr | None) -> bool:
+    """Whether a cast to the type ``to`` gives back the value it casts, as a number or as text: a
+    floating-point type (but for its rounding), a decimal type with at least two decimal places
+    (``DECIMAL(19, 4)``, which rounds only past the places money is kept to), or text of no set
+    length. A cast to a whole number, a date, a text of a set length, a decimal of fewer places or
+    of the dialect's own scale (which is none in Snowflake and SQL Server) can change the value,
+    so it is part of a formula."""
+    if not isinstance(to, exp.DataType):
+        return False
+    if to.this in _KEEPS_TEXT:
+        return not to.expressions
+    if to.this not in _KEEPS_NUMBER:
+        return False
+    if to.this in _FLOATING or to.this in (exp.DType.BIGDECIMAL, exp.DType.DECFLOAT):
+        return True
+    scale = to.expressions[1].this if len(to.expressions) > 1 else None
+    return isinstance(scale, exp.Literal) and scale.is_int and int(scale.name) >= 2
+
+
 DATE_PARTS = frozenset(
     {
         'YEAR', 'ISOYEAR', 'QUARTER', 'MONTH', 'WEEK', 'ISOWEEK', 'DAY', 'DAYOFWEEK', 'DAYOFYEAR', 'HOUR',

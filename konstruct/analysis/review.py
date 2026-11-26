@@ -39,6 +39,8 @@ from typing import TYPE_CHECKING, Any
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
     from konstruct.analysis.release_notes import Change
@@ -55,6 +57,9 @@ SHOWN = 3
 """How many changes the markdown shows in full; the rest are listed in one line each, collapsed."""
 LISTED = 10
 """How many of the rest are listed one by one; past it, they are listed by model."""
+POSSIBLE = 30
+"""How many of the numbers Konstruct proposes from the SQL are listed one line each; past it, they
+are listed by model."""
 HEADLINE = 160
 """The most characters of what the first line says a change does to its number."""
 SENTENCE = 400
@@ -222,6 +227,10 @@ class MeaningChange:
     """Where the metric comes from: ``definitions``, a semantic layer, a BI tool, or a proposal."""
     proposed: bool = False
     """Whether Konstruct proposes it from the SQL rather than reading it from a definition."""
+    term: bool = False
+    """Whether the project declares it itself: a business term of ``definitions.yml`` or a
+    vocabulary, a metric of dbt's semantic layer, or a measure of a Looker or Power BI model; not a
+    proposal of Konstruct's, nor a term an ontology pack binds by the names of tables."""
     english: list[str] = field(default_factory=list)
     """The change in plain English, composed down to source columns, as the timeline words it."""
     plain: list[str] = field(default_factory=list)
@@ -272,6 +281,14 @@ class MeaningChange:
         return self.definition is not None and self.definition.departs
 
     @property
+    def declared(self) -> bool:
+        """Whether the project declares the number, so the review can say it changes meaning: a
+        term it binds, a definition it writes, a metric of its semantic layer, or a number a
+        dashboard reads (an exposure, a Looker field or a Power BI measure). Every other number is
+        Konstruct's proposal from the SQL, which may or may not be one the business reads."""
+        return self.term or self.definition is not None or bool(self.readers)
+
+    @property
     def moved(self) -> bool | None:
         """Whether the data shows values moving; None before it is run, when it could not be, or
         when it leaves out a change on the way, so nothing it shows clears the number."""
@@ -318,6 +335,7 @@ class MeaningChange:
         governed = self.definition is not None and self.definition.status in ('approved', 'agreed')
         return (
             not self.departs,
+            not self.declared,
             moved,
             not self.readers,
             not governed,
@@ -468,6 +486,7 @@ class MeaningChange:
             'renamed_from': self.renamed_from,
             'source': self.source,
             'proposed': self.proposed,
+            'declared': self.declared,
             'english': self.english,
             'plain': self.plain,
             'formula_before': self.formula_before,
@@ -618,17 +637,31 @@ class Review:
         and every model, and every model the change alters, was read."""
         return not self.changes and not self.breaking and not self.unread and not self.unreadable
 
+    @property
+    def declared(self) -> list[MeaningChange]:
+        """The numbers the project declares whose meaning changes (:attr:`MeaningChange.declared`),
+        most consequential first: what the first line and the first section are about."""
+        return [c for c in self.changes if c.counted and c.declared]
+
+    @property
+    def inferred(self) -> list[MeaningChange]:
+        """The numbers Konstruct proposes from the SQL that may change meaning, which a reviewer
+        checks one by one."""
+        return [c for c in self.changes if c.counted and not c.declared]
+
     def summary(self) -> str:
-        counted = [c for c in self.changes if c.counted]
-        if not counted:
-            found = 'No business number changes meaning'
-        elif len(counted) == 1:
-            found = '1 business number changes meaning'
+        declared, inferred = self.declared, self.inferred
+        if declared:
+            found = f'{len(declared)} business number{"s" if len(declared) != 1 else ""} change{"" if len(declared) != 1 else "s"} meaning'
+        elif inferred:
+            found = 'No declared business number changes meaning'
         else:
-            found = f'{len(counted)} business numbers change meaning'
-        departs = sum(1 for c in counted if c.departs)
+            found = 'No business number changes meaning'
+        departs = sum(1 for c in declared if c.departs)
         if departs:
             found += f', {departs} departing from {"an approved definition" if departs == 1 else "approved definitions"}'
+        if inferred:
+            found += f'; {_computed(len(inferred), declared)} may change meaning'
         if self.breaking:
             found += f', and {len(self.breaking)} breaking change{"s" if len(self.breaking) != 1 else ""}'
         if self.unread:
@@ -664,41 +697,58 @@ class Review:
         )
 
     def title(self) -> str:
-        """The first line: the most consequential number, which way it moved and whether it departs
-        from its definition, or that nothing changes meaning."""
-        counted = [c for c in self.changes if c.counted]
-        if not counted:
-            found = 'no business number changes meaning'
-            if self.breaking:
-                found += f', and {len(self.breaking)} breaking change{"s" if len(self.breaking) != 1 else ""}'
-            if self.unreadable:
+        """The first line: the most consequential number the project declares, which way it moved
+        and whether it departs from its definition; with none, that no declared number changes
+        meaning and how many computed in the SQL may, never an all clear while a changed model
+        could not be read."""
+        declared, inferred = self.declared, self.inferred
+        breaking = len(self.breaking)
+        broken = f'{breaking} breaking change{"s" if breaking != 1 else ""}' if breaking else ''
+        if not declared:
+            if self.unread:
+                found = self._unread()
+            elif self.unreadable:
                 count = len(self.unreadable)
                 found = (
                     f'{_models(count)} could not be read, so {"its" if count == 1 else "their"} numbers '
-                    f'were not checked{found.removeprefix("no business number changes meaning")}'
+                    'were not checked'
                 )
-            if self.unread:
-                found = self._unread()
+            elif inferred:
+                found = 'no declared business number changes meaning'
+            else:
+                found = 'no business number changes meaning'
+            if broken and not self.unread:
+                found += f', and {broken}'
+            if inferred and not self.unread:
+                # Konstruct proposed these from the SQL: the first line asserts no change of meaning.
+                plain = not self.unreadable and not broken
+                found += (
+                    f'; {_computed(len(inferred), [])} may{"" if plain else " change meaning"} (check each)'
+                )
             return found[:1].upper() + found[1:]
-        top = counted[0]
+        top = declared[0]
         found = f'{prose(top.name)} {prose(_short(top.headline, HEADLINE))}'
         if top.departs:
             found += ', against its approved definition'
         moved = top.movement()
         if moved:
             found += f'; {moved}'
-        more = len(counted) - 1
+        more = len(declared) - 1
         if more:
             found += (
                 f', and {more} more number{"s" if more != 1 else ""} change{"" if more != 1 else "s"} meaning'
             )
-        if self.breaking:
-            found += f'; {len(self.breaking)} breaking change{"s" if len(self.breaking) != 1 else ""}'
+        if inferred:
+            found += f'; {_computed(len(inferred), declared)} may too'
+        if broken:
+            found += f'; {broken}'
         return found
 
     def markdown(self) -> str:
         """The review as markdown, for a pull request comment: one line when there is nothing for
-        a reviewer, else the changes most consequential first, the rest collapsed."""
+        a reviewer; else first the numbers the project declares, most consequential first, then
+        collapsed the numbers Konstruct proposes from the SQL that may change meaning, one line
+        each."""
         detail = self.diff.summary() if self.diff is not None else ''
         if self.quiet:
             listed = _listed(self.diff) if self.diff is not None else ''
@@ -720,11 +770,14 @@ class Review:
             )
         if self.breaking:
             lines.append('')
-        shown = [c for c in self.changes if c.departs or c.moved is not False][:SHOWN]
+        declared = [c for c in self.changes if c.declared]
+        shown = [c for c in declared if c.departs or c.moved is not False][:SHOWN]
         for change in shown:
             lines += self._full(change)
         unmoved = [c for c in self.changes if c.moved is False and all(c is not s for s in shown)]
-        rest = [c for c in self.changes if all(c is not s for s in [*shown, *unmoved])]
+        rest = [c for c in declared if all(c is not s for s in [*shown, *unmoved])]
+        if rest:
+            lines += self._rest(rest, 'More numbers whose meaning changes', LISTED)
         if unmoved:
             names = ', '.join(prose(c.name) for c in unmoved)
             lines += [
@@ -733,8 +786,15 @@ class Review:
             ]
             lines += [f'- {self._short(c)}' for c in unmoved]
             lines += ['', '</details>', '']
-        if rest:
-            lines += self._rest(rest)
+        possible = [c for c in self.changes if not c.declared and all(c is not u for u in unmoved)]
+        if possible:
+            count = len(possible)
+            other = ' other' if declared else ''
+            label = (
+                f'{count}{other} number{"s" if count != 1 else ""} may change meaning '
+                '(proposed from the SQL, check each)'
+            )
+            lines += self._rest(possible, label, POSSIBLE, self._line)
         engineers = self._engineers(detail)
         if engineers:
             lines += [
@@ -782,19 +842,34 @@ class Review:
             found += f' Shown on {prose(", ".join(r.name for r in change.readers))}.'
         return found
 
-    def _rest(self, rest: list[MeaningChange]) -> list[str]:
-        """The numbers not shown in full, one line each, or past :data:`LISTED`, by model."""
-        if len(rest) <= LISTED:
-            names = ', '.join(prose(c.name) for c in rest)
-            lines = [f'<details><summary>More numbers whose meaning changes: {names}</summary>', '']
-            return [*lines, *(f'- {self._short(c)}' for c in rest), '', '</details>', '']
+    def _line(self, change: MeaningChange) -> str:
+        """A number Konstruct proposes from the SQL, in one line: what the change may do to it."""
+        found = f'**{prose(change.name)}** {prose(_short(change.headline, HEADLINE))}'
+        moved = change.movement()
+        return found + (f'; {prose(moved)}' if moved else '') + '.'
+
+    def _rest(
+        self,
+        rest: list[MeaningChange],
+        label: str,
+        listed: int,
+        line: Callable[[MeaningChange], str] | None = None,
+    ) -> list[str]:
+        """``rest`` collapsed under ``label``, one line each, or past ``listed``, by model."""
+        line = line or self._short
+        if len(rest) <= listed:
+            if line == self._short:
+                label = f'{label}: {", ".join(prose(c.name) for c in rest)}'
+            lines = [f'<details><summary>{label}</summary>', '']
+            return [*lines, *(f'- {line(c)}' for c in rest), '', '</details>', '']
         by_model: dict[str, list[MeaningChange]] = {}
         for change in rest:
             model = change.columns[0].rpartition('.')[0] if change.columns else ''
             by_model.setdefault(model or 'no model', []).append(change)
+        if line == self._short:
+            label = f'{len(rest)} {label[:1].lower()}{label[1:]}'
         lines = [
-            f'<details><summary>{len(rest)} more numbers whose meaning changes, in '
-            f'{len(by_model)} model{"s" if len(by_model) != 1 else ""}</summary>',
+            f'<details><summary>{label}, in {len(by_model)} model{"s" if len(by_model) != 1 else ""}</summary>',
             '',
         ]
         for model, changes in sorted(by_model.items(), key=lambda m: (-len(m[1]), m[0])):
@@ -838,6 +913,12 @@ class Review:
 
     def __str__(self) -> str:
         return self.text()
+
+
+def _computed(count: int, declared: list[MeaningChange]) -> str:
+    """How many numbers computed in the SQL, other than the declared ones, as a first line says it."""
+    other = 'other ' if declared else ''
+    return f'{count} {other}number{"s" if count != 1 else ""} computed in the SQL'
 
 
 def _models(count: int) -> str:
@@ -1146,6 +1227,7 @@ def _meaning(
         renamed_from=change.renamed_from,
         source=facts.get('source'),
         proposed=bool(facts.get('proposed')),
+        term=_declared(graph, change),
         english=list(change.english),
         plain=sentences or ['has a new meaning'],
         headline=headline,
@@ -1185,8 +1267,8 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
 
 def _verdict(was: str, now: str, dialect: str | None) -> Any:
     """Whether two formulas compute the same (:func:`konstruct.analysis.identity.equivalent`),
-    each without its comments and with a cast to a floating-point type read as the value it
-    casts, which the identity test, exact in its arithmetic, would read as another function; None
+    each without its comments and with a cast that gives back the value it casts read as that
+    value, which the identity test, exact in its arithmetic, would read as another function; None
     when they cannot be compared."""
     from konstruct.analysis.identity import Verdict, equivalent
 
@@ -1199,25 +1281,28 @@ def _verdict(was: str, now: str, dialect: str | None) -> Any:
         return None
 
 
-_FLOATS = frozenset({'DOUBLE', 'FLOAT', 'REAL', 'FLOAT4', 'FLOAT8', 'FLOAT64', 'DOUBLE PRECISION'})
-"""The floating-point types: a cast to one keeps a number's value, but for its rounding."""
-
-
 def _uncast(sql: str, dialect: str | None) -> str:
-    """``sql`` with each cast of a value to a floating-point type replaced by the value."""
+    """``sql`` with each cast that gives back the value it casts (to a floating-point or decimal
+    type, or to text of no set length: :func:`konstruct.core.sql.keeps_value`) replaced by the
+    value."""
     if 'CAST' not in sql.upper() and '::' not in sql:
         return sql
     import sqlglot
     from sqlglot import exp
 
-    from konstruct.core.sql import PARSE_ERRORS
+    from konstruct.core.sql import PARSE_ERRORS, keeps_value
 
     try:
         tree = sqlglot.parse_one(sql, read=dialect)
     except PARSE_ERRORS:
         return sql
     for cast in list(tree.find_all(exp.Cast)):
-        if cast.to.sql(dialect=dialect).upper() in _FLOATS and cast.this is not None:
+        if (
+            type(cast) is exp.Cast
+            and not cast.args.get('safe')
+            and keeps_value(cast.to)
+            and cast.this is not None
+        ):
             if cast is tree:
                 tree = cast.this  # the whole formula is the cast, which has no parent to replace it in
             else:
@@ -1354,14 +1439,32 @@ def _uncommented(sql: str) -> str:
     return ' '.join(re.sub(r'/\*.*?\*/', ' ', sql, flags=re.DOTALL).split())
 
 
-def _definition(graph: Graph, change: WorldChange) -> Definition | None:
+def _term(graph: Graph, name: str) -> Node | None:
+    """The business term of the graph ``name`` names."""
     from konstruct.semantics import definitions
 
+    return graph.nodes.get(f'term.{definitions.slug(name)}')
+
+
+def _declared(graph: Graph, change: WorldChange) -> bool:
+    """Whether the project declares the number ``change`` is of (:attr:`MeaningChange.term`): the
+    world says a person declared it (a term, a semantic-layer metric, a Looker or Power BI
+    measure), or the graph has a business term of its name that no ontology pack bound."""
+    facts = change.facts
+    if facts.get('proposed'):
+        return False
+    if facts.get('confidence') in ('declared', 'verified'):
+        return True
+    term = _term(graph, change.name)
+    return term is not None and not term.attrs.get('registry')
+
+
+def _definition(graph: Graph, change: WorldChange) -> Definition | None:
     was, now = change.before or {}, change.after or {}
     facts = was or now
     if facts.get('source') != 'definitions':
         return None
-    term = graph.nodes.get(f'term.{definitions.slug(change.name)}')
+    term = _term(graph, change.name)
     attrs = term.attrs if term is not None else {}
     reapproved = 'approved' in change.fields and now.get('status') == 'approved' and bool(now.get('approved'))
     return Definition(
