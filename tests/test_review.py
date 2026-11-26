@@ -2487,6 +2487,10 @@ def test_the_first_line_names_each_number_once_and_by_its_model_where_names_coll
         "Total revenue (`by_store`): rows now need `orders.status = 'completed'`; "
         "total revenue (`top`): rows now need `orders.status = 'shipped'`"
     )
+    together = [number('accession number', 'facts'), number('fact value', 'facts')]
+    assert Review('main', 'working tree', changes=together, command='c').title() == (
+        "Accession number and fact value: rows now need `orders.status = 'completed'`"
+    )
     vague = number('horizon days', 'm9', 'formula')
     vague.part = None
     vague.formula_before, vague.formula_after = 'SUM(' + 'a + ' * 40 + 'b)', 'SUM(c)'
