@@ -1524,7 +1524,7 @@ def review(
                     f'{item.name} is no longer proposed as a number at the head, though {kept[0]} '
                     'is still there, so it was not checked'
                 )
-        meaning = _meaning(graph, item, altered, dialect if isinstance(dialect, str) else None)
+        meaning = _meaning(graph, item, altered, dialect if isinstance(dialect, str) else None, changed)
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
         if set(meaning.files) & unreadable_paths:
@@ -1620,8 +1620,13 @@ def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[
     return found
 
 
-_QUALIFIER = re.compile(r'(?<![\w$])([A-Za-z_][\w$]*)\.(?=["`]?[A-Za-z_][\w$]*["`]?(?![\w$."`]))')
+_QUALIFIER = re.compile(r'(?<![\w$])([A-Za-z_][\w$]*)\.(?=["`]?[A-Za-z_][\w$]*["`]?(?![\w$."`#]))')
 """The table a column is named by, as in ``shop.main.orders.amount``: the part before the column."""
+
+
+_RELATION = re.compile(r'(^[A-Z ]*JOIN: (?:[\w$]+\.)*|#\((?:[\w$]+\.)*)([A-Za-z_][\w$]*)(?=\)|$)')
+"""A relation named whole, by the last part of its name: the joined relation of ``LEFT JOIN:
+shop.main.lines`` and the model a source is read through in ``"orders#(shop.main.lines)"``."""
 
 
 def _renamed(
@@ -1637,10 +1642,22 @@ def _renamed(
         return name in new or name not in present
 
     def alike(condition: str, names: set[str]) -> str:
-        return _QUALIFIER.sub(lambda m: 'renamed.' if m[1] in names else m[0], condition)
+        # A relation named whole is set apart first: its schema is no table of a column.
+        out, last = [], 0
+        for m in _RELATION.finditer(condition):
+            out += [qualified(condition[last : m.start()], names), m[1], 'renamed' if m[2] in names else m[2]]
+            last = m.end()
+        return ''.join([*out, qualified(condition[last:], names)])
 
-    olds = {m[1] for c in removed for m in _QUALIFIER.finditer(c) if gone(m[1])}
-    news = {m[1] for c in added for m in _QUALIFIER.finditer(c) if m[1] in new}
+    def qualified(text: str, names: set[str]) -> str:
+        return _QUALIFIER.sub(lambda m: 'renamed.' if m[1] in names else m[0], text)
+
+    def named(condition: str) -> list[str]:
+        whole = [m[2] for m in _RELATION.finditer(condition)]
+        return whole + [m[1] for m in _QUALIFIER.finditer(_RELATION.sub(' ', condition))]
+
+    olds = {n for c in removed for n in named(c) if gone(n)}
+    news = {n for c in added for n in named(c) if n in new}
     if not olds or not news:
         return removed, added
     before, after = [alike(c, olds) for c in removed], [alike(c, news) for c in added]
@@ -1734,7 +1751,11 @@ def _table(markdown: str) -> str:
 
 
 def _meaning(
-    graph: Graph, change: WorldChange, altered: dict[str, Node], dialect: str | None
+    graph: Graph,
+    change: WorldChange,
+    altered: dict[str, Node],
+    dialect: str | None,
+    changed: Diff | None = None,
 ) -> MeaningChange | None:
     """``change`` as a change of meaning, or None when it is not one: not a metric, a metric
     added, or one whose changed facts say nothing of what it means."""
@@ -1790,9 +1811,11 @@ def _meaning(
     renumbered = _renumbered(was.get('rows'), now.get('rows'))
     old_rows = _condition_keys(was.get('rows'), renumbered)
     new_rows = _condition_keys(now.get('rows'), renumbered)
-    removed, added = _alike(
-        [r for r in old_rows if r not in new_rows], [r for r in new_rows if r not in old_rows], dialect
-    )
+    removed, added = [r for r in old_rows if r not in new_rows], [r for r in new_rows if r not in old_rows]
+    if changed is not None:
+        # A model the change renames, read word for word under its new name, joins the same rows.
+        removed, added = _renamed(removed, added, graph, changed)
+    removed, added = _alike(removed, added, dialect)
     removed = list(dict.fromkeys(plain.sql(_plain(r)) for r in removed))
     added = list(dict.fromkeys(plain.sql(_plain(r)) for r in added))
     # A condition that reads alike on both sides once readings are not named has moved to
