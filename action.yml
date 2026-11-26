@@ -354,9 +354,17 @@ runs:
             text="$(printf '%s\n\n%s' "$text" "$(cat "$GATE_REPORT")")"
           fi
         fi
-        # A comment holds 65,536 characters: past what the marker leaves, the rest is cut.
+        # A comment holds 65,536 characters: past what the marker leaves, the rest is cut, at a
+        # line, closing a collapsed section the cut leaves open.
         if [ "${#text}" -gt 65000 ]; then
-          text="$(printf '%s\n\n%s' "${text:0:64800}" '<sub>The rest is cut, as a comment holds no more; the job summary has it.</sub>')"
+          cut="${text:0:64780}"
+          cut="${cut%$'\n'*}"
+          opened="$(grep -c '<details>' <<< "$cut" || true)"
+          closed="$(grep -c '</details>' <<< "$cut" || true)"
+          if [ "$opened" -gt "$closed" ]; then
+            cut="$(printf '%s\n\n</details>' "$cut")"
+          fi
+          text="$(printf '%s\n\n%s' "$cut" '<sub>The rest is cut, as a comment holds no more; the job summary has it.</sub>')"
         fi
         # Only a comment this token wrote is ours: anyone can start a comment with the marker.
         login="$(gh api user --jq .login 2>/dev/null || true)"

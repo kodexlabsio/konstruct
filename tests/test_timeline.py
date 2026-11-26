@@ -1913,3 +1913,14 @@ def test_a_project_without_a_manifest_is_in_a_database_with_a_plain_name(
     (tmp_path / 'dbt_project.yml').write_text(f"name: '{name}'\nversion: '1.0'\n", encoding='utf-8')
     project = dbt.read_project(tmp_path)
     assert project is not None and _default(project, name)['database'] == database
+
+
+def test_the_world_cache_is_keyed_by_the_rust_core_as_well_as_the_python() -> None:
+    """Two builds between releases with the same Python and another Rust core compose formulas
+    differently, so neither reads the other's worlds: the cache key hashes the extension too."""
+    from konstruct import _core
+    from konstruct.analysis.timeline import _hashed
+
+    files = _hashed()
+    assert Path(_core.__file__).resolve() in files
+    assert any(p.name == 'timeline.py' for p in files)

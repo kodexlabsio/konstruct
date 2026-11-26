@@ -1887,3 +1887,47 @@ def test_a_proposal_that_a_new_measure_takes_over_is_still_compared(tmp_path: Pa
     result = _shop(tmp_path, files, change).review(base='main')
     assert not result.quiet
     assert 'no business number changes meaning' not in result.markdown().split('\n', 1)[0].lower()
+
+
+def test_a_seed_past_the_size_limits_is_not_copied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A seed is sized before it is read from git or the working tree: one larger than SEED_BYTES,
+    or past SEEDS_BYTES with the seeds before it, is not loaded, and the notes say so."""
+    from konstruct.analysis import seeds
+    from konstruct.analysis.diff import FileTooLarge, file_at
+
+    big = ORDERS_CSV + ''.join(f'{i},{i % 7},paid,{i},2026-03-01\n' for i in range(6, 80))
+    files = {'seeds/raw_orders.csv': big, 'models/customers.sql': CUSTOMERS_SQL}
+    change = {'models/customers.sql': CUSTOMERS_SQL.replace('sum(amount) as', 'sum(amount) * 2 as')}
+    project = _shop(tmp_path / 'shop', files, change)
+    with pytest.raises(FileTooLarge):
+        file_at(project.root, 'main', 'seeds/raw_orders.csv', limit=1_000)
+    assert file_at(project.root, 'main', 'seeds/raw_orders.csv', limit=1 << 20) == big
+    with pytest.raises(FileTooLarge):
+        seeds.read_seed(project.root, 'seeds/raw_orders.csv', limit=1_000)
+    monkeypatch.setattr(seeds, 'SEED_BYTES', 1_000)
+    result = project.review_effect('main', seeds=True)
+    assert any('raw_orders is larger than 1,000 bytes at the base' in n for n in result.notes), result.notes
+    monkeypatch.setattr(seeds, 'SEED_BYTES', 1 << 20)
+    monkeypatch.setattr(seeds, 'SEEDS_BYTES', 300)
+    result = project.review_effect('main', seeds=True)
+    assert any('past 300 bytes' in n for n in result.notes), result.notes
+    monkeypatch.setattr(seeds, 'SEEDS_BYTES', 1 << 30)
+    measured = project.review_effect('main', seeds=True)
+    assert any(c.effect is not None and not c.effect.skipped for c in measured.changes)
+
+
+def test_reading_the_seed_data_stops_at_the_time_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading a side's relation in the order of every column runs under the same time limit as
+    building it, and a read that is stopped is one the effect could not work out."""
+    from konstruct.analysis import seeds
+
+    con = duckdb.connect(str(tmp_path / 'base.duckdb'))
+    con.execute('create table t as select range as x, random() as y from range(30000000)')
+    con.close()
+    data = seeds.SeedData(tmp_path / 'base.duckdb', tmp_path / 'head.duckdb', 'base')
+    data.built = {'base': {'base.main.t'}}
+    monkeypatch.setattr(seeds, 'SECONDS', 0.05)
+    with pytest.raises(LookupError, match='stopped after'):
+        data.read('base', 'base.main.t')
