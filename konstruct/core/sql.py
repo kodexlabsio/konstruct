@@ -277,11 +277,13 @@ _JINJA_BLOCK = re.compile(r'\{%.*?%\}|\{#.*?#\}', re.DOTALL)
 PLACEHOLDER = '__konstruct__'
 DIGEST = 'KONSTRUCT_DIGEST'
 """The function a canonical expression too long to print in full is named by, with its digest."""
-MAX_READINGS = 1_024
+MAX_READINGS = 16_384
 """The most times a statement may read one relation, through CTEs that more than one reference
 reads (each CTE joined to itself doubles the readings of what it reads), for its column lineage
-to be worked out: each column's lineage walks every reading, so a few more levels take minutes and
-gigabytes. Past it the statement's column lineage fails, naming the relation and the count."""
+to be worked out: each column's lineage walks every reading, and the cost doubles with each level
+(on a four-core cloud machine, 1,024 readings take 0.3 s, 8,192 take 3.3 s and 190 MB, 16,384 take
+7 s and 300 MB, and a few levels more take minutes and gigabytes). Past it the statement's column
+lineage fails, naming the relation and the count."""
 MAX_CANONICAL = 20_000
 """The longest canonical expression of one column printed in full."""
 

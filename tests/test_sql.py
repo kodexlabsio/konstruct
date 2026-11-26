@@ -3100,19 +3100,19 @@ def test_a_statement_that_reads_a_relation_past_the_limit_is_not_analysed() -> N
     """Each CTE joined to itself doubles the readings of the table under it, and every column's
     lineage walks each: past MAX_READINGS the statement's column lineage fails at once, naming the
     relation and the count, instead of taking minutes and gigabytes (16 levels took 34.5 s and
-    961 MB), so the review names the model as unread."""
+    961 MB), so the review names the model as unread; well under it, as main did, it is analysed."""
     import time
 
     from konstruct.core.sql import MAX_READINGS
 
-    assert MAX_READINGS == 1_024
+    assert MAX_READINGS == 16_384
     schema = {'db.main.t': {'id': 'int', 'x': 'int'}}
     started = time.process_time()
     found = one(_diamond(20), schema=schema)
     assert time.process_time() - started < 5
     assert found.errors == [
         f'{LINEAGE_FAILED}: reads db.main.t 1,048,576 times through CTEs referenced more than once '
-        '(more than 1,024)'
+        '(more than 16,384)'
     ]
     assert not found.expressions
-    assert not one(_diamond(10), schema=schema).errors  # 1,024 readings, at the limit
+    assert not one(_diamond(11), schema=schema).errors  # 2,048 readings, which main analysed in 1 s
