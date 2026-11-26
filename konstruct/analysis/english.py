@@ -1322,6 +1322,21 @@ class Plain:
     def headline(self, removed: Iterable[str], added: Iterable[str]) -> str | None:
         """What the first filter the change takes away or adds does to the number, as a title says it
         (``now includes orders whose status is 'returned'``); None when no filter changes."""
+        removed, added = list(removed), list(added)
+        # A filter replaced by another on the same rows (``amount > 0`` by ``amount > 100``) is
+        # said as what it keeps now and what it kept.
+        for old in removed:
+            was = self.filter(old)
+            for new in added:
+                now = self.filter(new)
+                if (
+                    was is not None
+                    and now is not None
+                    and was.rows == now.rows
+                    and not was.excludes
+                    and not now.excludes
+                ):
+                    return f'now keeps only {now.rows} {now.which}, no longer those {was.which}'
         for text, gone in [*((t, True) for t in removed), *((t, False) for t in added)]:
             found = self.filter(text)
             if found is None:
