@@ -1757,3 +1757,24 @@ def test_a_count_of_rows_against_a_distinct_count_is_a_warning(counts: Project) 
     [finding] = counts.check_sql('select count(customer_id) as buyers from main.orders').findings
     assert (finding.rule, finding.severity) == ('formula-differs', 'warning')
     assert finding.message.endswith('the same where no two of its rows have one orders.customer_id')
+
+
+@pytest.mark.parametrize('offset', [{'offset_window': '1 year'}, {'offset_to_grain': 'month'}])
+def test_a_ratio_of_an_input_offset_in_time_has_no_formula(tmp_path: Path, offset: dict[str, Any]) -> None:
+    """Same-store sales growth divides this period's revenue by last year's: an input offset in time
+    is not the model's rows as they are, so the two inputs do not compose to revenue over revenue."""
+    project = make_project(
+        tmp_path,
+        metrics={
+            'revenue': {'type': 'simple', 'type_params': {'measure': {'name': 'order_total'}}},
+            'growth': {
+                'type': 'ratio',
+                'type_params': {
+                    'numerator': {'name': 'revenue'},
+                    'denominator': {'name': 'revenue', **offset},
+                },
+            },
+        },
+    )
+    [growth] = [n for n in project.graph.nodes.values() if n.kind == 'term' and n.name == 'growth']
+    assert not growth.attrs.get('formula')
