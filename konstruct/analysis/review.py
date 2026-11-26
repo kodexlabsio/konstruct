@@ -2236,6 +2236,10 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
             for part in k.partition(': ')[2].split(' AND ')
             if part.count(' = ') == 1
         ]
+        if not own and not ons and _same_join(graph, relation, keys, old):
+            # The join was there, to a CTE, and now names the model the CTE moved into.
+            dropped.add(f'LEFT JOIN: {relation}')
+            continue
         if not own or not pairs:
             continue
         grouped = {f'GROUP BY: {side}' for pair in pairs for side in pair if _reads(side, relation)}
@@ -2260,6 +2264,23 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
         bodies = _bodies(_joined_conditions(graph, relation, pairs))
         dropped |= {k for k in added if k.partition(': ')[2] in bodies}
     return [r for r in rows if _condition_key(r) not in dropped]
+
+
+def _same_join(graph: Graph, relation: str, keys: set[str], old: set[str]) -> bool:
+    """Whether a left join to ``relation``, which the conditions ``keys`` name and the conditions
+    ``old`` do not, joins as before: its ON is one of both sides, and the model's own conditions,
+    composed down to source, are of both, so what it reads was read alike before, in a CTE."""
+    ons = [k for k in keys if k.startswith('LEFT JOIN ON: ')]
+    if not ons or not set(ons) <= old:
+        return False
+    pairs = [
+        [_uncast_name(side) for side in part.split(' = ')]
+        for k in ons
+        for part in k.partition(': ')[2].split(' AND ')
+        if part.count(' = ') == 1
+    ]
+    theirs = _bodies(_joined_conditions(graph, relation, pairs))
+    return bool(theirs) and theirs <= {k.partition(': ')[2] for k in old}
 
 
 def _reads(text: str, relation: str) -> bool:
