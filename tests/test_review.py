@@ -2532,3 +2532,27 @@ def test_the_engineers_table_shows_only_what_reads_otherwise() -> None:
     assert '`m.a`' not in shown and '`m.b`' in shown and 'condition removed' not in shown
     assert 'note' not in shown and '`QUALIFY: unrendered_macro(o.k) = 1`' in shown
     assert _cast_once('SUM(CAST(CAST(o.a AS FLOAT) AS FLOAT))', None) == 'SUM(CAST(o.a AS FLOAT))'
+
+
+def test_a_left_join_to_one_row_per_key_changes_no_row_logic(tmp_path: Path) -> None:
+    """A left join the change adds to a model unique on its key keeps every row, so it is no change
+    of row logic, and nothing else changed: an all clear."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/stg_orders.sql': STAGED,
+        'models/customers.sql': "select customer_id, count(*) as orders from {{ ref('stg_orders') }} group by customer_id\n",
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'models/report.sql': "select o.id, o.amount from {{ ref('stg_orders') }} as o\n",
+    }
+    joined = (
+        "select o.id, o.amount, c.orders from {{ ref('stg_orders') }} as o\n"
+        "left join {{ ref('customers') }} as c on o.customer_id = c.customer_id\n"
+    )
+    result = _shop(tmp_path / 'shop', files, {'models/report.sql': joined}).review('main')
+    assert result.rows == [] and result.quiet, (result.rows, [c.name for c in result.changes])
+    many = joined.replace("{{ ref('customers') }} as c", "{{ ref('raw_orders') }} as c").replace(
+        'c.orders', 'c.status'
+    )
+    alone = {k: v for k, v in files.items() if k not in ('models/customers.sql', 'models/schema.yml')}
+    fanned = _shop(tmp_path / 'fanned', alone, {'models/report.sql': many}).review('main')
+    assert [r['relation'] for r in fanned.rows] == ['report'] and not fanned.quiet

@@ -1565,18 +1565,41 @@ def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[
     for relation in changed.relations:
         if not relation.conditions_added and not relation.conditions_removed:
             continue
-        renumbered = _renumbered(relation.conditions_removed, relation.conditions_added)
+        impact = relation.rows_impact or {}
+        target = (impact.get('target') or {}).get('id')
+        columns = graph.columns_of(target) if target and target in graph.nodes else []
+        # A left join the change adds to a relation unique on its key keeps every row. The
+        # column-level review lists a join by its ON alone, so the join is named for each relation
+        # it reads, as the world names it, and what of it is kept is left out after.
+        joins = {
+            f'LEFT JOIN: {side.strip().rpartition(".")[0]}'
+            for c in relation.conditions_added
+            if c.startswith('LEFT JOIN ON: ')
+            for part in c.partition(': ')[2].split(' AND ')
+            if part.count(' = ') == 1
+            for side in part.split(' = ')
+            if '.' in side.strip()
+        }
+        kept = [
+            c
+            for c in _without_kept_joins(
+                graph,
+                relation.conditions_removed,
+                [*relation.conditions_added, *sorted(joins)],
+                [graph.label(c) for c in columns],
+            )
+            if c not in joins
+        ]
+        renumbered = _renumbered(relation.conditions_removed, kept)
         old = _condition_keys(relation.conditions_removed, renumbered)
-        new = _condition_keys(relation.conditions_added, renumbered)
+        new = _condition_keys(kept, renumbered)
         removed, added = _renamed(
             [r for r in old if r not in new], [a for a in new if a not in old], graph, changed
         )
         removed, added = _alike(removed, added, dialect)
         if not removed and not added:
             continue
-        impact = relation.rows_impact or {}
-        target = (impact.get('target') or {}).get('id')
-        own = len(graph.columns_of(target)) if target and target in graph.nodes else 0
+        own = len(columns)
         downstream = impact.get('columns') or []
         reached = own + (len(downstream) if isinstance(downstream, list) else int(downstream))
         if not reached:
