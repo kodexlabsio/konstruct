@@ -107,6 +107,52 @@ def dialect_for(name: str | None) -> str | None:
     return DIALECTS.get(name.lower(), name.lower())
 
 
+DATE_PARTS = frozenset(
+    {
+        'YEAR', 'ISOYEAR', 'QUARTER', 'MONTH', 'WEEK', 'ISOWEEK', 'DAY', 'DAYOFWEEK', 'DAYOFYEAR', 'HOUR',
+        'MINUTE', 'SECOND', 'MILLISECOND', 'MICROSECOND',
+    }
+)  # fmt: skip
+"""The date and time parts a truncation names, as BigQuery and the unit-first dialects write them."""
+_TRUNCATIONS = (exp.DateTrunc, exp.TimestampTrunc, exp.DatetimeTrunc, exp.TimeTrunc)
+
+
+def _date_part(node: exp.Expr | None, text: bool) -> exp.Expr | None:
+    """The date part ``node`` names when it is one written as a name (``MONTH``, ``WEEK(MONDAY)``),
+    as the unit of a truncation (as text, ``text``, the way sqlglot reads ``DATE_TRUNC``'s); else
+    None."""
+    if isinstance(node, exp.Column) and not node.table and node.name.upper() in DATE_PARTS:
+        name = node.name.upper()
+        return exp.Literal.string(name) if text else exp.var(name)
+    if isinstance(node, exp.Week) and isinstance(node.this, exp.Column) and not node.this.table:
+        return exp.WeekStart(this=exp.var(node.this.name.upper()))
+    return None
+
+
+def date_part_last(tree: exp.Expr) -> exp.Expr:
+    """``tree`` with each truncation written date first and part last (BigQuery's
+    ``DATE_TRUNC(order_date, MONTH)``) read that way, where SQL of no known dialect was parsed as
+    the unit-first dialects write it: the part, read as a column, is the unit, and what was read
+    as the unit is the value truncated. A truncation whose unit is a date part already is left as
+    it is."""
+    for node in list(tree.find_all(*_TRUNCATIONS)):
+        unit = node.args.get('unit')
+        part = _date_part(node.this, isinstance(node, exp.DateTrunc))
+        if part is None or unit is None:
+            continue
+        if isinstance(unit, exp.Literal | exp.Var):
+            if not unit.is_string and not isinstance(unit, exp.Var):
+                continue
+            if unit.name.upper() in DATE_PARTS:
+                continue
+            value: exp.Expr = exp.column(unit.name.lower())
+        else:
+            value = unit
+        node.set('this', value)
+        node.set('unit', part)
+    return tree
+
+
 @dataclass(frozen=True)
 class ColumnSource:
     relation: str
@@ -546,6 +592,10 @@ def analyse(
         statements = [s for s in sqlglot.parse(sql, dialect=resolved) if s is not None]
     except PARSE_ERRORS as error:
         return [StatementLineage(kind='unparsed', target=target, errors=[_first_line(error, sql)])]
+    if dialect is None:
+        # With no dialect known (a dbt project read from its files, with no adapter), a
+        # truncation may be written either way round; the column it reads is the one truncated.
+        statements = [date_part_last(s) for s in statements]
 
     results: list[StatementLineage] = []
     for statement in statements:
