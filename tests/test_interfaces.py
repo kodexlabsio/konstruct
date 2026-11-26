@@ -995,6 +995,7 @@ EMPTY.update(
         'json review .unreadable': 'every changed model reads; tests/test_review.py reviews one that does not',
         'json review .unchecked': 'no proposal is dropped while its column remains; tests/test_review.py has one that is',
         'json gate .existing': 'only --only-new fills it, with a conflict the base has too (tests/test_gate.py)',
+        'json gate .name_only': 'only --name-only-listed fills it, with a pair that shares only a name (tests/test_gate.py)',
     }
 )
 EMPTY.update(

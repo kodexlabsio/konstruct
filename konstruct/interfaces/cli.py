@@ -773,6 +773,7 @@ def cmd_gate(args: argparse.Namespace, console: Console) -> int:
                 update=update,
                 measure_conflicts_only=args.measure_conflicts_only,
                 only_new=args.only_new,
+                name_only_listed=args.name_only_listed,
                 **options,
             )
     except DiffError as error:
@@ -1982,6 +1983,11 @@ def parser() -> argparse.ArgumentParser:
         '--only-new',
         action='store_true',
         help='fail only on what the change brings: a conflicting definition the base has too is not counted',
+    )
+    gate_.add_argument(
+        '--name-only-listed',
+        action='store_true',
+        help='list a conflicting pair of columns that share only a name rather than fail on it',
     )
     gate_.add_argument('--no-dbt', action='store_true', help='never run dbt when updating the graph')
     gate_.add_argument(
