@@ -25,12 +25,12 @@
 
 {#snippet item(other: string)}
     <li>
-        <a href={viewer.href({ page: 'node', id: other })}
-            ><Icon kind={model.node(other)?.kind ?? ''} size={16} />{model.label(other)}</a
-        >
-        <button type="button" class="link small" onclick={() => onmove(other)}
-            >{t('inspector.moveHere')}</button
-        >
+        <a href={viewer.href({ page: 'node', id: other })}>
+            <Icon kind={model.node(other)?.kind ?? ''} size={16} />{model.label(other)}
+        </a>
+        <button type="button" class="link small" onclick={() => onmove(other)}>
+            {t('inspector.moveHere')}
+        </button>
     </li>
 {/snippet}
 
@@ -57,14 +57,18 @@
         <ol class="plain-list steps">
             {#each steps.up.slice().reverse() as s (s.id)}<li>
                     <a href={viewer.href({ page: 'node', id: s.id })}>{model.label(s.id)}</a><span
-                        class="note">{transformName(s.transform)}</span
+                        class="note"
                     >
+                        {transformName(s.transform)}
+                    </span>
                 </li>{/each}
             <li aria-current="true"><b>{model.label(column)}</b></li>
             {#each steps.down as s (s.id)}<li>
                     <a href={viewer.href({ page: 'node', id: s.id })}>{model.label(s.id)}</a><span
-                        class="note">{transformName(s.transform)}</span
+                        class="note"
                     >
+                        {transformName(s.transform)}
+                    </span>
                 </li>{/each}
         </ol>
     {/if}
@@ -82,8 +86,8 @@
                 {/if}
             {/each}
         </ol>
-        {#if viewer.target.size > limit}<button type="button" class="link" onclick={() => (limit = Infinity)}
-                >{t('node.showAll', { count: viewer.target.size })}</button
-            >{/if}
+        {#if viewer.target.size > limit}<button type="button" class="link" onclick={() => (limit = Infinity)}>
+                {t('node.showAll', { count: viewer.target.size })}
+            </button>{/if}
     </details>
 </aside>

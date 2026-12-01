@@ -728,15 +728,15 @@
         <div class="toolbar" role="toolbar" aria-label={t('lineage.tools')}>
             {#if viewer.highlight || subject}
                 <div class="segmented" role="group" aria-label={t('lineage.direction')}>
-                    <button type="button" data-direction="upstream" onclick={() => direction('up')}
-                        >{t('lineage.upstream')}</button
-                    >
-                    <button type="button" data-direction="both" onclick={() => direction('both')}
-                        >{t('lineage.both')}</button
-                    >
-                    <button type="button" data-direction="downstream" onclick={() => direction('down')}
-                        >{t('lineage.downstream')}</button
-                    >
+                    <button type="button" data-direction="upstream" onclick={() => direction('up')}>
+                        {t('lineage.upstream')}
+                    </button>
+                    <button type="button" data-direction="both" onclick={() => direction('both')}>
+                        {t('lineage.both')}
+                    </button>
+                    <button type="button" data-direction="downstream" onclick={() => direction('down')}>
+                        {t('lineage.downstream')}
+                    </button>
                 </div>
             {/if}
             <button
@@ -747,24 +747,29 @@
                 aria-keyshortcuts="C"
                 onclick={toggleColumns}
                 title={t('lineage.columns')}
-                ><Icon kind="columns" /><span class:sr-only={!full}>{t('lineage.columns')}</span></button
             >
+                <Icon kind="columns" /><span class:sr-only={!full}>{t('lineage.columns')}</span>
+            </button>
             <button
                 type="button"
                 class="tool icon-only"
                 id="zoom-out"
                 aria-label={t('lineage.zoomOut')}
                 title={t('lineage.zoomOut')}
-                onclick={() => zoomButton(0.8)}><Icon kind="minus" /></button
+                onclick={() => zoomButton(0.8)}
             >
+                <Icon kind="minus" />
+            </button>
             <button
                 type="button"
                 class="tool icon-only"
                 id="zoom-in"
                 aria-label={t('lineage.zoomIn')}
                 title={t('lineage.zoomIn')}
-                onclick={() => zoomButton(1.25)}><Icon kind="plus" /></button
+                onclick={() => zoomButton(1.25)}
             >
+                <Icon kind="plus" />
+            </button>
             <button
                 type="button"
                 class="tool"
@@ -772,8 +777,9 @@
                 aria-keyshortcuts="F"
                 onclick={() => viewer.request('fit')}
                 title={t('lineage.fit')}
-                ><Icon kind="fit" /><span class:sr-only={!full}>{t('lineage.fit')}</span></button
             >
+                <Icon kind="fit" /><span class:sr-only={!full}>{t('lineage.fit')}</span>
+            </button>
             <div class="menu-wrap">
                 <button
                     type="button"
@@ -783,8 +789,9 @@
                     aria-expanded={exportOpen}
                     aria-controls={exportOpen ? 'export-menu' : undefined}
                     onclick={() => (exportOpen = !exportOpen)}
-                    ><Icon kind="download" /><span class:sr-only={!full}>{t('lineage.export')}</span></button
                 >
+                    <Icon kind="download" /><span class:sr-only={!full}>{t('lineage.export')}</span>
+                </button>
                 {#if exportOpen}
                     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                     <ul
@@ -799,16 +806,20 @@
                                 type="button"
                                 role="menuitem"
                                 id="export-svg"
-                                onclick={() => exportAs('svg')}>{t('lineage.exportSvg')}</button
+                                onclick={() => exportAs('svg')}
                             >
+                                {t('lineage.exportSvg')}
+                            </button>
                         </li>
                         <li role="none">
                             <button
                                 type="button"
                                 role="menuitem"
                                 id="export-png"
-                                onclick={() => exportAs('png')}>{t('lineage.exportPng')}</button
+                                onclick={() => exportAs('png')}
                             >
+                                {t('lineage.exportPng')}
+                            </button>
                         </li>
                     </ul>
                 {/if}
@@ -821,8 +832,9 @@
                 aria-controls={listOpen ? 'inspector' : undefined}
                 onclick={() => (listOpen = !listOpen)}
                 title={t('lineage.list')}
-                ><Icon kind="list" /><span class:sr-only={!full}>{t('lineage.list')}</span></button
             >
+                <Icon kind="list" /><span class:sr-only={!full}>{t('lineage.list')}</span>
+            </button>
             <button
                 type="button"
                 class="tool icon-only"
@@ -830,8 +842,10 @@
                 aria-label={full ? t('lineage.exitFullScreen') : t('lineage.fullScreen')}
                 title={full ? t('lineage.exitFullScreen') : t('lineage.fullScreen')}
                 aria-keyshortcuts="Shift+L"
-                onclick={() => viewer.toggleFullScreen()}><Icon kind={full ? 'shrink' : 'expand'} /></button
+                onclick={() => viewer.toggleFullScreen()}
             >
+                <Icon kind={full ? 'shrink' : 'expand'} />
+            </button>
         </div>
     </form>
     <p class="selector-status" id="selector-status" role="status" aria-live="polite">
@@ -839,11 +853,12 @@
         <!-- Spaces between the messages, so they read as separate sentences. -->
         {#each viewer.selector.errors.concat(viewer.excluded.errors) as error, i (i)}{' '}<span
                 class="warn selector-error"
-                >{t(ERROR_KEYS[error.code], { text: error.text, method: error.method ?? '' })}</span
-            >{/each}
-        {#if viewer.selection.unmatched.length}<span class="warn"
-                >{t('lineage.unmatched', { atoms: viewer.selection.unmatched.join(', ') })}</span
-            >{/if}
+            >
+                {t(ERROR_KEYS[error.code], { text: error.text, method: error.method ?? '' })}
+            </span>{/each}
+        {#if viewer.selection.unmatched.length}<span class="warn">
+                {t('lineage.unmatched', { atoms: viewer.selection.unmatched.join(', ') })}
+            </span>{/if}
     </p>
     <div class="lineage-body">
         <!-- An application region: the arrow keys move between nodes, as the help text says. -->
@@ -883,8 +898,10 @@
                         refY="5"
                         markerWidth="6"
                         markerHeight="6"
-                        orient="auto"><path d="M0,1 L9,5 L0,9 z" /></marker
+                        orient="auto"
                     >
+                        <path d="M0,1 L9,5 L0,9 z" />
+                    </marker>
                     <marker
                         id="arrow-hl"
                         viewBox="0 0 10 10"
@@ -892,8 +909,10 @@
                         refY="5"
                         markerWidth="6"
                         markerHeight="6"
-                        orient="auto"><path d="M0,1 L9,5 L0,9 z" /></marker
+                        orient="auto"
                     >
+                        <path d="M0,1 L9,5 L0,9 z" />
+                    </marker>
                 </defs>
                 <g id="viewport" transform="translate({view.x},{view.y}) scale({view.k})">
                     <g id="edges">
@@ -909,8 +928,10 @@
                                     ? on
                                         ? 'url(#arrow-hl)'
                                         : 'url(#arrow)'
-                                    : undefined}><title>{e.title}</title></path
+                                    : undefined}
                             >
+                                <title>{e.title}</title>
+                            </path>
                         {/each}
                     </g>
                     <g id="nodes">
@@ -929,28 +950,28 @@
                                 data-id={card.id}
                                 transform="translate({p.x},{p.y})"
                             >
-                                <title
-                                    >{kindName(card.n.kind)}: {card.n.relation ?? model.label(card.id)}</title
-                                >
+                                <title>
+                                    {kindName(card.n.kind)}: {card.n.relation ?? model.label(card.id)}
+                                </title>
                                 <rect class="card" width={W} height={p.h} rx="12" />
                                 <rect class="kind-bar" width="5" height={Math.min(p.h, HEAD)} rx="2" x="0" />
                                 {#if tiny}
                                     <!-- Too small to read: the shape alone. -->
                                 {:else if far}
-                                    <text class="lod" x={W / 2} y={HEAD / 2}
-                                        >{fitText(card.n.name, FONT_NAME, W - 24)}</text
-                                    >
+                                    <text class="lod" x={W / 2} y={HEAD / 2}>
+                                        {fitText(card.n.name, FONT_NAME, W - 24)}
+                                    </text>
                                 {:else}
-                                    <g class="icon" transform="translate(16,{HEAD / 2 - 10}) scale(0.8333)"
-                                        ><path d={ICONS[card.n.kind] ?? ''} /></g
-                                    >
-                                    <text class="name" x="46" y={HEAD / 2}
-                                        >{fitText(
+                                    <g class="icon" transform="translate(16,{HEAD / 2 - 10}) scale(0.8333)">
+                                        <path d={ICONS[card.n.kind] ?? ''} />
+                                    </g>
+                                    <text class="name" x="46" y={HEAD / 2}>
+                                        {fitText(
                                             card.n.name,
                                             FONT_NAME,
                                             W - 48 - (card.all.length ? 66 : 14),
-                                        )}</text
-                                    >
+                                        )}
+                                    </text>
                                     {#if card.all.length}
                                         <g class="toggle" data-toggle={card.id}>
                                             <!-- At least 24 by 24 screen pixels to hit, however far out (WCAG 2.5.8). -->
@@ -962,16 +983,16 @@
                                                 height={hit(HEAD - 16)}
                                             />
                                             <rect x={W - 64} y="8" width="56" height={HEAD - 16} rx="10" />
-                                            <title
-                                                >{open
+                                            <title>
+                                                {open
                                                     ? t('lineage.hideColumns')
                                                     : t('lineage.showColumns', {
                                                           count: card.all.length,
-                                                      })}</title
-                                            >
-                                            <text class="count" x={W - 32} y={HEAD / 2}
-                                                >{card.all.length}</text
-                                            >
+                                                      })}
+                                            </title>
+                                            <text class="count" x={W - 32} y={HEAD / 2}>
+                                                {card.all.length}
+                                            </text>
                                             <path
                                                 class="chev"
                                                 d={open
@@ -993,16 +1014,16 @@
                                             >
                                                 <rect x="4" y="1" width={W - 8} height={ROW - 2} rx="8" />
                                                 <circle class="dot" cx="16" cy={ROW / 2} r="3" />
-                                                <text class="col" x="28" y={ROW / 2}
-                                                    >{fitText(
+                                                <text class="col" x="28" y={ROW / 2}>
+                                                    {fitText(
                                                         col.name,
                                                         FONT_ROW,
                                                         W - 44 - (type ? textWidth(type, FONT_MONO) : 0) - 14,
-                                                    )}</text
-                                                >
-                                                {#if type}<text class="type" x={W - 14} y={ROW / 2}
-                                                        >{type}</text
-                                                    >{/if}
+                                                    )}
+                                                </text>
+                                                {#if type}<text class="type" x={W - 14} y={ROW / 2}>
+                                                        {type}
+                                                    </text>{/if}
                                             </g>
                                         {/each}
                                         {#if card.more}
@@ -1012,9 +1033,9 @@
                                                 transform="translate(0,{HEAD + PAD + card.rows.length * ROW})"
                                             >
                                                 <rect x="4" y="1" width={W - 8} height={ROW - 2} rx="8" />
-                                                <text class="col" x="28" y={ROW / 2}
-                                                    >{t('lineage.moreColumns', { count: card.more })}</text
-                                                >
+                                                <text class="col" x="28" y={ROW / 2}>
+                                                    {t('lineage.moreColumns', { count: card.more })}
+                                                </text>
                                             </g>
                                         {/if}
                                     {/if}
@@ -1030,9 +1051,9 @@
                                             transform="translate(-14,{HEAD / 2})"
                                         >
                                             <title>{t('lineage.expandUp', { count: hiddenUp })}</title>
-                                            <circle class="hit" r={hit(24) / 2} /><circle r="11" /><text
-                                                >+{hiddenUp}</text
-                                            >
+                                            <circle class="hit" r={hit(24) / 2} /><circle r="11" /><text>
+                                                +{hiddenUp}
+                                            </text>
                                         </g>
                                     {/if}
                                     {#if hiddenDown}
@@ -1043,9 +1064,9 @@
                                             transform="translate({W + 14},{HEAD / 2})"
                                         >
                                             <title>{t('lineage.expandDown', { count: hiddenDown })}</title>
-                                            <circle class="hit" r={hit(24) / 2} /><circle r="11" /><text
-                                                >+{hiddenDown}</text
-                                            >
+                                            <circle class="hit" r={hit(24) / 2} /><circle r="11" /><text>
+                                                +{hiddenDown}
+                                            </text>
                                         </g>
                                     {/if}
                                 {/if}
@@ -1072,13 +1093,13 @@
                                     onclick={() => viewer.toggleTransform(item as Transform)}
                                     disabled={!count && !viewer.hiddenTransforms.has(item as Transform)}
                                 >
-                                    <svg viewBox="0 0 34 10" aria-hidden="true"
-                                        ><path
+                                    <svg viewBox="0 0 34 10" aria-hidden="true">
+                                        <path
                                             class="edge sample t-{item}"
                                             d="M1,5 L33,5"
                                             stroke-dasharray={DASH[item] || undefined}
-                                        /></svg
-                                    >
+                                        />
+                                    </svg>
                                     <span class="grow">{transformName(item)}</span>
                                     <span class="count">{i18n.number(count)}</span>
                                 </button>
@@ -1095,8 +1116,9 @@
                                     data-kind={kind}
                                     aria-pressed={!viewer.hiddenKinds.has(kind)}
                                     onclick={() => viewer.toggleKind(kind)}
-                                    ><Icon {kind} size={16} />{kindName(kind)}</button
                                 >
+                                    <Icon {kind} size={16} />{kindName(kind)}
+                                </button>
                             </li>
                         {/each}
                     </ul>

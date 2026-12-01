@@ -86,8 +86,10 @@
         <header class="view-head">
             <h1 id="view-title">
                 <Icon kind="column" /><code>{data.label ?? ''}</code>{#if text(data.data_type)}<span
-                        class="badge quiet">{data.data_type}</span
-                    >{/if}
+                        class="badge quiet"
+                    >
+                        {data.data_type}
+                    </span>{/if}
             </h1>
             {#if text(data.description)}<p class="description">{data.description}</p>{/if}
         </header>
@@ -128,10 +130,13 @@
                 {#snippet step(entry: Step, i: number)}
                     <div class="step">
                         <p class="item">
-                            <span class="step-number" aria-hidden="true">{i + 1}</span><code class="name"
-                                >{entry.label}</code
-                            >{#if entry.relation_kind}<span class="badge quiet">{entry.relation_kind}</span
-                                >{/if}{#each verdicts(entry) as result (result)}<Verified {result} />{/each}
+                            <span class="step-number" aria-hidden="true">{i + 1}</span><code class="name">
+                                {entry.label}
+                            </code>{#if entry.relation_kind}<span class="badge quiet">
+                                    {entry.relation_kind}
+                                </span>{/if}{#each verdicts(entry) as result (result)}<Verified
+                                    {result}
+                                />{/each}
                         </p>
                         {#if entry.expression}
                             <pre class="formula-text"><code>{entry.expression}</code></pre>
@@ -151,9 +156,9 @@
                                 {#each entry.conditions as condition, j (j)}
                                     <li>
                                         <code>{condition}</code>
-                                        {#if worded.get(condition)}<span class="wording"
-                                                >{worded.get(condition)}</span
-                                            >{/if}
+                                        {#if worded.get(condition)}<span class="wording">
+                                                {worded.get(condition)}
+                                            </span>{/if}
                                     </li>
                                 {/each}
                             </ul>
@@ -174,34 +179,37 @@
                 <ul class="capped rows" aria-label={t('view.section.terms')}>
                     {#each english.terms as term, i (i)}
                         <li>
-                            <span class="item"
-                                ><Icon kind="term" size={16} /><b>{term.name}</b>{#if term.status}<span
-                                        class="badge quiet status-{term.status}">{term.status}</span
-                                    >{/if}{#if term.kind}<span class="badge quiet">{term.kind}</span
-                                    >{/if}</span
-                            >
+                            <span class="item">
+                                <Icon kind="term" size={16} /><b>{term.name}</b>{#if term.status}<span
+                                        class="badge quiet status-{term.status}"
+                                    >
+                                        {term.status}
+                                    </span>{/if}{#if term.kind}<span class="badge quiet">
+                                        {term.kind}
+                                    </span>{/if}
+                            </span>
                             {#if term.definition}<span class="description">{term.definition}</span>{/if}
-                            {#if term.owner}<span class="note"
-                                    >{t('view.explain.owner', { owner: term.owner })}</span
-                                >{/if}
-                            {#if term.unit}<span class="note"
-                                    >{t('view.explain.unit', {
+                            {#if term.owner}<span class="note">
+                                    {t('view.explain.owner', { owner: term.owner })}
+                                </span>{/if}
+                            {#if term.unit}<span class="note">
+                                    {t('view.explain.unit', {
                                         unit: term.currency ? `${term.unit} (${term.currency})` : term.unit,
-                                    })}</span
-                                >{/if}
-                            {#if term.grain}<span class="note"
-                                    >{t('view.explain.grain', { grain: term.grain })}</span
-                                >{/if}
+                                    })}
+                                </span>{/if}
+                            {#if term.grain}<span class="note">
+                                    {t('view.explain.grain', { grain: term.grain })}
+                                </span>{/if}
                             {#if term.filters?.length}
                                 <ul class="conditions-list" aria-label={t('view.explain.requires')}>
                                     {#each term.filters as filter, j (j)}
                                         <li>
-                                            <span class="label">{t('view.explain.requires')}</span><code
-                                                >{filter}</code
-                                            >
-                                            {#if term.english?.[j]}<span class="wording"
-                                                    >{term.english[j]}</span
-                                                >{/if}
+                                            <span class="label">{t('view.explain.requires')}</span><code>
+                                                {filter}
+                                            </code>
+                                            {#if term.english?.[j]}<span class="wording">
+                                                    {term.english[j]}
+                                                </span>{/if}
                                         </li>
                                     {/each}
                                 </ul>

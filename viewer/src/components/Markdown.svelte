@@ -11,12 +11,19 @@
 
 {#snippet inlines(
     items: Inline[],
-)}{#each items as item, i (i)}{#if item.t === 'text'}{item.v}{:else if item.t === 'code'}<code>{item.v}</code
-            >{:else if item.t === 'br'}<br />{:else if item.t === 'em'}<em>{@render inlines(item.c)}</em
-            >{:else if item.t === 'strong'}<strong>{@render inlines(item.c)}</strong
-            >{:else if item.t === 'link'}<a href={item.href} target="_blank" rel="noopener noreferrer"
-                >{@render inlines(item.c)}</a
-            >{/if}{/each}{/snippet}
+)}{#each items as item, i (i)}{#if item.t === 'text'}{item.v}{:else if item.t === 'code'}<code>
+                {item.v}
+            </code>{:else if item.t === 'br'}<br />{:else if item.t === 'em'}<em>
+                {@render inlines(item.c)}
+            </em>{:else if item.t === 'strong'}<strong>
+                {@render inlines(item.c)}
+            </strong>{:else if item.t === 'link'}<a
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                {@render inlines(item.c)}
+            </a>{/if}{/each}{/snippet}
 
 {#snippet render(items: Block[])}
     {#each items as block, i (i)}
@@ -48,16 +55,18 @@
                         <tr>
                             {#each block.head as cell, j (j)}<th
                                     scope="col"
-                                    class="align-{block.align[j] ?? 'start'}">{@render inlines(cell)}</th
-                                >{/each}
+                                    class="align-{block.align[j] ?? 'start'}"
+                                >
+                                    {@render inlines(cell)}
+                                </th>{/each}
                         </tr>
                     </thead>
                     <tbody>
                         {#each block.rows as row, r (r)}
                             <tr>
-                                {#each row as cell, j (j)}<td class="align-{block.align[j] ?? 'start'}"
-                                        >{@render inlines(cell)}</td
-                                    >{/each}
+                                {#each row as cell, j (j)}<td class="align-{block.align[j] ?? 'start'}">
+                                        {@render inlines(cell)}
+                                    </td>{/each}
                             </tr>
                         {/each}
                     </tbody>

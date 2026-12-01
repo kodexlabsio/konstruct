@@ -62,11 +62,11 @@
             <Icon
                 kind={entry.kind === 'metric' ? 'usage' : entry.kind === 'key' ? 'link' : 'schema'}
                 size={16}
-            /><code class="name">{entry.name}</code><span class="badge {tone(entry)}"
-                >{verdicts.has(entry.verdict) ? t(verdicts.get(entry.verdict)!) : entry.verdict}</span
-            >{#if entry.severity && entry.severity !== 'info'}<span class="badge quiet"
-                    >{SEVERITIES[entry.severity] ? t(SEVERITIES[entry.severity]!) : entry.severity}</span
-                >{/if}
+            /><code class="name">{entry.name}</code><span class="badge {tone(entry)}">
+                {verdicts.has(entry.verdict) ? t(verdicts.get(entry.verdict)!) : entry.verdict}
+            </span>{#if entry.severity && entry.severity !== 'info'}<span class="badge quiet">
+                    {SEVERITIES[entry.severity] ? t(SEVERITIES[entry.severity]!) : entry.severity}
+                </span>{/if}
         </p>
         {#if entry.detail}<p class="message">{entry.detail}</p>{/if}
         {#if entry.layers?.length}
@@ -92,11 +92,11 @@
             <p class="item wrap">
                 <span class="label">{t('view.conform.against')}</span>
                 {#each entry.against as other, i (i)}
-                    <span class="badge quiet"
-                        >{other.name}{#if other.source}<span class="note"
-                                >{other.source}{other.grade ? `, ${other.grade}` : ''}</span
-                            >{/if}</span
-                    >
+                    <span class="badge quiet">
+                        {other.name}{#if other.source}<span class="note">
+                                {other.source}{other.grade ? `, ${other.grade}` : ''}
+                            </span>{/if}
+                    </span>
                 {/each}
             </p>
         {/if}

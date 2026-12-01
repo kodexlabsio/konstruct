@@ -184,9 +184,9 @@
         </div>
         {#if !commandMode}
             <div class="chips" role="group" aria-label={t('search.kinds')}>
-                <button type="button" class="chip" aria-pressed={kind === ''} onclick={() => (kind = '')}
-                    >{t('search.all')}</button
-                >
+                <button type="button" class="chip" aria-pressed={kind === ''} onclick={() => (kind = '')}>
+                    {t('search.all')}
+                </button>
                 {#each kinds as k (k)}
                     <button
                         type="button"
@@ -235,10 +235,11 @@
                         onmousemove={() => (active = i)}
                     >
                         <Icon kind={iconFor(hit)} />
-                        <span class="label"
-                            >{#each pieces(hit) as piece, j (j)}{#if piece.mark}<mark>{piece.text}</mark
-                                    >{:else}{piece.text}{/if}{/each}</span
-                        >
+                        <span class="label">
+                            {#each pieces(hit) as piece, j (j)}{#if piece.mark}<mark>
+                                        {piece.text}
+                                    </mark>{:else}{piece.text}{/if}{/each}
+                        </span>
                         <span class="context">{context(hit)}</span>
                         <span class="kind">{kindName(hit.entry.kind)}</span>
                     </li>

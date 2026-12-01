@@ -25,10 +25,11 @@
         {#each tests as test (test.id)}
             {@const kind = String(attr(test, 'test') ?? '')}
             <li>
-                <a class="test-badge" href={viewer.href({ page: 'node', id: test.id })} title={test.name}
-                    ><span aria-hidden="true">{LETTERS[kind] ?? kind.charAt(0).toUpperCase() ?? 'T'}</span
-                    ><span class="sr-only">{t('test.named', { name: kind || test.name })}</span></a
-                >
+                <a class="test-badge" href={viewer.href({ page: 'node', id: test.id })} title={test.name}>
+                    <span aria-hidden="true">
+                        {LETTERS[kind] ?? kind.charAt(0).toUpperCase() ?? 'T'}
+                    </span><span class="sr-only">{t('test.named', { name: kind || test.name })}</span>
+                </a>
             </li>
         {/each}
     </ul>

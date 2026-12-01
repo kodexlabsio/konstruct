@@ -45,11 +45,11 @@
 
 {#if plain}
     <code class="sr-only" bind:this={code}>{text}</code>
-    <button type="button" class="copy" onclick={copy}
-        ><span aria-live="polite"
-            >{copied ? t('code.copied') : selected ? t('code.selected') : (label ?? t('code.copy'))}</span
-        ></button
-    >
+    <button type="button" class="copy" onclick={copy}>
+        <span aria-live="polite">
+            {copied ? t('code.copied') : selected ? t('code.selected') : (label ?? t('code.copy'))}
+        </span>
+    </button>
 {:else}
     <div class="command">
         <code bind:this={code}>{text}</code>
@@ -58,9 +58,10 @@
             class="copy"
             onclick={copy}
             aria-label={t('code.copyCommand', { command: text })}
-            ><span aria-live="polite"
-                >{copied ? t('code.copied') : selected ? t('code.selected') : t('code.copy')}</span
-            ></button
         >
+            <span aria-live="polite">
+                {copied ? t('code.copied') : selected ? t('code.selected') : t('code.copy')}
+            </span>
+        </button>
     </div>
 {/if}

@@ -70,8 +70,10 @@
         aria-label={t('nav.toggle')}
         aria-expanded={viewer.navOpen}
         aria-controls="nav"
-        onclick={() => (viewer.navOpen = !viewer.navOpen)}><Icon kind="menu" /></button
+        onclick={() => (viewer.navOpen = !viewer.navOpen)}
     >
+        <Icon kind="menu" />
+    </button>
     <a
         class="brand"
         href="#/"
@@ -85,9 +87,9 @@
         <ol>
             {#each crumbs as crumb, i (i)}
                 <li>
-                    {#if crumb.href}<a href={crumb.href}>{crumb.text}</a>{:else}<span aria-current="page"
-                            >{crumb.text}</span
-                        >{/if}
+                    {#if crumb.href}<a href={crumb.href}>{crumb.text}</a>{:else}<span aria-current="page">
+                            {crumb.text}
+                        </span>{/if}
                 </li>
             {/each}
         </ol>
@@ -111,8 +113,10 @@
             href={viewer.href({ page: 'lineage' })}
             title={t('lineage.open')}
             aria-label={t('lineage.open')}
-            aria-current={viewer.route.page === 'lineage' ? 'page' : undefined}><Icon kind="lineage" /></a
+            aria-current={viewer.route.page === 'lineage' ? 'page' : undefined}
         >
+            <Icon kind="lineage" />
+        </a>
         <label class="language">
             <span class="sr-only">{t('app.language')}</span>
             <Icon kind="language" />
@@ -133,8 +137,9 @@
             title={viewer.theme === 'dark' ? t('app.lightTheme') : t('app.darkTheme')}
             aria-label={viewer.theme === 'dark' ? t('app.lightTheme') : t('app.darkTheme')}
             onclick={() => viewer.setTheme(viewer.theme === 'dark' ? 'light' : 'dark')}
-            ><Icon kind={viewer.theme === 'dark' ? 'sun' : 'moon'} /></button
         >
+            <Icon kind={viewer.theme === 'dark' ? 'sun' : 'moon'} />
+        </button>
         <button
             type="button"
             class="icon-button"
@@ -142,7 +147,9 @@
             title={t('help.title')}
             aria-label={t('help.title')}
             aria-keyshortcuts="?"
-            onclick={() => (viewer.helpOpen = true)}><Icon kind="keyboard" /></button
+            onclick={() => (viewer.helpOpen = true)}
         >
+            <Icon kind="keyboard" />
+        </button>
     </div>
 </header>

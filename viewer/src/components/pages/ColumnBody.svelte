@@ -60,26 +60,24 @@
                         {#each items as item (item.id)}
                             <tr>
                                 <td class="mono">{upstream ? '←' : '→'} {i18n.number(item.depth)}</td>
-                                <th scope="row" style="padding-inline-start: {8 + (item.depth - 1) * 14}px"
-                                    ><NodeLink {viewer} id={item.id} /></th
-                                >
+                                <th scope="row" style="padding-inline-start: {8 + (item.depth - 1) * 14}px">
+                                    <NodeLink {viewer} id={item.id} />
+                                </th>
                                 <td>
-                                    <span class="transform t-{item.transform}"
-                                        ><svg viewBox="0 0 28 10" aria-hidden="true"
-                                            ><path
-                                                d="M1,5 L27,5"
-                                                stroke-dasharray={DASH[item.transform]}
-                                            /></svg
-                                        >{transformName(item.transform)}</span
-                                    >
+                                    <span class="transform t-{item.transform}">
+                                        <svg viewBox="0 0 28 10" aria-hidden="true">
+                                            <path d="M1,5 L27,5" stroke-dasharray={DASH[item.transform]} />
+                                        </svg>{transformName(item.transform)}
+                                    </span>
                                 </td>
                                 <td class="formula-cell"><code dir="ltr">{formulaOf(item.id)}</code></td>
-                                <td
-                                    >{#if item.verified === 'confirmed'}<span class="ok"
-                                            >{t('verify.confirmed')}</span
-                                        >{:else if item.verified}<span class="note">{item.verified}</span
-                                        >{/if}</td
-                                >
+                                <td>
+                                    {#if item.verified === 'confirmed'}<span class="ok">
+                                            {t('verify.confirmed')}
+                                        </span>{:else if item.verified}<span class="note">
+                                            {item.verified}
+                                        </span>{/if}
+                                </td>
                             </tr>
                         {/each}
                     </tbody>
@@ -120,8 +118,9 @@
                 <li>
                     <NodeLink {viewer} id={term.id} /><span class="grow"></span><span
                         class="badge status-{viewer.status(term)}"
-                        >{t(`status.${viewer.status(term)}` as never)}</span
                     >
+                        {t(`status.${viewer.status(term)}` as never)}
+                    </span>
                 </li>
             {/each}
         </ul>
@@ -154,9 +153,9 @@
         <h2 id="h-ctests">{t('node.tests')} <span class="count">{i18n.number(tests.length)}</span></h2>
         <ul class="plain-list">
             {#each tests as test (test.id)}<li>
-                    <NodeLink {viewer} id={test.id} /><span class="grow"></span><span class="note"
-                        >{display(attr(test, 'test'))}</span
-                    >
+                    <NodeLink {viewer} id={test.id} /><span class="grow"></span><span class="note">
+                        {display(attr(test, 'test'))}
+                    </span>
                 </li>{/each}
         </ul>
     </section>

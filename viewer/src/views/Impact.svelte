@@ -39,18 +39,22 @@
 </script>
 
 {#snippet item(entry: Item)}
-    <span class="item"
-        ><Icon kind={entry.kind} size={16} />{#if entry.kind === 'term'}<b class="name">{entry.label}</b
-            >{:else}<code class="name">{entry.label}</code>{/if}{#if entry.role === 'reference'}<span
-                class="badge quiet">{t('view.role.reference')}</span
-            >{/if}{#if entry.status}<span class="badge quiet status-{entry.status}">{entry.status}</span
-            >{/if}</span
-    >
-    {#if entry.through || entry.verified}<span class="note"
-            >{#if entry.through}{t('view.through', { task: entry.through })}{/if}{#if entry.verified}<Verified
+    <span class="item">
+        <Icon kind={entry.kind} size={16} />{#if entry.kind === 'term'}<b class="name">
+                {entry.label}
+            </b>{:else}<code class="name">{entry.label}</code>{/if}{#if entry.role === 'reference'}<span
+                class="badge quiet"
+            >
+                {t('view.role.reference')}
+            </span>{/if}{#if entry.status}<span class="badge quiet status-{entry.status}">
+                {entry.status}
+            </span>{/if}
+    </span>
+    {#if entry.through || entry.verified}<span class="note">
+            {#if entry.through}{t('view.through', { task: entry.through })}{/if}{#if entry.verified}<Verified
                     result={entry.verified}
-                />{/if}</span
-        >{/if}
+                />{/if}
+        </span>{/if}
     {#if entry.description}<span class="description">{entry.description}</span>{/if}
     {#if entry.path}<span class="path">{entry.path}</span>{/if}
 {/snippet}
@@ -58,11 +62,9 @@
 {#snippet column(entry: Item)}
     <span class="item"><code class="name">{entry.label}</code></span>
     <span class="step-how">
-        {#if entry.transform}<span class="transform-badge t-{entry.transform}"
-                >{entry.transform === 'direct'
-                    ? t('view.transform.direct')
-                    : t('view.transform.transformed')}</span
-            >{/if}
+        {#if entry.transform}<span class="transform-badge t-{entry.transform}">
+                {entry.transform === 'direct' ? t('view.transform.direct') : t('view.transform.transformed')}
+            </span>{/if}
         {#if entry.verified}<Verified result={entry.verified} />{/if}
         {#if entry.through}<span class="note">{t('view.through', { task: entry.through })}</span>{/if}
     </span>
@@ -134,9 +136,9 @@
                 <ul class="chips-row">
                     {#each entities as [entity, relations] (entity)}
                         <li class="badge quiet">
-                            <Icon kind="entity" size={16} />{entity}<span class="note"
-                                >{list<string>(relations).join(', ')}</span
-                            >
+                            <Icon kind="entity" size={16} />{entity}<span class="note">
+                                {list<string>(relations).join(', ')}
+                            </span>
                         </li>
                     {/each}
                 </ul>

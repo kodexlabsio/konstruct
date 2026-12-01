@@ -56,27 +56,27 @@
         <p class="eyebrow">{t('overview.eyebrow')}</p>
         <h1 tabindex="-1">{viewer.projectName() || t('app.graph')}</h1>
         <p class="lead">
-            {#if generated}<span title={i18n.date(generated, 'long')}
-                    >{t('app.built', { when: i18n.relative(generated) })}</span
-                >{/if}
+            {#if generated}<span title={i18n.date(generated, 'long')}>
+                    {t('app.built', { when: i18n.relative(generated) })}
+                </span>{/if}
             {#if meta.konstruct_version}<span>Konstruct {display(meta.konstruct_version)}</span>{/if}
             {#if meta.dialect}<span>{t('overview.dialect', { dialect: display(meta.dialect) })}</span>{/if}
-            {#if meta.build_seconds}<span
-                    >{t('overview.buildTime', { seconds: Number(meta.build_seconds) })}</span
-                >{/if}
+            {#if meta.build_seconds}<span>
+                    {t('overview.buildTime', { seconds: Number(meta.build_seconds) })}
+                </span>{/if}
         </p>
         <div class="actions">
-            <a class="button primary" href={viewer.href({ page: 'lineage' })}
-                ><Icon kind="lineage" />{t('lineage.open')}</a
-            >
+            <a class="button primary" href={viewer.href({ page: 'lineage' })}>
+                <Icon kind="lineage" />{t('lineage.open')}
+            </a>
             {#if world}
-                <a class="button" href={viewer.href({ page: 'world' })}
-                    ><Icon kind="world" />{t('world.open')}</a
-                >
+                <a class="button" href={viewer.href({ page: 'world' })}>
+                    <Icon kind="world" />{t('world.open')}
+                </a>
             {/if}
-            <button type="button" class="button" onclick={() => (viewer.paletteOpen = true)}
-                ><Icon kind="search" />{t('search.button')}</button
-            >
+            <button type="button" class="button" onclick={() => (viewer.paletteOpen = true)}>
+                <Icon kind="search" />{t('search.button')}
+            </button>
         </div>
     </header>
 
@@ -179,53 +179,53 @@
                 </li>
                 <li>
                     <Icon kind="warnings" />
-                    <a href="#/warnings"
-                        >{t('overview.warnings', { count: viewer.data.warnings?.length ?? 0 })}</a
-                    >
+                    <a href="#/warnings">
+                        {t('overview.warnings', { count: viewer.data.warnings?.length ?? 0 })}
+                    </a>
                 </li>
                 {#if stats.terms.total}
                     <li>
                         <Icon kind="term" />
-                        <a href="#/glossary"
-                            >{t('overview.terms', {
+                        <a href="#/glossary">
+                            {t('overview.terms', {
                                 count: stats.terms.total,
                                 approved: stats.terms.approved,
                                 bound: stats.terms.bound,
-                            })}</a
-                        >
+                            })}
+                        </a>
                     </li>
                 {/if}
                 {#if ontology.entities?.length}
                     <li>
                         <Icon kind="entity" />
-                        <a href="#/ontology"
-                            >{t('overview.entities', {
+                        <a href="#/ontology">
+                            {t('overview.entities', {
                                 count: ontology.entities.length,
                                 relationships: ontology.relationships?.length ?? 0,
-                            })}</a
-                        >
+                            })}
+                        </a>
                     </li>
                 {/if}
                 {#if verification}
                     <li>
                         <Icon kind="check" />
-                        <span
-                            >{t('overview.verification', {
+                        <span>
+                            {t('overview.verification', {
                                 confirmed: verification.confirmed ?? 0,
                                 claimed: verification.claimed ?? 0,
                                 models: verification.models ?? 0,
-                            })}</span
-                        >
+                            })}
+                        </span>
                     </li>
                 {/if}
                 {#if meta.usage}
                     <li>
                         <Icon kind="usage" />
-                        <a href="#/usage"
-                            >{t('overview.usage', {
+                        <a href="#/usage">
+                            {t('overview.usage', {
                                 days: Number((meta.usage as Record<string, unknown>).days ?? 0),
-                            })}</a
-                        >
+                            })}
+                        </a>
                     </li>
                 {/if}
             </ul>
@@ -234,9 +234,9 @@
                 <ul class="plain-list">
                     {#each stats.warnings as [head, count] (head)}
                         <li>
-                            <span class="grow">{head || t('overview.other')}</span><span class="mono"
-                                >{i18n.number(count)}</span
-                            >
+                            <span class="grow">{head || t('overview.other')}</span><span class="mono">
+                                {i18n.number(count)}
+                            </span>
                         </li>
                     {/each}
                 </ul>
@@ -251,9 +251,9 @@
                 <ol class="plain-list">
                     {#each stats.central as [id, count] (id)}
                         <li>
-                            <NodeLink {viewer} {id} /><span class="grow"></span><span class="mono"
-                                >{t('overview.downstream', { count })}</span
-                            >
+                            <NodeLink {viewer} {id} /><span class="grow"></span><span class="mono">
+                                {t('overview.downstream', { count })}
+                            </span>
                         </li>
                     {/each}
                 </ol>
@@ -266,11 +266,11 @@
                     {#each sources as s, i (i)}
                         <li>
                             <span class="badge">{s.input}</span>
-                            <span class="grow"
-                                >{s.name ?? s.path ?? ''}{#if s.detail}<span class="note">
-                                        &#x00B7; {s.detail}</span
-                                    >{/if}</span
-                            >
+                            <span class="grow">
+                                {s.name ?? s.path ?? ''}{#if s.detail}<span class="note">
+                                        &#x00B7; {s.detail}
+                                    </span>{/if}
+                            </span>
                             {#if s.note}<span class="note">{s.note}</span>{/if}
                         </li>
                     {/each}
@@ -287,9 +287,9 @@
                     <li>
                         <span class="badge warn">{c.idea}</span>
                         <NodeLink {viewer} id={c.a.column} />
-                        <span aria-hidden="true">&#x2194;</span><span class="sr-only"
-                            >{t('conflicts.versus')}</span
-                        >
+                        <span aria-hidden="true">&#x2194;</span><span class="sr-only">
+                            {t('conflicts.versus')}
+                        </span>
                         <NodeLink {viewer} id={c.b.column} />
                     </li>
                 {/each}
@@ -303,10 +303,10 @@
         <ul class="chips-row">
             {#each VIEW_KINDS.filter(k => stats.counts[k]) as kind (kind)}
                 <li>
-                    <a class="chip" href={viewer.href({ page: 'browse', kind })}
-                        ><Icon {kind} size={16} />{kindName(kind)}
-                        <b>{i18n.number(stats.counts[kind] ?? 0)}</b></a
-                    >
+                    <a class="chip" href={viewer.href({ page: 'browse', kind })}>
+                        <Icon {kind} size={16} />{kindName(kind)}
+                        <b>{i18n.number(stats.counts[kind] ?? 0)}</b>
+                    </a>
                 </li>
             {/each}
         </ul>

@@ -35,8 +35,9 @@
                     aria-pressed={viewer.dockOpen}
                     aria-controls={viewer.dockOpen ? 'dock' : undefined}
                     onclick={() => viewer.toggleDock()}
-                    ><Icon kind="dock" />{viewer.dockOpen ? t('dock.hide') : t('dock.show')}</button
                 >
+                    <Icon kind="dock" />{viewer.dockOpen ? t('dock.hide') : t('dock.show')}
+                </button>
             </div>
         </header>
         <section aria-labelledby="h-keys">
