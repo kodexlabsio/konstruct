@@ -32,8 +32,10 @@
                                         versions.length;
                                     document.getElementById(`${id}-tab-${chosen}`)?.focus();
                                 }
-                            }}>{v.name}</button
+                            }}
                         >
+                            {v.name}
+                        </button>
                     {/each}
                 </div>
             {:else}

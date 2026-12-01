@@ -12,5 +12,7 @@
     class:ok={trust === 'verified'}
     class:warn={trust === 'failed'}
     class:quiet={trust === 'inferred' || trust === 'unrated'}
-    title={t(`trust.${trust}Help`)}><TrustMark {trust} />{t(`trust.${trust}`)}</span
+    title={t(`trust.${trust}Help`)}
 >
+    <TrustMark {trust} />{t(`trust.${trust}`)}
+</span>

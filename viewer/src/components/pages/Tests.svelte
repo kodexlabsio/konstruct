@@ -31,23 +31,25 @@
             <h2 id="tests-{kind}">{kind} <span class="count">{i18n.number(ids.length)}</span></h2>
             <div class="table-wrap">
                 <table class="data">
-                    <thead
-                        ><tr
-                            ><th scope="col">{t('table.test')}</th><th scope="col">{t('test.checks')}</th><th
-                                scope="col">{t('table.severity')}</th
-                            ></tr
-                        ></thead
-                    >
+                    <thead>
+                        <tr>
+                            <th scope="col">{t('table.test')}</th><th scope="col">{t('test.checks')}</th><th
+                                scope="col"
+                            >
+                                {t('table.severity')}
+                            </th>
+                        </tr>
+                    </thead>
                     <tbody>
                         {#each ids as id (id)}
                             <tr>
                                 <th scope="row"><NodeLink {viewer} {id} icon={false} /></th>
-                                <td
-                                    >{#each model.testTargets(id) as x (x)}<NodeLink
+                                <td>
+                                    {#each model.testTargets(id) as x (x)}<NodeLink
                                             {viewer}
                                             id={x}
-                                        />{' '}{/each}</td
-                                >
+                                        />{' '}{/each}
+                                </td>
                                 <td>{display(attr(model.node(id), 'severity'))}</td>
                             </tr>
                         {/each}

@@ -19,13 +19,13 @@
             {warnings.length ? t('warnings.lead', { count: warnings.length }) : t('warnings.none')}
         </p>
         {#if warnings.length > 10}
-            <label class="inline-filter"
-                ><span class="sr-only">{t('warnings.filter')}</span><input
+            <label class="inline-filter">
+                <span class="sr-only">{t('warnings.filter')}</span><input
                     type="search"
                     placeholder={t('warnings.filter')}
                     bind:value={filter}
-                /></label
-            >
+                />
+            </label>
         {/if}
     </header>
     {#if shown.length}

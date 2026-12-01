@@ -171,8 +171,10 @@
                     ]
                         .filter(Boolean)
                         .join(','),
-                })}>{t('browse.showLineage')}</a
-            >{/if}
+                })}
+            >
+                {t('browse.showLineage')}
+            </a>{/if}
     </p>
     <div
         class="table-wrap virtual"
@@ -192,27 +194,27 @@
                             class:num={numeric}
                             aria-sort={sortKey === key ? (ascending ? 'ascending' : 'descending') : 'none'}
                         >
-                            <button type="button" class="sort" onclick={() => sort(key)}
-                                >{t(label)}<span aria-hidden="true"
-                                    >{sortKey === key ? (ascending ? ' ↑' : ' ↓') : ''}</span
-                                ></button
-                            >
+                            <button type="button" class="sort" onclick={() => sort(key)}>
+                                {t(label)}<span aria-hidden="true">
+                                    {sortKey === key ? (ascending ? ' ↑' : ' ↓') : ''}
+                                </span>
+                            </button>
                         </th>
                     {/each}
                     <th scope="col">{t('table.description')}</th>
                 </tr>
             </thead>
             <tbody>
-                {#if win.before}<tr class="spacer" aria-hidden="true" style="height: {win.before}px"
-                        ><td colspan="9"></td></tr
-                    >{/if}
+                {#if win.before}<tr class="spacer" aria-hidden="true" style="height: {win.before}px">
+                        <td colspan="9"></td>
+                    </tr>{/if}
                 {#each rows.slice(win.start, win.end) as row, i (row.id)}
                     <tr aria-rowindex={win.start + i + 2} style="height: {ROW}px">
-                        <th scope="row"
-                            ><a class="node-link" href={viewer.href({ page: 'node', id: row.id })}
-                                ><Icon kind={row.kind} size={16} /><span>{row.name}</span></a
-                            ></th
-                        >
+                        <th scope="row">
+                            <a class="node-link" href={viewer.href({ page: 'node', id: row.id })}>
+                                <Icon kind={row.kind} size={16} /><span>{row.name}</span>
+                            </a>
+                        </th>
                         <td>{kindName(row.kind)}</td>
                         <td>{row.pkg}</td>
                         <td>{row.materialized}</td>
@@ -223,9 +225,9 @@
                         <td class="desc clip" title={row.description}>{row.description}</td>
                     </tr>
                 {/each}
-                {#if win.after}<tr class="spacer" aria-hidden="true" style="height: {win.after}px"
-                        ><td colspan="9"></td></tr
-                    >{/if}
+                {#if win.after}<tr class="spacer" aria-hidden="true" style="height: {win.after}px">
+                        <td colspan="9"></td>
+                    </tr>{/if}
             </tbody>
         </table>
     </div>

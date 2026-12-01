@@ -107,28 +107,29 @@
 <nav class="sections" aria-label={t('node.sections')}>
     <ul>
         {#if columns.length}<li>
-                <button type="button" class="link" onclick={e => jump(e, 'sec-columns')}
-                    >{t('node.columns')} <span class="count">{i18n.number(columns.length)}</span></button
-                >
+                <button type="button" class="link" onclick={e => jump(e, 'sec-columns')}>
+                    {t('node.columns')} <span class="count">{i18n.number(columns.length)}</span>
+                </button>
             </li>{/if}
         <li>
-            <button type="button" class="link" onclick={e => jump(e, 'sec-deps')}
-                >{t('node.dependencies')}</button
-            >
+            <button type="button" class="link" onclick={e => jump(e, 'sec-deps')}>
+                {t('node.dependencies')}
+            </button>
         </li>
         {#if versions.length || expressions}<li>
-                <button type="button" class="link" onclick={e => jump(e, 'sec-code')}>{t('node.code')}</button
-                >
+                <button type="button" class="link" onclick={e => jump(e, 'sec-code')}>
+                    {t('node.code')}
+                </button>
             </li>{/if}
         {#if tests.length}<li>
-                <button type="button" class="link" onclick={e => jump(e, 'sec-tests')}
-                    >{t('node.tests')} <span class="count">{i18n.number(tests.length)}</span></button
-                >
+                <button type="button" class="link" onclick={e => jump(e, 'sec-tests')}>
+                    {t('node.tests')} <span class="count">{i18n.number(tests.length)}</span>
+                </button>
             </li>{/if}
         <li>
-            <button type="button" class="link" onclick={e => jump(e, 'sec-details')}
-                >{t('node.details')}</button
-            >
+            <button type="button" class="link" onclick={e => jump(e, 'sec-details')}>
+                {t('node.details')}
+            </button>
         </li>
     </ul>
 </nav>
@@ -138,14 +139,14 @@
         <b>{i18n.number(columns.length)}</b><span>{t('node.columnsCount', { count: columns.length })}</span>
     </div>
     <div>
-        <b>{i18n.number(ups.length)}</b><span
-            >{t('node.upstreamCount', { count: ups.length, all: allUp })}</span
-        >
+        <b>{i18n.number(ups.length)}</b><span>
+            {t('node.upstreamCount', { count: ups.length, all: allUp })}
+        </span>
     </div>
     <div>
-        <b>{i18n.number(downs.length)}</b><span
-            >{t('node.downstreamCount', { count: downs.length, all: allDown })}</span
-        >
+        <b>{i18n.number(downs.length)}</b><span>
+            {t('node.downstreamCount', { count: downs.length, all: allDown })}
+        </span>
     </div>
     <div><b>{i18n.number(tests.length)}</b><span>{t('node.testsCount', { count: tests.length })}</span></div>
 </div>
@@ -184,32 +185,34 @@
                         {@const terms = model.termsOf(c.id)}
                         {@const used = attr<Usage>(c, 'usage')}
                         <tr data-column={c.id}>
-                            <th scope="row"
-                                ><a class="col-link" href={viewer.href({ page: 'node', id: c.id })}
-                                    >{c.name}</a
-                                >
+                            <th scope="row">
+                                <a class="col-link" href={viewer.href({ page: 'node', id: c.id })}>
+                                    {c.name}
+                                </a>
                                 {#if used}<span class="note">
-                                        {t('node.queries', { count: used.queries })}</span
-                                    >{/if}</th
-                            >
+                                        {t('node.queries', { count: used.queries })}
+                                    </span>{/if}
+                            </th>
                             <td class="mono type">{c.data_type?.toLowerCase() ?? ''}</td>
-                            <td class="desc"
-                                >{#if c.description}<Markdown source={c.description} />{/if}</td
-                            >
+                            <td class="desc">
+                                {#if c.description}<Markdown source={c.description} />{/if}
+                            </td>
                             <td><TestBadges {viewer} id={c.id} /></td>
                             <td>
                                 {#each terms as term (term.id)}<a
                                         class="badge term"
-                                        href={viewer.href({ page: 'node', id: term.id })}>{term.name}</a
-                                    >{/each}
+                                        href={viewer.href({ page: 'node', id: term.id })}
+                                    >
+                                        {term.name}
+                                    </a>{/each}
                             </td>
                             <td>
                                 {#if kind}
-                                    <span class="transform t-{kind}"
-                                        ><svg viewBox="0 0 28 10" aria-hidden="true"
-                                            ><path d="M1,5 L27,5" stroke-dasharray={DASH[kind]} /></svg
-                                        >{transformName(kind)}</span
-                                    >
+                                    <span class="transform t-{kind}">
+                                        <svg viewBox="0 0 28 10" aria-hidden="true">
+                                            <path d="M1,5 L27,5" stroke-dasharray={DASH[kind]} />
+                                        </svg>{transformName(kind)}
+                                    </span>
                                 {/if}
                             </td>
                             <td class="formula-cell">
@@ -219,8 +222,9 @@
                                         class="explain"
                                         href={viewer.href({ page: 'node', id: c.id })}
                                         aria-label={t('node.explainColumn', { column: c.name })}
-                                        >{t('node.explain')}</a
                                     >
+                                        {t('node.explain')}
+                                    </a>
                                 {/if}
                             </td>
                         </tr>
@@ -229,9 +233,9 @@
             </table>
         </div>
         {#if shown.length > limit}
-            <button type="button" class="button" onclick={() => (limit = shown.length)}
-                >{t('node.showAll', { count: shown.length })}</button
-            >
+            <button type="button" class="button" onclick={() => (limit = shown.length)}>
+                {t('node.showAll', { count: shown.length })}
+            </button>
         {/if}
         {#if !shown.length}<p class="note">{t('node.noColumnsMatch')}</p>{/if}
     </section>
@@ -245,15 +249,15 @@
             {#if ups.length}
                 <ul class="plain-list">
                     {#each ups as up (up)}<li>
-                            <NodeLink {viewer} id={up} /><span class="grow"></span><span class="note"
-                                >{kindName(model.node(up)?.kind ?? '')}</span
-                            >
+                            <NodeLink {viewer} id={up} /><span class="grow"></span><span class="note">
+                                {kindName(model.node(up)?.kind ?? '')}
+                            </span>
                         </li>{/each}
                 </ul>
                 {#if allUp > ups.length}<p class="note">
-                        <a href={viewer.href({ page: 'lineage', select: `+${ref}`, focus: id })}
-                            >{t('node.allUpstream', { count: allUp })}</a
-                        >
+                        <a href={viewer.href({ page: 'lineage', select: `+${ref}`, focus: id })}>
+                            {t('node.allUpstream', { count: allUp })}
+                        </a>
                     </p>{/if}
             {:else}<p class="note">{t('node.nothingUpstream')}</p>{/if}
         </div>
@@ -262,15 +266,15 @@
             {#if downs.length}
                 <ul class="plain-list">
                     {#each downs as down (down)}<li>
-                            <NodeLink {viewer} id={down} /><span class="grow"></span><span class="note"
-                                >{kindName(model.node(down)?.kind ?? '')}</span
-                            >
+                            <NodeLink {viewer} id={down} /><span class="grow"></span><span class="note">
+                                {kindName(model.node(down)?.kind ?? '')}
+                            </span>
                         </li>{/each}
                 </ul>
                 {#if allDown > downs.length}<p class="note">
-                        <a href={viewer.href({ page: 'lineage', select: `${ref}+`, focus: id })}
-                            >{t('node.allDownstream', { count: allDown })}</a
-                        >
+                        <a href={viewer.href({ page: 'lineage', select: `${ref}+`, focus: id })}>
+                            {t('node.allDownstream', { count: allDown })}
+                        </a>
                     </p>{/if}
             {:else}<p class="note">{t('node.nothingDownstream')}</p>{/if}
         </div>
@@ -312,25 +316,27 @@
         </h2>
         <div class="table-wrap">
             <table class="data">
-                <thead
-                    ><tr
-                        ><th scope="col">{t('table.test')}</th><th scope="col">{t('table.type')}</th><th
-                            scope="col">{t('table.column')}</th
-                        ><th scope="col">{t('table.severity')}</th></tr
-                    ></thead
-                >
+                <thead>
+                    <tr>
+                        <th scope="col">{t('table.test')}</th><th scope="col">{t('table.type')}</th><th
+                            scope="col"
+                        >
+                            {t('table.column')}
+                        </th><th scope="col">{t('table.severity')}</th>
+                    </tr>
+                </thead>
                 <tbody>
                     {#each tests as [test, target], i (i)}
                         <tr>
-                            <th scope="row"
-                                ><a href={viewer.href({ page: 'node', id: test.id })}>{test.name}</a></th
-                            >
+                            <th scope="row">
+                                <a href={viewer.href({ page: 'node', id: test.id })}>{test.name}</a>
+                            </th>
                             <td>{display(attr(test, 'test'))}</td>
-                            <td
-                                >{#if target !== id}<a href={viewer.href({ page: 'node', id: target })}
-                                        >{model.node(target)?.name}</a
-                                    >{/if}</td
-                            >
+                            <td>
+                                {#if target !== id}<a href={viewer.href({ page: 'node', id: target })}>
+                                        {model.node(target)?.name}
+                                    </a>{/if}
+                            </td>
                             <td>{display(attr(test, 'severity'))}</td>
                         </tr>
                     {/each}
@@ -349,9 +355,11 @@
                 .sort((a, b) => (attr<Usage>(b, 'usage')?.queries ?? 0) - (attr<Usage>(a, 'usage')?.queries ?? 0)) as c (c.id)}
                 {@const u = attr<Usage>(c, 'usage')!}
                 <li>
-                    <NodeLink {viewer} id={c.id} label={c.name} /><span class="grow"></span><span class="mono"
-                        >{t('node.usage', { queries: u.queries, users: u.users, days: u.days })}</span
+                    <NodeLink {viewer} id={c.id} label={c.name} /><span class="grow"></span><span
+                        class="mono"
                     >
+                        {t('node.usage', { queries: u.queries, users: u.users, days: u.days })}
+                    </span>
                 </li>
             {/each}
         </ul>

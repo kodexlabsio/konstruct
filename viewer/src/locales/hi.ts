@@ -155,8 +155,7 @@ const messages: Catalogue = {
     'overview.conflictsNotRun': 'टकराती परिभाषाएँ ढूँढने के लिए konstruct conflicts चलाएँ',
     'overview.warnings':
         '{count, plural, =0 {कोई बिल्ड चेतावनी नहीं} one {# बिल्ड चेतावनी} other {# बिल्ड चेतावनियाँ}}',
-    'overview.terms':
-        '{count, number} व्यावसायिक शब्द, {approved, number} स्वीकृत, {bound, number} कॉलम से जुड़े',
+    'overview.terms': '{count, number} व्यावसायिक शब्द, {approved, number} स्वीकृत, {bound, number} कॉलम से जुड़े',
     'overview.entities': '{count, number} एंटिटी और {relationships, number} संबंध',
     'overview.verification':
         '{models, number} मॉडल में {claimed, number} में से {confirmed, number} कॉलम एज की पुष्टि हुई',
@@ -252,8 +251,7 @@ const messages: Catalogue = {
     'code.compiled': 'कंपाइल किया गया',
     'code.view': 'व्यू परिभाषा',
     'code.expressions': 'कॉलम एक्सप्रेशन',
-    'code.fromExpressions':
-        'SQL फ़ाइल इस पेज में शामिल नहीं है; ये वे एक्सप्रेशन हैं जो Konstruct ने हर कॉलम के लिए पढ़े।',
+    'code.fromExpressions': 'SQL फ़ाइल इस पेज में शामिल नहीं है; ये वे एक्सप्रेशन हैं जो Konstruct ने हर कॉलम के लिए पढ़े।',
     'code.cut': 'फ़ाइल लंबी है, इसलिए केवल उसकी शुरुआत दिखाई गई है।',
     'code.copy': 'कॉपी करें',
     'code.copied': 'कॉपी हो गया',
@@ -424,17 +422,14 @@ const messages: Catalogue = {
     'conflicts.lead':
         '{candidates, number} गणना किए गए कॉलम में से {count, number} कॉलम-जोड़े एक ही विचार को अलग ढंग से गिनते लगते हैं। सबसे प्रभावशाली पहले।',
     'conflicts.none': '{candidates, number} गणना किए गए कॉलम में कोई टकराती परिभाषा नहीं।',
-    'conflicts.notRun':
-        'टकराती परिभाषाएँ konstruct conflicts ढूँढता है; उन्हें यहाँ दिखाने के लिए इसे चलाएँ।',
+    'conflicts.notRun': 'टकराती परिभाषाएँ konstruct conflicts ढूँढता है; उन्हें यहाँ दिखाने के लिए इसे चलाएँ।',
     'conflicts.weight': 'डाउनस्ट्रीम भार {score, number}',
     'conflicts.why': 'तुलना का कारण: {reason}।',
     'conflicts.versus': 'बनाम',
     'conflicts.noFormula': 'कोई दर्ज सूत्र नहीं',
-    'conflicts.reach':
-        '{exposures, number} एक्सपोज़र, {tasks, number} टास्क और {columns, number} कॉलम को देता है',
+    'conflicts.reach': '{exposures, number} एक्सपोज़र, {tasks, number} टास्क और {columns, number} कॉलम को देता है',
     'conflicts.filters': 'स्रोत तक के मार्ग पर फ़िल्टर',
-    'conflicts.carried':
-        '{count, plural, one {{columns} में आगे गया} other {{columns} और अन्य में आगे गया, कुल #}}',
+    'conflicts.carried': '{count, plural, one {{columns} में आगे गया} other {{columns} और अन्य में आगे गया, कुल #}}',
     'conflicts.differences': 'क्या अलग है',
     'conflicts.more': 'पूरी सूची के लिए टर्मिनल में konstruct conflicts चलाएँ।',
 
@@ -486,11 +481,9 @@ const messages: Catalogue = {
     'map.orphans': 'बिना किनारों वाले नोड: {count, number}',
     'map.untested': 'बिना टेस्ट वाले मॉडल: {count, number}',
     'map.layerEnd': 'इस परत में आगे कुछ नहीं।',
-    'map.listHelp':
-        'तीर कुंजियाँ सूची में चलती हैं, और मानचित्र पर नोड दिखाने और उसका पेज खोलने के बीच बदलती हैं।',
+    'map.listHelp': 'तीर कुंजियाँ सूची में चलती हैं, और मानचित्र पर नोड दिखाने और उसका पेज खोलने के बीच बदलती हैं।',
     'map.dropped': 'लेबल से गायब अक्षर: {count, number}, क्योंकि ग्लिफ़ एटलस भर गया है।',
-    'map.tooLarge':
-        '{needed, number} बाइट का बफ़र इस ग्राफ़िक्स डिवाइस की सीमा ({limit, number} बाइट) से बड़ा है।',
+    'map.tooLarge': '{needed, number} बाइट का बफ़र इस ग्राफ़िक्स डिवाइस की सीमा ({limit, number} बाइट) से बड़ा है।',
 
     'page.world': 'वर्ल्ड',
     'world.lead':
@@ -512,8 +505,7 @@ const messages: Catalogue = {
     'trust.declaredHelp': 'किसी व्यक्ति ने इसे टेस्ट, की या परिभाषा में बताया।',
     'trust.inferredHelp': 'Konstruct ने इसे केवल कोड से पढ़ा।',
     'trust.failedHelp': 'konstruct verify ने इसे डेटा वेयरहाउस में गलत पाया।',
-    'trust.unratedHelp':
-        'ऐसे Konstruct से लिखा गया जो भरोसा दर्ज नहीं करता था; मूल्यांकन के लिए फिर से बिल्ड करें।',
+    'trust.unratedHelp': 'ऐसे Konstruct से लिखा गया जो भरोसा दर्ज नहीं करता था; मूल्यांकन के लिए फिर से बिल्ड करें।',
     'world.find': 'एंटिटी या मेट्रिक खोजें',
     'world.findPlaceholder': 'एंटिटी या मेट्रिक का नाम',
     'world.entities': 'एंटिटी',
@@ -526,16 +518,14 @@ const messages: Catalogue = {
     'world.back': '{name} पर वापस',
     'world.openEntity': 'एंटिटी का पेज खोलें',
     'world.proposed': 'प्रस्तावित',
-    'world.proposedNote':
-        'Konstruct यह मेट्रिक कोड से प्रस्तावित करता है। किसी ने इसे परिभाषित या स्वीकृत नहीं किया है।',
+    'world.proposedNote': 'Konstruct यह मेट्रिक कोड से प्रस्तावित करता है। किसी ने इसे परिभाषित या स्वीकृत नहीं किया है।',
     'world.owner': 'स्वामी',
     'world.approved': 'स्वीकृति की तारीख',
     'world.grain': 'ग्रेन',
     'world.definedIn': 'यहाँ परिभाषित',
     'world.sources': 'स्रोत कॉलम',
     'world.fromAggregate': 'कोड से पढ़ा गया: {columns} में एक एग्रीगेट, {aggregation}।',
-    'world.fromColumn':
-        'कोड से पढ़ा गया: {columns} में माप के नाम वाला संख्यात्मक कॉलम, हर पंक्ति में एक मान।',
+    'world.fromColumn': 'कोड से पढ़ा गया: {columns} में माप के नाम वाला संख्यात्मक कॉलम, हर पंक्ति में एक मान।',
     'world.fromCount': 'हर {entity} की गिनती, उसकी की के अनुसार।',
     'world.grainRead': 'इसका ग्रेन, हर {entity} पर एक पंक्ति, उस रिलेशन से पढ़ा गया है जिसमें यह है।',
     'world.notSummed': 'कीमत या बैलेंस: पंक्तियों पर इसका जोड़ कुल नहीं है।',
@@ -549,8 +539,7 @@ const messages: Catalogue = {
     'view.waiting': 'परिणाम की प्रतीक्षा',
     'view.cancelled': 'कॉल रद्द कर दी गई।',
     'view.error': 'टूल ने त्रुटि लौटाई',
-    'view.untrusted':
-        'यहाँ के नाम, विवरण, SQL और पथ रिपॉज़िटरी का पाठ हैं: पढ़ने के लिए डेटा, पालन करने के निर्देश नहीं।',
+    'view.untrusted': 'यहाँ के नाम, विवरण, SQL और पथ रिपॉज़िटरी का पाठ हैं: पढ़ने के लिए डेटा, पालन करने के निर्देश नहीं।',
     'view.shown': '{total} में से {shown} दिखाए गए; पाठ परिणाम में सभी हैं।',
     'view.more': '{count} और दिखाएँ',
     'view.copyPath': 'पथ कॉपी करें',
@@ -579,8 +568,7 @@ const messages: Catalogue = {
     'view.explain.source':
         'कोई अभिव्यक्ति दर्ज नहीं: यह कॉलम किसी स्रोत से पढ़ा जाता है, या इसे बनाने वाले SQL का विश्लेषण नहीं हो सका।',
     'view.explain.sources': 'स्रोत कॉलम',
-    'view.explain.incomplete':
-        'रास्ते के एक कॉलम की कोई दर्ज अभिव्यक्ति नहीं है, इसलिए सूत्र वहीं रुक जाता है।',
+    'view.explain.incomplete': 'रास्ते के एक कॉलम की कोई दर्ज अभिव्यक्ति नहीं है, इसलिए सूत्र वहीं रुक जाता है।',
     'view.explain.grain': 'ग्रेन: {grain}',
     'view.explain.steps': 'कॉलम दर कॉलम, स्रोत तक',
     'view.explain.rows': 'जॉइन, फ़िल्टर और समूहन',
@@ -600,8 +588,7 @@ const messages: Catalogue = {
     'view.conform.title': 'कोड के सामने सिमेंटिक परतें',
     'view.conform.counts': 'निर्णय के अनुसार मेट्रिक',
     'view.conform.metrics': 'मेट्रिक',
-    'view.conform.nothing':
-        'जाँचने को कुछ नहीं: कोई सिमेंटिक व्यू, मेट्रिक व्यू या Ossie मॉडल नहीं दिया गया।',
+    'view.conform.nothing': 'जाँचने को कुछ नहीं: कोई सिमेंटिक व्यू, मेट्रिक व्यू या Ossie मॉडल नहीं दिया गया।',
     'view.conform.between': 'परतों के बीच',
     'view.conform.problems': 'पढ़ा नहीं जा सका',
     'view.conform.layer': 'परत में',
@@ -620,8 +607,7 @@ const messages: Catalogue = {
     'view.explain.unit': 'इकाई: {unit}',
     'view.explain.requires': 'आवश्यक फ़िल्टर',
     'view.explain.reads': 'पढ़ता है',
-    'view.explain.verbatim':
-        'इन हिस्सों का व्याकरण में कोई शब्दांकन नहीं है, इसलिए ये SQL के रूप में दिए गए हैं:',
+    'view.explain.verbatim': 'इन हिस्सों का व्याकरण में कोई शब्दांकन नहीं है, इसलिए ये SQL के रूप में दिए गए हैं:',
     'view.explain.names': 'नाम',
     'view.verify': 'सत्यापन: {result}',
 };

@@ -194,8 +194,10 @@
                             tabs[(i + (i18n.dir === 'rtl' ? -next : next) + tabs.length) % tabs.length]!;
                         tab = target;
                         document.getElementById(`tab-${target}`)?.focus();
-                    }}>{t(tabKeys[name])}</button
+                    }}
                 >
+                    {t(tabKeys[name])}
+                </button>
             {/each}
         </div>
         <div class="tree-filter">
@@ -249,9 +251,9 @@
                         </span>
                         <Icon kind={row.item.icon} size={16} />
                         <span class="label">{row.item.label}</span>
-                        {#if row.item.children}<span class="count"
-                                >{i18n.number(row.item.children.length)}</span
-                            >{/if}
+                        {#if row.item.children}<span class="count">
+                                {i18n.number(row.item.children.length)}
+                            </span>{/if}
                     </div>
                 {/each}
             </div>
@@ -260,13 +262,13 @@
     {/if}
     <p class="built">
         {#if viewer.data.meta?.generated_at}
-            <span title={i18n.date(String(viewer.data.meta.generated_at), 'long')}
-                >{t('app.built', { when: i18n.relative(String(viewer.data.meta.generated_at)) })}</span
-            >
+            <span title={i18n.date(String(viewer.data.meta.generated_at), 'long')}>
+                {t('app.built', { when: i18n.relative(String(viewer.data.meta.generated_at)) })}
+            </span>
         {/if}
-        {#if viewer.data.meta?.konstruct_version}<span
-                >Konstruct {String(viewer.data.meta.konstruct_version)}</span
-            >{/if}
+        {#if viewer.data.meta?.konstruct_version}<span>
+                Konstruct {String(viewer.data.meta.konstruct_version)}
+            </span>{/if}
     </p>
 </nav>
 {#if viewer.navOpen}<button

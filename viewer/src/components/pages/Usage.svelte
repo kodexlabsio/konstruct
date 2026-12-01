@@ -39,25 +39,28 @@
             <h2 id="h-most">{t('usage.most')}</h2>
             <div class="table-wrap">
                 <table class="data">
-                    <thead
-                        ><tr
-                            ><th scope="col">{t('table.column')}</th><th scope="col" class="num"
-                                >{t('usage.queries')}</th
-                            ><th scope="col" class="num">{t('usage.users')}</th><th scope="col" class="num"
-                                >{t('usage.score')}</th
-                            ></tr
-                        ></thead
-                    >
+                    <thead>
+                        <tr>
+                            <th scope="col">{t('table.column')}</th><th scope="col" class="num">
+                                {t('usage.queries')}
+                            </th><th scope="col" class="num">{t('usage.users')}</th><th
+                                scope="col"
+                                class="num"
+                            >
+                                {t('usage.score')}
+                            </th>
+                        </tr>
+                    </thead>
                     <tbody>
                         {#each used.slice(0, limit) as c (c.id)}
                             {@const u = attr<Usage>(c, 'usage')!}
-                            <tr
-                                ><th scope="row"><NodeLink {viewer} id={c.id} /></th><td class="num"
-                                    >{i18n.number(u.queries)}</td
-                                ><td class="num">{i18n.number(u.users)}</td><td class="num"
-                                    >{i18n.number(u.score ?? 0)}</td
-                                ></tr
-                            >
+                            <tr>
+                                <th scope="row"><NodeLink {viewer} id={c.id} /></th><td class="num">
+                                    {i18n.number(u.queries)}
+                                </td><td class="num">{i18n.number(u.users)}</td><td class="num">
+                                    {i18n.number(u.score ?? 0)}
+                                </td>
+                            </tr>
                         {/each}
                     </tbody>
                 </table>
@@ -65,8 +68,10 @@
             {#if used.length > limit}<button
                     type="button"
                     class="button"
-                    onclick={() => (limit = used.length)}>{t('node.showAll', { count: used.length })}</button
-                >{/if}
+                    onclick={() => (limit = used.length)}
+                >
+                    {t('node.showAll', { count: used.length })}
+                </button>{/if}
         </section>
         <section aria-labelledby="h-unused">
             <h2 id="h-unused">{t('usage.unused')} <span class="count">{i18n.number(unused.length)}</span></h2>

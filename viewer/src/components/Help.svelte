@@ -98,8 +98,10 @@
                 class="icon-button"
                 bind:this={close}
                 aria-label={t('app.close')}
-                onclick={() => (viewer.helpOpen = false)}>&#xD7;</button
+                onclick={() => (viewer.helpOpen = false)}
             >
+                &#xD7;
+            </button>
         </header>
         {#each groups as [title, keys] (title)}
             <h3>{t(title)}</h3>

@@ -60,8 +60,9 @@
                     type="button"
                     class="link"
                     onclick={() => document.getElementById(`letter-${letter}`)?.scrollIntoView()}
-                    >{letter}</button
-                >{/each}
+                >
+                    {letter}
+                </button>{/each}
         </nav>
     {/if}
     {#each groups as [letter, list] (letter)}
@@ -72,9 +73,9 @@
                     <div class="entry">
                         <dt>
                             <a href={viewer.href({ page: 'node', id: term.id })}>{term.name}</a>
-                            <span class="badge status-{viewer.status(term)}"
-                                >{t(`status.${viewer.status(term)}` as never)}</span
-                            >
+                            <span class="badge status-{viewer.status(term)}">
+                                {t(`status.${viewer.status(term)}` as never)}
+                            </span>
                         </dt>
                         <dd>
                             {#if term.description}<Markdown source={term.description} />{/if}

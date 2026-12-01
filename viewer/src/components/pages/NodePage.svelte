@@ -71,17 +71,17 @@
         <ul class="badges" aria-label={t('node.facts')}>
             {#if attr(n, 'materialized')}<li class="badge">{display(attr(n, 'materialized'))}</li>{/if}
             {#if pkg && n.kind !== 'column' && n.kind !== 'term'}<li>
-                    <a class="badge" href={viewer.href({ page: 'browse', package: pkg })}
-                        ><Icon kind="package" size={14} />{pkg}</a
-                    >
+                    <a class="badge" href={viewer.href({ page: 'browse', package: pkg })}>
+                        <Icon kind="package" size={14} />{pkg}
+                    </a>
                 </li>{/if}
             {#each tags as tag (tag)}<li>
                     <a class="badge tag" href={viewer.href({ page: 'browse', tag })}>#{tag}</a>
                 </li>{/each}
             {#each entities as e (e)}<li>
-                    <a class="badge" href={viewer.href({ page: 'entity', id: e })}
-                        ><Icon kind="entity" size={14} />{e}</a
-                    >
+                    <a class="badge" href={viewer.href({ page: 'entity', id: e })}>
+                        <Icon kind="entity" size={14} />{e}
+                    </a>
                 </li>{/each}
             {#if n.kind === 'term'}<li class="badge status-{viewer.status(n)}">
                     {t(`status.${viewer.status(n)}` as never)}
@@ -120,23 +120,26 @@
                     aria-controls={viewer.dockOpen ? 'dock' : undefined}
                     aria-keyshortcuts="L"
                     onclick={() => viewer.toggleDock()}
-                    ><Icon kind="dock" />{viewer.dockOpen ? t('dock.hide') : t('dock.show')}</button
                 >
+                    <Icon kind="dock" />{viewer.dockOpen ? t('dock.hide') : t('dock.show')}
+                </button>
                 <a
                     class="button"
                     href={viewer.href({
                         page: 'lineage',
                         focus: id,
                         select: viewer.selectorText || undefined,
-                    })}><Icon kind="expand" />{t('lineage.fullScreen')}</a
+                    })}
                 >
+                    <Icon kind="expand" />{t('lineage.fullScreen')}
+                </a>
             {/if}
             {#if typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext}
-                <button type="button" class="button" onclick={copyLink}
-                    ><Icon kind="link" /><span aria-live="polite"
-                        >{copied ? t('code.copied') : t('node.copyLink')}</span
-                    ></button
-                >
+                <button type="button" class="button" onclick={copyLink}>
+                    <Icon kind="link" /><span aria-live="polite">
+                        {copied ? t('code.copied') : t('node.copyLink')}
+                    </span>
+                </button>
             {/if}
         </div>
     </header>
