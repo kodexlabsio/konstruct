@@ -151,13 +151,13 @@
         {@const sources = sourcesOf(m, viewer.formulas)}
         {@const evidence = m.proposed ? proposalEvidence(m) : (m.evidence ?? [])}
         {#if node}
-            <a class="back" href={entityHref(node.name)}
-                ><Icon kind="chevron" size={16} />{t('world.back', { name: node.name })}</a
-            >
+            <a class="back" href={entityHref(node.name)}>
+                <Icon kind="chevron" size={16} />{t('world.back', { name: node.name })}
+            </a>
         {:else}
-            <a class="back" href={viewer.href({ page: 'world' })}
-                ><Icon kind="chevron" size={16} />{t('world.all')}</a
-            >
+            <a class="back" href={viewer.href({ page: 'world' })}>
+                <Icon kind="chevron" size={16} />{t('world.all')}
+            </a>
         {/if}
         <h2 id="world-panel-title" tabindex="-1" bind:this={heading}>{m.name}</h2>
         <p class="badges">
@@ -210,9 +210,9 @@
         {/if}
     {:else if node}
         {@const e = node.entity}
-        <a class="back" href={viewer.href({ page: 'world' })}
-            ><Icon kind="chevron" size={16} />{t('world.all')}</a
-        >
+        <a class="back" href={viewer.href({ page: 'world' })}>
+            <Icon kind="chevron" size={16} />{t('world.all')}
+        </a>
         <h2 id="world-panel-title" tabindex="-1" bind:this={heading}>{node.name}</h2>
         <p class="badges"><Trust trust={node.trust} /></p>
         {#if e.description}<div class="definition"><Markdown source={e.description} /></div>{/if}
@@ -249,10 +249,10 @@
                     <li>
                         <span class="rel">
                             <a href={entityHref(other.name)} class="row-link">{other.name}</a>
-                            <span class="cardinality"
-                                >{(outward ? r.rel.cardinality : turned(r.rel.cardinality)) ??
-                                    t('ontology.unknown')}</span
-                            >
+                            <span class="cardinality">
+                                {(outward ? r.rel.cardinality : turned(r.rel.cardinality)) ??
+                                    t('ontology.unknown')}
+                            </span>
                         </span>
                         <Trust trust={r.trust} />
                         <span class="via mono" dir="ltr">{r.rel.via}</span>
@@ -267,9 +267,9 @@
             </ul>
         {/if}
         <p class="more">
-            <a class="button small" href={viewer.href({ page: 'entity', id: node.name })}
-                ><Icon kind="entity" size={16} />{t('world.openEntity')}</a
-            >
+            <a class="button small" href={viewer.href({ page: 'entity', id: node.name })}>
+                <Icon kind="entity" size={16} />{t('world.openEntity')}
+            </a>
         </p>
     {:else}
         <h2 id="world-panel-title" tabindex="-1" bind:this={heading} class="sr-only">{t('page.world')}</h2>
@@ -291,8 +291,9 @@
                 {#each foundNodes.slice(0, LIMIT) as i (i)}
                     {@const n = world.nodes[i]!}
                     <li>
-                        <a href={entityHref(n.name)} class="row-link"><TrustMark trust={n.trust} />{n.name}</a
-                        >
+                        <a href={entityHref(n.name)} class="row-link">
+                            <TrustMark trust={n.trust} />{n.name}
+                        </a>
                         <span class="note">{t('world.metricCount', { count: n.metrics.length })}</span>
                     </li>
                 {/each}

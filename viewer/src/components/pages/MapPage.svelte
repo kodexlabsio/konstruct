@@ -628,13 +628,13 @@
                         </li>
                     {/each}
                 </ul>
-                <span class="sr-only" role="status" aria-live="polite"
-                    >{query.trim() && prepared
+                <span class="sr-only" role="status" aria-live="polite">
+                    {query.trim() && prepared
                         ? results.length
                             ? t('map.matches', { count: results.length })
                             : t('map.noMatch')
-                        : ''}</span
-                >
+                        : ''}
+                </span>
             </div>
             <div class="map-kinds" role="group" aria-label={t('lineage.kinds')}>
                 {#each kinds as kind (kind)}
@@ -643,33 +643,40 @@
                         class="chip k-{kind}"
                         aria-pressed={!hiddenKinds.has(kind)}
                         onclick={() => toggleKind(kind)}
-                        ><span class="dot" aria-hidden="true"></span>{kindName(kind)}</button
                     >
+                        <span class="dot" aria-hidden="true"></span>{kindName(kind)}
+                    </button>
                 {/each}
             </div>
-            <button type="button" class="chip" aria-pressed={labels} onclick={toggleLabels}
-                >{t('map.labels')}</button
-            >
+            <button type="button" class="chip" aria-pressed={labels} onclick={toggleLabels}>
+                {t('map.labels')}
+            </button>
             <div class="map-zoom">
                 <button
                     type="button"
                     class="icon-button"
                     aria-label={t('lineage.zoomOut')}
-                    onclick={() => zoomBy(0.8)}><Icon kind="minus" /></button
+                    onclick={() => zoomBy(0.8)}
                 >
+                    <Icon kind="minus" />
+                </button>
                 <button
                     type="button"
                     class="icon-button"
                     aria-label={t('lineage.zoomIn')}
-                    onclick={() => zoomBy(1.25)}><Icon kind="plus" /></button
+                    onclick={() => zoomBy(1.25)}
                 >
+                    <Icon kind="plus" />
+                </button>
                 <button
                     type="button"
                     class="icon-button"
                     aria-label={t('lineage.fit')}
                     aria-keyshortcuts="F"
-                    onclick={() => fitAll()}><Icon kind="fit" /></button
+                    onclick={() => fitAll()}
                 >
+                    <Icon kind="fit" />
+                </button>
             </div>
         </div>
 
@@ -739,9 +746,9 @@
                             {#each summary.packages.slice(0, 6) as p (p.name)}
                                 <li>
                                     <span class="name">{p.name || t('map.noPackage')}</span>
-                                    <span class="share"
-                                        >{i18n.number(p.count / Math.max(1, summary.total), 'percent')}</span
-                                    >
+                                    <span class="share">
+                                        {i18n.number(p.count / Math.max(1, summary.total), 'percent')}
+                                    </span>
                                 </li>
                             {/each}
                         </ul>
@@ -788,14 +795,14 @@
                                     }}
                                 >
                                     <span class="name">{node.name}</span>
-                                    <span class="sr-only"
-                                        >{t('map.locate', { name: model.label(node.id) })}</span
-                                    >
-                                    <span class="context" aria-hidden="true"
-                                        >{kindName(node.kind)}{prepared!.scene.packages[i]
+                                    <span class="sr-only">
+                                        {t('map.locate', { name: model.label(node.id) })}
+                                    </span>
+                                    <span class="context" aria-hidden="true">
+                                        {kindName(node.kind)}{prepared!.scene.packages[i]
                                             ? ` · ${prepared!.scene.packages[i]}`
-                                            : ''}</span
-                                    >
+                                            : ''}
+                                    </span>
                                 </button>
                                 <a
                                     href={viewer.href(nodeRoute(node.id))}
@@ -805,8 +812,10 @@
                                     onfocus={() => {
                                         cursor = at;
                                         cell = 1;
-                                    }}>{t('map.open')}</a
+                                    }}
                                 >
+                                    {t('map.open')}
+                                </a>
                             </li>
                         {/each}
                     </ul>

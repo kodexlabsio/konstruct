@@ -71,10 +71,11 @@
             <ul class="bullets">
                 {#each c.differences as d, j (j)}
                     <li>
-                        <b>{d.kind}</b>{#if d.side}{' '}<span class="badge">{d.side.toUpperCase()}</span
-                            >{/if}: <code dir="ltr">{d.detail}</code>{#if d.path}<span class="note">
-                                ({d.path})</span
-                            >{/if}
+                        <b>{d.kind}</b>{#if d.side}{' '}<span class="badge">
+                                {d.side.toUpperCase()}
+                            </span>{/if}: <code dir="ltr">{d.detail}</code>{#if d.path}<span class="note">
+                                ({d.path})
+                            </span>{/if}
                     </li>
                 {/each}
             </ul>

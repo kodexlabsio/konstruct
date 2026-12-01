@@ -368,21 +368,27 @@
                         type="button"
                         class="icon-button"
                         aria-label={t('lineage.zoomOut')}
-                        onclick={() => zoomBy(0.8)}><Icon kind="minus" /></button
+                        onclick={() => zoomBy(0.8)}
                     >
+                        <Icon kind="minus" />
+                    </button>
                     <button
                         type="button"
                         class="icon-button"
                         aria-label={t('lineage.zoomIn')}
-                        onclick={() => zoomBy(1.25)}><Icon kind="plus" /></button
+                        onclick={() => zoomBy(1.25)}
                     >
+                        <Icon kind="plus" />
+                    </button>
                     <button
                         type="button"
                         class="icon-button"
                         aria-label={t('lineage.fit')}
                         aria-keyshortcuts="F"
-                        onclick={() => fitAll()}><Icon kind="fit" /></button
+                        onclick={() => fitAll()}
                     >
+                        <Icon kind="fit" />
+                    </button>
                 </div>
             </div>
         {/if}
@@ -441,43 +447,43 @@
                                             class:near={selectedNode >= 0 &&
                                                 (e.source === selectedNode || e.target === selectedNode)}
                                         >
-                                            <g transform="translate({g.x1} {g.y1})"
-                                                ><g class="fixed"
-                                                    ><g transform="translate({g.o1[0]} {g.o1[1]})"
-                                                        ><rect
+                                            <g transform="translate({g.x1} {g.y1})">
+                                                <g class="fixed">
+                                                    <g transform="translate({g.o1[0]} {g.o1[1]})">
+                                                        <rect
                                                             x="-10"
                                                             y="-11"
                                                             width="20"
                                                             height="22"
                                                             rx="6"
-                                                        /><text>{e.ends[0]}</text></g
-                                                    ></g
-                                                ></g
-                                            >
-                                            <g transform="translate({g.x2} {g.y2})"
-                                                ><g class="fixed"
-                                                    ><g transform="translate({g.o2[0]} {g.o2[1]})"
-                                                        ><rect
+                                                        /><text>{e.ends[0]}</text>
+                                                    </g>
+                                                </g>
+                                            </g>
+                                            <g transform="translate({g.x2} {g.y2})">
+                                                <g class="fixed">
+                                                    <g transform="translate({g.o2[0]} {g.o2[1]})">
+                                                        <rect
                                                             x="-10"
                                                             y="-11"
                                                             width="20"
                                                             height="22"
                                                             rx="6"
-                                                        /><text>{e.ends[1]}</text></g
-                                                    ></g
-                                                ></g
-                                            >
+                                                        /><text>{e.ends[1]}</text>
+                                                    </g>
+                                                </g>
+                                            </g>
                                         </g>
                                     {/if}
                                 {/each}
                             </g>
                         {/if}
                         {#if lonersAt}
-                            <g class="loners" transform="translate({lonersAt.x} {lonersAt.y})"
-                                ><g class="fixed"
-                                    ><text y="-16">{t('world.loners', { count: world.lonerCount })}</text></g
-                                ></g
-                            >
+                            <g class="loners" transform="translate({lonersAt.x} {lonersAt.y})">
+                                <g class="fixed">
+                                    <text y="-16">{t('world.loners', { count: world.lonerCount })}</text>
+                                </g>
+                            </g>
                         {/if}
                         <g class="nodes">
                             {#each nodes as n, i (n.name)}
@@ -500,13 +506,13 @@
                                     {/if}
                                     <circle class="disc" r={n.r} />
                                     {#if n.metrics.length && labelled[i]}
-                                        <g class="fixed"
-                                            ><text class="num">{i18n.number(n.metrics.length)}</text></g
-                                        >
+                                        <g class="fixed">
+                                            <text class="num">{i18n.number(n.metrics.length)}</text>
+                                        </g>
                                     {/if}
                                     {#if labelled[i] && (n.trust === 'verified' || n.trust === 'failed')}
-                                        <g transform="translate({n.r * 0.72} {-n.r * 0.72})"
-                                            ><g class="fixed mark">
+                                        <g transform="translate({n.r * 0.72} {-n.r * 0.72})">
+                                            <g class="fixed mark">
                                                 {#if n.trust === 'verified'}
                                                     <circle class="fill" r="9" />
                                                     <path class="cut" d="M-4 0.4l2.6 2.6 5-5.4" />
@@ -514,14 +520,13 @@
                                                     <path class="fill" d="M0 -10.5 10 7.5H-10z" />
                                                     <path class="cut" d="M0 -3.5v4.5M0 4v.1" />
                                                 {/if}
-                                            </g></g
-                                        >
+                                            </g>
+                                        </g>
                                     {/if}
                                     {#if labelled[i]}
-                                        <g transform="translate(0 {n.r})"
-                                            ><g class="fixed"><text class="label" y="22">{n.name}</text></g
-                                            ></g
-                                        >
+                                        <g transform="translate(0 {n.r})">
+                                            <g class="fixed"><text class="label" y="22">{n.name}</text></g>
+                                        </g>
                                     {/if}
                                 </g>
                             {/each}

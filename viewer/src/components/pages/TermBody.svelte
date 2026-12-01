@@ -69,28 +69,30 @@
     {#if bound.length}
         <div class="table-wrap">
             <table class="data">
-                <thead
-                    ><tr
-                        ><th scope="col">{t('table.column')}</th><th scope="col">{t('table.formula')}</th><th
-                            scope="col">{t('table.verified')}</th
-                        ></tr
-                    ></thead
-                >
+                <thead>
+                    <tr>
+                        <th scope="col">{t('table.column')}</th><th scope="col">{t('table.formula')}</th><th
+                            scope="col"
+                        >
+                            {t('table.verified')}
+                        </th>
+                    </tr>
+                </thead>
                 <tbody>
                     {#each bound as id (id)}
                         {@const info = viewer.formulas[id]}
                         {@const m = measure?.columns?.find(c => c.id === id)}
                         <tr>
                             <th scope="row"><NodeLink {viewer} {id} /></th>
-                            <td class="formula-cell"
-                                ><code dir="ltr">{info?.c || info?.e || m?.formula || ''}</code></td
-                            >
-                            <td
-                                >{#if m?.edges}{t('node.verified', {
+                            <td class="formula-cell">
+                                <code dir="ltr">{info?.c || info?.e || m?.formula || ''}</code>
+                            </td>
+                            <td>
+                                {#if m?.edges}{t('node.verified', {
                                         done: m.verified ?? 0,
                                         total: m.edges,
-                                    })}{/if}</td
-                            >
+                                    })}{/if}
+                            </td>
                         </tr>
                     {/each}
                 </tbody>
@@ -105,8 +107,9 @@
         <ul class="plain-list">
             {#each conflicts as c, i (i)}
                 <li>
-                    <NodeLink {viewer} id={c.a.column} /><span class="sr-only">{t('conflicts.versus')}</span
-                    ><span aria-hidden="true">&#x2194;</span><NodeLink {viewer} id={c.b.column} /><span
+                    <NodeLink {viewer} id={c.a.column} /><span class="sr-only">
+                        {t('conflicts.versus')}
+                    </span><span aria-hidden="true">&#x2194;</span><NodeLink {viewer} id={c.b.column} /><span
                         class="grow"
                     ></span><span class="note">{c.differences.map(d => d.kind).join(', ')}</span>
                 </li>

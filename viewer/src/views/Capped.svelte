@@ -24,8 +24,8 @@
 {#if shown < items.length}
     <p class="more">
         <span class="note">{t('view.shown', { shown, total: items.length })}</span>
-        <button type="button" class="copy" onclick={() => (count = shown + page)}
-            >{t('view.more', { count: Math.min(page, items.length - shown) })}</button
-        >
+        <button type="button" class="copy" onclick={() => (count = shown + page)}>
+            {t('view.more', { count: Math.min(page, items.length - shown) })}
+        </button>
     </p>
 {/if}

@@ -38,34 +38,35 @@
         {#if entities.length}
             <div class="table-wrap">
                 <table class="data">
-                    <thead
-                        ><tr
-                            ><th scope="col">{t('kind.entity')}</th><th scope="col">{t('ontology.key')}</th
-                            ><th scope="col">{t('ontology.relations')}</th><th scope="col"
-                                >{t('kind.term')}</th
-                            ><th scope="col">{t('world.legend')}</th></tr
-                        ></thead
-                    >
+                    <thead>
+                        <tr>
+                            <th scope="col">{t('kind.entity')}</th><th scope="col">{t('ontology.key')}</th><th
+                                scope="col"
+                            >
+                                {t('ontology.relations')}
+                            </th><th scope="col">{t('kind.term')}</th><th scope="col">{t('world.legend')}</th>
+                        </tr>
+                    </thead>
                     <tbody>
                         {#each entities as e (e.name)}
                             <tr>
-                                <th scope="row"
-                                    ><a href={viewer.href({ page: 'entity', id: e.name })}>{e.name}</a></th
-                                >
+                                <th scope="row">
+                                    <a href={viewer.href({ page: 'entity', id: e.name })}>{e.name}</a>
+                                </th>
                                 <td class="mono">{e.key}</td>
-                                <td
-                                    >{#each e.key_ids ?? [] as k (k)}{@const p =
+                                <td>
+                                    {#each e.key_ids ?? [] as k (k)}{@const p =
                                             model.node(k)?.parent}{#if p}<NodeLink
                                                 {viewer}
                                                 id={p}
-                                            />{' '}{/if}{/each}</td
-                                >
-                                <td
-                                    >{#if e.term && termId(e.term)}<NodeLink
+                                            />{' '}{/if}{/each}
+                                </td>
+                                <td>
+                                    {#if e.term && termId(e.term)}<NodeLink
                                             {viewer}
                                             id={termId(e.term)!}
-                                        />{/if}</td
-                                >
+                                        />{/if}
+                                </td>
                                 <td><Trust trust={trustOf(e.confidence, e.check)} /></td>
                             </tr>
                         {/each}
@@ -81,44 +82,45 @@
         {#if measures.length}
             <div class="table-wrap">
                 <table class="data">
-                    <thead
-                        ><tr
-                            ><th scope="col">{t('ontology.measure')}</th><th scope="col"
-                                >{t('ontology.status')}</th
-                            ><th scope="col">{t('kind.entity')}</th><th scope="col">{t('term.columns')}</th
-                            ><th scope="col">{t('table.formula')}</th><th scope="col">{t('world.legend')}</th
-                            ></tr
-                        ></thead
-                    >
+                    <thead>
+                        <tr>
+                            <th scope="col">{t('ontology.measure')}</th><th scope="col">
+                                {t('ontology.status')}
+                            </th><th scope="col">{t('kind.entity')}</th><th scope="col">
+                                {t('term.columns')}
+                            </th><th scope="col">{t('table.formula')}</th><th scope="col">
+                                {t('world.legend')}
+                            </th>
+                        </tr>
+                    </thead>
                     <tbody>
                         {#each measures as m (m.name)}
                             <tr>
-                                <th scope="row"
-                                    >{#if termId(m.name)}<NodeLink
+                                <th scope="row">
+                                    {#if termId(m.name)}<NodeLink
                                             {viewer}
                                             id={termId(m.name)!}
-                                        />{:else}{m.name}{/if}</th
-                                >
-                                <td
-                                    ><span class="badge status-{m.status ?? 'draft'}"
-                                        >{t(`status.${m.status ?? 'draft'}` as never)}</span
-                                    ></td
-                                >
-                                <td
-                                    >{#if m.entity}<a href={viewer.href({ page: 'entity', id: m.entity })}
-                                            >{m.entity}</a
-                                        >{/if}</td
-                                >
-                                <td
-                                    >{#each m.columns ?? [] as c (c.column)}{#if c.id}<NodeLink
+                                        />{:else}{m.name}{/if}
+                                </th>
+                                <td>
+                                    <span class="badge status-{m.status ?? 'draft'}">
+                                        {t(`status.${m.status ?? 'draft'}` as never)}
+                                    </span>
+                                </td>
+                                <td>
+                                    {#if m.entity}<a href={viewer.href({ page: 'entity', id: m.entity })}>
+                                            {m.entity}
+                                        </a>{/if}
+                                </td>
+                                <td>
+                                    {#each m.columns ?? [] as c (c.column)}{#if c.id}<NodeLink
                                                 {viewer}
                                                 id={c.id}
-                                            />{:else}{c.column}{/if}{' '}{/each}</td
-                                >
-                                <td class="formula-cell"
-                                    ><code dir="ltr">{m.expression ?? m.columns?.[0]?.formula ?? ''}</code
-                                    ></td
-                                >
+                                            />{:else}{c.column}{/if}{' '}{/each}
+                                </td>
+                                <td class="formula-cell">
+                                    <code dir="ltr">{m.expression ?? m.columns?.[0]?.formula ?? ''}</code>
+                                </td>
                                 <td><Trust trust={trustOf(m.confidence)} /></td>
                             </tr>
                         {/each}
@@ -134,27 +136,26 @@
             </h2>
             <div class="table-wrap">
                 <table class="data">
-                    <thead
-                        ><tr
-                            ><th scope="col">{t('ontology.from')}</th><th scope="col">{t('ontology.to')}</th
-                            ><th scope="col">{t('ontology.cardinality')}</th><th scope="col"
-                                >{t('ontology.via')}</th
-                            ><th scope="col">{t('ontology.tested')}</th><th scope="col"
-                                >{t('world.legend')}</th
-                            ></tr
-                        ></thead
-                    >
+                    <thead>
+                        <tr>
+                            <th scope="col">{t('ontology.from')}</th><th scope="col">
+                                {t('ontology.to')}
+                            </th><th scope="col">{t('ontology.cardinality')}</th><th scope="col">
+                                {t('ontology.via')}
+                            </th><th scope="col">{t('ontology.tested')}</th><th scope="col">
+                                {t('world.legend')}
+                            </th>
+                        </tr>
+                    </thead>
                     <tbody>
                         {#each relationships as rel, i (i)}
                             <tr>
-                                <th scope="row"
-                                    ><a href={viewer.href({ page: 'entity', id: rel.source })}>{rel.source}</a
-                                    ></th
-                                >
-                                <td
-                                    ><a href={viewer.href({ page: 'entity', id: rel.target })}>{rel.target}</a
-                                    ></td
-                                >
+                                <th scope="row">
+                                    <a href={viewer.href({ page: 'entity', id: rel.source })}>{rel.source}</a>
+                                </th>
+                                <td>
+                                    <a href={viewer.href({ page: 'entity', id: rel.target })}>{rel.target}</a>
+                                </td>
                                 <td>{rel.cardinality ?? t('ontology.unknown')}</td>
                                 <td class="mono">{rel.via}</td>
                                 <td>{rel.tested ? t('ontology.yes') : t('ontology.no')}</td>
@@ -176,17 +177,18 @@
                             class="badge"
                             class:ok={!rule.violations?.length}
                             class:warn={!!rule.violations?.length}
-                            >{rule.violations?.length
-                                ? t('ontology.broken', { count: rule.violations.length })
-                                : t('ontology.holds')}</span
                         >
-                        <span class="grow"
-                            ><b class="mono">{rule.name}</b>
+                            {rule.violations?.length
+                                ? t('ontology.broken', { count: rule.violations.length })
+                                : t('ontology.holds')}
+                        </span>
+                        <span class="grow">
+                            <b class="mono">{rule.name}</b>
                             {rule.description ?? ''}
                             {#if rule.violations?.length}<ul>
                                     {#each rule.violations as v, i (i)}<li>{v}</li>{/each}
-                                </ul>{/if}</span
-                        >
+                                </ul>{/if}
+                        </span>
                     </li>
                 {/each}
             </ul>

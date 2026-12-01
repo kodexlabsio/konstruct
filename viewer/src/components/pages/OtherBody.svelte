@@ -123,13 +123,13 @@
         <h2 id="h-tasks">{t('dag.tasks')} <span class="count">{i18n.number(tasks.length)}</span></h2>
         <div class="table-wrap">
             <table class="data">
-                <thead
-                    ><tr
-                        ><th scope="col">#</th><th scope="col">{t('kind.task')}</th><th scope="col"
-                            >{t('detail.operator')}</th
-                        ><th scope="col">{t('dag.runs')}</th></tr
-                    ></thead
-                >
+                <thead>
+                    <tr>
+                        <th scope="col">#</th><th scope="col">{t('kind.task')}</th><th scope="col">
+                            {t('detail.operator')}
+                        </th><th scope="col">{t('dag.runs')}</th>
+                    </tr>
+                </thead>
                 <tbody>
                     {#each tasks as task, i (task)}
                         {@const node = model.node(task)}
@@ -137,15 +137,15 @@
                             <td class="mono">{i18n.number(i + 1)}</td>
                             <th scope="row"><NodeLink {viewer} id={task} label={node?.name} /></th>
                             <td class="mono">{display(attr(node, 'operator'))}</td>
-                            <td
-                                >{#each model
+                            <td>
+                                {#each model
                                     .outs(task, 'runs')
                                     .map(e => e.target)
                                     .filter(x => model.byId.has(x)) as r (r)}<NodeLink
                                         {viewer}
                                         id={r}
-                                    />{' '}{/each}</td
-                            >
+                                    />{' '}{/each}
+                            </td>
                         </tr>
                     {/each}
                 </tbody>
@@ -168,9 +168,9 @@
                 <h3>{t('dag.runs')}</h3>
                 {#if runs.length}<ul class="plain-list">
                         {#each runs as x (x)}<li>
-                                <NodeLink {viewer} id={x} /><span class="grow"></span><span class="note"
-                                    >{kindName(model.node(x)?.kind ?? '')}</span
-                                >
+                                <NodeLink {viewer} id={x} /><span class="grow"></span><span class="note">
+                                    {kindName(model.node(x)?.kind ?? '')}
+                                </span>
                             </li>{/each}
                     </ul>{:else}<p class="note">{t('task.runsNothing')}</p>{/if}
             </div>
