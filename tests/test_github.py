@@ -292,3 +292,30 @@ def test_options_that_do_not_go_with_a_repository(
 ) -> None:
     assert main(['-q', 'build', *args]) == code
     assert message in capsys.readouterr().err.replace('\n  ', '; ')
+
+
+def test_a_project_s_paths_never_lead_outside_it(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """dbt_project.yml cannot point the build at a folder outside the dbt project: an absolute
+    path or one that climbs out with ``..`` is dropped with a warning, so nothing about the files
+    there (not even their names, sizes or times) reaches graph.json or graph.html."""
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret.txt').write_text('not for the graph\n')
+    work = _shop(tmp_path)
+    (work / 'analytics' / 'dbt_project.yml').write_text(
+        PROJECT + f"macro-paths: ['{outside.as_posix()}', '../..', macros]\n"
+    )
+    commit(work, 'Read macros from elsewhere', 'Ada', '2026-03-01T10:00:00+00:00')
+    _publish(work, github)
+    assert main(['--no-color', '-q', 'build', URL, '--json']) == 0
+    warnings = json.loads(capsys.readouterr().out)['warnings']
+    out = here / 'konstruct-out' / 'acme-shop'
+    graph = json.loads((out / 'graph.json').read_text())
+    paths = [f['path'] for f in graph['meta']['watched_files']] + graph['meta']['watched']
+    assert paths and not [p for p in paths if p.startswith('..') or Path(p).is_absolute()], paths
+    assert 'secret.txt' not in (out / 'graph.json').read_text()
+    assert 'secret.txt' not in (out / 'graph.html').read_text()
+    for entry in (outside.as_posix(), '../..'):
+        assert f'dbt: shop: macro-paths names {entry}, outside the project, so it is not read' in warnings

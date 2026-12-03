@@ -961,3 +961,66 @@ def test_the_target_environment_holds_the_profiles_file_dbt_profiles_dir_names(
     before = dbt.target_environment(tmp_path / 'project')
     (profiles / 'profiles.yml').write_text('probe:\n  target: prod\n')
     assert dbt.target_environment(tmp_path / 'project') != before
+
+
+@pytest.mark.parametrize('trusted', [False, True])
+def test_a_project_s_paths_never_lead_outside_it(tmp_path: Path, trusted: bool) -> None:
+    """A dbt project's model, seed, snapshot, macro and test paths are its own folders: one that
+    is absolute or climbs out with ``..`` is dropped with a warning, trusted or not, so the build
+    never walks a folder elsewhere on the machine."""
+    from konstruct.engine.build import build
+    from konstruct.engine.config import load_config
+
+    outside = tmp_path / 'outside'
+    (outside / 'deep').mkdir(parents=True)
+    (outside / 'deep' / 'secret.sql').write_text('select 1 as secret\n')
+    root = tmp_path / 'project'
+    (root / 'models').mkdir(parents=True)
+    (root / 'models' / 'one.sql').write_text('select 1 as one\n')
+    (root / 'dbt_project.yml').write_text(
+        f"name: shop\nmodel-paths: [models, '{outside.as_posix()}']\nseed-paths: ['../outside']\n"
+        "macro-paths: ['models/../../outside/deep']\n"
+    )
+    project = dbt.read_project(root)
+    assert project is not None
+    assert project.source_paths == [root / 'models', root / 'snapshots', root / 'tests']
+    config = load_config(root, trusted=trusted)
+    config.override(run_dbt=False, warehouses=False)
+    graph = build(config).graph
+    paths = [f['path'] for f in graph.meta['watched_files']] + graph.meta['watched']
+    assert 'models/one.sql' in paths
+    assert not [p for p in paths if p.startswith('..') or Path(p).is_absolute()], paths
+    for setting, entry in (
+        ('model-paths', outside.as_posix()),
+        ('seed-paths', '../outside'),
+        ('macro-paths', 'models/../../outside/deep'),
+    ):
+        assert f'dbt: shop: {setting} names {entry}, outside the project, so it is not read' in graph.warnings
+
+
+def test_an_untrusted_build_watches_no_folder_a_link_leads_outside(tmp_path: Path) -> None:
+    """A folder of the project that is a symbolic link elsewhere (its macros, an installed
+    package's macros) is not walked for the files to watch while the project is untrusted, so
+    nothing about the files there reaches graph.json; a trusted project watches them, as dbt
+    reads them."""
+    from konstruct.engine.build import build
+    from konstruct.engine.config import load_config
+
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret.sql').write_text('select 1 as secret\n')
+    root = tmp_path / 'project'
+    (root / 'models').mkdir(parents=True)
+    (root / 'models' / 'one.sql').write_text('select 1 as one\n')
+    (root / 'dbt_project.yml').write_text('name: shop\n')
+    (root / 'macros').symlink_to(outside, target_is_directory=True)
+    (root / 'dbt_packages' / 'pkg').mkdir(parents=True)
+    (root / 'dbt_packages' / 'pkg' / 'macros').symlink_to(outside, target_is_directory=True)
+    for trusted in (False, True):
+        config = load_config(root, trusted=trusted)
+        config.override(run_dbt=False, warehouses=False)
+        graph = build(config).graph
+        paths = [f['path'] for f in graph.meta['watched_files']]
+        assert 'models/one.sql' in paths
+        # A file is recorded by its real path.
+        assert ('../outside/secret.sql' in paths) is trusted, paths
