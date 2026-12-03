@@ -270,6 +270,11 @@ def _built(
             'nodes': {k: v for k, v in stats.items() if not k.startswith('edge:')},
             'edges': {k[5:]: v for k, v in stats.items() if k.startswith('edge:')},
             'lineage': {'covered': findings.lineage_covered, 'columns': findings.lineage_total},
+            'dialect': {
+                'name': graph.meta.get('dialect'),
+                'source': graph.meta.get('dialect_source'),
+                'evidence': graph.meta.get('dialect_evidence', []),
+            },
             'cache': {'hits': result.cache_hits, 'misses': result.cache_misses},
             'warnings': graph.warnings,
             'findings': [f.to_dict() for f in leads.findings],
@@ -293,6 +298,8 @@ def _print_build(
     update: bool,
     leads: Any = None,
 ) -> None:
+    from konstruct.inputs.dialect import described
+
     graph = result.graph
     folder = _relative(result.outputs[0].parent)
     names = ', '.join(path.name for path in result.outputs)
@@ -308,6 +315,7 @@ def _print_build(
         f'{names} to {folder} in {result.seconds:.1f}s',
         outputs[1],
         leads,
+        described(graph.meta),
     )
     console.print(console.ui.render(lines))
 
@@ -1827,7 +1835,9 @@ def parser() -> argparse.ArgumentParser:
         'repository, and where [dbt] fetch_packages asks)',
     )
     build.add_argument(
-        '--dialect', help='SQL dialect for sqlglot (default: from the dbt adapter or warehouse)'
+        '--dialect',
+        help='SQL dialect for sqlglot (default: the dbt adapter, profile or warehouse, else inferred '
+        'from the SQL)',
     )
     _vars_option(build, 'the build')
     build.add_argument('--strict', action='store_true', help='exit with status 1 if there are warnings')

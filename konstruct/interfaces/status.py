@@ -426,7 +426,7 @@ def render_config(config: Config, status: Status, warehouses: list[WarehouseConf
         '# inputs, and this file records what it found so you can pin or change it.',
         '# See https://github.com/kodexlabsio/konstruct#configuration',
         '',
-        '# dialect = "duckdb"              # SQL dialect; default: the dbt adapter, then the warehouse',
+        '# dialect = "duckdb"              # SQL dialect; default: the dbt adapter, profile or warehouse, else inferred',
         '# default_catalog = "analytics"   # for unqualified tables in Airflow and SQL files',
         '# default_schema = "public"',
         '# exclude = ["scratch/**"]',
