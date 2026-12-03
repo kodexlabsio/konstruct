@@ -224,6 +224,21 @@ def test_fetching_packages_and_their_hosts_are_part_of_what_is_trusted(tmp_path:
     assert trust.check(root).state == 'trusted'
 
 
+def test_dbt_vars_are_not_part_of_what_is_trusted(tmp_path: Path) -> None:
+    """``[dbt] vars`` choose what var() gives in models Konstruct renders in its sandbox, as the
+    vars in dbt_project.yml already do: nothing is connected to, fetched or run by them, so
+    setting them keeps the project trusted, and an untrusted build still reads them."""
+    root = tmp_path / 'repo'
+    root.mkdir()
+    toml = root / 'konstruct.toml'
+    toml.write_text('[dbt]\nrun = false\n')
+    Project(root).trust()
+    toml.write_text('[dbt]\nrun = false\nvars = { claims_enabled = true }\n')
+    assert trust.check(root).state == 'trusted'
+    Project(root).trust(revoke=True)
+    assert load_config(root).dbt_vars == {'claims_enabled': True}
+
+
 def test_a_changed_profile_withdraws_trust(tmp_path: Path, listener: Listener, secret: str) -> None:
     root = dbt_project(tmp_path / 'repo', 'shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n')
     Project(root).trust()

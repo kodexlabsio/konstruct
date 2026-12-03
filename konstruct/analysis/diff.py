@@ -933,7 +933,8 @@ class Context:
     """What comparing versions of a project's files needs: the graph's schema and dialect, and
     each dbt model's manifest entry and Jinja renderer. ``packages`` are the dbt packages
     Konstruct fetched for a project, by its resolved directory, which both sides of a model are
-    rendered with; a project not among them reads those in its ``dbt_packages/``."""
+    rendered with; a project not among them reads those in its ``dbt_packages/``. Both sides
+    read the vars the graph was built with (:func:`konstruct.inputs.dbt.built_vars`)."""
 
     def __init__(
         self, graph: Graph, root: Path, packages: Mapping[Path, Sequence[Package]] | None = None
@@ -950,6 +951,7 @@ class Context:
         self.renderers: dict[str, Renderer] = {}
         self.projects: dict[str, dbt.DbtProject] = {}
         configured = _configured_target(root)
+        given = dbt.built_vars(graph)
         for project in dbt.find_projects(root):
             try:
                 manifest = json.loads(project.manifest_path.read_text(encoding='utf-8'))
@@ -959,13 +961,19 @@ class Context:
                 # No manifest: the models are read from their files, as the build reads them.
                 from konstruct.inputs.dbt_commit import files_manifest
 
-                manifest = files_manifest(project, target=dbt.target_name(project, configured))
+                manifest = files_manifest(
+                    project,
+                    target=dbt.target_name(project, configured),
+                    packages=(packages or {}).get(project.root.resolve()),
+                    vars=given,
+                )
             renderer = Renderer(
                 project.root,
                 manifest,
                 macro_paths=project.macro_paths,
                 target_name=dbt.target_name(project, configured),
                 packages=(packages or {}).get(project.root.resolve()),
+                vars=given,
             )
             for node_id, item in manifest.get('nodes', {}).items():
                 self.manifests[node_id] = manifest

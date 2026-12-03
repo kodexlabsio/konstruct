@@ -10,7 +10,7 @@ an empty result. It is part of the native core (``konstruct._core``, the Rust cr
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,29 +21,43 @@ if TYPE_CHECKING:
 
 
 def project_vars(
-    project_root: Path, project_name: str | None = None, packages: Collection[str] = ()
+    project_root: Path,
+    project_name: str | None = None,
+    packages: Collection[str] = (),
+    given: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The values ``var()`` gives in a dbt project's own models, from ``vars`` in its
-    dbt_project.yml: those set for every package, and over them those set under the project's
-    name. dbt picks a var by the package of the model it compiles, so a macro, a package's
-    included, sees these in the project's models; a block under the name of one of ``packages``
-    is for that package's own models, which are not rendered here, and is not a var. A value that
-    is itself a template (``{{ env_var(...) }}``) is dbt's to render, with what only dbt has, so it
-    is not known here (:func:`templated_vars` names them). Only read, as data; nothing in them
-    runs.
+    """The values ``var()`` gives in a dbt project's own models: ``given`` (the vars of
+    ``--vars`` or ``[dbt] vars``, as ``dbt build --vars`` gives them, for every package) over
+    ``vars`` in its dbt_project.yml, those set for every package, and over them those set under
+    the project's name. dbt picks a var by the package of the model it compiles, so a macro, a
+    package's included, sees these in the project's models; a block under the name of one of
+    ``packages`` is for that package's own models, which are not rendered here, and is not a var.
+    A value in dbt_project.yml that is itself a template (``{{ env_var(...) }}``) is dbt's to
+    render, with what only dbt has, so it is not known here (:func:`templated_vars` names them).
+    Only read, as data; nothing in them runs.
     """
-    return {k: v for k, v in _project_vars(project_root, project_name, packages).items() if not _templated(v)}
+    found = {
+        k: v for k, v in _project_vars(project_root, project_name, packages).items() if not _templated(v)
+    }
+    found.update(given or {})
+    return found
 
 
 def templated_vars(
-    project_root: Path, project_name: str | None = None, packages: Collection[str] = ()
+    project_root: Path,
+    project_name: str | None = None,
+    packages: Collection[str] = (),
+    given: Collection[str] = (),
 ) -> set[str]:
     """The vars a dbt project sets to a template, which :func:`project_vars` leaves out: what
-    ``var()`` gives for them is dbt's to render, and a default does not stand in for it."""
-    return {k for k, v in _project_vars(project_root, project_name, packages).items() if _templated(v)}
+    ``var()`` gives for them is dbt's to render, and a default does not stand in for it. A var
+    ``given`` (by ``--vars`` or ``[dbt] vars``) is known, whatever dbt_project.yml sets it to."""
+    found = _project_vars(project_root, project_name, packages)
+    return {k for k, v in found.items() if _templated(v) and k not in given}
 
 
 def _project_vars(project_root: Path, project_name: str | None, packages: Collection[str]) -> dict[str, Any]:
+    """The vars dbt_project.yml sets, for :func:`project_vars` and :func:`templated_vars`."""
     import yaml
 
     from konstruct.core import yamlio
@@ -127,6 +141,7 @@ class Renderer:
         keep: Callable[[Iterable[Path]], list[Path]] | None = None,
         target_name: str | None = None,
         packages: Sequence[Package] | None = None,
+        vars: Mapping[str, Any] | None = None,
     ) -> None:
         macros = manifest.get('macros') or {}
         known = known_packages(
@@ -139,7 +154,7 @@ class Renderer:
             adapter_type=adapter_type,
             macro_paths=macro_paths,
             keep=keep,
-            variables=project_vars(project_root, project_name, known),
+            variables=project_vars(project_root, project_name, known, vars),
             target_name=target_name,
             packages=None if packages is None else [p.spec() for p in packages],
             dispatch=dispatch_order(project_root),

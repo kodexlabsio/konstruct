@@ -1030,6 +1030,144 @@ def test_var_takes_its_value_from_dbt_project_yml(tmp_path: Path) -> None:
     assert project_vars(tmp_path / 'missing') == {}
 
 
+def test_vars_given_go_over_the_projects_own_and_reach_every_macro(tmp_path: Path) -> None:
+    """dbt's order: the vars given on the command line, then the project's, then the call's
+    default. The vars given apply to every package, so a package's macro sees them too."""
+    from konstruct.inputs.jinja import Renderer, project_vars
+
+    (tmp_path / 'dbt_project.yml').write_text(
+        'name: shop\nvars:\n  rate: 2\n  region: all\n  shop:\n    region: eu\n'
+    )
+    macros = tmp_path / 'dbt_packages' / 'dbt_utils' / 'macros'
+    macros.mkdir(parents=True)
+    (macros / 'where.sql').write_text("{% macro region() %}'{{ var('region') }}'{% endmacro %}")
+    given = {'region': 'us', 'flag': True}
+    assert project_vars(tmp_path, packages={'dbt_utils'}, given=given) == {
+        'rate': 2,
+        'region': 'us',
+        'flag': True,
+    }
+    renderer = Renderer(tmp_path, {'metadata': {'project_name': 'shop'}}, vars=given)
+    assert renderer.render(
+        "select {{ dbt_utils.region() }}, {{ var('rate') }}, {{ var('flag') }}, {{ var('other', 7) }}"
+    ) == ("select 'us', 2, True, 7")
+    # A value given is data: text that looks like a template is not rendered.
+    assert Renderer(tmp_path, {'metadata': {'project_name': 'shop'}}, vars={'region': '{{ 7 * 6 }}'}).render(
+        "{{ var('region') }}"
+    ) == ('{{ 7 * 6 }}')
+
+
+_CLAIMS = "{{ config(enabled=var('claims_enabled', false)) }}\n"
+_CLAIMS_PROJECT = 'models:\n  shop:\n    claims:\n      +enabled: "{{ var(\'claims_enabled\', false) }}"\n'
+_CLAIMS_YAML = (
+    'models:\n  - name: claims\n    config:\n      enabled: "{{ var(\'claims_enabled\', false) }}"\n'
+)
+
+
+@pytest.mark.parametrize(
+    ('config_call', 'project_yml', 'properties', 'given', 'read'),
+    [
+        ('', '', '', {}, True),
+        ('{{ config(enabled=false) }}\n', '', '', {}, False),
+        # In the model's config(): the call's default, the project's var and the vars given.
+        (_CLAIMS, '', '', {}, False),
+        (_CLAIMS, '', '', {'claims_enabled': True}, True),
+        (_CLAIMS, 'vars: {claims_enabled: true}\n', '', {}, True),
+        (_CLAIMS, 'vars: {claims_enabled: true}\n', '', {'claims_enabled': False}, False),
+        # Through a macro of the project, called by the project's name.
+        ("{{ config(enabled=shop.flag('claims_enabled')) }}\n", '', '', {}, False),
+        ("{{ config(enabled=shop.flag('claims_enabled')) }}\n", '', '', {'claims_enabled': True}, True),
+        # In dbt_project.yml, by the project and the model's folder.
+        ('', _CLAIMS_PROJECT, '', {}, False),
+        ('', _CLAIMS_PROJECT, '', {'claims_enabled': True}, True),
+        # In the model's properties.
+        ('', '', _CLAIMS_YAML, {}, False),
+        ('', '', _CLAIMS_YAML, {'claims_enabled': True}, True),
+        # The model's own config() over the project's.
+        (
+            '{{ config(enabled=true) }}\n',
+            'models:\n  shop:\n    claims:\n      +enabled: false\n',
+            '',
+            {},
+            True,
+        ),
+        # One that cannot be rendered here leaves the model read.
+        ('{{ config(enabled=no_such_macro()) }}\n', '', '', {}, True),
+    ],
+)
+def test_a_model_its_config_disables_is_not_read_from_its_files(
+    tmp_path: Path, config_call: str, project_yml: str, properties: str, given: dict[str, Any], read: bool
+) -> None:
+    """A project without a manifest is read from its files: a model dbt would disable, by its own
+    config(), its properties or dbt_project.yml, with the vars given, the project's or the
+    default, is not in the manifest, as dbt leaves it out of its own."""
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    (tmp_path / 'models' / 'claims').mkdir(parents=True)
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'flag.sql').write_text(
+        '{% macro flag(name) %}{{ var(name, false) }}{% endmacro %}'
+    )
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n' + project_yml)
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'claims' / 'claims.sql').write_text(
+        config_call + 'select id from {{ ref("orders") }}'
+    )
+    if properties:
+        (tmp_path / 'models' / 'claims' / 'claims.yml').write_text(properties)
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    nodes = files_manifest(project, vars=given)['nodes']
+    assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
+
+
+@pytest.mark.parametrize(
+    ('config_call', 'given', 'read', 'unsure'),
+    [
+        # A var dbt_project.yml sets to a template is dbt's to render: the model is kept, and said
+        # to be, unless the var is given.
+        (_CLAIMS, {}, True, ['claims']),
+        (_CLAIMS, {'claims_enabled': False}, False, []),
+        (_CLAIMS, {'claims_enabled': True}, True, []),
+        # A macro nothing defines is kept and named, whatever the vars given.
+        ('{{ config(enabled=no_such_macro()) }}\n', {'claims_enabled': True}, True, ['claims']),
+    ],
+)
+def test_a_model_whose_enabled_needs_a_var_given_is_kept_without_it(
+    tmp_path: Path, config_call: str, given: dict[str, Any], read: bool, unsure: list[str]
+) -> None:
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text(
+        'name: shop\nprofile: shop\nvars:\n  claims_enabled: "{{ env_var(\'CLAIMS\') }}"\n'
+    )
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'claims.sql').write_text(config_call + 'select id from {{ ref("orders") }}')
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    kept: list[str] = []
+    nodes = files_manifest(project, unsure=kept, vars=given)['nodes']
+    assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
+    assert kept == unsure
+
+
+def test_a_source_reads_the_vars_given(tmp_path: Path) -> None:
+    """A source's schema written as a template reads the vars given, over the project's."""
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\nvars: {raw: raw_eu}\n')
+    (tmp_path / 'models' / 'sources.yml').write_text(
+        "sources:\n  - name: app\n    schema: \"{{ var('raw', 'raw') }}\"\n    tables: [{name: orders}]\n"
+    )
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    assert files_manifest(project)['sources']['source.shop.app.orders']['schema'] == 'raw_eu'
+    given = files_manifest(project, vars={'raw': 'raw_us'})
+    assert given['sources']['source.shop.app.orders']['schema'] == 'raw_us'
+
+
 def test_a_project_profiles_file_that_is_a_link_is_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

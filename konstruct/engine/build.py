@@ -863,7 +863,9 @@ class Builder:
             packages = project.root / 'dbt_packages'
             if packages.is_dir():
                 self.watch(*sorted(p / 'macros' for p in packages.iterdir() if (p / 'macros').is_dir()))
-            status = dbt.ensure_artefacts(project, run_dbt=run_dbt, graph=self.graph, why_not=why_not)
+            status = dbt.ensure_artefacts(
+                project, run_dbt=run_dbt, graph=self.graph, why_not=why_not, vars=self.config.dbt_vars
+            )
             artefacts = [project.manifest_path, project.catalog_path]
             with contextlib.ExitStack() as stack:
                 fetched = self.fetch_packages(project, stack)
@@ -880,6 +882,7 @@ class Builder:
                         keep=self.config.inside,
                         target=self.config.dbt_target,
                         packages=None if fetched is None else fetched.packages,
+                        vars=self.config.dbt_vars,
                     )
             entry = {
                 'input': 'dbt',
@@ -900,6 +903,10 @@ class Builder:
             self.default_catalog = self.default_catalog or loaded.default_catalog
             self.default_schema = self.default_schema or loaded.default_schema
         self.inputs['dbt_projects'] = len(self.loads)
+        if self.config.dbt_vars:
+            # What a later reading of the project's commits renders with, so both sides of a
+            # change read alike (konstruct.inputs.dbt.built_vars).
+            self.graph.meta['dbt_vars'] = self.config.dbt_vars
         return projects
 
     def fetch_packages(self, project: dbt.DbtProject, stack: contextlib.ExitStack) -> Fetched | None:

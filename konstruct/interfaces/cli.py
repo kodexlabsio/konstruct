@@ -140,6 +140,7 @@ def cmd_build(args: argparse.Namespace, console: Console) -> int:
         dialect=args.dialect,
         plugins=not args.no_plugins,
         packages=False if args.no_packages else None,
+        vars=args.vars,
     )
     progress = console.progress(f'Building {config.root}')
     if not args.json and not progress.enabled:
@@ -214,6 +215,7 @@ def _build_repository(repository: github.Repository, args: argparse.Namespace, c
                 dialect=args.dialect,
                 plugins=False,
                 packages=not args.no_packages,
+                vars=args.vars,
             )
             config.repository = {
                 'url': f'{repository.url}/tree/{checkout.commit}{inside}',
@@ -897,7 +899,11 @@ def cmd_gate(args: argparse.Namespace, console: Console) -> int:
     from konstruct.analysis.diff import DiffError
 
     project = _project(args)
-    options: dict[str, Any] = {'run_dbt': False if args.no_dbt else None, 'warehouses': not args.no_warehouse}
+    options: dict[str, Any] = {
+        'run_dbt': False if args.no_dbt else None,
+        'warehouses': not args.no_warehouse,
+        'vars': args.vars,
+    }
     update = not args.no_update
     try:
         with console.progress(f'Checking the change against {args.base or "the merge base with main"}'):
@@ -978,7 +984,12 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
             console.error(f'{option} is for a pull request on GitHub; give its URL')
             return 2
     # Each side's meaning is built from its own files, so changed inputs since the build do not matter.
-    project = _ready(_project(args), args, console, warn_stale=False)
+    project = _project(args)
+    if args.vars:
+        # Both sides are read with the vars the graph is built with.
+        with console.progress(f'Building {project.path}'):
+            project.build(update=True, vars=args.vars)
+    project = _ready(project, args, console, warn_stale=False)
     try:
         with console.progress(f'Comparing the meaning with {args.base or "the merge base with main"}'):
             result = project.review(base=args.base, head=args.head)
@@ -1050,6 +1061,7 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
                     warehouses=False,
                     packages=not args.no_packages,
                     config=load_config(fetched.root, trusted=False),
+                    vars=args.vars,
                 )
             with console.progress(f'Comparing the meaning with {fetched.base[:7]}'):
                 result = review(
@@ -1682,6 +1694,26 @@ _given: list[str] = []
 _COMMANDS = frozenset(name for _, names in GROUPS for name in names)
 
 
+def dbt_vars(text: str) -> dict[str, Any]:
+    """``--vars``: dbt vars as YAML or JSON, as ``dbt build --vars`` takes them."""
+    from konstruct.engine.config import ConfigError, parse_vars
+
+    try:
+        return parse_vars(text)
+    except ConfigError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def _vars_option(command: argparse.ArgumentParser | argparse._ArgumentGroup, building: str) -> None:
+    command.add_argument(
+        '--vars',
+        type=dbt_vars,
+        metavar='YAML',
+        help=f"dbt vars for {building}, as YAML or JSON as dbt's --vars takes them, such as "
+        "'{claims_enabled: true}': what var() gives, over [dbt] vars and dbt_project.yml",
+    )
+
+
 def _no_colour() -> bool:
     return any(a in ('--no-color', '--no-colour') for a in _given)
 
@@ -1800,6 +1832,7 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument(
         '--dialect', help='SQL dialect for sqlglot (default: from the dbt adapter or warehouse)'
     )
+    _vars_option(build, 'the build')
     build.add_argument('--strict', action='store_true', help='exit with status 1 if there are warnings')
     build.add_argument('--json', action='store_true', help='print a JSON summary instead of text')
     build.add_argument(
@@ -2204,6 +2237,7 @@ def parser() -> argparse.ArgumentParser:
         action='store_true',
         help='with a pull request: do not fetch the dbt packages its project names',
     )
+    _vars_option(reviewing, 'the build and both sides of the change')
     reviewing.set_defaults(func=cmd_review, refresh=False, no_build=False)
 
     noting = add(
@@ -2295,6 +2329,7 @@ def parser() -> argparse.ArgumentParser:
     gate_.add_argument(
         '--no-warehouse', action='store_true', help='connect to no warehouse when updating the graph'
     )
+    _vars_option(gate_, 'updating the graph and building the base')
     gate_.set_defaults(func=cmd_gate, refresh=False, no_build=False)
 
     verify = add(

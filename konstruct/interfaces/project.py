@@ -544,6 +544,7 @@ class Project:
         dialect: str | None = None,
         config: Config | None = None,
         packages: bool | None = None,
+        vars: Mapping[str, Any] | None = None,
     ) -> BuildResult:
         """Build the graph and write ``graph.json``, ``REPORT.md`` and ``graph.html``.
 
@@ -561,6 +562,10 @@ class Project:
             packages: Fetch the dbt packages a project without a manifest or ``dbt_packages/``
                 names, so its models render with their macros. ``None`` follows the configuration
                 (``[dbt] fetch_packages``, off by default).
+            vars: dbt vars, as ``dbt build --vars`` takes them: what ``var()`` gives in the models
+                Konstruct renders itself, and whether a model's ``enabled`` setting enables it,
+                over ``[dbt] vars`` and the vars in dbt_project.yml. They are passed to dbt when
+                Konstruct runs it.
 
         Returns:
             The graph, the files written, the time taken, cache use and counts of what was read.
@@ -579,6 +584,7 @@ class Project:
             dialect=dialect,
             plugins=self.use_plugins,
             packages=packages,
+            vars=vars,
         )
         result = build(config, update=update)
         self.out_dir = config.out_dir
@@ -2443,6 +2449,7 @@ class Project:
         update: bool = True,
         run_dbt: bool | None = None,
         warehouses: bool = True,
+        vars: Mapping[str, Any] | None = None,
         measure_conflicts_only: bool = False,
         only_new: bool = False,
         name_only_listed: bool = False,
@@ -2470,6 +2477,7 @@ class Project:
                 just built.
             run_dbt: For that build, as for :meth:`build`.
             warehouses: For that build, as for :meth:`build`.
+            vars: For that build, as for :meth:`build`; the base is read with the same vars.
             measure_conflicts_only: Report as a conflicting definition only a measure conflict
                 (see :meth:`conflicts`), not a pair of columns that share only a name or that are
                 one measure at another grain, which the gate otherwise reports too.
@@ -2500,7 +2508,7 @@ class Project:
         config.plugins = list(dict.fromkeys([*head, *plugins_at(self.root, base)]))
         if update:
             # A build from files alone keeps the warehouse tags the last build read.
-            self.build(update=True, run_dbt=run_dbt, warehouses=warehouses, config=config)
+            self.build(update=True, run_dbt=run_dbt, warehouses=warehouses, config=config, vars=vars)
         checks = self.plugins() if config.plugins == head else Plugins.for_config(config)
         laws, laws_from = recorded(self.root, self._laws_dir(), base)
         return gate(
