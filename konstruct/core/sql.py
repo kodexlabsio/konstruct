@@ -769,6 +769,18 @@ def _column_lineage(
     # relations as the schema has them, which a changed relation no longer has.
     for column in query.find_all(exp.Column):
         column.meta[_WRITTEN] = True
+    # A column a star leaves out, renames or replaces is named too, though it is selected by name
+    # nowhere once the star is expanded: ``SELECT * EXCLUDE (total)`` fails without total.
+    spared: list[tuple[exp.Select, str | None, list[str]]] = []
+    for star in query.find_all(exp.Star):
+        names = [
+            *(c.name for c in star.args.get('except_') or [] if isinstance(c, exp.Column)),
+            *(r.this.name for r in star.args.get('rename') or [] if isinstance(r, exp.Alias)),
+            *(r.alias for r in star.args.get('replace') or [] if isinstance(r, exp.Alias)),
+        ]
+        select = star.find_ancestor(exp.Select)
+        if names and select is not None:
+            spared.append((select, star.parent.table if isinstance(star.parent, exp.Column) else None, names))
     # Names match whatever their case, as in the schema: Snowflake would fold the query's unquoted
     # names to upper case and keep its quoted ones as written.
     dialect = case_insensitive(dialect)
@@ -874,6 +886,10 @@ def _column_lineage(
     owners = _Sources(scope)
     result.references = _references(scope, owners, tracer, dialect, schema, default_catalog, default_db)
     result.columns_read = _columns_read(scope, owners, default_catalog, default_db)
+    if spared:
+        result.columns_read = sorted(
+            {*result.columns_read, *_spared(scope, spared, tracer, schema, default_catalog, default_db)}
+        )
     canon = Canonical(dialect, default_catalog, default_db)
     canon.tracer, canon.schema = tracer, schema
     canon.prepare(scope)
@@ -3295,6 +3311,48 @@ def _columns_read(
                 key = table_key(source, default_catalog, default_db)
                 found.add((key, '.'.join((column.name, *_fields_read(column))).lower()))
     return sorted(found)
+
+
+def _spared(
+    root: Scope,
+    spared: list[tuple[exp.Select, str | None, list[str]]],
+    tracer: _Tracer,
+    schema: MappingSchema,
+    default_catalog: str | None,
+    default_db: str | None,
+) -> set[tuple[str, str]]:
+    """The physical columns that the stars of ``spared`` (each with its SELECT, the source it
+    qualifies or None, and the names it leaves out, renames or replaces) name: of each source that
+    has or may have the name."""
+    scopes = {id(s.expression): s for s in root.traverse()}
+    found: set[tuple[str, str]] = set()
+    for select, qualifier, names in spared:
+        scope = scopes.get(id(select))
+        if scope is None:
+            continue
+        sources = (
+            [scope.sources.get(qualifier) or scope.sources.get(qualifier.lower())]
+            if qualifier
+            else [source for _, source in scope.selected_sources.values()]
+        )
+        for source, name in ((s, n) for s in sources for n in names):
+            if isinstance(source, exp.Table) and source.name:
+                try:
+                    listed = {c.lower() for c in schema.column_names(source)}
+                except (SqlglotError, ValueError, KeyError):
+                    listed = set()
+                if not listed or name.lower() in listed:
+                    found.add((table_key(source, default_catalog, default_db), name.lower()))
+            elif isinstance(source, Scope):
+                try:
+                    traced = tracer.trace(name, source, schema)
+                except (SqlglotError, ValueError, KeyError, IndexError, AttributeError):
+                    continue
+                for leaf, _, asked_for, path in _leaves(traced):
+                    leaf_source = _leaf_source(leaf, asked_for, 'direct', default_catalog, default_db, path)
+                    if leaf_source:
+                        found.add((leaf_source.relation, leaf_source.column.lower()))
+    return found
 
 
 # Filters in one form, so that two written differently compare equal
