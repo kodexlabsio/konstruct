@@ -332,8 +332,9 @@ def _entry(graph: Graph, term: _Term, ontology: Ontology) -> str:
         lines.append(f'- formula: {code(one_line(attrs["formula"], LONGEST_SQL))}')
     elif declared:
         lines.append(
+            # Repository text is never written into a command an agent may run as it stands.
             "- sql: none from the model alone; query it through dbt's semantic layer, or see "
-            f'`konstruct define "{one_line(node.name, 120).replace("`", "")}"`'
+            "`konstruct define` with this term's name"
         )
     if attrs.get('filters'):
         lines.append(f'- filters: {"; ".join(code(str(f)) for f in attrs["filters"])}')
