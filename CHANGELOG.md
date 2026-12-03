@@ -1,3 +1,42 @@
+## v0.13.31 (2026-12-03)
+
+### Feat
+
+- **definitions**: Warn of a measure that reads a column its model lacks
+- **definitions**: Lead the findings with a metric a model computes another way
+- **definitions**: Read dbt's semantic layer as business terms
+
+### Fix
+
+- **definitions**: Write the metric's condition in place of a count's own in the fix
+- **definitions**: Hold a count under a condition of its own to each part on a column it reads
+- **definitions**: Say why a leading metric pair is paired and what its formula does
+- **definitions**: Divide a ratio metric by NULLIF of its denominator, as MetricFlow does
+- **definitions**: Name a measure by its CTE where it is the CTE's one aggregate
+- **definitions**: Tell no metric pair apart by the NULLs of a factor its sum skips
+- **definitions**: Hold a count under a condition on the metric's column to the metric's condition
+- **definitions**: Say of a leading metric pair only what the SQL shows
+- **definitions**: Tell a count under a condition of its own however far it composes
+- **definitions**: Hold a query that counts under a condition of its own to none of the metric's
+- **definitions**: Name a measure by its CTE only where the CTE has one column
+- **definitions**: Read a roll-up through COALESCE only to zero
+- **definitions**: Tell no metric pair apart by a filter that changes no value
+- **definitions**: Hold a query to the condition a metric's count is written under
+- **definitions**: Give no formula to a ratio of an input offset in time
+- **definitions**: Name a measure for a term by its own alias, its CTE and a longer name
+- **definitions**: Take a query to compute an approved term only if it reads all its columns
+- **definitions**: Say a measure lacks a column only of a model whose columns are all known
+- **definitions**: Warn of rows counted against a distinct count, and join once
+- **dbt**: Leave out at a commit the semantic layer dbt_project.yml disables
+- **definitions**: Give no formula to a ratio of row counts of two semantic models
+- **definitions**: Tell a metric's other formula at another grain from a roll-up
+- **definitions**: Hold a query to the approved term it computes, not its siblings
+
+### Perf
+
+- **build**: Work out the columns a semantic layer reads only for a project that has one
+- **sql**: Look at each scope that reads a measure once when placing a filter
+
 ## v0.13.30 (2026-12-03)
 
 ### Feat
