@@ -41,7 +41,7 @@ Konstruct reads a repository and, if configured, a warehouse. It is built to be 
 
 A build warning about a file Konstruct cannot read, a YAML, SQL or Terraform file among them, gives its path, the line (and for YAML the column) and the kind of problem, and never quotes its text, since a line of a configuration file can hold a password and warnings are written to `REPORT.md`, `graph.json` and the `--json` output, which are committed and posted in pull requests. sqlglot's own log messages, which quote the SQL they are about, are not written to stderr.
 
-Konstruct collects no telemetry. Apart from warehouse connections you configure, `konstruct build` makes no network requests.
+Konstruct collects no telemetry. Apart from warehouse connections you configure, `konstruct build` makes no network requests, except `konstruct build OWNER/REPO` and `konstruct review` given a pull request's URL, which fetch that public repository from GitHub with git.
 
 ## Trusting a Project's Connections
 
