@@ -555,7 +555,8 @@ class Artefact:
         :class:`Renderer` takes them): ``models`` (node id, relation, SQL or None for a
         template that did not render, whether dbt compiled it, upstream ids), ``unrendered`` (the
         raw text of those, by position) and ``tables`` for a plain reading of them, ``catalogued``,
-        ``counts``, ``default_catalog``, ``default_schema`` and ``manifest_checksum``."""
+        ``counts``, ``default_catalog``, ``default_schema``, ``manifest_checksum`` and
+        ``package_clashes`` (the packages not used, as :attr:`Renderer.clashes`)."""
 
 def read_artefact(path: StrPath) -> Artefact | None:
     """The manifest or catalog at ``path``; None when it cannot be read, is not JSON or is not an
@@ -574,6 +575,10 @@ class Renderer:
     namespace dbt_project.yml gives one, which ``adapter.dispatch`` follows."""
 
     adapter_type: str
+    @property
+    def clashes(self) -> list[str]:
+        """The packages not used because each is named like a name of dbt's context (``ref``,
+        ``source``) or like the project, which it would replace for every model."""
     def __init__(
         self,
         project_root: StrPath,

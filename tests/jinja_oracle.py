@@ -202,7 +202,7 @@ class _Test(Extension):
 
 
 class _Adapter:
-    def __init__(self, adapter_type: str, lookup: Callable[[str], Any]) -> None:
+    def __init__(self, adapter_type: str, lookup: Callable[[str, str | None], Any]) -> None:
         self.type_ = adapter_type
         self._lookup = lookup
 
@@ -211,7 +211,7 @@ class _Adapter:
 
     def dispatch(self, name: str, macro_namespace: str | None = None) -> Any:
         for candidate in (f'{self.type_}__{name}', f'default__{name}', name):
-            found = self._lookup(candidate)
+            found = self._lookup(candidate, macro_namespace)
             if found is not None:
                 return found
         return _Lenient()
@@ -307,10 +307,16 @@ class Renderer:
         self.packages: dict[str, _Namespace] = {}
         context = self._context()
         for package in installed:
-            macros = self._load(_macro_text([package / 'macros'], keep), context)
-            self.packages[package.name] = _Namespace(macros)
-            for name, macro in macros.items():
-                self.macros.setdefault(name, macro)
+            # As dbt gives them: a package's macros under its name alone, and a package named
+            # like a name of the context (dbt_utils' stand-in aside) or the project not used.
+            reserved = (
+                package.name in context and package.name != 'dbt_utils'
+            ) or package.name in self.env.globals
+            if reserved or package.name == project_name:
+                continue
+            self.packages[package.name] = _Namespace(
+                self._load(_macro_text([package / 'macros'], keep), context)
+            )
         own = self._load(
             _macro_text(macro_paths if macro_paths is not None else [project_root / 'macros'], keep), context
         )
@@ -318,8 +324,14 @@ class Renderer:
         if project_name:
             self.packages[project_name] = _Namespace(own)
 
-    def _lookup(self, name: str) -> Any:
-        return self.macros.get(name)
+    def _lookup(self, name: str, namespace: str | None = None) -> Any:
+        """The project's macro of this name, else, with a namespace, that package's: the packages
+        are not searched without one, as dbt does not."""
+        found = self.macros.get(name)
+        package = self.packages.get(namespace) if namespace else None
+        if found is None and package is not None:
+            found = getattr(package, name, None)
+        return found
 
     def _ref(self, *args: Any, **kwargs: Any) -> str:
         names = [a for a in args if isinstance(a, str)]
