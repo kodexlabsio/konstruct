@@ -849,6 +849,9 @@ class Builder:
         given = self.config.dbt_vars
         for project in projects:
             run_dbt, why_not = self.config.run_dbt, 'running dbt is disabled'
+            if self.config.repository is not None:
+                # Built from a repository's files on GitHub, where there is no dbt to enable.
+                why_not = 'dbt does not run on a repository fetched from GitHub'
             stale = dbt.artefacts_stale(project, given, dbt.made_with(project))
             if run_dbt and stale and not self.config.trusted:
                 # dbt runs the repository's macros and models with the user's environment and
@@ -1456,7 +1459,13 @@ class Builder:
                 if n.id.startswith(('model.', 'source.', 'seed.', 'snapshot.'))
             ]
             unseen = [n for n in nodes if not n.attrs.get('in_warehouse')]
-            if unseen:
+            if unseen and self.config.repository is not None:
+                # No clone to run dbt in: what is true, without advice the user cannot follow.
+                self.graph.warn(
+                    f'dbt: {loaded.project.name}: built from files, without a catalog or a warehouse, '
+                    f'so the column types of {len(unseen)} dbt node(s) are unknown'
+                )
+            elif unseen:
                 self.graph.warn(
                     f'dbt: {loaded.project.name}: no catalog.json and {len(unseen)} dbt node(s) not found in '
                     'a warehouse, so their column types are unknown; run `dbt docs generate`'
