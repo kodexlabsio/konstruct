@@ -574,6 +574,32 @@ def test_unparseable_sql_is_reported_not_raised() -> None:
     assert results[0].errors
 
 
+@pytest.mark.parametrize(
+    ('sql', 'dialect', 'error'),
+    [
+        (
+            'select\n cast( as int) from t',
+            'bigquery',
+            'could not parse the SQL at line 2 (dialect bigquery): CAST is missing a required part',
+        ),
+        (
+            'select\n\n cast(x int) from t',
+            'bigquery',
+            'could not parse the SQL at line 3 (dialect bigquery): Expected AS after CAST',
+        ),
+        ("select 1;\nselect 'abc from t", 'duckdb', 'could not parse the SQL at line 2 (dialect duckdb)'),
+        ('select (1 from t', None, 'could not parse the SQL at line 1 (dialect not set): Expecting )'),
+    ],
+)
+def test_a_parse_error_says_where_without_the_parser_s_notation(
+    sql: str, dialect: str | None, error: str
+) -> None:
+    """What the parser raises is said in words: the line and the dialect, and its reason where that
+    names no class of the parser's own, as a missing keyword does."""
+    [result] = analyse(sql, dialect=dialect)
+    assert (result.kind, result.errors) == ('unparsed', [error])
+
+
 def test_ddl_without_a_query_is_ignored() -> None:
     assert analyse('drop table if exists orders; set search_path = public', dialect='postgres') == []
     sql = "create schema if not exists reporting; create index ix on orders (id); create function f() returns int as 'select 1' language sql"

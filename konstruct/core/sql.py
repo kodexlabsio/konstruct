@@ -21,7 +21,7 @@ from typing import Any, Literal, NamedTuple, TypeVar
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect, DialectType, NormalizationStrategy
-from sqlglot.errors import OptimizeError, SqlglotError, TokenError
+from sqlglot.errors import OptimizeError, ParseError, SqlglotError, TokenError
 from sqlglot.lineage import Node as LineageNode
 from sqlglot.lineage import lineage, to_node
 from sqlglot.optimizer.qualify import qualify
@@ -49,6 +49,8 @@ logging.getLogger('sqlglot').setLevel(logging.ERROR)
 Transform = Literal['direct', 'transformed']
 
 STAR_UNKNOWN = 'SELECT * over relations with unknown columns'
+UNPARSED = 'could not parse the SQL'
+"""How the error of SQL that does not parse begins; :func:`parse_problem` says where."""
 LINEAGE_FAILED = 'column lineage failed'
 # Marks a select item added so that a star passes a column on by name.
 PASSED_ON = 'konstruct_passed_on'
@@ -628,7 +630,11 @@ def analyse(
     try:
         statements = [s for s in sqlglot.parse(sql, dialect=resolved) if s is not None]
     except PARSE_ERRORS as error:
-        return [StatementLineage(kind='unparsed', target=target, errors=[_first_line(error, sql)])]
+        return [
+            StatementLineage(
+                kind='unparsed', target=target, errors=[f'{UNPARSED} {parse_problem(error, sql, dialect)}']
+            )
+        ]
     if dialect is None:
         # With no dialect known (a dbt project read from its files, with no adapter), a
         # truncation may be written either way round; the column it reads is the one truncated.
@@ -663,6 +669,32 @@ def analyse(
             partial.discard(result.target)
         results.append(result)
     return results
+
+
+_MISSING_KEYWORD = re.compile(r"^Required keyword: '\w+' missing for <class '[\w.]*?(\w+)'>$")
+
+
+def parse_problem(error: Exception, sql: str, dialect: str | None) -> str:
+    """Where ``sql`` fails to parse, in words: the line, the dialect and, where it names nothing of
+    the parser's own, the parser's reason (``at line 63 (dialect bigquery): Expected AS after
+    CAST``). Neither the parser's classes nor the SQL around the error are shown: the SQL can hold
+    a password, and its text would be written to REPORT.md."""
+    line: int | None = None
+    reason = ''
+    if isinstance(error, TokenError):
+        if error.start is not None and error.end is not None and sql:
+            line = sql.count('\n', 0, (error.start + error.end) // 2) + 1
+    elif isinstance(error, ParseError) and error.errors:
+        first = error.errors[0]
+        line = first.get('line') if isinstance(first.get('line'), int) else None
+        reason = str(first.get('description') or '').strip()
+        missing = _MISSING_KEYWORD.match(reason)
+        if missing:
+            reason = f'{missing[1].upper()} is missing a required part'
+        elif '<' in reason or 'sqlglot' in reason or '\n' in reason:
+            reason = ''
+    where = f'at line {line} ' if line else ''
+    return f'{where}(dialect {dialect or "not set"})' + (f': {reason}' if reason else '')
 
 
 def _first_line(error: Exception, sql: str = '') -> str:

@@ -77,6 +77,7 @@ from konstruct.core.sql import (
     build_schema,
     file_relation,
     normal_condition,
+    parse_problem,
     plain_read,
     split_conjuncts,
     table_key,
@@ -2631,9 +2632,9 @@ class _Run:
         try:
             trees = [t for t in sqlglot.parse(self.sql, read=checker.sqlglot) if t is not None]
         except PARSE_ERRORS as error:
-            message = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+            where = parse_problem(error, self.sql, checker.dialect)
             self.add(
-                Finding('unparsed', 'error', f'the SQL could not be parsed: {message}', 'Correct the syntax.')
+                Finding('unparsed', 'error', f'the SQL could not be parsed {where}', 'Correct the syntax.')
             )
             return self.result
         self.locate(trees)
