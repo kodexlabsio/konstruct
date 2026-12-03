@@ -2273,6 +2273,17 @@ def _inner_joins(query: exp.Expr) -> set[int]:
     }
 
 
+def _joined(scope: Scope, join: exp.Join) -> tuple[exp.Expr, exp.Table | Scope] | None:
+    """What ``join`` joins in ``scope``: the reference to it and the table or query it reads. The
+    right side of a SEMI or ANTI join selects no column, so it is not among the scope's selected
+    sources, yet which relation it is decides which rows the join keeps."""
+    name = join.this.alias_or_name
+    selected = scope.selected_sources.get(name)
+    if selected is None and isinstance(source := scope.sources.get(name), (exp.Table, Scope)):
+        return join.this, source
+    return selected
+
+
 def _names(text: str, reading: str) -> bool:
     """Whether ``text``, a condition, names the relation or reading ``reading``."""
     return re.search(rf'(?<![\w"]){re.escape(reading)}(?![\w"#])', text) is not None
@@ -3020,7 +3031,7 @@ class Canonical:
                 if clause.join is not None and id(clause.join) not in commuting:
                     # A join whose ON names no relation or reading it joins, as ``ON TRUE`` does
                     # not, names them in its label too: which they are is which rows it joins.
-                    joined = scope.selected_sources.get(clause.join.this.alias_or_name)
+                    joined = _joined(scope, clause.join)
                     readings = self._readings_in(joined[1], self.segment(joined[0])) if joined else []
                     if not any(_names(text, r) for r in readings):
                         for reading in readings:

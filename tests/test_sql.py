@@ -2222,11 +2222,13 @@ JOINED_TABLES = {
     'db.main.o': {'id': 'int', 'amount': 'int'},
     'db.main.p': {'id': 'int', 'order_id': 'int'},
     'db.main.c': {'id': 'int'},
+    'db.main.e': {'id': 'int'},
 }
 JOINED_ROWS = (
     'create table o as select * from (values (1, 5), (2, 20), (3, 30)) v(id, amount); '
     'create table p as select * from (values (1, 1), (2, 1), (3, 2)) v(id, order_id); '
-    'create table c as select * from (values (1), (2)) v(id)'
+    'create table c as select * from (values (1), (2)) v(id); '
+    'create table e (id int)'
 )
 
 
@@ -2263,8 +2265,10 @@ def test_inner_joins_print_the_same_whichever_side_each_relation_is_written_on(
     first: str, second: str
 ) -> None:
     """An inner join is commutative and associative: which relation is written first, and which of
-    two inner joins an ON is written on, change no row, so they change nothing printed. A cross
-    join, a comma join and ``ON TRUE`` are the same join."""
+    two inner joins a whole ON is written on, change no row, and change nothing printed. A cross
+    join, a comma join and ``ON TRUE`` are the same join. An ON split into its conjuncts across two
+    inner joins (``ON a AND b`` against ``ON a`` and ``ON b``) changes no row either, yet prints
+    differently, as each ON is one condition."""
     (rows, printed), (other_rows, other) = _joined(first), _joined(second)
     assert rows == other_rows
     assert printed == other
@@ -2279,6 +2283,13 @@ def test_inner_joins_print_the_same_whichever_side_each_relation_is_written_on(
         (
             'select count(*) from o left join p on p.order_id = o.id',
             'select count(*) from p left join o on p.order_id = o.id',
+        ),
+        # A SEMI or ANTI join keeps the rows of o that find a row of what it joins, or find none:
+        # an empty e finds none.
+        ('select o.id from o anti join p on TRUE', 'select o.id from o anti join e on TRUE'),
+        (
+            'select o.id from o semi join p on o.amount > 10',
+            'select o.id from o semi join e on o.amount > 10',
         ),
     ],
 )
