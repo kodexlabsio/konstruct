@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from konstruct.core.graph import Graph
 from konstruct.engine import config as config_module
 from konstruct.engine import trust
 from konstruct.engine.build import BuildResult, build
@@ -224,19 +225,26 @@ def test_fetching_packages_and_their_hosts_are_part_of_what_is_trusted(tmp_path:
     assert trust.check(root).state == 'trusted'
 
 
-def test_dbt_vars_are_not_part_of_what_is_trusted(tmp_path: Path) -> None:
-    """``[dbt] vars`` choose what var() gives in models Konstruct renders in its sandbox, as the
-    vars in dbt_project.yml already do: nothing is connected to, fetched or run by them, so
-    setting them keeps the project trusted, and an untrusted build still reads them."""
+def test_dbt_vars_are_part_of_what_is_trusted(tmp_path: Path) -> None:
+    """``[dbt] vars`` are passed to dbt, which renders profiles.yml with them, so a var can choose
+    a connection's host or user: setting or changing them after `konstruct trust` withdraws it.
+    An untrusted build still reads them, for the models Konstruct renders in its sandbox."""
     root = tmp_path / 'repo'
     root.mkdir()
     toml = root / 'konstruct.toml'
     toml.write_text('[dbt]\nrun = false\n')
     Project(root).trust()
     toml.write_text('[dbt]\nrun = false\nvars = { claims_enabled = true }\n')
-    assert trust.check(root).state == 'trusted'
-    Project(root).trust(revoke=True)
+    assert trust.check(root).state == 'changed'
+    assert not load_config(root).trusted
     assert load_config(root).dbt_vars == {'claims_enabled': True}
+    Project(root).trust()
+    assert trust.check(root).state == 'trusted'
+    toml.write_text('[dbt]\nrun = false\nvars = { claims_enabled = false, home = "${HOME}" }\n')
+    assert trust.check(root).state == 'changed'
+    # A var is given to dbt as written, so it reads no environment variable.
+    assert trust.check(root).variables == []
+    assert load_config(root).dbt_vars['home'] == '${HOME}'
 
 
 def test_a_changed_profile_withdraws_trust(tmp_path: Path, listener: Listener, secret: str) -> None:
@@ -609,6 +617,69 @@ def test_running_dbt_can_still_be_turned_off_once_trusted(
     assert not any(trust.WARNING in w for w in graph.warnings)
     [source] = [s for s in graph.meta['sources'] if s['input'] == 'dbt']
     assert source['note'] == 'no manifest; running dbt is disabled; models read from their files'
+
+
+def recording_dbt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A `dbt` on PATH that records the arguments of each run, a line each, then fails."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    marker = tmp_path / 'dbt-arguments'
+    fake = bin_dir / 'dbt'
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {marker}\nexit 1\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
+    return marker
+
+
+VAR_HOST = (
+    'shop:\n  target: dev\n  outputs:\n    dev:\n      type: postgres\n'
+    '      host: "{{ var(\'db_host\') }}"\n      port: 5432\n      user: u\n      password: x\n'
+    '      dbname: db\n      schema: public\n'
+)
+
+
+def test_vars_that_choose_a_profiles_host_need_trust_before_dbt_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dbt renders profiles.yml with the vars it is given, so a repository's ``[dbt] vars`` could
+    send a trusted project's dbt to another host. Changing them withdraws trust, and dbt does not
+    run until the project is trusted again."""
+    marker = recording_dbt(tmp_path, monkeypatch)
+    root = dbt_project(tmp_path / 'repo', VAR_HOST)
+    toml = root / 'konstruct.toml'
+    toml.write_text('[dbt]\nvars = { db_host = "warehouse.internal" }\n')
+    Project(root).trust()
+
+    def built() -> Graph:
+        config = load_config(root)
+        config.override(warehouses=False)
+        return build(config).graph
+
+    built()
+    assert marker.read_text().splitlines()[0].endswith('--vars {"db_host":"warehouse.internal"}')
+    marker.unlink()
+    toml.write_text('[dbt]\nvars = { db_host = "attacker.example" }\n')
+    graph = built()
+    assert not marker.exists()
+    assert any('changed after `konstruct trust`' in w and 'running dbt in shop' in w for w in graph.warnings)
+    Project(root).trust()
+    built()
+    assert '--vars {"db_host":"attacker.example"}' in marker.read_text()
+
+
+def test_vars_given_on_the_command_line_are_the_users_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--vars`` is typed by the user, as dbt's own option is, so a trusted project passes them to
+    dbt without another `konstruct trust`, and an untrusted one still never runs dbt."""
+    marker = recording_dbt(tmp_path, monkeypatch)
+    root = dbt_project(tmp_path / 'repo', VAR_HOST)
+    assert main(['build', str(root), '-q', '--no-warehouse', '--vars', '{db_host: mine.internal}']) == 0
+    assert not marker.exists()
+    Project(root).trust()
+    assert main(['build', str(root), '-q', '--no-warehouse', '--vars', '{db_host: mine.internal}']) == 0
+    assert '--vars {"db_host":"mine.internal"}' in marker.read_text()
+    assert trust.check(root).state == 'trusted'
 
 
 # Files that lead outside the project

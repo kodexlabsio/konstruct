@@ -4,8 +4,8 @@ A repository's ``konstruct.toml`` and ``profiles.yml`` can name a warehouse, rea
 variables into its connection and point Konstruct at paths outside the checkout, and its dbt
 project runs its own macros and SQL when dbt runs. Konstruct uses those settings, and runs dbt,
 only once the user has trusted the project: ``konstruct trust`` records a SHA-256 of the
-connection and path settings, and of those that choose what the build fetches, in a file of the
-user's own (``trusted.json`` in the user's configuration directory), and any change to them no
+connection and path settings, and of those that choose what the build fetches and the vars dbt
+is given, in a file of the user's own (``trusted.json`` in the user's configuration directory), and any change to them no
 longer matches the record, so the project
 is untrusted again until it is reviewed and trusted once more. Until then the build skips those
 connections, never expands the environment for them, refuses paths outside the project and
@@ -43,9 +43,10 @@ SETTINGS = ('warehouse', 'usage')
 (:data:`konstruct.engine.config.PATH_SETTINGS`) are recorded with where each leads when that is
 outside the project."""
 
-REQUESTS = {'dbt': ('fetch_packages', 'package_hosts')}
+REQUESTS = {'dbt': ('fetch_packages', 'package_hosts', 'vars')}
 """The keys in tables of ``konstruct.toml`` that choose what the build requests and from where
-(the dbt packages fetched and the hosts they come from), recorded as written."""
+(the dbt packages fetched and the hosts they come from) and what dbt is given (the vars, which
+dbt also renders profiles.yml with, so a var can choose a connection), recorded as written."""
 
 _UNTRUSTED = 'the project is not trusted'
 _ADVICE = 'run `konstruct trust` after reviewing it'
@@ -274,7 +275,9 @@ def _content(
             name = _name(config.config_file, top)
             content[name] = settings
             files.append(name)
-            variables.update(_TOML_VARIABLE.findall(json.dumps(settings, default=str)))
+            # Only connections expand the environment; a var's text is given to dbt as written.
+            expanded = {k: v for k, v in settings.items() if not k.startswith('[')}
+            variables.update(_TOML_VARIABLE.findall(json.dumps(expanded, default=str)))
     found = dbt_projects(config)
     projects.extend(project.name for project in found)
     for path in repository_profiles(config, found):
