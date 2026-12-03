@@ -307,7 +307,7 @@ def test_what_cannot_be_fetched_is_named(tmp_path: Path, github: Path, hub: Path
         'acme/fake_utils: no version of it matches >=1.1.0',
         'http://example.com/acme/plain.git: only a package at an https:// URL of a named host is fetched',
         'https://127.0.0.1/acme/local.git: only a package at an https:// URL',
-        'https://example.com/acme/private.git: a URL with a user name or password is not fetched',
+        'https://example.com/acme/private.git: a URL with a user name, a password, a query or a fragment',
         'https://github.com/acme/missing.git: ',
         'https://github.com/acme/fake-utils.git: it has no branch or tag nope',
         'https://github.com/acme/fake-utils.git: --upload-pack=x is not a branch, tag or commit',
@@ -936,6 +936,76 @@ def test_a_message_shows_no_credential_of_a_url(url: str, shown: str) -> None:
 def test_what_git_says_is_shown_on_one_line() -> None:
     assert packages._said('fatal: no\nsuch \x1b[31mthing\r') == 'no'
     assert packages._said('remote: a\x1b[2J\x07b') == 'remote: a [2J b'
+
+
+@pytest.mark.parametrize(
+    ('url', 'shown'),
+    [
+        ('https://gitlab.com/g/r.git?private_token=SECRET', 'https://gitlab.com/g/r.git'),
+        ('https://gitlab.com/g/r.git#SECRET', 'https://gitlab.com/g/r.git'),
+        ('https://gitlab.com/g/r.git?', 'https://gitlab.com/g/r.git'),
+        ('https://gitlab.com/g/r.git#', 'https://gitlab.com/g/r.git'),
+        ('https://SECRET@gitlab.com/g/r.git', 'https://gitlab.com/g/r.git'),
+        ('https://@gitlab.com/g/r.git', 'https://gitlab.com/g/r.git'),
+        ('https://github.com/acme/r?access_token=SECRET', 'https://github.com/acme/r'),
+        ('https://gitlab.com\\@evil.example.com/g/r.git', 'https://evil.example.com/g/r.git'),
+    ],
+)
+def test_a_git_package_whose_url_could_carry_a_credential_is_not_fetched(
+    tmp_path: Path, hub: Path, monkeypatch: pytest.MonkeyPatch, url: str, shown: str
+) -> None:
+    """A user name, a query or a fragment can hold a token, which git would send to the host and
+    quote in its message when the fetch fails. No dbt package's URL needs one: git is not run,
+    and the warning names the URL without it."""
+    import subprocess
+
+    def never(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError('git was started')
+
+    monkeypatch.setattr(subprocess, 'Popen', never)
+    root = _project(tmp_path / 'shop', f"packages:\n  - git: '{url}'\n")
+    with packages.fetch(root, boundary=root) as found:
+        assert found.packages == []
+        [problem] = found.problems
+    assert problem.startswith(f'{shown}: ')
+    assert problem.endswith('a URL with a user name, a password, a query or a fragment is not fetched')
+    assert 'SECRET' not in problem
+
+
+@pytest.mark.parametrize(
+    ('said', 'shown'),
+    [
+        (
+            "fatal: unable to access 'https://gitlab.com/g/r.git?private_token=SECRETQ1/': "
+            'The requested URL returned error: 302\n',
+            "unable to access 'https://gitlab.com/g/r.git': The requested URL returned error: 302",
+        ),
+        (
+            'fatal: https://gitlab.com/g/r.git?private_token=SECRET/info/refs not valid: '
+            'is this a git repository?\n',
+            'https://gitlab.com/g/r.git not valid: is this a git repository?',
+        ),
+        (
+            "fatal: unable to access 'https://oauth2:SECRET@gitlab.com/g/r.git/': Could not resolve host\n",
+            "unable to access 'https://gitlab.com/g/r.git/': Could not resolve host",
+        ),
+        (
+            "fatal: unable to access 'https://a b:SE CRET@gitlab.com/g/r.git?t=SECRET': no\n",
+            "unable to access 'https://gitlab.com/g/r.git': no",
+        ),
+        (
+            "fatal: repository 'HTTPS://gitlab.com/g/r.git#SECRET' not found\n",
+            "repository 'HTTPS://gitlab.com/g/r.git' not found",
+        ),
+        (
+            'error: a https://x:SECRET@a.example/p?t=SECRET and ssh://SECRET@b.example/q#SECRET.\n',
+            'a https://a.example/p and ssh://b.example/q.',
+        ),
+    ],
+)
+def test_what_git_says_shows_no_credential_of_a_url(said: str, shown: str) -> None:
+    """git quotes the URL it was given when it fails, with whatever the URL holds."""
+    assert packages._said(said) == shown
 
 
 def test_an_entry_in_use_is_not_evicted_and_the_cache_is_kept_within_its_size(
