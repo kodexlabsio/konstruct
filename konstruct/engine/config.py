@@ -5,7 +5,7 @@ files, SQL files, DuckDB files and the warehouse each dbt profile points at.
 
 Example ``konstruct.toml``::
 
-    dialect = "postgres"                  # default: the dbt adapter, profile or warehouse, else inferred
+    dialect = "postgres"                  # default: the dbt adapter, the warehouse, the dbt profile
     default_catalog = "analytics"         # for unqualified tables in Airflow and SQL files
     default_schema = "public"
     exclude = ["scratch/**"]
@@ -1407,20 +1407,6 @@ def discover_warehouses(config: Config, projects: list[DbtProject]) -> list[Ware
     return found
 
 
-_ENV_VAR_CALL = re.compile(
-    r"\{\{\s*env_var\(\s*['\"]([^'\"]+)['\"]\s*(?:,\s*['\"]([^'\"]*)['\"]\s*)?\)\s*(?:\|\s*\w+\s*)?\}\}"
-)
-
-
-def _render_profile_value(value: Any, expand: bool) -> Any:
-    """A profile value with dbt's ``env_var()`` read from the environment. An untrusted profile
-    is never expanded: a value that would read the environment is kept as written."""
-    if isinstance(value, str) and expand:
-        rendered = _ENV_VAR_CALL.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ''), value)
-        return None if '{{' in rendered or '{%' in rendered else rendered
-    return value
-
-
 def _profile_files(project: DbtProject, root: Path) -> list[tuple[Path, bool]]:
     """The profiles.yml files a dbt project's profile can come from, in dbt's order
     (:func:`konstruct.inputs.dbt.profile_paths`), each with whether it is the user's own:
@@ -1442,7 +1428,7 @@ def dbt_projects(config: Config) -> list[DbtProject]:
     from konstruct.inputs import dbt
 
     if config.dbt_projects is not None:
-        return [p for r in config.dbt_projects if (p := dbt.read_project(r))]
+        return [p for r in config.dbt_projects if (p := dbt.read_project(r, config.root))]
     return [p for p in dbt.find_projects(config.root, config.tree()) if not config.excluded(p.root)]
 
 
@@ -1457,29 +1443,15 @@ def repository_profiles(config: Config, projects: list[DbtProject]) -> list[Path
     return list(found)
 
 
-def _read_target(path: Path, name: str, expand: bool) -> dict[str, Any] | None:
-    try:
-        profiles = yamlio.read(path) or {}
-    except (OSError, yaml.YAMLError):
-        return None
-    profile = profiles.get(name) if isinstance(profiles, dict) else None
-    if not isinstance(profile, dict):
-        return None
-    target_name = _render_profile_value(os.environ.get('DBT_TARGET') or profile.get('target', 'dev'), expand)
-    outputs = profile.get('outputs')
-    target = outputs.get(target_name) if isinstance(outputs, dict) and isinstance(target_name, str) else None
-    if not isinstance(target, dict):
-        return None
-    return {k: _render_profile_value(v, expand) for k, v in target.items()}
-
-
 def _dbt_profile_target(project: DbtProject, config: Config) -> tuple[dict[str, Any], bool] | None:
-    """The target of the project's dbt profile, and whether it is trusted: read from the user's
-    own profiles.yml, or from the repository's once it is trusted."""
-    if not project.profile:
+    """The target of the project's dbt profile (:func:`konstruct.inputs.dbt.profile_target`), and
+    whether it is trusted: read from the user's own profiles.yml, or from the repository's once it
+    is trusted. ``[dbt] target`` chooses the target models are rendered for, not the connection, so
+    the target connected to is ``DBT_TARGET``'s, else the profile's."""
+    from konstruct.inputs.dbt import profile_target
+
+    users = dict(_profile_files(project, config.root))
+    chosen = profile_target(project, expand=lambda path: users.get(path, False) or config.trusted)
+    if chosen is None or chosen.output is None:
         return None
-    for path, users in _profile_files(project, config.root):
-        trusted = users or config.trusted
-        if path.is_file() and (target := _read_target(path, project.profile, trusted)) is not None:
-            return target, trusted
-    return None
+    return chosen.output, users.get(chosen.path, False) or config.trusted

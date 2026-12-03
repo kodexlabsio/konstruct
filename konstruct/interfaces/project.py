@@ -557,8 +557,8 @@ class Project:
             run_dbt: Run ``dbt docs generate`` when a project's artefacts are missing or stale.
                 ``None`` follows the configuration (on by default).
             warehouses: Read warehouse metadata. ``False`` builds from files alone.
-            dialect: The SQL dialect, overriding the one taken from dbt or the warehouse, or inferred
-                from the dbt project's files.
+            dialect: The SQL dialect, overriding the one taken from the dbt manifest, the warehouse
+                or the dbt profile.
             config: A configuration to build with instead of reading ``konstruct.toml``.
             packages: Fetch the dbt packages a project without a manifest or ``dbt_packages/``
                 names, so its models render with their macros. ``None`` follows the configuration

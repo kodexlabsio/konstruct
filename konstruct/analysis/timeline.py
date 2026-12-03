@@ -935,7 +935,7 @@ class _Worlds:
         for where, manifest, catalog, inputs, packages in self.manifests:
             if not (root / where / 'dbt_project.yml').is_file():
                 continue
-            project = dbt.read_project(root / where)
+            project = dbt.read_project(root / where, root)
             if project is None:
                 continue
             outside = sorted(

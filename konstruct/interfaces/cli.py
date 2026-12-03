@@ -1836,8 +1836,7 @@ def parser() -> argparse.ArgumentParser:
     )
     build.add_argument(
         '--dialect',
-        help='SQL dialect for sqlglot (default: the dbt adapter, profile or warehouse, else inferred '
-        'from the SQL)',
+        help='SQL dialect for sqlglot (default: the dbt adapter, then the warehouse, then the dbt profile)',
     )
     _vars_option(build, 'the build')
     build.add_argument('--strict', action='store_true', help='exit with status 1 if there are warnings')

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import re
@@ -60,6 +61,9 @@ class DbtProject:
     """What reading ``dbt_project.yml`` left out, for the build to report."""
     outside: list[str] = field(default_factory=list)
     """The resource paths ``dbt_project.yml`` names outside the project, which are not read."""
+    repository: Path | None = None
+    """The root of the repository the project is in, whose profiles.yml files are read only as
+    its own (:func:`profile_paths`); None for the project's own root."""
 
     @property
     def macro_paths(self) -> list[Path] | None:
@@ -109,8 +113,6 @@ class DbtLoad:
     declares one."""
     packages: frozenset[str] = frozenset()
     """The packages whose macros the sandbox renders: those installed, fetched or in the manifest."""
-    adapter: str | None = None
-    """The dialect of the adapter the manifest names, when it names one."""
 
 
 # The names of dbt's context a template calls a method of, which are not packages.
@@ -167,13 +169,14 @@ def find_projects(root: Path, tree: Tree | None = None) -> list[DbtProject]:
     tree = tree or Tree(str(root), sorted(SKIP_DIRS))
     projects = []
     for name, _ in tree.files(patterns=['dbt_project.yml']):
-        project = read_project(Path(name).parent)
+        project = read_project(Path(name).parent, root)
         if project:
             projects.append(project)
     return projects
 
 
-def read_project(root: Path) -> DbtProject | None:
+def read_project(root: Path, repository: Path | None = None) -> DbtProject | None:
+    """The dbt project at ``root``, in the repository at ``repository`` (by default, ``root``)."""
     found = identity(root / 'dbt_project.yml')
     try:
         config = yamlio.read(root / 'dbt_project.yml') or {}
@@ -214,6 +217,7 @@ def read_project(root: Path) -> DbtProject | None:
         paths=paths,
         warnings=warnings,
         outside=outside,
+        repository=repository,
     )
 
 
@@ -235,42 +239,135 @@ built by production, so a model is read as a production target builds it, not as
 def profile_paths(project: DbtProject) -> list[Path]:
     """The profiles.yml files dbt reads the project's profile from, in dbt's order: the one in
     ``DBT_PROFILES_DIR`` (relative to the project, where dbt runs), the project's own, and
-    ``~/.dbt/profiles.yml``. The project's own is left out when it is not a regular file of the
-    project (a symbolic link, or one that leads outside it), so a repository cannot have its
+    ``~/.dbt/profiles.yml``. A file of the repository (the project's own, or one in a folder of the
+    repository ``DBT_PROFILES_DIR`` names) is left out when it is not a regular file of the
+    repository (a symbolic link, or one that leads outside it), so a repository cannot have its
     profile read from elsewhere on the machine; only the user chooses a file outside it."""
+    repository = project.repository or project.root
     found = []
     if os.environ.get('DBT_PROFILES_DIR'):
-        found.append(project.root / os.environ['DBT_PROFILES_DIR'] / 'profiles.yml')
+        named = project.root / os.environ['DBT_PROFILES_DIR'] / 'profiles.yml'
+        # Where it is named, not where a link there leads: a folder of the repository is its own.
+        where = Path(os.path.normpath(named.absolute()))
+        if not where.is_relative_to(repository.absolute()) or _own_file(named, repository):
+            found.append(named)
     own = project.root / 'profiles.yml'
+    return [*found, *([own] if _own_file(own, project.root) else []), Path.home() / '.dbt' / 'profiles.yml']
+
+
+def _own_file(path: Path, root: Path) -> bool:
+    """Whether ``path`` is a regular file, not a symbolic link, that is inside ``root``."""
     try:
-        regular = stat.S_ISREG(os.lstat(own).st_mode) and own.resolve().is_relative_to(project.root.resolve())
+        return stat.S_ISREG(os.lstat(path).st_mode) and path.resolve().is_relative_to(root.resolve())
     except OSError:
-        regular = False
-    return [*found, *([own] if regular else []), Path.home() / '.dbt' / 'profiles.yml']
+        return False
+
+
+_ENV_VAR_CALL = re.compile(
+    r"\{\{\s*env_var\(\s*['\"]([^'\"]+)['\"]\s*(?:,\s*['\"]([^'\"]*)['\"]\s*)?\)\s*(?:\|\s*\w+\s*)?\}\}"
+)
+
+
+def render_profile_value(value: Any, expand: bool) -> Any:
+    """A profile value with dbt's ``env_var()`` read from the environment. An untrusted profile
+    is never expanded: a value that would read the environment is kept as written."""
+    if isinstance(value, str) and expand:
+        rendered = _ENV_VAR_CALL.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ''), value)
+        return None if '{{' in rendered or '{%' in rendered else rendered
+    return value
+
+
+@functools.lru_cache(maxsize=64)
+def _parsed(path: str, stamp: tuple[int, int, int]) -> Any:
+    return yamlio.read(Path(path))
+
+
+def _profiles(path: Path) -> Any:
+    """What a profiles.yml holds, parsed once while the file is unchanged, however many readers
+    ask for it: the dialect, the warehouse connected to and the target models are rendered for."""
+    try:
+        found = path.stat()
+        if not stat.S_ISREG(found.st_mode):
+            return None
+        return _parsed(str(path), (found.st_mtime_ns, found.st_size, found.st_ino))
+    except (OSError, yaml.YAMLError):
+        return None
+
+
+DBT_DEFAULT_TARGET = 'dev'
+"""The target dbt reads when the profile names none."""
+
+
+@dataclass(frozen=True)
+class ProfileTarget:
+    """The target of a dbt project's profile, as :func:`profile_target` chooses it."""
+
+    path: Path
+    """The profiles.yml it was read from."""
+    name: str | None
+    """Its name: ``[dbt] target``, else ``DBT_TARGET``, else the profile's ``target``; None when
+    none names one (its settings are then :data:`DBT_DEFAULT_TARGET`'s) or the name is a template
+    not read."""
+    output: dict[str, Any] | None
+    """Its settings, ``env_var()`` read only where expanded; None when the profile has no such
+    target, or its name is a template not read."""
+    outputs: dict[str, dict[str, Any]]
+    """Every target of the profile, as written."""
+
+
+def profile_target(
+    project: DbtProject,
+    configured: str | None = None,
+    expand: Callable[[Path], bool] | None = None,
+) -> ProfileTarget | None:
+    """The target of the project's dbt profile, the one reader of it: from the first profiles.yml
+    (:func:`profile_paths`) whose profile has the chosen target, else the first that has the
+    profile. The target is ``configured`` (``[dbt] target``), else ``DBT_TARGET``, else the
+    profile's ``target``, else :data:`DBT_DEFAULT_TARGET`. ``expand`` says of each file whether
+    its ``env_var()`` calls may read the environment (by default none may): an unexpanded value
+    is kept as written, and a target's name written as a template names none."""
+    if not project.profile:
+        return None
+    first = None
+    for path in profile_paths(project):
+        profiles = _profiles(path)
+        profile = profiles.get(project.profile) if isinstance(profiles, dict) else None
+        if not isinstance(profile, dict):
+            continue
+        expanded = expand(path) if expand else False
+        given = configured or os.environ.get('DBT_TARGET') or profile.get('target')
+        named = render_profile_value(given, expanded)
+        name = named.strip() if isinstance(named, str) and named.strip() and not _templated(named) else None
+        outputs = profile.get('outputs')
+        outputs = (
+            {str(k): v for k, v in outputs.items() if isinstance(v, dict)}
+            if isinstance(outputs, dict)
+            else {}
+        )
+        output = outputs.get(name or DBT_DEFAULT_TARGET) if name or given is None else None
+        found = ProfileTarget(
+            path,
+            name,
+            None if output is None else {k: render_profile_value(v, expanded) for k, v in output.items()},
+            outputs,
+        )
+        if found.output is not None:
+            return found
+        first = first or found
+    return first
+
+
+def _templated(value: str) -> bool:
+    return '{{' in value or '{%' in value
 
 
 def target_name(project: DbtProject, configured: str | None = None) -> str:
-    """The name ``target.name`` gives in the project's models, as dbt would compile them:
-    ``configured`` (``[dbt] target`` in konstruct.toml), else ``DBT_TARGET``, else the ``target`` of
-    the project's profile in the first profiles.yml that has it (:func:`profile_paths`), else
-    :data:`DEFAULT_TARGET`. A target written as a template is not read: rendering it would read
-    the environment, which a repository's profile may not choose. Only read, as data."""
-    if configured:
-        return configured
-    if os.environ.get('DBT_TARGET'):
-        return os.environ['DBT_TARGET']
-    for path in profile_paths(project) if project.profile else []:
-        try:
-            profiles = yamlio.read(path) if path.is_file() else None
-        except (OSError, yaml.YAMLError):
-            continue
-        profile = profiles.get(project.profile) if isinstance(profiles, dict) else None
-        if isinstance(profile, dict):
-            named = profile.get('target')
-            if isinstance(named, str) and named.strip() and '{{' not in named and '{%' not in named:
-                return named.strip()
-            return DEFAULT_TARGET
-    return DEFAULT_TARGET
+    """The name ``target.name`` gives in the project's models, as dbt would compile them: that of
+    the profile's target (:func:`profile_target`), read as data, else ``configured`` or
+    ``DBT_TARGET``, else :data:`DEFAULT_TARGET` when there is no profile, it names no target, or
+    its target is written as a template, which rendering would read the environment for."""
+    chosen = profile_target(project, configured)
+    return (chosen.name if chosen else None) or configured or os.environ.get('DBT_TARGET') or DEFAULT_TARGET
 
 
 def built_vars(graph: Graph | None) -> dict[str, Any]:
@@ -828,10 +925,9 @@ def load(
     target: str | None = None,
     packages: Sequence[Package] | None = None,
     vars: Mapping[str, Any] | None = None,
-    fallback: str | None = None,
 ) -> DbtLoad | None:
     """Add a dbt project's nodes, columns, tests and exposures to ``graph``, its SQL read in
-    ``dialect``, else that of the manifest's adapter, else ``fallback``. ``keep`` chooses
+    ``dialect``, else that of the manifest's adapter, when sqlglot has one. ``keep`` chooses
     which macro files may be read to render uncompiled models (by default, all); ``target`` is the
     target konstruct.toml names them to be read for (:func:`target_name`); ``packages`` are the
     packages Konstruct fetched for a project without ``dbt_packages/``
@@ -851,8 +947,12 @@ def load(
         graph.warn(f'dbt: {project.name}: no readable manifest at {project.manifest_path}')
         return None
     catalog = read_artefact(project.catalog_path)
-    adapter = dialect_for(manifest.adapter_type())
-    dialect = dialect or adapter or fallback
+    adapter = manifest.adapter_type()
+    if not dialect and adapter and not dialect_for(adapter):
+        graph.warn(
+            f'dbt: {project.name}: adapter type {adapter} is not a dialect Konstruct reads; using the default'
+        )
+    dialect = dialect or dialect_for(adapter)
     root = project.root
     graph_root = Path(str(graph.meta.get('root', root)))
     # The project's {% docs __overview__ %} block, which dbt's documentation site opens on.
@@ -917,7 +1017,6 @@ def load(
         counts=found['counts'],
         semantic=layer if layer['models'] or layer['metrics'] else None,
         packages=frozenset(known),
-        adapter=adapter,
     )
 
 
