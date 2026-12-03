@@ -192,6 +192,141 @@ def test_a_pull_request_merged_through_another_branch_is_compared_with_main_as_i
     assert data['base'] == fork and data['changes']
 
 
+def _unmerged(work: Path) -> None:
+    pass
+
+
+def _merge_commit(work: Path) -> None:
+    git(work, 'merge', '-q', '--no-ff', '--no-edit', 'feat')
+    _step(work, 'README.md', 'After the merge.\n')
+
+
+def _squash(work: Path) -> None:
+    git(work, 'merge', '-q', '--squash', 'feat')
+    git(work, 'commit', '-q', '-m', 'Squash')
+
+
+def _rebase(work: Path) -> None:
+    git(work, 'cherry-pick', 'feat')
+
+
+def _staging(work: Path) -> None:
+    git(work, 'checkout', '-q', '-b', 'staging', 'main')
+    git(work, 'merge', '-q', '--no-ff', '--no-edit', 'feat')
+    git(work, 'checkout', '-q', 'main')
+    _step(work, 'README.md', 'Main moved on.\n')
+    git(work, 'merge', '-q', '--no-ff', '--no-edit', 'staging')
+
+
+def _reverted(work: Path) -> None:
+    _merge_commit(work)
+    git(work, 'revert', '-m', '1', '--no-edit', 'HEAD^')
+
+
+def _fast_forward(work: Path) -> None:
+    git(work, 'reset', '-q', '--hard', 'HEAD^')
+    git(work, 'merge', '-q', '--ff-only', 'feat')
+    _step(work, 'README.md', 'After the merge.\n')
+
+
+def _reverse_merge(work: Path) -> None:
+    """main merged into the pull request's branch, and that branch pushed as main."""
+    git(work, 'checkout', '-q', '-b', 'synced', 'feat')
+    git(work, 'merge', '-q', '--no-ff', '--no-edit', 'main')
+    git(work, 'branch', '-q', '-f', 'main', 'synced')
+    git(work, 'checkout', '-q', 'main')
+    _step(work, 'README.md', 'After the merge.\n')
+
+
+def _step(work: Path, path: str, text: str) -> str:
+    (work / path).write_text(text)
+    git(work, 'add', '-A')
+    git(work, 'commit', '-q', '-m', f'Change {path}')
+    return git(work, 'rev-parse', 'HEAD').strip()
+
+
+@pytest.mark.parametrize(
+    ('merge', 'api'),
+    [
+        (_unmerged, False),
+        (_merge_commit, False),
+        (_squash, False),
+        (_rebase, False),
+        (_staging, False),
+        (_reverted, False),
+        (_fast_forward, True),
+        (_reverse_merge, True),
+    ],
+)
+def test_the_base_is_where_the_pull_request_left_main_however_it_merged(
+    tmp_path: Path, github: Path, monkeypatch: pytest.MonkeyPatch, merge: Any, api: bool
+) -> None:
+    """The pull request branched from c0, and main moved on to c1 before it merged. The base is c0
+    whichever way it merged; a head on main's own first-parent line gives no sign of where the pull
+    request began, so only the API's base can say."""
+    work = tmp_path / 'work'
+    (work / 'models').mkdir(parents=True)
+    git(work, 'init', '-q', '-b', 'main')
+    (work / 'dbt_project.yml').write_text(PROJECT)
+    (work / 'models' / 'a.sql').write_text('select 1 as x\n')
+    commit(work, 'c0', 'Ada', '2026-01-05T10:00:00+00:00')
+    c0 = git(work, 'rev-parse', 'HEAD').strip()
+    git(work, 'checkout', '-q', '-b', 'feat')
+    _step(work, 'models/a.sql', 'select 2 as x\n')
+    git(work, 'checkout', '-q', 'main')
+    _step(work, 'README.md', 'c1\n')
+    merge(work)
+    bare = _publish(work, github)
+    git(work, 'push', '-q', str(bare), 'feat:refs/pull/7/head')
+    pull = PullRequest('acme', 'shop', 7)
+    if api:
+        with (
+            pytest.raises(FetchError, match="cannot be told from git; review it with GitHub's API"),
+            fetch(pull),
+        ):
+            pass
+        monkeypatch.setattr(pull_request, '_api', lambda path: {'base': {'ref': 'main', 'sha': c0}})
+    with fetch(pull) as fetched:
+        assert fetched.base == c0
+
+
+def test_a_base_the_api_cannot_vouch_for_is_refused(
+    tmp_path: Path, github: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A base after the head, as main's tip is once a fast-forward merge has gone on: the review
+    says it cannot tell the base rather than compare the head with itself."""
+    work = tmp_path / 'work'
+    (work / 'models').mkdir(parents=True)
+    git(work, 'init', '-q', '-b', 'main')
+    (work / 'dbt_project.yml').write_text(PROJECT)
+    (work / 'models' / 'a.sql').write_text('select 1 as x\n')
+    commit(work, 'c0', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(work, 'checkout', '-q', '-b', 'feat')
+    _step(work, 'models/a.sql', 'select 2 as x\n')
+    git(work, 'checkout', '-q', 'main')
+    git(work, 'merge', '-q', '--ff-only', 'feat')
+    tip = _step(work, 'README.md', 'After the merge.\n')
+    bare = _publish(work, github)
+    git(work, 'push', '-q', str(bare), 'feat:refs/pull/7/head')
+    monkeypatch.setattr(pull_request, '_api', lambda path: {'base': {'ref': 'main', 'sha': tip}})
+    with (
+        pytest.raises(FetchError, match='its head is on the first-parent line of main'),
+        fetch(PullRequest('acme', 'shop', 7)),
+    ):
+        pass
+
+
+def test_without_the_api_the_default_branch_is_said_to_be_the_base_branch(
+    tmp_path: Path, github: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _served(tmp_path, github)
+    assert main(['-q', 'review', PULL, '--json']) == 0
+    assert (
+        "GitHub's API did not name the base branch of acme/shop#7, so it is compared with the default "
+        'branch, main'
+    ) in capsys.readouterr().err.replace('\n  ', ' ')
+
+
 @pytest.mark.parametrize(
     ('path', 'before', 'after', 'model', 'was'),
     [

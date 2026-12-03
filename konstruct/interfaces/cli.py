@@ -1038,6 +1038,8 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
             # The packages the build fetches are kept until the review has rendered both sides.
             packages.held() as held,
         ):
+            for note in fetched.notes:
+                console.warn(note)
             for other in fetched.others:
                 console.info(f'{pull.name} also changes SQL in {other}; review it with --project-dir {other}')
             # The repository's own connections, paths and plugins are never used, and dbt never runs.
