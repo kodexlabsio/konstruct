@@ -401,7 +401,7 @@ class Config:
         root = self.root.resolve()
         kept = []
         for path in files:
-            if path.resolve().is_relative_to(root):
+            if within(path, root):
                 kept.append(path)
                 continue
             link = _outside_link(path, root)
@@ -451,6 +451,16 @@ class Config:
         if not isinstance(listed, list) or not all(isinstance(p, str) for p in listed):
             raise ConfigError(f'[{name}] paths must be a list of paths')
         return [self.root / p for p in listed]
+
+
+def within(path: Path, root: Path) -> bool:
+    """Whether ``path``, with its links followed, is under ``root`` (a resolved path). A path that
+    cannot be resolved (a link that leads to itself) leads nowhere, so it is within: opening it
+    fails as for a file that is not there."""
+    try:
+        return path.resolve().is_relative_to(root)
+    except (OSError, RuntimeError):  # RuntimeError: a loop of links, before Python 3.13
+        return True
 
 
 def _outside_link(path: Path, root: Path) -> Path:

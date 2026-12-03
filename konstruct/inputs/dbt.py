@@ -486,7 +486,8 @@ def invocation(manifest_path: Path) -> str | None:
 
 def _vars_record(project: DbtProject) -> tuple[Path, str] | None:
     """Where the vars of the project's manifest are recorded, and the manifest's resolved path,
-    which names the record; None where the user has no cache (in CI)."""
+    which names the record; None where the user has no cache (in CI), or where the manifest's path
+    cannot be resolved (a link that leads to itself), as for a manifest that is not there."""
     import hashlib
 
     from konstruct.engine import snapshot
@@ -494,7 +495,10 @@ def _vars_record(project: DbtProject) -> tuple[Path, str] | None:
     directory = snapshot.user_cache(VARS_CACHE)
     if directory is None:
         return None
-    manifest = str(project.manifest_path.resolve())
+    try:
+        manifest = str(project.manifest_path.resolve())
+    except (OSError, RuntimeError):  # RuntimeError: a loop of links, before Python 3.13
+        return None
     return (
         directory / f'{hashlib.sha256(manifest.encode("utf-8", "surrogateescape")).hexdigest()}.json',
         manifest,
