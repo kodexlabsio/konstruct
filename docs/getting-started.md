@@ -23,6 +23,12 @@ For a warehouse extra, name it in the requirement, for example
 `uv tool install "konstruct[snowflake] @ git+https://github.com/kodexlabsio/konstruct"` (or `[bigquery]`, `[databricks]`, `[trino]`, `[rdf]` for SKOS and OWL vocabularies, `[all]`).
 To pin a release, add its tag: `git+https://github.com/kodexlabsio/konstruct@v0.8.0`. Each [release](https://github.com/kodexlabsio/konstruct/releases) also has wheels attached, which install without compiling: for Linux on x86_64, aarch64, ppc64le, s390x, riscv64 and loongarch64 (glibc 2.28 or newer, 2.31 for riscv64 and 2.36 for loongarch64), for macOS on Apple silicon and Intel, and for Windows on x64 and arm64. Install one with `uv tool install <wheel URL or file>`. Each file attached, the sdist and the CycloneDX SBOM of the locked dependencies too, has a signed build provenance attestation; `gh attestation verify <file> -R kodexlabsio/konstruct` checks a downloaded file.
 
+To see what Konstruct finds before pointing it at a repository of your own, review a public dbt pull request on GitHub. Konstruct fetches only the dbt project's files from git, runs nothing from the repository, and prints which business numbers the change gives a new meaning (see [A Pull Request on GitHub](guide/github-action.md#a-pull-request-on-github)):
+
+```bash
+uvx --from git+https://github.com/kodexlabsio/konstruct konstruct review https://github.com/derekschultz/nhl-data-pipeline/pull/3
+```
+
 Then, in a repository with dbt models, SQL, DAGs or a warehouse:
 
 ```bash

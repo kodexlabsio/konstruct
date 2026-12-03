@@ -106,6 +106,22 @@ and for one that only adds a column:
 
 `konstruct review --base origin/main --format markdown` prints the same comment without the data effect, and `konstruct verify --effect --base origin/main --seeds --format markdown` with it (see [The Effect of a Pull Request](verify.md#the-effect-of-a-pull-request)).
 
+## A Pull Request on GitHub
+
+`konstruct review` also reviews a public pull request on GitHub, given by its URL or as `OWNER/REPO#N`, without a clone of your own:
+
+```bash
+konstruct review https://github.com/OWNER/REPO/pull/N
+```
+
+It prints the review as above, in any `--format`, with `--json-file` and `--comment` as for a local change. Konstruct clones the repository into a temporary directory without its files' contents (a blobless partial clone), fetches the pull request's head, checks out only the dbt project's directory, at the base and at the head, compares them, and removes the clone. Nothing from the repository runs: no dbt, no package installation, and none of the warehouse connections, paths or plugins its `konstruct.toml` names, as for a project you have not trusted; Git LFS files stay as the pointers the commits hold.
+
+- **The base** is the merge base of the head with the pull request's base branch, which GitHub's REST API names, with the token in `GITHUB_TOKEN` when it is set. When the API cannot be reached, the base branch is the repository's default branch. A pull request that was merged with a merge commit is compared with the base branch as it was when it merged.
+- **The dbt project** is the one whose SQL files the pull request changes most. `--project-dir DIR` picks another, by its directory in the repository, and Konstruct names the other projects whose SQL the pull request changes.
+- **Limits.** `--max-size MB` (default 500) bounds the temporary clone on disk and `--timeout SECONDS` (default 600) the time fetching takes; reaching either stops the review with a message naming the option to raise.
+
+A private repository, a pull request that does not exist, a repository with no `dbt_project.yml` and a pull request that changes no SQL file each end with a message and exit status 1. For a private repository, clone it and run `konstruct review --base` in the clone.
+
 ## The Data Effect
 
 `effect` says what the data effect runs on, always through `konstruct verify`: each side of a change must be a single query that only reads, and nothing is written to a warehouse.
