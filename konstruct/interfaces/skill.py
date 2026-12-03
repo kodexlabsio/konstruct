@@ -35,6 +35,7 @@ file in another encoding is found in its bytes, and the rest of the file is kept
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -296,9 +297,16 @@ def _leads_somewhere(link: Path) -> bool:
     """Whether a link to nothing yet leads where a file can be made: into a directory, not round
     a loop of links."""
     try:
-        return link.resolve().parent.is_dir()
-    except (OSError, RuntimeError):  # a loop: RuntimeError before Python 3.13, OSError since
+        link.stat()
+        return True
+    except OSError as error:
+        if error.errno == errno.ELOOP:  # a loop, which resolve() stopped raising on in Python 3.14
+            return False
+    try:
+        target = link.readlink()
+    except OSError:
         return False
+    return (target if target.is_absolute() else link.parent / target).parent.is_dir()
 
 
 def _generated(path: Path, content: str, force: bool) -> _Change:
