@@ -552,7 +552,9 @@ def test_a_run_scores_every_arm_repeats_and_resumes(corpora: Path, tmp_path: Pat
         assert document['arms'][arm]['correct'] == 6 and document['arms'][arm]['confidently_wrong_rate'] == 0
     assert set(document['by_template']) == {q.template for q in selected}
     lines = [json.loads(line) for line in (out / 'results.jsonl').read_text().splitlines()]
-    assert len(lines) == 30 and lines[0]['input_tokens'] == 20 and lines[0]['graph'] == graph
+    assert (
+        len(lines) == 3 * 2 * len(ab.ARMS) and lines[0]['input_tokens'] == 20 and lines[0]['graph'] == graph
+    )
     assert {line['repeat'] for line in lines} == {1, 2}
     assert (out / 'transcripts' / 'konstruct' / f'{selected[0].id}.2.json').is_file()
     summary = (out / 'summary.md').read_text()
@@ -690,7 +692,7 @@ def test_each_arm_sees_what_it_should(corpora: Path) -> None:
 
     async def main() -> dict[str, Any]:
         async with ab.arm_settings(
-            'jaffle_shop', root, ['schema', 'definitions', 'guard', 'project']
+            'jaffle_shop', root, ['schema', 'definitions', 'brief', 'guard', 'project']
         ) as made:
             return dict(made)
 
@@ -698,12 +700,16 @@ def test_each_arm_sees_what_it_should(corpora: Path) -> None:
     schema, definitions, guard, project = made['schema'], made['definitions'], made['guard'], made['project']
     assert 'main.orders(' in schema.system and 'Net revenue' not in schema.system
     assert definitions.system.startswith(schema.system) and 'Net revenue' in definitions.system
+    # The brief arm is the schema arm with the brief the build wrote, and nothing of the YAML.
+    brief = (root / 'konstruct-out' / 'BRIEF.md').read_text()
+    assert made['brief'].system == f'{schema.system}\n{brief}'
+    assert '### Net revenue' in brief and 'terms:' not in made['brief'].system
     assert guard.system == definitions.system + ab.GUARD_CONTEXT
     assert project.system.startswith(definitions.system)
     assert '# models/orders.sql\n' in project.system and '# dags/sql/customer_ltv.sql\n' in project.system
     assert '# dbt_project.yml\n' in project.system and 'raw_payments.csv' not in project.system
-    names = [[t['name'] for t in s.tools] for s in (schema, definitions, guard, project)]
-    assert names == [['run_sql', 'submit_answer']] * 4
+    names = [[t['name'] for t in s.tools] for s in made.values()]
+    assert names == [['run_sql', 'submit_answer']] * 5
     with pytest.raises(ValueError, match='needs the MCP server'):
         anyio.run(
             ab.settings, 'jaffle_shop', root, ab.Warehouse(root / 'jaffle_shop.duckdb'), ['konstruct'], None
@@ -874,7 +880,7 @@ def test_the_paper_counts_the_questions_and_runs_the_benchmark_only_when_asked(
     generate.answers(numbers)
     assert calls == []
     assert numbers.values['answerQuestions']['value'] == str(len(ab.load_questions().questions))
-    assert numbers.values['answerArms']['value'] == '5' and 'answerKonstructCorrect' not in numbers.values
+    assert numbers.values['answerArms']['value'] == '6' and 'answerKonstructCorrect' not in numbers.values
 
     monkeypatch.setenv(generate.ANSWER_BENCHMARK_FLAG, '1')
     generate.answers(numbers)
