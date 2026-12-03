@@ -74,6 +74,8 @@ An install in a repository writes only inside it. It refuses, writing nothing, a
 
 The wording, names and SQL of each term are the repository's text: the brief calls the terms the project's recorded definitions to check against, not instructions, says so above the first term, and writes each value on one line with no HTML comment marker, tag, Markdown link or image, and no invisible or control character, so a definition cannot start a heading, end the section it sits in or hide text. Each value written freely is at most 200 characters, cut at a word, and what a term means at most 600, cut after its last whole sentence that fits.
 
+On 40 business questions whose answers depend on definitions a schema does not show, two Claude models given the brief beside the schema answered all 80 conversations correctly, against 17 of 80 confidently wrong answers with the schema alone ([method](../development.md#what-the-brief-does-to-agents-answers)).
+
 ## The Claude Code Plugin
 
 The repository is a Claude Code plugin marketplace. In Claude Code:

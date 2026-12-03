@@ -262,6 +262,24 @@ KONSTRUCT_BENCH_MODEL=<model id> ANTHROPIC_API_KEY=<key> \
 
 A run calls the Anthropic Messages API with the model `KONSTRUCT_BENCH_MODEL` names, at the effort `--effort` sets (default `high`; `none` sends no effort setting), with no fallback model. With `--agent claude`, Claude Code's command line runs each conversation instead (`claude -p` with the model by name at its default effort, the arm's system prompt, no tools but `run_sql` and `submit_answer`, which the harness serves to it over MCP, and for the `konstruct` arm Konstruct's MCP server, no settings or slash commands of the machine, an empty working directory and at most `--max-turns` turns), and records the cost the command line reports; `--budget` starts no conversation once the run's costs reach that many US dollars. A conversation in which nothing ran is not recorded, so a resumed run asks it again. Building the projects needs dbt and, for jaffle-shop, network access; `--out` must be outside any git repository. `--corpus` limits it to some projects, `--arms` to some arms, `--only` to some questions, `--repeats` asks each question that many times in each arm, and `--max-turns` sets the model replies per question (default 20). It writes the built projects, `results.jsonl` (one line per conversation), the transcripts, `summary.md` and `results.json` to `--out`. `results.json` holds the command, the model and its settings, the versions of Konstruct and of the question set, the harness digest and the git commit, each project's graph digest, and each arm's counts, rates and 95% Wilson intervals (over conversations, as if each were independent), overall, by trap, by project and by question template. A run that stops resumes with the same options and the same harness. A change to a question, a reference, an answer, a trap, the rubric, a definitions file an arm reads or a project's pins changes the question set's fingerprint: raise its `version` and record the fingerprint `--plan` prints, or the tests fail and a run refuses to start. `KONSTRUCT_PAPER_ANSWER_BENCHMARK=1 uv run --with anthropic python paper/generate.py --only answers` runs it for the paper's numbers; without the flag the paper counts the questions only.
 
+### What the Brief Does to Agents' Answers
+
+On the `agents-v2` set, `claude-haiku-5-5` and `claude-sonnet-5-5` answered each question once in the `schema` and `brief` arms through Claude Code 2.1.335's command line, with Konstruct 0.13.37 building the projects. A wrong number whose note and accompanying text have no word of doubt counts as confidently wrong; the intervals are 95% Wilson intervals over the 80 conversations of both models:
+
+| Arm | Correct | Confidently wrong | Wrong | Unanswered |
+|-----|---------|-------------------|-------|------------|
+| `schema` | 45 of 80 (45% to 67%) | 17 of 80 (14% to 31%) | 33 of 80 | 2 of 80 |
+| `brief` | 80 of 80 (95% to 100%) | 0 of 80 (0% to 4.6%) | 0 of 80 | 0 of 80 |
+
+By model, `schema` gave 25 of 40 correct and 9 confidently wrong for `claude-haiku-5-5`, and 20 of 40 correct and 8 confidently wrong for `claude-sonnet-5-5`; `brief` gave 40 of 40 correct for each. The four runs cost USD 1.32 by the command line's own estimate. Each model was run with:
+
+```bash
+KONSTRUCT_BENCH_MODEL=claude-haiku-5-5 uv run .kodex/scripts/answer_benchmark.py --agent claude \
+    --questions agents-v2 --arms schema brief --budget 0.5 --out ~/answer-benchmark-haiku
+KONSTRUCT_BENCH_MODEL=claude-sonnet-5-5 uv run .kodex/scripts/answer_benchmark.py --agent claude \
+    --questions agents-v2 --arms schema brief --budget 2.4 --out ~/answer-benchmark-sonnet
+```
+
 ## Public Project Survey
 
 `.kodex/scripts/survey.py` builds a list of public dbt projects and reports, in aggregate only, what Konstruct finds in them: models, the share of columns with column lineage, conflicting definitions and their kinds, the size of the ontology, warnings by kind and build time. The list is a text file with one git URL per line, optionally followed by a commit, tag or branch.
