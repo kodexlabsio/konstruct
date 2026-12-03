@@ -588,6 +588,9 @@ def load(
     if found['run_hooks']:
         # on-run-start and on-run-end: SQL dbt runs around the build, which can change any table.
         graph.meta.setdefault('dbt_run_hooks', {})[project.name] = found['run_hooks']
+    if found['build_macros']:
+        # Macros of the project or a package that replace how dbt creates views and tables.
+        graph.meta.setdefault('dbt_build_macros', {})[project.name] = found['build_macros']
     if found['unrendered']:
         by_name, by_package, sources = found['tables']
         for at, raw in found['unrendered'].items():

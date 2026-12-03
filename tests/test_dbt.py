@@ -218,6 +218,51 @@ def test_a_test_records_what_decides_whether_passing_it_proves_its_claim(tmp_pat
     assert proven == {'own', 'fetched'}
 
 
+def test_macros_that_change_how_models_are_built_are_recorded(tmp_path: Path) -> None:
+    """A macro of the project or an installed package that replaces how dbt creates a view or a
+    table (``*create_view_as``, ``*create_table_as``, ``get_create_view_as_sql``,
+    ``get_create_table_as_sql``) or a view or table materialization can write other rows than a
+    model's query makes. dbt's own and an adapter's macros, which no package installs, do not."""
+
+    def macro(package: str, name: str) -> tuple[str, dict[str, Any]]:
+        unique_id = f'macro.{package}.{name}'
+        return unique_id, {
+            'unique_id': unique_id,
+            'name': name,
+            'package_name': package,
+            'original_file_path': f'macros/{name}.sql',
+        }
+
+    macros = dict(
+        macro(package, name)
+        for package, name in (
+            ('shop', 'duckdb__create_view_as'),
+            ('shop', 'cents_to_dollars'),
+            ('dbt', 'get_create_view_as_sql'),
+            ('dbt', 'materialization_view_default'),
+            ('dbt_duckdb', 'duckdb__create_table_as'),
+            ('rebuilt', 'materialization_table_default'),
+            ('rebuilt', 'get_create_table_as_sql'),
+            ('elsewhere', 'default__create_table_as'),
+        )
+    )
+    (tmp_path / 'dbt_packages' / 'rebuilt').mkdir(parents=True)
+    (tmp_path / 'target').mkdir()
+    (tmp_path / 'target' / 'manifest.json').write_text(
+        json.dumps({'metadata': {'adapter_type': 'duckdb'}, 'nodes': {}, 'macros': macros})
+    )
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\n')
+    graph = Graph()
+    dbt.load(dbt.find_projects(tmp_path)[0], graph, dialect=None)
+    assert graph.meta['dbt_build_macros'] == {
+        'shop': [
+            'macro.shop.duckdb__create_view_as',
+            'macro.rebuilt.materialization_table_default',
+            'macro.rebuilt.get_create_table_as_sql',
+        ]
+    }
+
+
 def test_exposures(loaded: tuple[Graph, dbt.DbtLoad]) -> None:
     graph, _ = loaded
     exposure = graph.nodes['exposure.jaffle_shop.customer_dashboard']
