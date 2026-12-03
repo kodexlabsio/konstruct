@@ -182,6 +182,19 @@ def test_star_over_an_unknown_relation_uses_the_columns_the_query_asks_for() -> 
         ('with s as (select * from raw.unknown) select s.*, 1 as one from s', True),
         ('with s as (select * from raw.unknown) select a from s union all select * from raw.other', True),
         ('with s as (select * from raw.unknown) select * from (select a from s) x', False),
+        # A subquery in the select list whose star is a column of the output, as an array of
+        # structs or a struct, and a struct of a relation's star.
+        (
+            'select k.id, array(select as struct * from raw.unknown t where t.kid = k.id) as items '
+            'from raw.other k',
+            True,
+        ),
+        ('select k.id, (select as struct * from raw.unknown limit 1) as one from raw.other k', True),
+        ('with a as (select * from raw.unknown) select struct(a.*) as s from a', True),
+        ('select struct(t.*) as s from raw.unknown t', True),
+        # A subquery in the select list that names its column, and a star an aggregate counts.
+        ('select k.id, (select max(t.x) from raw.unknown t) as top from raw.other k', False),
+        ('with a as (select * from raw.unknown) select count(*) as n from a', False),
     ],
 )
 def test_a_star_over_unknown_columns_is_warned_of_only_where_it_reaches_the_output(
@@ -189,7 +202,7 @@ def test_a_star_over_unknown_columns_is_warned_of_only_where_it_reaches_the_outp
 ) -> None:
     """A query's columns are all known when its output names each one, whatever a CTE or
     subquery's star reads on the way: a model that reads them then expands a star over it."""
-    result = one(sql, schema={})
+    result = one(sql, schema={}, dialect='bigquery')
     assert any(e.startswith('SELECT * over relations with unknown columns') for e in result.errors) is warned
 
 
