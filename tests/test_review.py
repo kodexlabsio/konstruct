@@ -3508,3 +3508,81 @@ def test_a_left_join_to_a_grouping_compared_otherwise_can_repeat_rows(tmp_path: 
     assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
+
+
+_MID_COUNTS = (
+    "select active, count(*) as group_count, sum(w) as total_w from {{ ref('mid') }} group by active\n"
+)
+# Each case: the seeds, the models after base_groups (the counts last, reading ``mid``), and whether
+# the counts move in DuckDB when base_groups leaves rows out of a query it left joins (``joined``),
+# or out of its own rows (``filtered``).
+THROUGH_A_MODEL: dict[str, tuple[dict[str, str], str, str, str, bool]] = {
+    'passed_on': (_ALIKE, 'joined', "select * from {{ ref('base_groups') }}", _MID_COUNTS, False),
+    'filtered_passed_on': (_ALIKE, 'filtered', "select * from {{ ref('base_groups') }}", _MID_COUNTS, True),
+    'distinct': (
+        _ALIKE,
+        'joined',
+        "select distinct active, w, last_day from {{ ref('base_groups') }}",
+        _MID_COUNTS,
+        True,
+    ),
+    'grouped': (
+        _ALIKE,
+        'joined',
+        "select active, last_day, max(w) as w from {{ ref('base_groups') }} group by active, last_day",
+        _MID_COUNTS,
+        True,
+    ),
+    'union': (
+        _ALIKE,
+        'joined',
+        "select active, w, last_day from {{ ref('base_groups') }} union select 'zz' as active, 0 as w, null",
+        _MID_COUNTS,
+        True,
+    ),
+    'limited': (
+        _ALIKE,
+        'joined',
+        "select * from {{ ref('base_groups') }} order by last_day nulls last limit 2",
+        _MID_COUNTS,
+        True,
+    ),
+    'exists': (
+        _ALIKE,
+        'joined',
+        "select * from {{ ref('base_groups') }} b where exists "
+        "(select 1 from {{ ref('raw_att') }} a where a.parent_id = b.id and a.day = b.last_day)",
+        _MID_COUNTS,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(THROUGH_A_MODEL))
+def test_a_count_of_rows_moves_with_the_rows_of_every_model_on_its_way(tmp_path: Path, case: str) -> None:
+    """A count of rows (``count(*)``) reads no column, so its rows are all that decide it, and they
+    are the rows of every model on its way to source, not only the one it reads: a filter added two
+    models up moves it (``filtered_passed_on``). A filter inside a query that model left joins by
+    its key leaves the rows as they were while nothing after the join reads its values
+    (``passed_on``); a model on the way that merges, keeps or matches rows by them, with a DISTINCT,
+    a GROUP BY, a UNION, an ORDER BY with a LIMIT or a correlated EXISTS, moves the count and every
+    number over those rows."""
+    seeds, where, mid, fct, moves = THROUGH_A_MODEL[case]
+    base = _PLAIN_HEAD.replace('WHERE ', '')
+    head = (
+        _PLAIN_HEAD.replace('WHERE', 'where present = 1') if where == 'joined' else base + 'where g.w > 10\n'
+    )
+    before = _duck(tmp_path, seeds, {'base_groups': base, 'mid': mid}, fct)
+    after = _duck(tmp_path, seeds, {'base_groups': head, 'mid': mid}, fct)
+    moved = {
+        name
+        for i, name in COUNTED
+        if sorted((r[0], r[i]) for r in before) != sorted((r[0], r[i]) for r in after)
+    }
+    assert moved == ({name for _, name in COUNTED} if moves else set()), moved
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()}
+    files |= {'models/base_groups.sql': base, 'models/mid.sql': mid, 'models/fct.sql': fct}
+    result = _shop(tmp_path / 'shop', files, {'models/base_groups.sql': head}).review('main')
+    assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
