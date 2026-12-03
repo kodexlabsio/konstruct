@@ -426,6 +426,9 @@ def test_models_dbt_disables_are_left_out_without_a_manifest(tmp_path: Path) -> 
         'gql_orders': "{{ config(enabled=var('api', 'rest') == var('api_override', 'graphql')) }}\nselect 1 as id",
         'both': "{{ config(enabled=(var('use_returns', true) or var('api') in ['rest'])) }}\nselect 1 as id",
         'unknown': "{{ config(enabled=fivetran_utils.enabled_vars(['x'])) }}\nselect 1 as id",
+        # Jinja that is not Python (`~`) beside enabled, and a macro that returns a boolean.
+        'prefixed': "{{ config(enabled=var('use_returns', true), schema=var('prefix', 'x') ~ '_dq') }}\nselect 1",
+        'flagged': "{{ config(\n  enabled = shop.flag('use_returns') and flag('api_on', true)\n) }}\nselect 1",
         'legacy/old_orders': 'select 1 as id',
         'legacy/kept': '{{ config(enabled=True) }}\nselect 1 as id',
         'hidden': 'select 1 as id',
@@ -433,6 +436,10 @@ def test_models_dbt_disables_are_left_out_without_a_manifest(tmp_path: Path) -> 
     for name, sql in files.items():
         (models / f'{name}.sql').write_text(sql)
     (models / 'schema.yml').write_text('models:\n  - name: hidden\n    config:\n      enabled: false\n')
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'flag.sql').write_text(
+        '{% macro flag(name, default=false) %}{% do return(var(name, default)) %}{% endmacro %}'
+    )
     project = dbt.find_projects(tmp_path)[0]
     loaded = dbt.load(project, Graph(), dialect=None)
     assert loaded is not None

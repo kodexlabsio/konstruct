@@ -327,19 +327,31 @@ def _config_call(raw: str) -> dict[str, Any]:
 
 
 def _config_enabled(raw: str) -> str | None:
-    """The text of the ``enabled`` argument of a model's ``{{ config(...) }}``, a Jinja expression
-    that is only read here; None when no call gives one."""
-    found = None
-    for match in _CONFIG.finditer(raw):
-        try:
-            call = ast.parse(match[1], mode='eval').body
-        except (SyntaxError, ValueError, RecursionError):
-            continue
-        if isinstance(call, ast.Call):
-            for keyword in call.keywords:
-                if keyword.arg == 'enabled':
-                    found = ast.get_source_segment(match[1], keyword.value) or found
-    return found
+    """A template that renders the ``enabled`` argument of a model's ``{{ config(...) }}``, or
+    ``none`` when the call gives none; None when the model has no ``config()`` call. The call is
+    read as Jinja, not as Python: its other arguments may use what only Jinja has, such as ``~``."""
+    calls = [match[1] for match in _CONFIG.finditer(raw)]
+    if not calls:
+        return None
+    # The last call that gives enabled wins, as each call of dbt's config() updates the one before.
+    return (
+        _ENABLED
+        + ''.join(
+            '{%- set given = konstruct_'
+            + call
+            + ' -%}{%- if given is not none %}{% set found.value = given %}'
+            '{% endif -%}'
+            for call in calls
+        )
+        + '{{ found.value }}'
+    )
+
+
+# Keeps the enabled argument of a config() call, the template's own value, apart from its text.
+_ENABLED = (
+    '{%- macro konstruct_config() -%}{{ return(kwargs.enabled if "enabled" in kwargs else none) }}'
+    '{%- endmacro -%}{%- set found = namespace(value=none) -%}'
+)
 
 
 def _depends_on(
@@ -816,12 +828,14 @@ class _Enabled:
         package enables one of two versions of a model by a var), else by ``declared``, its YAML
         entry's ``config``, else by dbt_project.yml. A value the sandbox cannot render, such as a
         call of a package's macro that is not installed, leaves the model enabled."""
-        given = _config_enabled(raw)
-        if given is not None:
+        template = _config_enabled(raw)
+        if template is not None:
             try:
-                return self.truth(render('{{ ' + given + ' }}'))
+                given = render(template)
             except ValueError:
                 return True
+            if given != 'None':
+                return self.truth(given)
         entry: dict[str, Any] = {'name': Path(path).stem}
         if isinstance(declared, dict):
             entry['config'] = declared
