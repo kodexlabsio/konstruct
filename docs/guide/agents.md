@@ -49,17 +49,17 @@ Reinstalling is safe. Generated files (skills, the subagent and the rules) end w
 
 ## The Business Definitions Brief
 
-Each `konstruct build` writes `konstruct-out/BRIEF.md`: the business terms the project itself declares, in `definitions.yml`, a vocabulary, an Apache Ossie model or dbt's semantic layer (ontology pack terms are left out), in a form small enough for an agent to keep in context. For each term it gives:
+Each `konstruct build` writes `konstruct-out/BRIEF.md`: the business terms the project itself declares, in `definitions.yml`, a vocabulary, an Apache Ossie model or its own dbt package's semantic layer, in a form small enough for an agent to keep in context. Ontology pack terms, the metrics of an installed dbt package and the measures of dbt's semantic layer (only its metrics are queried) are left out. For each term it gives:
 
-- its status, owner and approval date (a term of dbt's semantic layer is `declared`), its synonyms and its definition;
-- `sql`: the query `konstruct compile-metric` writes for it, which reads the column that holds the term and applies every filter its definition requires, or for a metric of dbt's semantic layer its formula composed to the model's columns. A metric whose formula SQL cannot state from the model alone (a cumulative metric, for instance) says so instead;
-- `filters`, `grain`, `unit` and `exceptions`, as the definition writes them;
+- its status (a term of dbt's semantic layer is `declared`) and, for an approved or agreed term, its owner, approval date, synonyms and definition;
+- `sql`: the query `konstruct compile-metric` writes for it, which reads the column that holds the term and applies every filter its definition requires, or for a metric of dbt's semantic layer its formula composed to the model's columns, grouped by the time dimension the metric is aggregated by (its `agg_time_dimension`, at its granularity), so a balance such as monthly recurring revenue is never added up over every day. A metric whose formula SQL cannot state from the model alone (a cumulative metric, or one with a filter template Konstruct could not render, which is named) says so instead;
+- `filters` and `grain` (for a dbt metric, its time dimension and granularity), and for an approved or agreed term `unit` and `exceptions`;
 - `held in`: the columns that hold it;
-- `not`: the columns that compute it another way, as `konstruct conflicts` finds them among the columns the project's terms bind, with how each differs, and `two ways` where two columns the term itself binds compute it differently.
+- `not`: the columns that compute it another way, as `konstruct conflicts` finds them among the columns the project's terms bind, with what each does differently; `two ways` where two columns the term binds compute it differently, or where a dbt metric and a documented model of the project compute it differently, naming both.
 
-Retired terms follow, each with the columns that must no longer be used for it. The brief stays under 12,000 characters. When the terms do not fit, approved terms come first, then agreed and declared ones, then drafts; within each, a term with a required filter or a column that computes it another way comes first, then measures, then the terms whose columns are read most. The terms left out are named, and `konstruct define` gives each.
+Retired terms follow, each with the columns that must no longer be used for it. The brief stays under 12,000 characters, and one term's entry under 2,500: a longer entry is left out and named, and the others are kept. When the terms do not fit, approved terms come first, then agreed and declared ones, then drafts; within each, a term with a required filter or a column that computes it another way comes first, then measures, then the terms whose columns are read most. The terms left out are named, and `konstruct define` gives each.
 
-With `--target`, `konstruct install` puts the brief where each agent reads it in every conversation:
+With `--target`, `konstruct install` puts the brief the last build wrote where each agent reads it in every conversation:
 
 | Agent | Where |
 |-------|-------|
@@ -68,9 +68,11 @@ With `--target`, `konstruct install` puts the brief where each agent reads it in
 | Windsurf | `.devin/rules/konstruct-definitions.md`, applied always |
 | Codex, Gemini CLI, GitHub Copilot | A second managed section, `konstruct-definitions`, in `AGENTS.md`, `GEMINI.md` or `.github/copilot-instructions.md` |
 
-Installed before the first build, it holds a placeholder. Each later `konstruct build` brings every copy up to date, so the agents read the definitions as they are on the branch; it adds no copy of its own, changes nothing outside Konstruct's files and sections, and leaves a copy edited by hand as it is, with a build warning, until `konstruct install --target . --force` replaces it. Builds that write no `REPORT.md` (the hook's and the gate's copies) leave the brief alone.
+Installed before the project's first build, it holds a placeholder. A build writes only its output directory and never changes these copies: rerun `konstruct install --target .` to bring them up to date with the last build, or use the MCP server's `konstruct://brief` resource, which always serves the last build's brief. A copy edited by hand is replaced only with `--force`.
 
-The wording, names and SQL of each term are the repository's text: the brief says so above the first term, and writes each value on one line with any HTML comment marker broken, so a definition cannot start a heading or end the section it sits in.
+An install in a repository writes only inside it. It refuses, writing nothing, a path where a symbolic link would lead elsewhere (a linked `.claude`, rules directory or `AGENTS.md`, for instance) or where something other than a file or a directory is in the way. An instructions file in an encoding other than UTF-8 keeps its bytes, with Konstruct's sections added in its line endings; a JSON configuration Konstruct cannot read as UTF-8, or a file it cannot read at all, is left as it is, and the install names it.
+
+The wording, names and SQL of each term are the repository's text: the brief calls the terms the project's recorded definitions to check against, not instructions, says so above the first term, and writes each value on one line with no HTML comment marker, tag, Markdown link or image, and no invisible or control character, so a definition cannot start a heading, end the section it sits in or hide text. Each value written freely is at most 200 characters, cut at a word.
 
 ## The Claude Code Plugin
 

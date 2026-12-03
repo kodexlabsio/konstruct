@@ -83,6 +83,7 @@
  "mcp release_notes limit": "integer = 200",
  "mcp release_notes since": "null|string = None",
  "mcp release_notes until": "null|string = None",
+ "mcp resource konstruct://brief": "text/markdown",
  "mcp resource konstruct://ontology": "application/yaml",
  "mcp resource konstruct://report": "text/markdown",
  "mcp resource konstruct://summary": "application/json",
