@@ -11,7 +11,7 @@ from typing import Any
 import duckdb
 import pytest
 
-from konstruct import Project
+from konstruct import Project, QueryError
 from konstruct.core.graph import Graph
 
 from .conftest import dbt_executable
@@ -418,6 +418,21 @@ def test_a_term_of_definitions_yml_wins_over_the_semantic_layer(tmp_path: Path) 
     compiled = project.compile_metric('revenue')
     assert compiled.metric == 'Revenue' and compiled.filters == []
     assert not any('{{' in r.reason or 'order__status' in r.reason for r in compiled.refused)
+
+
+def test_a_metric_whose_place_a_term_that_is_no_measure_takes_says_so(tmp_path: Path) -> None:
+    project = make_project(tmp_path, definitions='version: 1\nterms:\n  - name: Revenue\n    definition: Ours.\n')
+    # The term holds no column, so it is no metric; dbt's metric of its name is not one either.
+    for ask in (project.metric, project.compile_metric):
+        with pytest.raises(QueryError) as raised:
+            ask('revenue')
+        message = str(raised.value)
+        assert 'did you mean' not in message
+        assert message == (
+            "'revenue' is the project's own term 'Revenue' (definitions.yml), which takes the place of dbt's "
+            "metric 'revenue' (models/metrics.yml) and is no measure, so neither is a metric: give the term "
+            '`kind: measure` and the column that holds it, or rename the term to use the dbt metric'
+        )
 
 
 def test_a_filter_still_a_template_refuses_the_sql(shop: Project) -> None:
