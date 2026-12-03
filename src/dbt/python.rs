@@ -1175,6 +1175,10 @@ impl Artefact {
             result.set_item("unrendered", failed)?;
             result.set_item("run_hooks", PyList::new(py, run_hooks)?)?;
             result.set_item(
+                "package_clashes",
+                PyList::new(py, renderer.as_ref().map_or(&[][..], Renderer::clashes))?,
+            )?;
+            result.set_item(
                 "build_macros",
                 PyList::new(py, build_macros(doc, project_name, &root))?,
             )?;

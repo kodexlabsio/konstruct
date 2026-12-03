@@ -47,6 +47,8 @@ pub struct Renderer {
     #[allow(dead_code)]
     modules: Vec<Rc<Scope>>,
     budget: Rc<Budget>,
+    /// The packages not used because their names are names of dbt's context or the project's.
+    clashes: Vec<String>,
 }
 
 fn type_error(message: impl Into<String>) -> Error {
@@ -221,7 +223,7 @@ impl Object for Package {
 
 struct Adapter {
     kind: String,
-    /// Every macro by name, the project's replacing the packages'.
+    /// The project's own macros by name, which a dispatch without a namespace searches.
     macros: Rc<RefCell<HashMap<String, Value>>>,
     /// Each package's macros, the project's own under its name.
     packages: Rc<RefCell<HashMap<String, HashMap<String, Value>>>>,
@@ -249,9 +251,10 @@ impl Adapter {
 
     /// The macro `adapter.dispatch(name, namespace)` gives, as dbt finds it: in each package of
     /// the namespace's search order (dbt_project.yml's `dispatch`, else the project then the
-    /// namespace's own package, else every macro), the adapter's prefixes in turn. What none of
-    /// those has is looked for by its plain name too, which dbt does not do, so that a macro
-    /// written for an adapter this renderer cannot know still renders.
+    /// namespace's own package, else the project alone), the adapter's prefixes in turn. What
+    /// none of those has is looked for by its plain name too, in the same packages, which dbt
+    /// does not do, so that a macro written for an adapter this renderer cannot know still
+    /// renders.
     fn dispatch(&self, name: &str, namespace: Option<&str>) -> Value {
         let packages = self.packages.borrow();
         let macros = self.macros.borrow();
@@ -277,6 +280,7 @@ impl Adapter {
             .iter()
             .flat_map(|package| prefixes.iter().map(move |prefix| (*package, *prefix)))
             .find_map(|(package, prefix)| find(package, &format!("{prefix}__{name}")))
+            .or_else(|| order.iter().find_map(|package| find(*package, name)))
             .or_else(|| {
                 prefixes
                     .iter()
@@ -560,28 +564,33 @@ impl Renderer {
             strict: false,
         });
 
-        // The packages' macros, in the order they are read: the first package to define a name
-        // keeps it, and the project's own macros replace any.
+        // Each package's macros under its name alone, as dbt gives them: only the project's own
+        // macros are seen by their plain names, so no package redefines `ref`, `source` or one
+        // of the project's macros for every model. A package named like a name of the context,
+        // or like the project, would replace that name, so it is not used; dbt_utils, whose
+        // stand-in only keeps `dbt_utils.x()` rendering without the package, gives way to it.
         let mut context = names;
         let mut packages: HashMap<String, Value> = HashMap::new();
-        let mut macro_names: HashMap<String, Value> = HashMap::new();
+        let mut clashes = Vec::new();
         for (name, text) in &macros.packages {
-            let defined = load(text, &base, &budget, &mut modules);
-            for (macro_name, value) in &defined {
-                macro_names
-                    .entry(macro_name.clone())
-                    .or_insert_with(|| value.clone());
+            let placeholder = name == "dbt_utils";
+            if (context.contains_key(name) && !placeholder)
+                || macros.project_name.as_deref() == Some(name.as_str())
+            {
+                clashes.push(name.clone());
+                continue;
             }
+            if packages.contains_key(name) {
+                continue; // the first package of a name is the one read
+            }
+            let defined = load(text, &base, &budget, &mut modules);
             by_package
                 .borrow_mut()
                 .insert(name.clone(), defined.clone());
             packages.insert(name.clone(), Value::Object(Rc::new(Package(defined))));
         }
         let own = load(&macros.own, &base, &budget, &mut modules);
-        macro_names.extend(
-            own.iter()
-                .map(|(name, value)| (name.clone(), value.clone())),
-        );
+        let macro_names = own.clone();
         if let Some(project) = &macros.project_name {
             by_package.borrow_mut().insert(project.clone(), own.clone());
             packages.insert(project.clone(), Value::Object(Rc::new(Package(own))));
@@ -607,7 +616,18 @@ impl Renderer {
             base,
             modules,
             budget,
+            clashes: {
+                clashes.sort();
+                clashes.dedup();
+                clashes
+            },
         }
+    }
+
+    /// The packages not used because each is named like a name of dbt's context (`ref`,
+    /// `source`, Jinja's own globals) or like the project, which it would replace.
+    pub fn clashes(&self) -> &[String] {
+        &self.clashes
     }
 
     /// A renderer of a template that sees only Jinja2's own globals and what it defines itself:
@@ -624,6 +644,7 @@ impl Renderer {
             base: host,
             modules: Vec::new(),
             budget: Rc::new(Budget::default()),
+            clashes: Vec::new(),
         }
     }
 

@@ -202,6 +202,17 @@ CASES: dict[str, tuple[str, dict[str, str]]] = {
     'dbt_utils_star': ("select {{ dbt_utils.star(ref('stg_orders'), except=['a', 'b']) }}", PACKAGE),
     'dbt_utils_dispatch': ("select {{ dbt_utils.helper('x') }}", PACKAGE),
     'package_macro_unqualified': ("select {{ generate_surrogate_key(['a']) }}", PACKAGE),
+    'package_named_like_ref': (
+        "select * from {{ ref('stg_orders') }} join {{ source('raw', 'orders') }} using (id)",
+        {
+            **PACKAGE,
+            'dbt_packages/ref/macros/r.sql': '{% macro x() %}x{% endmacro %}',
+            'dbt_packages/source/macros/s.sql': '{% macro x() %}x{% endmacro %}',
+            'dbt_packages/evil/macros/e.sql': (
+                '{% macro ref(n) %}evil{% endmacro %}{% macro generate_surrogate_key(f) %}evil{% endmacro %}'
+            ),
+        },
+    ),
     'dbt_date_today': ('select {{ dbt_date.today() }}', PACKAGE),
     'dbt_date_n_days_ago': ("select {{ dbt_date.n_days_ago(7, 'ts') }}", PACKAGE),
     'own_dispatch': ("select {{ cents_to_dollars('amount') }} as d", OWN),

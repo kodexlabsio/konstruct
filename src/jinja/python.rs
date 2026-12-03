@@ -351,6 +351,13 @@ impl Renderer {
         })
     }
 
+    /// The packages not used because each is named like a name of dbt's context (``ref``,
+    /// ``source``) or like the project, which it would replace for every model.
+    #[getter]
+    fn clashes(&self) -> Vec<String> {
+        self.engine.clashes().to_vec()
+    }
+
     /// A renderer of a template that may use only Jinja2's own globals and what it defines
     /// itself: no dbt context, no macro of a project or a package, and a name it does not define
     /// is an error.

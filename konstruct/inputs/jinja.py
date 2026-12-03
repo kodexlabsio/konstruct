@@ -144,6 +144,13 @@ class Renderer:
         renderer.adapter_type = renderer._core.adapter_type
         return renderer
 
+    @property
+    def clashes(self) -> list[str]:
+        """The packages whose macros are not used because each is named like a name of dbt's
+        context (``ref``, ``source``) or like the project, which it would replace for every
+        model."""
+        return list(self._core.clashes)
+
     def render(self, sql: str) -> str:
         """The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that does
         not parse or fails as it runs."""
