@@ -24,7 +24,7 @@ pub struct Tables {
 
 /// One macro file text per package, and the project's own.
 pub struct Macros {
-    /// The installed packages' names and the text of their macros, in the order they are read.
+    /// The packages' names and the text of their macros, in the order they are read.
     pub packages: Vec<(String, String)>,
     pub own: String,
     pub project_name: Option<String>,
@@ -33,6 +33,9 @@ pub struct Macros {
     /// What `target.name` gives: the target Konstruct reads the models as (`prod` unless the
     /// configuration, `DBT_TARGET` or the profile names another).
     pub target_name: String,
+    /// The packages `adapter.dispatch` searches for a macro namespace, in order, as
+    /// `dispatch` in dbt_project.yml lists them (`search_order`).
+    pub dispatch: Vec<(String, Vec<String>)>,
 }
 
 pub struct Renderer {
@@ -218,7 +221,71 @@ impl Object for Package {
 
 struct Adapter {
     kind: String,
+    /// Every macro by name, the project's replacing the packages'.
     macros: Rc<RefCell<HashMap<String, Value>>>,
+    /// Each package's macros, the project's own under its name.
+    packages: Rc<RefCell<HashMap<String, HashMap<String, Value>>>>,
+    project: Option<String>,
+    /// The search order of each macro namespace dbt_project.yml gives one.
+    search: HashMap<String, Vec<String>>,
+}
+
+impl Adapter {
+    /// The prefixes dbt tries a dispatched name with: the adapter's own, those of the adapters
+    /// it is built on, then `default`.
+    fn prefixes(&self) -> Vec<&str> {
+        let parent = match self.kind.as_str() {
+            "databricks" => Some("spark"),
+            "redshift" => Some("postgres"),
+            _ => None,
+        };
+        let mut found = vec![self.kind.as_str()];
+        found.extend(parent);
+        if self.kind != "default" {
+            found.push("default");
+        }
+        found
+    }
+
+    /// The macro `adapter.dispatch(name, namespace)` gives, as dbt finds it: in each package of
+    /// the namespace's search order (dbt_project.yml's `dispatch`, else the project then the
+    /// namespace's own package, else every macro), the adapter's prefixes in turn. What none of
+    /// those has is looked for by its plain name too, which dbt does not do, so that a macro
+    /// written for an adapter this renderer cannot know still renders.
+    fn dispatch(&self, name: &str, namespace: Option<&str>) -> Value {
+        let packages = self.packages.borrow();
+        let macros = self.macros.borrow();
+        let order: Vec<Option<&str>> = match namespace {
+            Some(namespace) => match self.search.get(namespace) {
+                Some(order) => order.iter().map(|p| Some(p.as_str())).collect(),
+                None if packages.contains_key(namespace) => {
+                    vec![self.project.as_deref(), Some(namespace)]
+                }
+                None => vec![None],
+            },
+            None => vec![None],
+        };
+        let prefixes = self.prefixes();
+        let find = |package: Option<&str>, candidate: &str| match package {
+            Some(package) => packages
+                .get(package)
+                .and_then(|found| found.get(candidate))
+                .cloned(),
+            None => macros.get(candidate).cloned(),
+        };
+        order
+            .iter()
+            .flat_map(|package| prefixes.iter().map(move |prefix| (*package, *prefix)))
+            .find_map(|(package, prefix)| find(package, &format!("{prefix}__{name}")))
+            .or_else(|| {
+                prefixes
+                    .iter()
+                    .map(|prefix| format!("{prefix}__{name}"))
+                    .chain([name.to_string()])
+                    .find_map(|candidate| macros.get(&candidate).cloned())
+            })
+            .unwrap_or(Value::Undefined)
+    }
 }
 
 impl Object for Adapter {
@@ -248,15 +315,8 @@ impl Object for Adapter {
             "dispatch" => {
                 bind("dispatch", &["name", "macro_namespace"], 1, args, kwargs).map(|bound| {
                     let name = bound[0].map(Value::text).unwrap_or_default();
-                    let macros = self.macros.borrow();
-                    [
-                        format!("{}__{name}", self.kind),
-                        format!("default__{name}"),
-                        name,
-                    ]
-                    .iter()
-                    .find_map(|candidate| macros.get(candidate).cloned())
-                    .unwrap_or(Value::Undefined)
+                    let namespace = bound[1].and_then(Value::as_str);
+                    self.dispatch(&name, namespace)
                 })
             }
             _ => return None,
@@ -384,6 +444,7 @@ impl Renderer {
     pub fn new(tables: Tables, adapter_type: &str, macros: Macros) -> Renderer {
         let tables = Rc::new(tables);
         let flat: Rc<RefCell<HashMap<String, Value>>> = Rc::default();
+        let by_package: Rc<RefCell<HashMap<String, HashMap<String, Value>>>> = Rc::default();
         let variables: HashMap<String, Value> = macros.variables.iter().cloned().collect();
         let mut names = builtins::globals();
         let mut add = |name: &str, value: Value| {
@@ -458,6 +519,9 @@ impl Renderer {
             Value::Object(Rc::new(Adapter {
                 kind: adapter_type.to_string(),
                 macros: Rc::clone(&flat),
+                packages: Rc::clone(&by_package),
+                project: macros.project_name.clone(),
+                search: macros.dispatch.iter().cloned().collect(),
             })),
         );
         add(
@@ -508,6 +572,9 @@ impl Renderer {
                     .entry(macro_name.clone())
                     .or_insert_with(|| value.clone());
             }
+            by_package
+                .borrow_mut()
+                .insert(name.clone(), defined.clone());
             packages.insert(name.clone(), Value::Object(Rc::new(Package(defined))));
         }
         let own = load(&macros.own, &base, &budget, &mut modules);
@@ -516,6 +583,7 @@ impl Renderer {
                 .map(|(name, value)| (name.clone(), value.clone())),
         );
         if let Some(project) = &macros.project_name {
+            by_package.borrow_mut().insert(project.clone(), own.clone());
             packages.insert(project.clone(), Value::Object(Rc::new(Package(own))));
         }
         // A macro reads names through its module, whose host was made before the packages: each

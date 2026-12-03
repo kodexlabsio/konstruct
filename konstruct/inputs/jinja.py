@@ -59,6 +59,34 @@ def _templated(value: Any) -> bool:
     return False
 
 
+def dispatch_order(project_root: Path) -> list[tuple[str, list[str]]]:
+    """The packages ``adapter.dispatch`` searches for each macro namespace, in order, as
+    ``dispatch`` in a dbt project's dbt_project.yml lists them::
+
+        dispatch:
+          - macro_namespace: dbt_utils
+            search_order: ['my_project', 'dbt_utils']
+
+    Only read, as data."""
+    import yaml
+
+    from konstruct.core import yamlio
+
+    try:
+        config = yamlio.read(project_root / 'dbt_project.yml') or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    entries = config.get('dispatch') if isinstance(config, dict) else None
+    found = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        namespace, order = entry.get('macro_namespace'), entry.get('search_order')
+        if isinstance(namespace, str) and isinstance(order, list) and all(isinstance(p, str) for p in order):
+            found.append((namespace, list(order)))
+    return found
+
+
 def known_packages(project_root: Path, macro_packages: Iterable[str]) -> set[str]:
     """The packages ``project_vars`` takes a block under their name to be for: the installed ones
     and those the manifest's macros come from."""
@@ -94,6 +122,7 @@ class Renderer:
             keep=keep,
             variables=project_vars(project_root, project_name, known),
             target_name=target_name,
+            dispatch=dispatch_order(project_root),
         )
         self.adapter_type: str = self._core.adapter_type
 
@@ -124,4 +153,4 @@ def render_model(sql: str, renderer: Renderer | None, fallback: Callable[[str], 
     return fallback(sql)
 
 
-__all__ = ['Renderer', 'known_packages', 'project_vars', 'render_model']
+__all__ = ['Renderer', 'dispatch_order', 'known_packages', 'project_vars', 'render_model']

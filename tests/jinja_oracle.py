@@ -17,8 +17,10 @@ from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import Any
 
-from jinja2 import Undefined
+from jinja2 import Undefined, nodes
 from jinja2.exceptions import TemplateError
+from jinja2.ext import Extension
+from jinja2.parser import Parser
 from jinja2.sandbox import SandboxedEnvironment
 
 _SET = re.compile(r'^\s*\{%-?\s*(set|do)\b')
@@ -185,6 +187,20 @@ class _DbtBuiltins:
         return 'timestamp'
 
 
+class _Test(Extension):
+    """dbt's generic test block, ``{% test name(args) %}``: the macro ``test_<name>``, as dbt's own
+    extension reads it."""
+
+    tags = {'test'}  # noqa: RUF012 - Jinja2 reads the set its Extension declares
+
+    def parse(self, parser: Parser) -> nodes.Node:
+        node = nodes.Macro(lineno=next(parser.stream).lineno)
+        node.name = f'test_{parser.parse_assign_target(name_only=True).name}'
+        parser.parse_signature(node)
+        node.body = parser.parse_statements(('name:endtest',), drop_needle=True)
+        return node
+
+
 class _Adapter:
     def __init__(self, adapter_type: str, lookup: Callable[[str], Any]) -> None:
         self.type_ = adapter_type
@@ -268,7 +284,7 @@ class Renderer:
     ) -> None:
         self.manifest = manifest
         self.adapter_type = adapter_type or manifest.get('metadata', {}).get('adapter_type') or 'default'
-        self.env = SandboxedEnvironment(undefined=_Lenient, extensions=['jinja2.ext.do'])
+        self.env = SandboxedEnvironment(undefined=_Lenient, extensions=['jinja2.ext.do', _Test])
         self.relations: dict[str, str] = {}
         self.by_package: dict[tuple[str, str], str] = {}
         for node in manifest.get('nodes', {}).values():
