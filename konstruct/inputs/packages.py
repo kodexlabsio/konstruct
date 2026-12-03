@@ -77,6 +77,8 @@ _MAX_INDEX = 20_000_000
 _HUB_NAME = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 _HUB_SOURCE = re.compile(r'https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/tree/([^/]+)/?')
 _HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}')
+_FOLDER = re.compile(r'\w[\w.-]*')
+"""A part of the path of a folder of macros: letters, digits, ``_``, ``.`` and ``-``, not first."""
 _COMMIT = re.compile(r'[0-9a-f]{40}')
 _REF = re.compile(r'[A-Za-z0-9_.][A-Za-z0-9_./+-]{0,254}')
 # A number of a version has at most 18 digits, so that no version takes long to read.
@@ -815,10 +817,12 @@ def _macro_folders(top: Path) -> list[str]:
     for folder in folders:
         path = PurePosixPath(str(folder).strip('/'))
         # No folder that climbs out, nor a hidden one: `.git` would be the repository itself.
+        # Each is a pattern of the sparse checkout too, where a newline or a wildcard would
+        # fetch the whole repository, and `GIT~1` is `.git` on Windows: each part is a plain name.
         if (
             isinstance(folder, str)
             and str(path) not in ('', '.')
-            and not any(p.startswith('.') for p in path.parts)
+            and all(_FOLDER.fullmatch(p) for p in path.parts)
         ):
             found.append(path.as_posix())
     return list(dict.fromkeys(found))
