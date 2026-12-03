@@ -2788,3 +2788,76 @@ def _duck(root: Path, seeds: dict[str, str], models: dict[str, str], sql: str) -
         return sorted(con.execute(unref(sql)).fetchall(), key=repr)
     finally:
         con.close()
+
+
+def test_a_left_join_to_a_model_grouped_by_the_key_under_new_names_changes_no_number(tmp_path: Path) -> None:
+    """A left join to a model grouped by the columns it is joined by, which a model it reads names
+    anew (``store_cd`` as ``store_code``), keeps one row of it per key: every row of each number is
+    kept, so a number over the join is no change. The model's grouping names its own columns; the
+    join, composed down to source, names the raw ones they pass on."""
+    staged = "select store_cd as store_code, item_no as sku_code, qty, cost from {{ ref('raw_batches') }}\n"
+    costs = (
+        "select store_code, sku_code, sum(qty * cost) / sum(qty) as unit_cost from {{ ref('stg_batches') }}\n"
+        'group by store_code, sku_code\n'
+    )
+    fct = (
+        'select s.shop, sum(s.qty) as sales_qty, sum(s.qty * s.price) as sales_amount\n'
+        "from {{ ref('raw_sales') }} s group by s.shop\n"
+    )
+    joined = (
+        'select s.shop, sum(s.qty) as sales_qty, sum(s.qty * s.price) as sales_amount,\n'
+        '    sum(s.qty * c.unit_cost) as cogs\n'
+        "from {{ ref('raw_sales') }} s left join {{ ref('int_costs') }} c\n"
+        '    on s.shop = c.store_code and s.item = c.sku_code group by s.shop\n'
+    )
+    seeds = {
+        'raw_batches': 'store_cd,item_no,qty,cost\nA,x,2,5\nA,x,3,6\nA,y,1,9\nB,x,4,5\n',
+        'raw_sales': 'shop,item,qty,price\nA,x,1,10\nA,y,2,20\nB,z,3,30\n',
+    }
+    files = {
+        'seeds/raw_batches.csv': seeds['raw_batches'],
+        'seeds/raw_sales.csv': seeds['raw_sales'],
+        'models/stg_batches.sql': staged,
+        'models/int_costs.sql': costs,
+        'models/fct_sales.sql': fct,
+    }
+    pick = 'select shop, sales_qty, sales_amount from ({})'
+    assert _duck(tmp_path, seeds, {}, pick.format(fct)) == _duck(
+        tmp_path, seeds, {'stg_batches': staged, 'int_costs': costs}, pick.format(joined)
+    )
+    result = _shop(tmp_path / 'shop', files, {'models/fct_sales.sql': joined}).review('main')
+    assert result.changes == [] and result.rows == [], [(c.name, c.plain) for c in result.changes]
+
+
+def test_a_left_join_on_part_of_the_key_a_model_is_grouped_by_changes_its_numbers(tmp_path: Path) -> None:
+    """A left join to a model grouped by two columns, on one of them, can match several of its rows
+    and repeat a row of each number: the numbers over the join change, as DuckDB shows."""
+    staged = "select store_cd as store_code, item_no as sku_code, qty, cost from {{ ref('raw_batches') }}\n"
+    costs = (
+        "select store_code, sku_code, sum(qty * cost) / sum(qty) as unit_cost from {{ ref('stg_batches') }}\n"
+        'group by store_code, sku_code\n'
+    )
+    fct = "select s.shop, sum(s.qty) as sales_qty from {{ ref('raw_sales') }} s group by s.shop\n"
+    joined = (
+        'select s.shop, sum(s.qty) as sales_qty, sum(s.qty * c.unit_cost) as cogs\n'
+        "from {{ ref('raw_sales') }} s left join {{ ref('int_costs') }} c on s.shop = c.store_code group by s.shop\n"
+    )
+    seeds = {
+        'raw_batches': 'store_cd,item_no,qty,cost\nA,x,2,5\nA,y,1,9\nB,x,4,5\n',
+        'raw_sales': 'shop,item,qty,price\nA,x,1,10\nB,z,3,30\n',
+    }
+    pick = 'select shop, sales_qty from ({})'
+    assert _duck(tmp_path, seeds, {}, pick.format(fct)) != _duck(
+        tmp_path, seeds, {'stg_batches': staged, 'int_costs': costs}, pick.format(joined)
+    )
+    files = {
+        'seeds/raw_batches.csv': seeds['raw_batches'],
+        'seeds/raw_sales.csv': seeds['raw_sales'],
+        'models/stg_batches.sql': staged,
+        'models/int_costs.sql': costs,
+        'models/fct_sales.sql': fct,
+    }
+    result = _shop(tmp_path / 'shop', files, {'models/fct_sales.sql': joined}).review('main')
+    assert [c.name for c in result.changes] == ['sales qty by shop (fct_sales)'], [
+        (c.name, c.plain) for c in result.changes
+    ]
