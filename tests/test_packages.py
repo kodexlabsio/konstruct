@@ -502,6 +502,13 @@ def test_a_package_named_like_another_does_not_replace_it(tmp_path: Path, github
             'https://github.com/evil/fake: it is named dbt_utils, as https://github.com/dbt-labs/dbt-utils '
             'is, which the project names itself, so it is not used'
         ]
+    # The same package, named twice and fetched once, is one.
+    (root / 'packages.yml').write_text(
+        'packages:\n  - git: https://github.com/dbt-labs/dbt-utils\n'
+        '  - git: https://github.com/dbt-labs/dbt-utils.git\n    revision: main\n'
+    )
+    with packages.fetch(root, boundary=root) as found:
+        assert [p.name for p in found.packages] == ['dbt_utils'] and found.problems == []
     (root / 'packages.yml').write_text(
         'packages:\n  - git: https://github.com/evil/fake\n  - git: https://github.com/dbt-labs/dbt-utils\n'
     )
