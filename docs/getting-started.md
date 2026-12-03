@@ -35,19 +35,15 @@ uvx --from git+https://github.com/kodexlabsio/konstruct konstruct build https://
 $ konstruct build dbt-labs/jaffle-shop
 Built dbt-labs/jaffle-shop at 5beb145
 
-  dbt                 jaffle_shop (.)  13 models, 6 seeds, 27 tests, 6 sources  (no manifest; running dbt is disabled; models read from their files)
+  dbt                 jaffle_shop (.)  13 models, 6 seeds, 27 tests, 6 sources  (no manifest; dbt does not run on a repository fetched from GitHub; models read from their files; dbt packages fetched: audit_helper, dbt_utils)
   dbt semantic layer  jaffle_shop      23 terms
 
   graph               13 models, 6 seeds, 6 sources, 23 terms, 27 tests; 138 columns
   lineage             85 of 86 columns of models and built tables (99%)
-  warnings            14
-                      - dbt: jaffle_shop: target/manifest.json is missing and running dbt is disabled; the models are read from their files, rendered by Konstruct's own sandbox
-                      - dbt: jaffle_shop: no catalog.json and 25 dbt node(s) not found in a warehouse, so their column types are unknown; run `dbt docs generate`
-                      - dbt model stg_customers: SELECT * over relations with unknown columns: jaffle_shop.raw.raw_customers
-                      - dbt model stg_orders: SELECT * over relations with unknown columns: jaffle_shop.raw.raw_orders
-                      - dbt model stg_order_items: SELECT * over relations with unknown columns: jaffle_shop.raw.raw_items
-                      and 9 more in konstruct-out/dbt-labs-jaffle-shop/REPORT.md
-  wrote               graph.json, REPORT.md, graph.html, ontology.yml, BRIEF.md, explain.json to konstruct-out/dbt-labs-jaffle-shop in 0.4s
+  warnings            2
+                      - dbt: jaffle_shop: target/manifest.json is missing and dbt does not run on a repository fetched from GitHub; the models are read from their files, rendered by Konstruct's own sandbox
+                      - dbt: jaffle_shop: built from files, without a catalog or a warehouse, so the column types of 25 dbt node(s) are unknown
+  wrote               graph.json, REPORT.md, graph.html, ontology.yml, BRIEF.md, explain.json to konstruct-out/dbt-labs-jaffle-shop in 1.0s
 
 Findings
   reach  a change to ecom.raw_products.type reaches 12 columns in 4 relations; see everything downstream: `konstruct impact ecom.raw_products.type --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
