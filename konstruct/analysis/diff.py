@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from konstruct.core.sql import StatementLineage
+    from konstruct.engine.config import Config
     from konstruct.inputs.jinja import Renderer
     from konstruct.inputs.packages import Package
     from konstruct.interfaces.layout import Style
@@ -918,13 +919,13 @@ def text_cell(value: Any) -> str:
 # Analysis
 
 
-def _configured_target(root: Path) -> str | None:
-    """``[dbt] target`` in the project's konstruct.toml, as the build read it; None when it names
-    none or cannot be read, which the build has said."""
+def _configured(root: Path) -> Config | None:
+    """The project's konstruct.toml, as the build read it, for ``[dbt] target`` and ``[dbt]
+    vars``; None when it cannot be read, which the build has said."""
     from konstruct.engine.config import ConfigError, read_config
 
     try:
-        return read_config(root).dbt_target
+        return read_config(root)
     except ConfigError:
         return None
 
@@ -934,7 +935,8 @@ class Context:
     each dbt model's manifest entry and Jinja renderer. ``packages`` are the dbt packages
     Konstruct fetched for a project, by its resolved directory, which both sides of a model are
     rendered with; a project not among them reads those in its ``dbt_packages/``. Both sides
-    read the vars the graph was built with (:func:`konstruct.inputs.dbt.built_vars`)."""
+    read the project's ``[dbt] vars`` with the vars the graph's build was given over them
+    (:func:`konstruct.inputs.dbt.built_vars`)."""
 
     def __init__(
         self, graph: Graph, root: Path, packages: Mapping[Path, Sequence[Package]] | None = None
@@ -950,8 +952,9 @@ class Context:
         self.items: dict[str, dict[str, Any]] = {}
         self.renderers: dict[str, Renderer] = {}
         self.projects: dict[str, dbt.DbtProject] = {}
-        configured = _configured_target(root)
-        given = dbt.built_vars(graph)
+        found = _configured(root)
+        configured = found.dbt_target if found is not None else None
+        given = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
         for project in dbt.find_projects(root):
             try:
                 manifest = json.loads(project.manifest_path.read_text(encoding='utf-8'))

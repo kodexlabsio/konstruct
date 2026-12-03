@@ -928,7 +928,7 @@ def test_the_vars_reach_every_repository_alike_at_the_head_and_the_base(tmp_path
         subprocess.run(['git', '-C', str(root), *identity, *args], check=True, capture_output=True)
     for given in ({}, {'measure': 'tax'}):
         head = Project(root).build(run_dbt=False, warehouses=False, vars=given).graph
-        assert head.meta['dbt_vars'] == {'claims_enabled': True, **given}
+        assert head.meta.get('dbt_vars', {}) == given
         base = base_graph(root, 'HEAD', vars=built_vars(head))
         assert base is not None
         for graph in (head, base):
@@ -937,6 +937,47 @@ def test_the_vars_reach_every_repository_alike_at_the_head_and_the_base(tmp_path
             assert [e.target for e in graph.out_edges(column.id, 'derived_from')] == [
                 f'model.inner.orders#{given.get("measure", "amount")}'
             ]
+
+
+def test_a_base_reads_its_own_dbt_vars_under_the_vars_given(tmp_path: Path) -> None:
+    """graph.json records only the vars the build was given (--vars), not the working tree's
+    [dbt] vars, so a base built from a commit reads that commit's own [dbt] vars with the vars
+    given over them, as the build read the working tree's."""
+    import subprocess
+
+    from konstruct import Project
+    from konstruct.analysis.sensitivity import base_graph
+    from konstruct.inputs.dbt import built_vars
+
+    root = tmp_path / 'repo'
+    _gated_project(root)
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    toml = root / 'konstruct.toml'
+    toml.write_text('[dbt]\nvars = { measure = "tax" }\n')
+    identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false']
+    for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-qm', 'base']):
+        subprocess.run(['git', '-C', str(root), *identity, *args], check=True, capture_output=True)
+    toml.write_text('[dbt]\nvars = { measure = "amount" }\n')
+
+    def total(graph: Any) -> list[str]:
+        column = graph.column('model.shop.claims', 'total')
+        assert column is not None
+        return [e.target for e in graph.out_edges(column.id, 'derived_from')]
+
+    head = Project(root).build(run_dbt=False, warehouses=False, vars={'claims_enabled': True}).graph
+    assert head.meta['dbt_vars'] == {'claims_enabled': True}
+    assert total(head) == ['model.shop.orders#amount']
+    base = base_graph(root, 'HEAD', vars=built_vars(head))
+    assert base is not None
+    assert total(base) == ['model.shop.orders#tax']
+    # The vars given go over the base's own, as over the working tree's.
+    head = (
+        Project(root)
+        .build(run_dbt=False, warehouses=False, vars={'claims_enabled': True, 'measure': 'id'})
+        .graph
+    )
+    base = base_graph(root, 'HEAD', vars=built_vars(head))
+    assert base is not None and total(head) == total(base) == ['model.shop.orders#id']
 
 
 def _vars_dbt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
