@@ -59,6 +59,7 @@ Example ``konstruct.toml``::
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import posixpath
 import re
@@ -78,7 +79,7 @@ if TYPE_CHECKING:
 
 from konstruct._core import Tree, name_accepts
 from konstruct._core import file_identity as identity
-from konstruct.core import yamlio
+from konstruct.core import jsonio, yamlio
 from konstruct.inputs.dbt import SKIP_DIRS, DbtProject
 from konstruct.inputs.warehouse import (
     BigQueryConnector,
@@ -850,17 +851,20 @@ def parse_vars(text: str) -> dict[str, Any]:
 
 def bounded_vars(value: Any, where: str) -> dict[str, Any]:
     """``value`` as vars: a mapping of names to values that JSON can hold, a value YAML or TOML
-    reads as a date given as its text, within :data:`MAX_VARS_VALUES` values and
-    :data:`MAX_VARS_DEPTH` levels.
+    reads as a date given as its text, within :data:`MAX_VARS_VALUES` values,
+    :data:`MAX_VARS_DEPTH` levels and :data:`MAX_VARS_BYTES` written as JSON. graph.json records
+    them, so an integer beyond 64 bits, NaN and infinity are refused here rather than where the
+    graph is written.
 
     Raises:
-        ConfigError: ``value`` is not such a mapping, or is larger or deeper.
+        ConfigError: ``value`` is not such a mapping, is larger or deeper, or holds a number
+            JSON cannot.
     """
     if not isinstance(value, Mapping):
         raise ConfigError(f'{where} is a mapping of names to values, such as {{"start_date": "2024-01-01"}}')
     count = 0
 
-    def copy(item: Any, depth: int) -> Any:
+    def copy(item: Any, depth: int, name: str) -> Any:
         nonlocal count
         count += 1
         if count > MAX_VARS_VALUES:
@@ -868,9 +872,15 @@ def bounded_vars(value: Any, where: str) -> dict[str, Any]:
         if depth > MAX_VARS_DEPTH:
             raise ConfigError(f'{where} nests deeper than {MAX_VARS_DEPTH} levels')
         if isinstance(item, Mapping):
-            return {str(k): copy(v, depth + 1) for k, v in item.items()}
+            return {str(k): copy(v, depth + 1, name) for k, v in item.items()}
         if isinstance(item, (list, tuple)):
-            return [copy(v, depth + 1) for v in item]
+            return [copy(v, depth + 1, name) for v in item]
+        if isinstance(item, int) and not isinstance(item, bool) and not -(2**63) <= item < 2**63:
+            raise ConfigError(
+                f'{where}: {name} holds {item}, outside the 64-bit integers graph.json can hold'
+            )
+        if isinstance(item, float) and not math.isfinite(item):
+            raise ConfigError(f'{where}: {name} holds {item}, which JSON cannot hold')
         if item is None or isinstance(item, (bool, int, float, str)):
             return item
         return str(item)
@@ -879,7 +889,10 @@ def bounded_vars(value: Any, where: str) -> dict[str, Any]:
     for name, item in value.items():
         if not isinstance(name, str) or not name:
             raise ConfigError(f'{where}: a var is named by text, not {name!r}')
-        found[name] = copy(item, 1)
+        found[name] = copy(item, 1, name)
+    size = len(jsonio.dumps(found).encode('utf-8'))
+    if size > MAX_VARS_BYTES:
+        raise ConfigError(f'{where} is {size} bytes as JSON; it may be at most {MAX_VARS_BYTES}')
     return found
 
 
