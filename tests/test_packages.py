@@ -691,3 +691,35 @@ def test_a_package_that_fails_otherwise_is_named_and_the_rest_read(
     )
     assert packages._said(said) == 'Could not read from remote repository.'
     assert packages._said('') == 'git failed'
+
+
+def test_a_pull_request_is_reviewed_with_its_packages(
+    tmp_path: Path,
+    github: Path,
+    hub: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both sides of a changed model are rendered with the packages the head's build fetched,
+    kept until the review is done, even where they are not kept in a cache."""
+    _package(tmp_path, github)
+    _listed(hub, 'acme/fake_utils', 'acme/fake-utils', ('1.0.0', '1.1.0'))
+    work = tmp_path / 'work'
+    _project(work, HUB_PACKAGE)
+    git(work, 'init', '-q', '-b', 'main')
+    commit(work, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    bare = _publish(work, github)
+    git(work, 'checkout', '-q', '-b', 'more')
+    (work / 'models' / 'orders.sql').write_text(ORDERS.replace('as amount', '+ 1 as amount'))
+    commit(work, 'Add one to the amount', 'Sam', '2026-02-01T10:00:00+00:00')
+    git(work, 'push', '-q', str(bare), 'more:refs/pull/7/head')
+    monkeypatch.setenv('CI', 'true')  # no cache: the packages are in a temporary directory
+    here = tmp_path / 'here'
+    here.mkdir()
+    monkeypatch.chdir(here)
+    assert main(['-q', 'review', 'acme/shop#7', '--json']) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data['unreadable'] == []
+    assert data['diff']['summary'] == '1 column changed.'
+    # And nothing is left behind once it is done.
+    assert list((tmp_path / 'tmp').iterdir()) == []

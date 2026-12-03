@@ -40,13 +40,14 @@ from typing import TYPE_CHECKING, Any
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping, Sequence
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
     from konstruct.analysis.gate import Gate
     from konstruct.analysis.release_notes import Change
     from konstruct.analysis.verify import Engine
+    from konstruct.inputs.packages import Package
     from konstruct.semantics.ontology import Ontology
     from konstruct.semantics.world_facts import WorldChange
 
@@ -1453,10 +1454,18 @@ def _listed(diff: Diff) -> str:
 
 
 def review(
-    graph: Graph, root: Path, *, base: str | None = None, head: str | None = None, cache: bool = True
+    graph: Graph,
+    root: Path,
+    *,
+    base: str | None = None,
+    head: str | None = None,
+    cache: bool = True,
+    packages: Mapping[Path, Sequence[Package]] | None = None,
 ) -> Review:
     """The review of the change from ``base`` (default: the merge base with main) to ``head``
     (default: the working tree, whose meaning is read at HEAD), given the graph at the head.
+    ``packages`` are the dbt packages fetched for a project, by its resolved directory, which the
+    changed models are rendered with at both sides.
 
     Raises:
         konstruct.analysis.diff.DiffError: The project is not in a git repository, a ref names no
@@ -1468,7 +1477,7 @@ def review(
 
     root = Path(root)
     base_ref = base or default_base(root)
-    changed = diff(graph, root, base=base, head=head)
+    changed = diff(graph, root, base=base, head=head, packages=packages)
     world, notes = compare(root, base_ref, head or 'HEAD', graph=graph, cache=cache)
     if head is None and run_git(root, 'status', '--porcelain', '--untracked-files=no', '--', '.').strip():
         notes.append(
