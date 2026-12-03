@@ -602,6 +602,16 @@ def _located(path: str, base: str) -> str:
     return '' if joined == '.' else joined
 
 
+def _unnamed_as_empty_string(tree: exp.Expr) -> None:
+    """Read a column named by a quoted name with no characters as the empty string: no dialect
+    accepts such a name, and BigQuery writes the empty string so (``nullif(a, "")``), which a
+    project read with no adapter known parses as a name."""
+    for column in list(tree.find_all(exp.Column)):
+        name = column.this
+        if not column.table and isinstance(name, exp.Identifier) and name.quoted and name.this == '':
+            column.replace(exp.Literal.string(''))
+
+
 def analyse(
     sql: str,
     *,
@@ -639,6 +649,8 @@ def analyse(
         # With no dialect known (a dbt project read from its files, with no adapter), a
         # truncation may be written either way round; the column it reads is the one truncated.
         statements = [date_part_last(s) for s in statements]
+    for statement in statements:
+        _unnamed_as_empty_string(statement)
 
     results: list[StatementLineage] = []
     for statement in statements:
