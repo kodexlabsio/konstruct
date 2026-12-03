@@ -11,7 +11,7 @@ import subprocess
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import yaml
@@ -52,6 +52,8 @@ class DbtProject:
     paths: dict[str, list[Path]] = field(default_factory=dict)
     """The paths of each kind of file, by its key in dbt_project.yml without ``-paths``
     (``model``, ``seed``, ``snapshot``, ``macro``, ``test``)."""
+    warnings: list[str] = field(default_factory=list)
+    """What reading ``dbt_project.yml`` left out, for the build to report."""
 
     @property
     def macro_paths(self) -> list[Path] | None:
@@ -117,7 +119,9 @@ def read_project(root: Path) -> DbtProject | None:
         return None
     if not isinstance(config, dict):
         return None
+    name = str(config.get('name', root.name))
     paths: dict[str, list[Path]] = {}
+    warnings = []
     for key, default in (
         ('model-paths', ['models']),
         ('seed-paths', ['seeds']),
@@ -126,18 +130,34 @@ def read_project(root: Path) -> DbtProject | None:
         ('test-paths', ['tests']),
     ):
         listed = config.get(key, default)
-        paths[key.removesuffix('-paths')] = (
-            [root / p for p in listed if isinstance(p, str)] if isinstance(listed, list) else []
-        )
+        kept = []
+        for entry in listed if isinstance(listed, list) else []:
+            if not isinstance(entry, str):
+                continue
+            if _leaves(entry):
+                warnings.append(f'dbt: {name}: {key} names {entry}, outside the project, so it is not read')
+                continue
+            kept.append(root / entry)
+        paths[key.removesuffix('-paths')] = kept
     return DbtProject(
         root=root,
-        name=str(config.get('name', root.name)),
+        name=name,
         target_path=root / str(config.get('target-path', 'target')),
         profile=config.get('profile'),
         source_paths=[p for listed in paths.values() for p in listed],
         found=found,
         paths=paths,
+        warnings=warnings,
     )
+
+
+def _leaves(entry: str) -> bool:
+    """Whether a path in dbt_project.yml leads outside the project: it is absolute (or names a
+    drive), or climbs out with ``..``. A project's own folders are inside it, so such a path is
+    never read, trusted or not: it would have the build walk a folder elsewhere on the machine and
+    record every file there."""
+    path = PurePath(entry)
+    return bool(path.anchor) or PurePath(os.path.normpath(path)).parts[:1] == (os.pardir,)
 
 
 DEFAULT_TARGET = 'prod'
