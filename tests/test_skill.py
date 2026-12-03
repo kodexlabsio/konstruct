@@ -403,14 +403,18 @@ def test_a_home_install_follows_the_users_own_links(tmp_path: Path) -> None:
 
 def test_a_home_install_refused_writes_nothing(tmp_path: Path) -> None:
     (tmp_path / '.codex').mkdir()
-    # A link to a file in a directory that does not exist could not be written: refused first.
-    (tmp_path / '.codex' / 'AGENTS.md').symlink_to(tmp_path / 'gone' / 'AGENTS.md')
-    with pytest.raises(InstallError, match='leads to nothing'):
-        install(agents='codex', home=tmp_path)
-    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob('*')) == [
-        '.codex',
-        '.codex/AGENTS.md',
-    ]
+    link = tmp_path / '.codex' / 'AGENTS.md'
+    # A link to a file in a directory that does not exist, or one that leads back to itself, could
+    # not be written: refused first.
+    for target in (tmp_path / 'gone' / 'AGENTS.md', link):
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+        with pytest.raises(InstallError, match='leads to nothing'):
+            install(agents='codex', home=tmp_path)
+        assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob('*')) == [
+            '.codex',
+            '.codex/AGENTS.md',
+        ]
 
 
 def test_a_project_install_writes_nothing_through_a_hard_link(tmp_path: Path) -> None:
