@@ -313,3 +313,10 @@ def test_every_documented_setting_is_one_konstruct_reads() -> None:
         k for block in re.findall(r'```toml\n(.*?)```', page, re.DOTALL) for k in keys(tomllib.loads(block))
     }
     assert documented and sorted(documented - read) == []
+
+
+def test_the_graph_meta_later_commands_read_back_is_documented() -> None:
+    """graph.json's ``meta`` records what a build was given that later commands read back: the
+    repository built from GitHub, and the dbt vars each commit is read with."""
+    outputs = (ROOT / 'docs' / 'reference' / 'outputs.md').read_text(encoding='utf-8')
+    assert [key for key in ('meta.repository', 'meta.dbt_vars') if f'`{key}`' not in outputs] == []
