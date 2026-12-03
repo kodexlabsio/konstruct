@@ -61,6 +61,7 @@
  "python konstruct.Explanation.composed": "field str | None",
  "python konstruct.Explanation.data_type": "field str | None",
  "python konstruct.Explanation.description": "field str | None",
+ "python konstruct.Explanation.documented_only": "field bool",
  "python konstruct.Explanation.expression": "field str | None",
  "python konstruct.Explanation.label": "field str",
  "python konstruct.Explanation.sources": "field list[str]",

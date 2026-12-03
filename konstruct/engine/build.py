@@ -27,6 +27,7 @@ from konstruct.core.sql import (
     PARSE_ERRORS,
     PARTIAL_COLUMNS,
     PLACEHOLDER,
+    STAR_UNKNOWN,
     UNPARSED,
     StatementLineage,
     analyse,
@@ -719,6 +720,12 @@ class Builder:
             target = self.relation(statement.target, origin)
         if target is None:
             return
+        # Why the relation's columns may be more than the lineage follows: its SQL could not be
+        # analysed, or selects * from relations whose columns are unknown.
+        if statement.kind == 'unparsed' or any(e.startswith(LINEAGE_FAILED) for e in statement.errors):
+            target.attrs['partial_lineage'] = 'failed'
+        elif any(e.startswith(STAR_UNKNOWN) for e in statement.errors):
+            target.attrs.setdefault('partial_lineage', 'star')
 
         def record(edge: Edge | None) -> None:
             # Several tasks can write the same edge (the same op twice in a job, two DAGs
@@ -1581,6 +1588,7 @@ class Builder:
                                 for e in statement.errors
                             ]
                         self.apply(statement, target=node, origin='dbt', label=f'dbt model {node.name}')
+                        self.documented_only(node, statement, loaded)
                     applied.add(model.node_id)
                     count += 1
                     progress.debug('%d of %d models', index + 1, len(ordered))
@@ -1588,6 +1596,22 @@ class Builder:
             # Also when the build fails, so no worker outlives it.
             self.workers.close()
         self.inputs['dbt_models'] = count
+
+    def documented_only(self, node: Node, statement: StatementLineage, loaded: dbt.DbtLoad) -> None:
+        """Mark the columns of a model that only its YAML documents: where its SQL lists all the
+        model's columns, those the SQL does not build, unless a catalog or the warehouse lists them
+        (then the SQL changed since, and the column is there). Applied before the models that read
+        it are analysed, which then do not take it for one of its columns."""
+        if node.id not in self.complete or node.id in loaded.catalogued:
+            return
+        built = {c.id for name in statement.columns if (c := self.graph.column(node.id, name)) is not None}
+        for column in self.graph.columns_of(node.id):
+            if (
+                column.id not in built
+                and not column.attrs.get('nested')
+                and not column.attrs.get('in_warehouse')
+            ):
+                column.attrs['documented_only'] = True
 
     def model_key(
         self, model: dbt.ModelSql, loaded: dbt.DbtLoad

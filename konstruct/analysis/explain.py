@@ -115,6 +115,9 @@ class Explanation:
     """The business terms defined on the column, by name: each with ``role`` (``holds`` for a
     term the column holds, ``input`` for a metric whose formula reads it), ``source`` (where the
     term comes from: ``definitions``, ``dbt semantic layer``, ...) and ``path``."""
+    documented_only: bool = False
+    """True for a column dbt's YAML describes that the model does not build: its SQL, or the
+    catalog, does not list it."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +131,7 @@ class Explanation:
             'complete': self.complete,
             'steps': [s.to_dict() for s in self.steps],
             **({'terms': self.terms} if self.terms else {}),
+            **({'documented_only': True} if self.documented_only else {}),
         }
 
     def text(self, style: Style | None = None) -> str:
@@ -1163,6 +1167,7 @@ class Explainer:
             expression=self.namer.text(raw) if isinstance(raw, str) else None,
             composed=None,
             terms=self.terms(column),
+            documented_only=bool(column.attrs.get('documented_only')),
         )
         if not isinstance(raw, str):
             return result
