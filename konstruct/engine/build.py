@@ -255,6 +255,8 @@ class Builder:
         # them as the build found it just before reading it (konstruct._core.file_identity).
         self.watched: set[str] = set()
         self.seen: dict[str, list[int]] = {}
+        # Whether an untrusted project had more files to note than it may (see _seen).
+        self.watch_full = False
         # The files beside each file read with its extension, by its folder (relative to the root),
         # extension and the rule discovery found it by: a digest of the folder's files with that
         # extension (konstruct._core.folder_files), and each name with a digest of it as it was
@@ -338,13 +340,26 @@ class Builder:
         discovery or the configuration read before the build could watch it."""
         if found is not None:
             name = self.rel_path(path)
-            self.watched.add(name)
-            self._seen(name, found)
+            if self._seen(name, found):
+                self.watched.add(name)
 
-    def _seen(self, name: str, found: list[int] | None) -> None:
-        # Regular files only: a directory's entries are its own, a FIFO or a device is no input.
-        if found is not None:
-            self.seen.setdefault(name, found)
+    def _seen(self, name: str, found: list[int] | None) -> bool:
+        """Note a file as it was found, unless it is not a regular file (a directory's entries
+        are its own, a FIFO or a device is no input) or an untrusted project has as many noted
+        as it may (:data:`MAX_WATCHED`); whether it is noted."""
+        if found is None:
+            return False
+        if name not in self.seen:
+            if len(self.seen) >= MAX_WATCHED and not self.config.trusted:
+                if not self.watch_full:
+                    self.watch_full = True
+                    self.graph.warn(
+                        f'the build watches at most {MAX_WATCHED:,} files of an untrusted project for '
+                        'changes, so a change to any other does not mark the graph out of date'
+                    )
+                return False
+            self.seen[name] = found
+        return True
 
     def rel_path(self, path: Path | str) -> str:
         return os.path.relpath(Path(path).resolve(), self.config.root)
@@ -2913,6 +2928,10 @@ def _selected_assets(
     return list(dict.fromkeys(chosen))
 
 
+MAX_WATCHED = 100_000
+"""The most files an untrusted project's build notes to tell when the graph is out of date: a
+repository with countless files would otherwise fill graph.json and graph.html with them."""
+
 PARALLEL_MINIMUM = 64
 """Fewer models than this to analyse are analysed in the build's own process."""
 
@@ -3002,7 +3021,13 @@ class _Workers:
                 return result
 
             with ThreadPoolExecutor(max_workers=count) as threads:
-                parts = list(threads.map(run, range(count)))
+                try:
+                    parts = list(threads.map(run, range(count)))
+                except BaseException:
+                    # The build was stopped (Ctrl-C, or the time allowed ran out) while the
+                    # workers run: stop them now rather than wait for their batches.
+                    self.kill()
+                    raise
             if [len(p) for p in parts] != [len(c) for c in chunks]:
                 raise ValueError('a worker returned the wrong number of results')
         except (OSError, ValueError) as error:
@@ -3014,6 +3039,12 @@ class _Workers:
         for index, part in enumerate(parts):
             results[index::count] = part
         return results
+
+    def kill(self) -> None:
+        """Stop the workers at once, mid-batch."""
+        for process in self.processes:
+            process.kill()
+        self.close()
 
     def close(self) -> None:
         for process in self.processes:

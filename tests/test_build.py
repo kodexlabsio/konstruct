@@ -1358,3 +1358,32 @@ def test_the_example_names_each_reading_of_a_cte_two_others_read(jaffle_graph: G
     ]
     readings = {m for t in texts for m in re.findall(r'stg_orders#[\d/]+', t)}
     assert len(readings) == 2, texts
+
+
+def test_an_untrusted_build_watches_a_bounded_number_of_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The files a build records to tell when the graph is out of date are bounded while the
+    project is untrusted, so a repository of countless files cannot swell graph.json; reaching
+    the bound is a warning."""
+    from konstruct.engine import build as building
+    from konstruct.engine.config import load_config
+
+    monkeypatch.setattr(building, 'MAX_WATCHED', 3)
+    (tmp_path / 'jobs').mkdir()
+    for index in range(6):
+        (tmp_path / 'jobs' / f'x{index}.sql').write_text(f'create table main.x{index} as select 1 as one\n')
+    for trusted in (False, True):
+        config = load_config(tmp_path, trusted=trusted)
+        config.override(run_dbt=False, warehouses=False)
+        graph = building.build(config).graph
+        watched = graph.meta['watched_files']
+        warned = [w for w in graph.warnings if 'files of an untrusted project' in w]
+        if trusted:
+            assert len(watched) == 6 and not warned
+        else:
+            assert len(watched) == 3 and len(graph.meta['watched']) == 3
+            assert warned == [
+                'the build watches at most 3 files of an untrusted project for changes, so a change '
+                'to any other does not mark the graph out of date'
+            ]
