@@ -64,7 +64,7 @@ from konstruct.engine.config import (
 from konstruct.engine.snapshot import LFS_POINTER
 from konstruct.engine.watch import seen_files, watched_files
 from konstruct.inputs import airflow, dagster, dbt
-from konstruct.inputs.dialect import Choice, from_profile
+from konstruct.inputs.dialect import Choice, profile_type, render_adapter, unread_adapter
 from konstruct.inputs.warehouse import MissingDriver, RelationMeta
 from konstruct.plugins.api import briefly, json_problem, one_line
 from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
@@ -982,6 +982,11 @@ class Builder:
                         target=self.config.dbt_target,
                         packages=None if fetched is None else fetched.packages,
                         vars=self.config.dbt_vars,
+                        # Models dbt has not compiled are rendered for the profile's adapter, as
+                        # dbt would, so adapter.dispatch chooses the macros of the SQL's dialect.
+                        adapter=None
+                        if project.manifest_path.is_file()
+                        else render_adapter(profile_type(project, self.config.dbt_target)),
                     )
             entry = {
                 'input': 'dbt',
@@ -1016,18 +1021,34 @@ class Builder:
         """The dialect of each dbt project that names none of its own (by an option, the
         configuration or its manifest's adapter): the warehouse's, else its profile's, else the
         build's; never another project's profile. The build's own, for the SQL outside dbt, is
-        then the first project's profile's when nothing else named one."""
+        then the first project's profile's when nothing else named one. An adapter type, the
+        manifest's or the profile's, whose dialect Konstruct does not read is warned of once for
+        each project. Each model whose dialect is not the build's then records its own
+        (:func:`konstruct.inputs.dialect.dialect_of`), so an analysis reads its SQL as the build
+        did."""
+        from konstruct.core.sql import dialect_for
+
         build = self.dialect
         for loaded in self.loads:
             if loaded.dialect is not None:
                 continue
-            own = self.warehouse_dialect or from_profile(
-                loaded.project, self.config.dbt_target, self.graph.warn
-            )
+            unread = loaded.adapter
+            own = self.warehouse_dialect
+            if own is None:
+                kind = profile_type(loaded.project, self.config.dbt_target)
+                own = dialect_for(kind)
+                unread = unread or kind
+            if unread and not dialect_for(unread):
+                self.graph.warn(unread_adapter(loaded.project.name, unread))
             loaded.dialect = own or build
             if self.dialect is None and own:
                 self.dialect = own
                 self.dialect_choice = Choice(own, 'profile', (loaded.project.name,))
+        for loaded in self.loads:
+            if loaded.dialect != self.dialect:
+                for model in loaded.models:
+                    if model.node_id in self.graph.nodes:
+                        self.graph.nodes[model.node_id].attrs['dialect'] = loaded.dialect
 
     def fetch_packages(self, project: dbt.DbtProject, stack: contextlib.ExitStack) -> Fetched | None:
         """The dbt packages of a project whose models are read from their files and that has no

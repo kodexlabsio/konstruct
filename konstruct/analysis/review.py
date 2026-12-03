@@ -1705,7 +1705,7 @@ def review(
     shown = {f for c in result.changes if c not in partial for f in c.files}
     result.rows = [
         row
-        for row in _row_changes(graph, changed, dialect if isinstance(dialect, str) else None)
+        for row in _row_changes(graph, changed)
         if row['path'] not in shown and row['relation'] not in unchecked
     ]
     return result
@@ -1791,15 +1791,18 @@ def _set_aside(name: str, sides: str) -> str:
     return f'{name} is computed from {sides}, which could not be read, so it was not checked'
 
 
-def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[str, Any]]:
+def _row_changes(graph: Graph, changed: Diff) -> list[dict[str, Any]]:
     """The models whose join or filter conditions the change alters and whose rows reach columns,
     with each condition that reads otherwise once comments, the readings of a table, a table the
     change renames with the same columns and a condition rewritten to keep the same rows are set
-    aside."""
+    aside. Each model's conditions are read in its own dialect, as the diff read them."""
+    from konstruct.inputs.dialect import dialect_of
+
     found = []
     for relation in changed.relations:
         if not relation.conditions_added and not relation.conditions_removed:
             continue
+        dialect = dialect_of(graph, relation.node_id)
         impact = relation.rows_impact or {}
         target = (impact.get('target') or {}).get('id')
         columns = graph.columns_of(target) if target and target in graph.nodes else []

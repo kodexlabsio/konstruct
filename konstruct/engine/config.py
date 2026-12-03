@@ -1424,12 +1424,19 @@ def _profile_files(project: DbtProject, root: Path) -> list[tuple[Path, bool]]:
 
 
 def dbt_projects(config: Config) -> list[DbtProject]:
-    """The dbt projects ``config`` builds: those ``[dbt] projects`` names, or every one found."""
+    """The dbt projects ``config`` builds: those ``[dbt] projects`` names, or every one found; for
+    a repository built from GitHub (:attr:`Config.repository`), each read without the user's own
+    dbt settings (:attr:`~konstruct.inputs.dbt.DbtProject.user_settings`)."""
     from konstruct.inputs import dbt
 
     if config.dbt_projects is not None:
-        return [p for r in config.dbt_projects if (p := dbt.read_project(r, config.root))]
-    return [p for p in dbt.find_projects(config.root, config.tree()) if not config.excluded(p.root)]
+        found = [p for r in config.dbt_projects if (p := dbt.read_project(r, config.root))]
+    else:
+        found = [p for p in dbt.find_projects(config.root, config.tree()) if not config.excluded(p.root)]
+    for project in found:
+        # A repository built from GitHub is read as it is, whatever the machine's dbt settings.
+        project.user_settings = config.repository is None
+    return found
 
 
 def repository_profiles(config: Config, projects: list[DbtProject]) -> list[Path]:
