@@ -268,6 +268,28 @@ fn macros_come_from_the_project_and_its_packages() {
 }
 
 #[test]
+fn generic_tests_and_materializations_in_macro_files_are_macros() {
+    // dbt reads `{% test %}` and `{% materialization %}` blocks in its macro paths as the macros
+    // `test_<name>` and `materialization_<name>_<adapter>`: a project's macros are still read when
+    // its macro folder defines a generic test or a materialization.
+    let renderer = renderer(
+        "{% test one_value(model, column_name) %}select {{ column_name }} from {{ model }}{% endtest %}\
+         {% materialization swap, adapter='duckdb', supported_languages=['sql'] %}\
+         {{ return({'relations': []}) }}{% endmaterialization %}\
+         {% materialization keep, default %}K{% endmaterialization %}\
+         {% macro a() %}A{% endmacro %}",
+        &[],
+    );
+    assert_eq!(
+        renderer
+            .render("{{ a() }}|{{ test_one_value('t', 'c') }}|{{ materialization_keep_default() }}")
+            .unwrap(),
+        "A|select c from t|K"
+    );
+    assert!(fails("{% test t(model) %}x{% endmacro %}"));
+}
+
+#[test]
 fn a_macro_file_that_does_not_parse_gives_no_macros() {
     let renderer = renderer("{% macro a() %}A{% endmacro %}{% if %}", &[]);
     assert_eq!(

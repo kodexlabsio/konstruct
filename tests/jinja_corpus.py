@@ -1,7 +1,8 @@
 """Real dbt template patterns for the Jinja renderer: each case is a model's SQL and, optionally, the
 macro files of the project and of its installed packages. The expected output of each is in
 ``tests/golden/jinja_corpus.json``, taken from the Jinja2 renderer Konstruct used before the Rust one
-(kept as the oracle in ``tests/jinja_oracle.py``)."""
+(kept as the oracle in ``tests/jinja_oracle.py``), but for :data:`DBT_READS`, the cases where dbt
+reads a template otherwise than Jinja2 does."""
 
 from __future__ import annotations
 
@@ -1049,7 +1050,7 @@ CASES: dict[str, tuple[str, dict[str, str]]] = {
             'macros/a.sql': '{% macro a() %}A{% endmacro %}{% test t(model) %}select 1{% endtest %}',
         },
     ),
-    'pkg_materialization_breaks_file': (
+    'pkg_materialization_is_a_macro': (
         'select {{ a() }}',
         {
             'macros/a.sql': '{% macro a() %}A{% endmacro %}{% materialization m, default %}x{% endmaterialization %}',
@@ -1230,4 +1231,12 @@ CASES: dict[str, tuple[str, dict[str, str]]] = {
     ),
     'filter_urlize_escapes': ("{{ '<script>alert(1)</script> http://a.com/?x=<y>' | urlize }}", {}),
     'source_dynamic': ("{% for t in ['events'] %}select * from {{ source('app', t) }}{% endfor %}", {}),
+}
+
+
+DBT_READS: dict[str, str] = {
+    # dbt reads a `{% materialization %}` block in a macro file as a macro, where Jinja2 does not
+    # know the tag and fails the whole file.
+    'macro_materialization_block': 'x',
+    'pkg_materialization_is_a_macro': 'select A',
 }

@@ -13,7 +13,7 @@ import pytest
 from konstruct.inputs.jinja import Renderer, dispatch_order
 from tests import jinja_oracle
 from tests.conftest import copy_example, dbt_executable, run_dbt
-from tests.jinja_corpus import CASES, MANIFEST
+from tests.jinja_corpus import CASES, DBT_READS, MANIFEST
 
 GOLDEN = Path(__file__).parent / 'golden' / 'jinja_corpus.json'
 
@@ -45,7 +45,7 @@ if os.environ.get('KONSTRUCT_RECORD_JINJA'):
     def test_record(tmp_path: Path) -> None:
         recorded = {}
         for name, (sql, files) in CASES.items():
-            recorded[name] = render(jinja_oracle.Renderer, tmp_path / name, files, sql)
+            recorded[name] = DBT_READS.get(name) or render(jinja_oracle.Renderer, tmp_path / name, files, sql)
         GOLDEN.write_text(json.dumps(recorded, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
 
 else:
