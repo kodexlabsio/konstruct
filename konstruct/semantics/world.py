@@ -1502,7 +1502,7 @@ def _shadowed(graph: Graph, name: str) -> QueryError | None:
         where = f' ({own.path})' if own.path else ''
         return QueryError(
             f"{name!r} is the project's own term {own.name!r}{where}, which takes the place of dbt's metric "
-            f"{item.get('name')!r} ({item.get('path')}) and is no measure, so neither is a metric: give the "
+            f'{item.get("name")!r} ({item.get("path")}) and is no measure, so neither is a metric: give the '
             'term `kind: measure` and the column that holds it, or rename the term to use the dbt metric',
             hint='`konstruct define`',
         )

@@ -421,7 +421,9 @@ def test_a_term_of_definitions_yml_wins_over_the_semantic_layer(tmp_path: Path) 
 
 
 def test_a_metric_whose_place_a_term_that_is_no_measure_takes_says_so(tmp_path: Path) -> None:
-    project = make_project(tmp_path, definitions='version: 1\nterms:\n  - name: Revenue\n    definition: Ours.\n')
+    project = make_project(
+        tmp_path, definitions='version: 1\nterms:\n  - name: Revenue\n    definition: Ours.\n'
+    )
     # The term holds no column, so it is no metric; dbt's metric of its name is not one either.
     for ask in (project.metric, project.compile_metric):
         with pytest.raises(QueryError) as raised:
