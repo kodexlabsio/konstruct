@@ -13,7 +13,7 @@
 
 | Column | Change | Detail | Downstream |
 |--------|--------|--------|------------|
-| `customers` rows | condition removed | `LEFT JOIN WHERE: NOT jaffle_shop.main.stg_orders.status IN ('returned', 'return_pending')` | 5 columns, 1 relation, 3 tests, 1 exposure, 3 tasks and 2 business terms downstream (exposures: customer_dashboard) |
+| `customers` rows | condition removed | `LEFT JOIN WHERE: NOT stg_orders.status IN ('returned', 'return_pending')` | 5 columns, 1 relation, 3 tests, 1 exposure, 3 tasks and 2 business terms downstream (exposures: customer_dashboard) |
 
 **dbt:** Build 1 of the 1 model state:modified+ would, and 3 tests.
 
@@ -24,7 +24,7 @@ dbt build --select customers not_null_customers_customer_id relationships_orders
 <sub>1 file compared between `main` and `working tree` by Konstruct. Expressions are compared with CTEs and aliases inlined, so formatting and renames do not count.</sub>
 
 **Customer lifetime value**, composed down to its sources:
-- no longer: on the side a left join may find no match in, rows are joined only where \[status (jaffle_shop.main.raw_orders, as read through the first reading of jaffle_shop.main.stg_orders, through the first reference to its CTE)\] has a value that is not one of ('return_pending', 'returned')
+- no longer: on the side a left join may find no match in, rows are joined only where \[status (raw_orders, as read through the first reading of stg_orders, through the first reference to its CTE)\] has a value that is not one of ('return_pending', 'returned')
 
 Notes:
 

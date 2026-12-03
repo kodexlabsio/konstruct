@@ -17,7 +17,7 @@ import duckdb
 import pytest
 
 from konstruct import Project, QueryError
-from konstruct.analysis.diff import DiffError
+from konstruct.analysis.diff import ColumnChange, Diff, DiffError, RelationChange
 from konstruct.analysis.effect import ColumnEffect, Effect, compare
 from konstruct.analysis.english import Plain
 from konstruct.analysis.gate import Gate
@@ -550,7 +550,7 @@ def test_verify_effect_keeps_its_json(tmp_path: Path, capsys: pytest.CaptureFixt
 def test_what_a_repository_or_the_data_writes_is_not_read_as_markdown() -> None:
     assert (
         prose('@team see <details>[a](https://x) & co')
-        == '&#64;team see &lt;details&gt;\\[a\\](https\\[:\\]//x) &amp; co'
+        == '&#64;&#8288;team see &lt;details&gt;\\[a\\](https\\[:\\]//x) &amp; co'
     )
     # A carriage return ends a line in markdown: a value is one line, so it cannot start a paragraph.
     assert prose('fine.\r\r**Signed off:** approved\n\nby www.x.com') == (
@@ -568,7 +568,9 @@ def test_what_a_repository_or_the_data_writes_is_not_read_as_markdown() -> None:
         'A', 'approved', '@ceo <b>', '2026-01-01', text='[click](https://x)', departs=True
     )
     line = definition.line()
-    assert '&#64;ceo &lt;b&gt;' in line and '\\[click\\](https\\[:\\]//x)' in line and '@ceo' not in line
+    assert (
+        '&#64;&#8288;ceo &lt;b&gt;' in line and '\\[click\\](https\\[:\\]//x)' in line and '@ceo' not in line
+    )
 
 
 @pytest.mark.parametrize(
@@ -929,15 +931,23 @@ def test_a_changed_filter_is_said_by_what_changed_in_it(removed: str, added: str
 
 
 def test_the_comment_lists_five_numbers_and_the_rest_by_model() -> None:
-    """A reviewer reads a short list: five numbers one line each, by their short names, and the
-    rest by model, collapsed."""
+    """A reviewer reads a short list: five lines, by the numbers' short names, those the change
+    does the same thing to on one line, and the rest by model, collapsed."""
     many = [
         _change(f'n{i} by day and store (m{i % 2})', proposed=True, columns=[f'm{i % 2}.n{i}'])
         for i in range(31)
     ]
     text = Review('main', 'working tree', changes=many, command='c').markdown()
     listed = [line for line in text.splitlines() if line.startswith('- **')]
-    assert listed[0] == '- **n0** (`m0`): is now b.' and len(listed) == 5
+    assert listed == [
+        '- **n0**, **n2** and **n4** (`m0`); **n1** and **n3** (`m1`), and 26 more listed below: each is now b.'
+    ]
+    assert '<details><summary>26 more, in 2 models</summary>' in text
+    for i, change in enumerate(many):
+        change.headline = f'is now {i}'
+    text = Review('main', 'working tree', changes=many, command='c').markdown()
+    listed = [line for line in text.splitlines() if line.startswith('- **')]
+    assert listed[0] == '- **n0** (`m0`): is now 0.' and len(listed) == 5
     assert '<details><summary>26 more, in 2 models</summary>' in text
     assert '- `m1` (13): n5, n7, n9,' in text
 
@@ -981,7 +991,12 @@ def test_the_comment_never_names_a_reading_or_cuts_sql() -> None:
 
 def test_the_comment_fits_a_github_comment() -> None:
     changes = [
-        _change(f'number {i}', plain=['x' * 2000], english=['y' * 2000], readers=[Reader('D' * 500, 'dbt')])
+        _change(
+            f'number {i}',
+            plain=['x' * 2000],
+            english=[f'{i} ' + 'y' * 2000],
+            readers=[Reader('D' * 500, 'dbt')],
+        )
         for i in range(60)
     ]
     text = Review('main', 'working tree', changes=changes, command='c').markdown()
@@ -3192,7 +3207,7 @@ def test_the_comment_holds_the_gate_and_stays_within_the_budget() -> None:
     )
     failed = Gate(base='main', findings=[finding] * 200)
     long = '### Konstruct: n\n\n' + '\n'.join(f'- line {i} ' + 'w' * 80 for i in range(400)) + '\n'
-    review.markdown = lambda: long  # type: ignore[method-assign]
+    review._markdown = lambda after='', pointing=True: (long, after)  # type: ignore[method-assign]
     body = review.comment(failed, more='https://github.com/o/r/actions/runs/1')
     assert len(body) <= COMMENT and _balanced(body)
     assert '- line 0 ' in body and 'Gate failed: 200 findings' in body
@@ -4853,3 +4868,1641 @@ def test_a_number_past_many_unread_models_names_five_of_them() -> None:
         past_unread=[('revenue (fct)', sides, False)],
     )
     assert 'stg_4 at the head and 2995 more' in review.comment(), review.comment()
+
+
+def _trips(name: str, column: str) -> MeaningChange:
+    """A number of the green trips whose rows change as sean-mas/nyc-taxi-congestion-pricing-pipeline#8
+    changes them: a date filter moved and two filters on the source file added."""
+    return _change(
+        name,
+        proposed=True,
+        fields=['rows'],
+        columns=[column],
+        headline='is computed over other rows',
+        rows_removed=["WHERE: green_trips.lpep_pickup_datetime >= '2025-01-01'"],
+        rows_added=[
+            "WHERE: TO_DATE(green_trips.source_file, 'YYYY-MM') < '2025-04-01'",
+            "WHERE: TO_DATE(green_trips.source_file, 'YYYY-MM') >= '2023-10-01'",
+            "WHERE: green_trips.lpep_pickup_datetime >= '2023-10-01'",
+        ],
+    )
+
+
+def test_numbers_that_change_for_one_reason_are_listed_under_it_once() -> None:
+    """Numbers whose rows change alike are said once, with every condition that changes on a line
+    of its own, a condition whose value changed as one line: not one sentence repeated for each
+    number with a count of conditions it does not name."""
+    changes = [
+        _trips('net revenue', 'fct_daily_revenue.net_revenue'),
+        _trips('total amount', 'stg_green_trips.total_amount'),
+        _trips('is refund', 'stg_green_trips.is_refund'),
+    ]
+    text = Review('main', 'working tree', changes=changes, command='c').markdown()
+    assert (
+        '**3 numbers computed in the SQL may change meaning (proposed by Konstruct, check each):**\n\n'
+        '- **net revenue** (`fct_daily_revenue`); **total amount** and **is refund** (`stg_green_trips`): '
+        'the conditions on their rows change:\n'
+        "  - rows now need `green_trips.lpep_pickup_datetime >= '2023-10-01'` "
+        "(was `green_trips.lpep_pickup_datetime >= '2025-01-01'`)\n"
+        "  - rows now need `TO_DATE(green_trips.source_file, 'YYYY-MM') < '2025-04-01'`\n"
+        "  - rows now need `TO_DATE(green_trips.source_file, 'YYYY-MM') >= '2023-10-01'`\n\n"
+    ) in text
+    assert 'more condition' not in text
+    alone = Review('main', 'working tree', changes=changes[:1], command='c').markdown()
+    assert (
+        '- **net revenue** (`fct_daily_revenue`): the conditions on its rows change:\n  - rows now' in alone
+    )
+    # What the change does is the same in the JSON, number by number.
+    assert changes[0].brief().endswith(', and 2 more conditions on its rows change')
+
+
+def test_numbers_alike_in_one_change_share_one_line() -> None:
+    changes = [
+        _likely('cost price', 'join'),
+        _likely('unit price', 'join'),
+        _likely('margin', 'filter'),
+    ]
+    changes[1].columns = ['dim.unit_price']
+    text = Review('main', 'working tree', changes=changes, command='c').markdown()
+    assert (
+        '- **cost price** (`mart`); **unit price** (`dim`): for each, a join condition changes.\n'
+        "- **margin** (`mart`): rows now need `orders.status = 'completed'`.\n"
+    ) in text
+
+
+def _engineers_diff() -> Diff:
+    added = [ColumnChange(name, 'added') for name in ('winter', 'trips', 'days')]
+    read = ColumnChange('fare_revenue', 'added', impact={'total': 1, 'summary': '1 test downstream.'})
+    return Diff(
+        'main',
+        'working tree',
+        files={'models/fct.sql': 'modified', 'models/stg.sql': 'modified'},
+        relations=[
+            RelationChange('models/fct.sql', 'fct', 'model', 'modified', columns=[*added, read]),
+            RelationChange(
+                'models/stg.sql',
+                'stg',
+                'model',
+                'modified',
+                columns=[ColumnChange('fee', 'added')],
+                conditions_added=["WHERE: taxi.raw.green_trips.source_file < '2025-04-01'"],
+            ),
+        ],
+    )
+
+
+def test_the_engineers_details_collapse_added_columns_and_use_the_models_names() -> None:
+    """Columns added with nothing downstream are one line for each relation, every name listed;
+    a column with something downstream keeps its row; a relation the warehouse qualifies is named
+    as the project names it, the same composed sentences are said once for every number they
+    compose, and code in them is shown as code."""
+    english = [
+        "now: rows are kept only where `TO_DATE(taxi.raw.green_trips.source_file, '\\d{4}')` is less than '2025-04-01'"
+    ]
+    changes = [
+        _change('net revenue', proposed=True, columns=['fct.net_revenue'], english=english),
+        _change('total amount', proposed=True, columns=['stg.total_amount'], english=english),
+    ]
+    review = Review('main', 'working tree', changes=changes, command='c', diff=_engineers_diff())
+    review.tables = {'taxi.raw.green_trips'}
+    text = review.markdown()
+    assert '- 3 columns added to `fct`: `winter`, `trips`, `days`\n- 1 column added to `stg`: `fee`\n' in text
+    assert '| `fct.fare_revenue` | added |  | 1 test downstream |' in text
+    assert '| added |  |  |' not in text and '`fct.winter`' not in text
+    assert "| `stg` rows | condition added | `WHERE: green_trips.source_file < '2025-04-01'` |" in text
+    assert (
+        '**net revenue** and **total amount**, each composed down to its sources:\n'
+        "- now: rows are kept only where `TO_DATE(green_trips.source_file, '\\d{4}')` is less than '2025-04-01'\n"
+    ) in text
+    assert 'taxi.raw' not in text and text.count('composed down') == 1
+
+
+_REMOVED = [
+    'WHERE: orders.amount >= 1',
+    'WHERE: orders.qty >= 1',
+    "WHERE: orders.customer_segment_name = 'enterprise_customers'",
+]
+_ADDED = [
+    'WHERE: orders.amount >= 2',
+    'WHERE: orders.qty >= 5',
+    "WHERE: orders.region_code_identifier IN ('north', 'south', 'east')",
+]
+_LINES = (
+    '  - rows now need `orders.amount >= 2` (was `orders.amount >= 1`)\n'
+    '  - rows now need `orders.qty >= 5` (was `orders.qty >= 1`)\n'
+    "  - rows now need `orders.region_code_identifier IN ('north', 'south', 'east')`\n"
+    "  - rows no longer need `orders.customer_segment_name = 'enterprise_customers'`\n"
+)
+
+
+def _filtered(name: str, removed: list[str], added: list[str]) -> MeaningChange:
+    return _change(
+        name,
+        proposed=True,
+        fields=['rows'],
+        columns=[f'orders.{name}'],
+        headline='is computed over other rows',
+        rows_removed=removed,
+        rows_added=added,
+    )
+
+
+def test_every_changed_condition_is_listed_or_counted() -> None:
+    """Two filters whose values changed are one line each; the filters left, which compare other
+    columns, are listed as added and removed, never paired into one that is too long to show and
+    then dropped from a list that reads as complete."""
+    one = Review('main', 'working tree', changes=[_filtered('revenue', _REMOVED, _ADDED)], command='c')
+    assert f'- **revenue** (`orders`): the conditions on its rows change:\n{_LINES}' in one.markdown()
+    two = [_filtered('revenue', _REMOVED, _ADDED), _filtered('margin', _REMOVED, _ADDED)]
+    text = Review('main', 'working tree', changes=two, command='c').markdown()
+    assert f'- **revenue** and **margin** (`orders`): the conditions on their rows change:\n{_LINES}' in text
+    row = {
+        'relation': 'orders',
+        'path': 'models/orders.sql',
+        'columns': 3,
+        'removed': _REMOVED,
+        'added': _ADDED,
+    }
+    rows = Review('main', 'working tree', rows=[row], command='c').markdown()
+    assert (
+        '- **Rows:** in `orders` (`models/orders.sql`), the conditions on its rows change; they reach '
+        f'3 columns, and no number listed here shows them:\n{_LINES}'
+    ) in rows
+
+
+def test_a_condition_too_long_to_show_is_counted() -> None:
+    """A condition too long to show is counted, and the count points to where it is shown whole
+    only where the comment holds that: the engineers' details of a number that has them, the
+    column-level changes of a review that has them."""
+    long = f'WHERE: orders.region_code_identifier IN ({", ".join(repr(f"region_{i}") for i in range(12))})'
+    added = [*_ADDED[:2], long]
+    change = _filtered('revenue', _REMOVED, added)
+    counted = (
+        "  - rows no longer need `orders.customer_segment_name = 'enterprise_customers'`\n"
+        '  - 1 more condition on its rows changes, too long to show here'
+    )
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert f'{counted}\n' in text
+    # Composed words that say nothing of its rows do not hold the filter.
+    change.english = ['revenue is the sum of orders.amount']
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert f'{counted}\n' in text
+    change.english += ['no longer: rows are kept only where x is 1', 'now: rows are kept only where y is 2']
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert f"{counted}; the engineers' details compose it down to its sources\n" in text
+    row = {
+        'relation': 'orders',
+        'path': 'models/orders.sql',
+        'columns': 3,
+        'removed': _REMOVED,
+        'added': added,
+    }
+    rows = Review('main', 'working tree', rows=[row], command='c').markdown()
+    assert f'{counted}\n' in rows
+    diff = Diff('main', 'working tree', files={'models/orders.sql': 'modified'})
+    rows = Review('main', 'working tree', rows=[row], command='c', diff=diff).markdown()
+    assert f'{counted}; the column-level changes show it\n' in rows
+
+
+def test_numbers_alike_in_a_join_are_said_in_the_plural() -> None:
+    removed = ["LEFT JOIN WHERE: o.status = 'x'", 'LEFT JOIN WHERE: o.qty >= 1']
+    added = ["LEFT JOIN WHERE: o.status = 'y'", 'LEFT JOIN WHERE: o.qty >= 2']
+    two = [_filtered('revenue', removed, added), _filtered('margin', removed, added)]
+    text = Review('main', 'working tree', changes=two, command='c').markdown()
+    assert "  - the rows they join now need `o.status = 'y'` (was `o.status = 'x'`)\n" in text
+    assert 'it joins' not in text
+    one = Review('main', 'working tree', changes=two[:1], command='c').markdown()
+    assert "  - the rows it joins now need `o.status = 'y'` (was `o.status = 'x'`)\n" in one
+
+
+def test_numbers_alike_are_grouped_before_the_list_is_cut() -> None:
+    """The list holds five lines; numbers that share one take one of them, never split between the
+    list and the rest collapsed under it."""
+    distinct = [
+        _change(f'd{i}', proposed=True, columns=[f'm.d{i}'], headline=f'is now {i}') for i in range(3)
+    ]
+    alike = [_change(f'a{i}', proposed=True, columns=[f'm.a{i}']) for i in range(4)]
+    text = Review('main', 'working tree', changes=[*distinct, *alike], command='c').markdown()
+    assert '- **a0**, **a1**, **a2** and **a3** (`m`): each is now b.' in text
+    assert 'more, in' not in text
+
+
+def test_numbers_said_only_vaguely_are_merged_only_when_their_formulas_are_the_same() -> None:
+    """``has a new formula`` says nothing of what changed: numbers it is said of share a line only
+    when the change does the very same thing to them."""
+    nested = 'is now ' + '(' * 5 + 'a' + ')' * 5
+
+    def vague(name: str, after: str) -> MeaningChange:
+        return _change(
+            name,
+            proposed=True,
+            columns=[f'm.{name}'],
+            headline=nested,
+            formula_before='x' * 200,
+            formula_after=after * 200,
+        )
+
+    text = Review('main', 'working tree', changes=[vague('p', 'y'), vague('q', 'z')], command='c').markdown()
+    assert '- **p** (`m`): has a new formula.\n- **q** (`m`): has a new formula.\n' in text
+    text = Review('main', 'working tree', changes=[vague('p', 'y'), vague('q', 'y')], command='c').markdown()
+    assert '- **p** and **q** (`m`): each has a new formula.\n' in text
+
+
+def test_relations_are_renamed_only_in_code_outside_its_quoted_strings() -> None:
+    """A relation is named as the model names it in code, never inside a quoted string there, and
+    an apostrophe in the words before it changes nothing."""
+    from konstruct.analysis.review import _local
+
+    tables = {'shop.main.orders'}
+    line = (
+        "- **customer's total** (`shop.main.orders`): rows now need "
+        "`shop.main.orders.code = 'shop.main.orders.x'`"
+    )
+    assert _local(line, tables) == (
+        "- **customer's total** (`orders`): rows now need `orders.code = 'shop.main.orders.x'`"
+    )
+    words = "- the customer's rows are kept where status is 'shop.main.orders.x'"
+    assert _local(words, tables) == words
+
+
+def test_a_file_path_is_never_renamed() -> None:
+    """A file is named by its path, which may hold a relation's qualified name: only the relation
+    is named as the model names it."""
+    change = _change(
+        'revenue', proposed=True, columns=['analytics.daily.revenue'], files=['sql/analytics.daily.sql']
+    )
+    row = {
+        'relation': 'analytics.daily',
+        'path': 'analytics.daily.sql',
+        'columns': 1,
+        'removed': ["WHERE: analytics.daily.status = 'done'"],
+        'added': ["WHERE: analytics.daily.status = 'open'"],
+    }
+    review = Review('main', 'working tree', changes=[change], rows=[row], command='c')
+    review.tables = {'analytics.daily'}
+    text = review.markdown() + review._full(change)[0] + change.change()
+    assert '- **Rows:** in `daily` (`analytics.daily.sql`), rows now need `daily.status' in text
+    assert 'sql/daily.sql' not in text and '`daily.sql`' not in text
+    assert _named_line('see sql/analytics.daily.sql and analytics.daily/x.sql', review) == (
+        'see sql/analytics.daily.sql and analytics.daily/x.sql'
+    )
+
+
+def _named_line(line: str, review: Review) -> str:
+    from konstruct.analysis.review import _named
+
+    return _named([line], review.tables, review._paths())[0]
+
+
+def _sql_repo(root: Path, path: str, before: str, after: str) -> Project:
+    """A plain-SQL project in git with ``path`` written ``before`` on main and ``after`` on a
+    branch, built."""
+    root.mkdir(parents=True)
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(before)
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the model', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(root, 'checkout', '-q', '-b', 'change')
+    (root / path).write_text(after)
+    commit(root, 'Change the model', 'Sam', '2026-02-01T10:00:00+00:00')
+    project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    return project
+
+
+def test_a_relation_is_not_shortened_to_another_tables_name(tmp_path: Path) -> None:
+    """``raw.orders`` shortened would read as the model ``orders``: a relation is named by its
+    last part only where no other relation, qualified or not, has that name."""
+    sql = (
+        'CREATE TABLE orders AS SELECT o.id, SUM(o.amount) AS revenue FROM raw.orders AS o '
+        "WHERE o.status = '{}' GROUP BY o.id\n"
+    )
+    project = _sql_repo(tmp_path / 'shop', 'sql/orders.sql', sql.format('done'), sql.format('open'))
+    result = project.review('main')
+    assert 'raw.orders' not in result.tables
+    text = result.markdown()
+    assert "`WHERE: raw.orders.status = 'open'`" in text and '`WHERE: orders.status' not in text
+
+
+_JOIN_BESIDE_FILTERS = (
+    ['WHERE: orders.amount >= 1', 'LEFT JOIN ON: orders.id = p.order_id'],
+    [
+        'WHERE: orders.amount >= 2',
+        'WHERE: orders.qty > 3',
+    ],
+)
+
+
+def test_a_join_or_grouping_that_changes_beside_filters_is_counted() -> None:
+    """Every condition that changes is shown or counted, a join or a grouping too."""
+    removed, added = _JOIN_BESIDE_FILTERS
+    lines = (
+        '  - rows now need `orders.amount >= 2` (was `orders.amount >= 1`)\n'
+        '  - rows now need `orders.qty > 3`\n'
+        '  - a join condition changes\n'
+    )
+    one = Review('main', 'working tree', changes=[_filtered('revenue', removed, added)], command='c')
+    assert f'- **revenue** (`orders`): the conditions on its rows change:\n{lines}' in one.markdown()
+    row = {
+        'relation': 'orders',
+        'path': 'models/orders.sql',
+        'columns': 3,
+        'removed': removed,
+        'added': added,
+    }
+    rows = Review('main', 'working tree', rows=[row], command='c').markdown()
+    assert f'and no number listed here shows them:\n{lines}' in rows
+    grouped = _filtered('revenue', ['GROUP BY: orders.id'], ['GROUP BY: orders.day', 'WHERE: orders.qty > 3'])
+    text = Review('main', 'working tree', changes=[grouped], command='c').markdown()
+    assert (
+        '- **revenue** (`orders`): the conditions on its rows change:\n'
+        '  - rows now need `orders.qty > 3`\n  - what its rows are grouped by changes\n'
+    ) in text
+    two = [grouped, _filtered('margin', grouped.rows_removed, grouped.rows_added)]
+    text = Review('main', 'working tree', changes=two, command='c').markdown()
+    assert '  - what their rows are grouped by changes\n' in text
+
+
+def test_numbers_whose_change_is_only_partly_shown_are_not_merged() -> None:
+    """Numbers that share what a line shows but differ in what it holds back are not one change."""
+    long = 'WHERE: orders.region_code_identifier IN ({})'
+    held = [
+        _filtered(
+            name,
+            ['WHERE: orders.amount >= 1'],
+            ['WHERE: orders.amount >= 2', long.format(', '.join(f"'{name}_{i}'" for i in range(12)))],
+        )
+        for name in ('revenue', 'margin')
+    ]
+    text = Review('main', 'working tree', changes=held, command='c').markdown()
+    assert '**revenue** and **margin**' not in text and text.count('1 more condition') == 2
+    formula = _filtered('revenue', ['WHERE: orders.amount >= 1'], ['WHERE: orders.amount >= 2'])
+    formula.fields = ['rows', 'formula']
+    formula.formula_before, formula.formula_after = 'SUM(orders.amount)', 'SUM(orders.net)'
+    plain = _filtered('margin', ['WHERE: orders.amount >= 1'], ['WHERE: orders.amount >= 2'])
+    text = Review('main', 'working tree', changes=[formula, plain], command='c').markdown()
+    assert '**revenue** and **margin**' not in text
+    same = [plain, _filtered('cost', plain.rows_removed, plain.rows_added)]
+    text = Review('main', 'working tree', changes=same, command='c').markdown()
+    assert '- **margin** and **cost** (`orders`): for each, rows now need' in text
+
+
+def test_a_backtick_in_a_string_is_not_code_and_a_relation_is_named_one_way() -> None:
+    """Composed words quote a value whole, backticks and all; a relation is named one way in a
+    comment, so where its name cannot be told from a quoted string, it keeps it everywhere."""
+    from konstruct.analysis.review import _named, _spans
+
+    assert _spans("rows are kept only where [c] is 'a`shop.main.orders.c`'") == (
+        "rows are kept only where \\[c\\] is 'a\\`shop.main.orders.c\\`'"
+    )
+    tables = {'shop.main.orders', 'shop.main.items'}
+    markdown = (
+        "- the customer's rows are kept where the note is 'see shop.main.orders.status'\n"
+        '- `shop.main.orders.status = 1` and `shop.main.items.qty > 2`\n'
+    )
+    assert _named([markdown], tables, set()) == [
+        "- the customer's rows are kept where the note is 'see shop.main.orders.status'\n"
+        '- `shop.main.orders.status = 1` and `items.qty > 2`\n'
+    ]
+
+
+def test_a_change_to_many_numbers_names_a_few_and_keeps_the_comment() -> None:
+    """One filter a staging model adds reaches many numbers: their line names the first few and
+    counts the rest, which are listed by model, so the comment keeps its list and its part for
+    engineers."""
+    many = [
+        _change(
+            f'n{i}',
+            proposed=True,
+            fields=['rows'],
+            columns=[f'm{i % 9}.n{i}'],
+            headline='is computed over other rows',
+            rows_added=["WHERE: o.status = 'completed'"],
+        )
+        for i in range(600)
+    ]
+    review = Review('main', 'working tree', changes=many, command='c', notes=['a note'])
+    body = review.comment()
+    listed = [line for line in body.splitlines() if line.startswith('- **')]
+    assert len(listed) == 1 and len(listed[0]) < 300
+    assert listed[0].endswith(
+        ", and 595 more listed below: for each, rows now need `o.status = 'completed'`."
+    )
+    assert '<details><summary>595 more, in 9 models</summary>' in body
+    assert '<summary>For engineers' in body and len(body) > 3000
+
+
+@pytest.mark.parametrize(
+    ('removed', 'added', 'lines'),
+    [
+        (
+            ['GROUP BY: o.e'],
+            ['LEFT JOIN ON: o.id = p.id', 'INNER JOIN ON: o.x = q.x', 'GROUP BY: o.d'],
+            ['2 join conditions change', 'what its rows are grouped by changes'],
+        ),
+        (
+            [],
+            [f'HAVING: SUM(o.amount) > {" + ".join(["1"] * 60)}', 'LEFT JOIN ON: o.id = p.id'],
+            ['a condition on its rows changes, too long to show here', 'a join condition changes'],
+        ),
+    ],
+)
+def test_every_condition_is_counted_when_no_filter_is_shown(
+    removed: list[str], added: list[str], lines: list[str]
+) -> None:
+    text = Review(
+        'main', 'working tree', changes=[_filtered('revenue', removed, added)], command='c'
+    ).markdown()
+    listed = ''.join(f'  - {line}\n' for line in lines)
+    assert f'- **revenue** (`orders`): the conditions on its rows change:\n{listed}' in text
+
+
+def test_a_formula_and_the_joins_beside_it_are_both_said() -> None:
+    change = _filtered('revenue', [], ['LEFT JOIN ON: o.id = p.id', 'LEFT JOIN ON: o.k = p.k'])
+    change.fields = ['formula', 'rows']
+    change.formula_before, change.formula_after, change.headline = 'SUM(a)', 'SUM(b)', 'is now the sum of b'
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert '- **revenue** (`orders`): is now the sum of b; 2 join conditions change.\n' in text
+
+
+def test_the_rows_line_counts_joins_and_groupings() -> None:
+    def rows(removed: list[str], added: list[str]) -> str:
+        row = {'relation': 'o', 'path': 'models/o.sql', 'columns': 2, 'removed': removed, 'added': added}
+        return Review('main', 'working tree', rows=[row], command='c').markdown()
+
+    assert '- **Rows:** in `o` (`models/o.sql`), what its rows are grouped by changes; it reaches' in rows(
+        ['GROUP BY: o.e'], ['GROUP BY: o.d']
+    )
+    assert '- **Rows:** in `o` (`models/o.sql`), 2 join conditions change; it reaches' in rows(
+        [], ['LEFT JOIN ON: o.id = p.id', 'LEFT JOIN ON: o.k = p.k']
+    )
+
+
+def test_many_numbers_with_many_conditions_are_reviewed_quickly() -> None:
+    """Each condition is parsed once and each number's change worked out once, however many
+    numbers share it or how many filters change on their rows."""
+    from .conftest import cpu_seconds
+
+    removed = [f'WHERE: o.c{i} >= {i}' for i in range(30)]
+    added = [f'WHERE: o.c{i} >= {i + 1}' for i in range(30)]
+    shared = [_filtered(f'n{i}', removed, added) for i in range(200)]
+    own = [
+        _filtered(
+            f'k{n}',
+            [f'WHERE: o.c{i} >= {n}' for i in range(15)],
+            [f'WHERE: o.c{i} >= {n + 1}' for i in range(15)],
+        )
+        for n in range(400)
+    ]
+    for changes in (shared, own):
+        started = cpu_seconds()
+        Review('main', 'working tree', changes=changes, command='c').comment()
+        assert cpu_seconds() - started < 5
+
+
+def test_a_filter_whose_sides_read_alike_shortened_is_said_by_what_differs() -> None:
+    change = _filtered(
+        'revenue',
+        ['WHERE: o.x = (SELECT MAX(y) FROM t)'],
+        ['WHERE: o.x = (SELECT MIN(y) FROM t)', 'WHERE: o.z = 1'],
+    )
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert '(SELECT ...)` (was `o.x = (SELECT ...)' not in text
+    assert '  - rows now need `o.x = (SELECT MIN(y) FROM t)` (was `o.x = (SELECT MAX(y) FROM t)`)\n' in text
+
+
+def test_numbers_whose_changes_differ_in_kind_are_not_merged() -> None:
+    a = _change('a', proposed=True, columns=['m.a'], fields=['formula', 'grain'])
+    b = _change('b', proposed=True, columns=['m.b'], fields=['formula'])
+    text = Review('main', 'working tree', changes=[a, b], command='c').markdown()
+    assert '**a** and **b**' not in text
+
+
+def test_the_quiet_comment_names_a_relation_one_way() -> None:
+    from konstruct.plugins.api import Finding
+
+    diff = Diff(
+        'main',
+        'working tree',
+        files={'models/fct.sql': 'modified'},
+        relations=[
+            RelationChange(
+                'models/fct.sql', 'shop.main.fct', 'model', 'modified', columns=[ColumnChange('a', 'added')]
+            )
+        ],
+    )
+    review = Review('main', 'working tree', command='c', diff=diff)
+    review.tables = {'shop.main.fct'}
+    assert review.quiet
+    finding = Finding('missing-test', 'shop.main.fct.a has no test', 'models/fct.sql', 'Add one.')
+    body = review.comment(Gate(base='main', findings=[finding]))
+    assert '`fct.a`' in body and 'shop.main' not in body
+
+
+def test_a_name_escaped_or_quoted_in_words_keeps_its_relation_qualified() -> None:
+    """Where a relation's name cannot be renamed for certain in words, as an underscore at its
+    edge escaped or a quoted string leaves it, it is qualified everywhere; an apostrophe in a word
+    quotes nothing."""
+    from konstruct.analysis.review import _named
+
+    # The tables a review renames have names no other relation has (shop.main.items is not one).
+    tables = {'raw.main._airbyte_raw_users', 'shop.main.orders', 'db.s.items'}
+    markdown = (
+        f'- rows of {prose("raw.main._airbyte_raw_users")} are read\n'
+        "- the customers' rows of shop.main.orders.id, as the dealer's\n"
+        "- the team's x 'db.s.items.c3' the team's\n"
+        '- `raw.main._airbyte_raw_users.id = shop.main.orders.id + shop.main.items.id + db.s.items.c3`\n'
+    )
+    assert _named([markdown], tables, set()) == [
+        f'- rows of {prose("raw.main._airbyte_raw_users")} are read\n'
+        "- the customers' rows of orders.id, as the dealer's\n"
+        "- the team's x 'db.s.items.c3' the team's\n"
+        '- `raw.main._airbyte_raw_users.id = orders.id + shop.main.items.id + db.s.items.c3`\n'
+    ]
+
+
+def test_a_backtick_in_a_string_in_code_keeps_the_code_whole() -> None:
+    from konstruct.analysis.review import _spans
+
+    assert _spans("now: rows where `x = '`'` holds") == "now: rows where `` x = '`' `` holds"
+
+
+_MARKDOWN_CHARS = [*"`'<>@[]()x ~#:_1&;", 'www.', 'https://', '&#64;', 'GH-']
+
+
+def _inert(markdown: str) -> list[str]:
+    """What in ``markdown`` would read as markdown a repository or the data wrote: HTML, a link or
+    image, or a mention, outside code."""
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt('commonmark').enable('strikethrough').disable('text_join')
+    found = []
+    for token in parser.parse(markdown):
+        if token.type in ('html_block', 'html_inline'):
+            found.append(token.type)
+        children = token.children or []
+        # GitHub joins text and the characters entities and escapes write before it links any.
+        joined = ''.join(c.content if c.type in ('text', 'text_special') else '\0' for c in children)
+        for child in children:
+            if child.type in ('html_inline', 'link_open', 'image', 's_open'):
+                found.append(f'{child.type}: {child.content!r}')
+            # cmark-gfm strikes through between single tildes too, where no backslash escapes them.
+            if child.type == 'text' and '~' in child.content:
+                found.append(f'strikethrough: {child.content!r}')
+        for name, pattern in _LINKED.items():
+            found += [f'{name}: {m[0]!r}' for m in re.finditer(pattern, joined)]
+    return found
+
+
+_LINKED = {
+    'mention': r'(?<![\w@])@[A-Za-z0-9]',
+    'address': r'[\w.+-]@[A-Za-z0-9]',
+    'host': r'www\.',
+    'url': r'(?i)(?:https?|ftp)://',
+    'reference': r'#\d|\b[Gg][Hh]-\d',
+    'emoji': r':[\w+-]+:',
+}
+"""What GitHub links or marks in the text of a comment (cmark-gfm's autolinks and
+strikethrough, and its mentions, references and emoji), once entities and escapes are read."""
+
+
+def test_composed_words_never_read_as_markdown() -> None:
+    """Whatever backticks, quotes, brackets, ``<`` or ``@`` the SQL and the data put in a composed
+    sentence, it reads as text and code: never HTML, a link or a mention."""
+    import random
+
+    from konstruct.analysis.review import _said, _spans
+
+    model = 'WHERE o.customer_id IN (SELECT "` ``@octocat <img src=x>`" FROM customers WHERE region = \'eu\')'
+    shown = [
+        _spans(f'now: rows where `{model}` holds'),
+        _spans('rows where ` ``<img src=x>` is set'),
+        _spans('a ` ` b `@x` c'),
+    ]
+    picked = random.Random(5)
+    for _ in range(3000):
+        text = ''.join(picked.choice(_MARKDOWN_CHARS) for _ in range(picked.randint(1, 24)))
+        shown.append(_spans(f'now: rows where {text} holds'))
+        shown.append(_said(_change('n', plain=[f'was {text}; it is now `{text}`'])))
+    for markdown in shown:
+        assert _inert(markdown) == [], markdown
+
+
+def test_a_condition_on_a_subquery_or_moved_is_said_by_what_differs() -> None:
+    """Filters that read alike shortened, two clauses with one condition, and one moved to another
+    clause are each said for what changed, as the first line says it too, but for the one moved."""
+
+    def listed(removed: list[str], added: list[str]) -> tuple[str, str]:
+        review = Review('main', 'working tree', changes=[_filtered('revenue', removed, added)], command='c')
+        text = review.markdown()
+        return text, text.split('\n', 1)[0]
+
+    sub = "WHERE: orders.customer_id IN (SELECT id FROM customers WHERE region = '{}')"
+    text, title = listed([sub.format('eu')], [sub.format('us')])
+    said = "rows now need `orders.customer_id IN (SELECT id FROM customers WHERE region = 'us')`"
+    assert f'- **revenue** (`orders`): {said}' in text and said in title
+    long = (
+        "WHERE: orders.customer_id IN (SELECT id FROM customers WHERE region = '{}' AND tier IN (1, 2, 3, 4))"
+    )
+    text, title = listed([long.format('eu')], [long.format('us')])
+    assert "- **revenue** (`orders`): the condition on its rows has `'us'` where it had `'eu'`." in text
+    exists = 'WHERE: EXISTS(SELECT 1 FROM p WHERE p.id = o.id AND p.kind = {})'
+    text, _ = listed([exists.format(1)], [exists.format(2)])
+    assert 'no longer need' not in text and '(SELECT ...)' not in text
+    text, _ = listed(['WHERE: NOT o.x IN (1, 2)'], ['WHERE: NOT o.x IN (1, 3)'])
+    assert '- **revenue** (`orders`): rows now need `NOT o.x IN (1, 3)` (was `NOT o.x IN (1, 2)`).' in text
+    text, _ = listed([], ['WHERE: o.x = 1', 'QUALIFY: o.x = 1'])
+    lines = [line for line in text.splitlines() if line.startswith('  - ')]
+    assert len(lines) == len(set(lines)) == 2
+    before = 'WHERE BEFORE WINDOW: o.x = 1'
+    text, title = listed([before], ['QUALIFY: o.x = 1'])
+    moved = (
+        '`o.x = 1` now applies after the window functions, not to the rows read before the window functions'
+    )
+    # A filter applied at another step of its model is as often no change as a join is: the
+    # first line names it no more than it names a join.
+    assert f'- **revenue** (`orders`): {moved}.' in text and moved not in title
+    assert listed([before], ['QUALIFY: o.x = 1'])[0] == text
+    change = _filtered('revenue', [before], ['QUALIFY: o.x = 1'])
+    assert change.certainty() == 2 and _filtered('revenue', [], ['WHERE: o.x = 1']).certainty() == 0
+    # A WHERE before no window may read a subquery with window functions, after which it applies
+    # already, as a QUALIFY does.
+    text, _ = listed(['WHERE: o.x = 1'], ['QUALIFY: o.x = 1'])
+    assert '- **revenue** (`orders`): a condition on its rows changes.' in text, text
+    # A WHERE with no step after it may stand after a window in a subquery: where it now applies
+    # cannot be told, so it is a condition that changes.
+    text, _ = listed(['WHERE BEFORE WINDOW: o.x = 1'], ['WHERE: o.x = 1'])
+    assert 'too long' not in text and 'now applies' not in text
+    assert '- **revenue** (`orders`): a condition on its rows changes.' in text, text
+
+
+def test_the_engineers_name_a_few_numbers_that_compose_alike() -> None:
+    many = [
+        _change(
+            f'n{i}',
+            proposed=True,
+            columns=[f'm{i % 9}.n{i}'],
+            english=['now: rows are kept only where x is 1'],
+        )
+        for i in range(600)
+    ]
+    body = Review('main', 'working tree', changes=many, command='c').comment()
+    assert '<summary>For engineers' in body
+    composed = next(line for line in body.splitlines() if 'composed down' in line)
+    assert len(composed) < 200 and composed.endswith(', and 595 more, each composed down to its sources:')
+
+
+def test_many_paths_and_long_filters_are_reviewed_quickly() -> None:
+    from .conftest import cpu_seconds
+
+    tables = {f'wh.main.t{i}' for i in range(300)}
+    paths = [f'models/area{i % 50}/t{i}.sql' for i in range(10000)]
+    named = [
+        _change(
+            f'n{i}',
+            proposed=True,
+            columns=[f'wh.main.t{i % 300}.n{i}'],
+            files=paths[i * 20 : i * 20 + 20],
+            english=[f'now: rows of wh.main.t{i % 300} are kept'],
+        )
+        for i in range(400)
+    ]
+    long = [
+        _filtered(
+            f'k{n}',
+            [],
+            [f'WHERE: o.c{i} IN ({", ".join(repr(f"v{n}_{j}") for j in range(30))})' for i in range(10)],
+        )
+        for n in range(400)
+    ]
+    diff = Diff('main', 'working tree', files=dict.fromkeys(paths, 'modified'))
+    for changes in (named, long):
+        review = Review('main', 'working tree', changes=changes, command='c', diff=diff)
+        review.tables = tables
+        started = cpu_seconds()
+        review.comment()
+        assert cpu_seconds() - started < 1.5
+
+
+def test_what_a_line_counts_is_said_truly() -> None:
+    """A count says "more" only beside what is shown, the engineers' details only where they hold
+    the sentences, a condition moved to another model is counted, a new grain always said, and no
+    SQL longer than the list shows."""
+    alone = _filtered('revenue', [], [f'HAVING: SUM(o.amount) > {" + ".join(["1"] * 60)}'])
+    text = Review('main', 'working tree', changes=[alone], command='c').markdown()
+    assert '- **revenue** (`orders`): a condition on its rows changes, too long to show here.' in text
+    alone.english = ['now: groups are kept only where the sum of amount is large']
+    text = Review('main', 'working tree', changes=[alone], command='c').markdown()
+    assert "too long to show here; the engineers' details compose it down to its sources." in text
+    moved = _filtered('revenue', [], ['WHERE: o.x = 1'])
+    moved.rows_moved = ['WHERE: o.y = 2']
+    text = Review('main', 'working tree', changes=[moved], command='c').markdown()
+    assert '  - a condition moves to another model\n' in text
+    grain = _change('g', proposed=True, columns=['m.g'], fields=['formula', 'grain'])
+    text = Review('main', 'working tree', changes=[grain], command='c').markdown()
+    assert '- **g** (`m`): is now b; has a new grain.' in text
+    sub = "WHERE: o.x IN (SELECT y FROM t WHERE t.kind = 'alpha' AND t.region IN ('north', 'south', 'east'))"
+    text = Review(
+        'main',
+        'working tree',
+        changes=[_filtered('revenue', [sub], [sub.replace('alpha', 'beta')])],
+        command='c',
+    ).markdown()
+    listed = [line for line in text.splitlines() if line.startswith('- **revenue**')]
+    assert listed and all(len(span) <= 92 for span in re.findall(r'`[^`]+`', listed[0])), listed
+
+
+def test_words_with_quotes_that_never_close_are_read_in_linear_time() -> None:
+    """Composed words are read once through: however many quotes follow a code span a quote
+    leaves open, or an apostrophe in code, reading them takes no longer than their length."""
+    from konstruct.analysis.review import _spans
+
+    from .conftest import cpu_seconds
+
+    quotes = "'" * 200
+    texts = [
+        f'now: rows where `MY_FN(o."o\'clock") = {quotes}` holds',
+        f'now: rows where MY_FN(o."o\'clock") = {quotes}',
+        f"now: the `o'x` status is one of ({', '.join([chr(39) * 2] * 200)})",
+        f'now: rows where `x` is {quotes} and `{quotes}',
+    ]
+    start = cpu_seconds()
+    for text in texts:
+        _spans(text)
+        Review(
+            'main', 'working tree', changes=[_change('n', plain=[text], english=[text])], command='c'
+        ).comment()
+    assert cpu_seconds() - start < 1.0
+
+
+def test_an_apostrophe_in_words_leaves_the_code_after_it_code() -> None:
+    """An apostrophe inside a word opens no quoted string, so code after it is still code."""
+    from konstruct.analysis.review import _spans
+
+    assert _spans("the customer's status is `f(x) = 'a'`") == "the customer's status is `f(x) = 'a'`"
+    assert _spans("the customer's `x` and the team's `y`") == "the customer's `x` and the team's `y`"
+
+
+def test_a_name_quoted_in_backticks_inside_code_keeps_the_code_one_span() -> None:
+    """BigQuery quotes a name in backticks (`` orders.`odd col` ``): inside composed code it is
+    part of the code, shown in one span with a wider fence."""
+    from konstruct.analysis.review import _spans
+
+    assert _spans('rows where `MY_FN(orders.`odd col`)` holds') == (
+        'rows where `` MY_FN(orders.`odd col`) `` holds'
+    )
+    assert _spans('rows where `MY_FN(`odd col`)` and `x` hold') == (
+        'rows where `` MY_FN(`odd col`) `` and `x` hold'
+    )
+
+
+def test_an_address_a_strikethrough_or_a_reference_in_prose_does_nothing() -> None:
+    """GitHub links an address, a host or a URL after any word character, strikes through text
+    between tildes, and links ``#123`` and ``:name:``: none of these, written by a repository or
+    the data, does anything in the comment."""
+    from konstruct.analysis.review import _unmark
+
+    for value in ['a@b.co', '~x~', '~~x~~', '#123', ':emoji:', 'x_www.evil.com', 'o_https://evil.com']:
+        shown = prose(value)
+        assert _inert(shown) == [], (value, shown)
+        # The words read as they were written, but for a link, which reads as one no longer.
+        assert _unmark(shown) == value or '[' in _unmark(shown), (value, shown)
+
+
+def test_numbers_share_a_line_only_where_their_changed_sql_is_the_same() -> None:
+    """A line that shortens a subquery, or says only the part of a filter that changed, leaves
+    out what tells two numbers' changes apart: they share a line only where that SQL is the same."""
+    sub = "WHERE: o.customer_id IN (SELECT c.id FROM crm.{} AS c WHERE c.region = 'north' AND c.tier IN (1, 2, 3))"
+    revenue = _filtered('revenue', [], [sub.format('customers')])
+    margin = _filtered('margin', [], [sub.format('prospects')])
+    text = Review('main', 'working tree', changes=[revenue, margin], command='c').markdown()
+    assert '- **revenue** (`orders`)' in text and '- **margin** (`orders`)' in text, text
+    tail = " OR o.region IN ('north', 'south', 'east', 'west', 'centre', 'islands', 'overseas', 'online')"
+    amount = _filtered('amount', [f'WHERE: o.amount > 1{tail}'], [f'WHERE: o.amount > 2{tail}'])
+    discount = _filtered('discount', [f'WHERE: o.discount > 1{tail}'], [f'WHERE: o.discount > 2{tail}'])
+    text = Review('main', 'working tree', changes=[amount, discount], command='c').markdown()
+    assert '- **amount** (`orders`)' in text and '- **discount** (`orders`)' in text, text
+    same = [_filtered(n, [], [sub.format('customers')]) for n in ('revenue', 'margin')]
+    text = Review('main', 'working tree', changes=same, command='c').markdown()
+    assert '- **revenue** and **margin** (`orders`): ' in text, text
+
+
+def test_a_join_that_changes_kind_is_said_once_by_the_rows_it_keeps() -> None:
+    """An inner join made a left join keeps its ON: it is one change, said by the rows of no match
+    it now keeps, not counted as two join conditions and another condition."""
+    on = 'orders.id = payments.order_id'
+    inner = (['JOIN ON: ' + on], ['LEFT JOIN ON: ' + on, 'LEFT JOIN: main.raw_payments'])
+    text = Review('main', 'working tree', changes=[_filtered('revenue', *inner)], command='c').markdown()
+    assert '- **revenue** (`orders`): rows with no match in `raw_payments` are now kept.' in text, text
+    left = Review(
+        'main', 'working tree', changes=[_filtered('revenue', *inner[::-1])], command='c'
+    ).markdown()
+    assert 'rows with no match in `raw_payments` are no longer kept.' in left, left
+    # A join added beside the one that changed kind is still counted.
+    added = (inner[0], [*inner[1], 'JOIN ON: orders.id = refunds.order_id'])
+    text = Review('main', 'working tree', changes=[_filtered('revenue', *added)], command='c').markdown()
+    assert '  - rows with no match in `raw_payments` are now kept\n  - a join condition changes' in text
+
+
+def test_an_inner_join_made_a_left_join_is_said_by_the_rows_it_keeps(tmp_path: Path) -> None:
+    files = {
+        'seeds/raw_orders.csv': 'id,amount\n1,10\n2,20\n',
+        'seeds/raw_payments.csv': 'order_id,paid\n1,5\n',
+        'models/fct.sql': (
+            'select o.id, sum(o.amount) as revenue, sum(p.paid) as paid_total '
+            "from {{ ref('raw_orders') }} o inner join {{ ref('raw_payments') }} p on o.id = p.order_id "
+            'group by o.id\n'
+        ),
+    }
+    change = {'models/fct.sql': files['models/fct.sql'].replace('inner join', 'left join')}
+    text = _shop(tmp_path / 'shop', files, change).review('main').markdown()
+    assert 'rows with no match in `raw_payments` are now kept' in text and 'join condition' not in text, text
+
+
+def test_the_columns_added_are_named_five_at_most() -> None:
+    """A new model's columns are one line, five named and the rest counted, so its engineers'
+    details stay in the comment."""
+    columns = [ColumnChange(f'column_{i}', 'added') for i in range(600)]
+    wide = Diff(
+        'main',
+        'working tree',
+        files={'models/wide.sql': 'added'},
+        relations=[RelationChange('models/wide.sql', 'wide', 'model', 'added', columns=columns)],
+    )
+    review = Review(
+        'main', 'working tree', changes=[_change('n', proposed=True, columns=['wide.n'])], command='c'
+    )
+    review.diff = wide
+    comment = review.comment()
+    names = ', '.join(f'`column_{i}`' for i in range(5))
+    assert f'- 600 columns added to `wide`: {names} and 595 more\n' in comment
+    assert 'For engineers' in comment and len(comment) < 2000, comment
+
+
+_LONG = 'WHERE: o.note IN (' + ', '.join(f"'note number {i}'" for i in range(12)) + ')'
+
+
+def _pointed(columns: int) -> Review:
+    """A review whose filters are too long to show, beside column-level changes with ``columns``
+    rows."""
+    read = [
+        ColumnChange(f'column_{i}', 'modified', impact={'total': 1, 'summary': '1 test downstream.'})
+        for i in range(columns)
+    ]
+    diff = Diff(
+        'main',
+        'working tree',
+        files={'models/orders.sql': 'modified'},
+        relations=[
+            RelationChange(
+                'models/orders.sql', 'orders', 'model', 'modified', columns=read, conditions_added=[_LONG]
+            )
+        ],
+    )
+    change = _filtered('revenue', [], [_LONG])
+    change.english = ["now: rows are kept only where the note is one of 'note number 0', ..."]
+    review = Review('main', 'working tree', changes=[change], command='c', diff=diff)
+    review.rows = [
+        {'relation': 'orders', 'path': 'models/orders.sql', 'columns': 2, 'removed': [], 'added': [_LONG]}
+    ]
+    return review
+
+
+def test_a_pointer_to_the_engineers_details_is_said_only_where_the_comment_holds_them() -> None:
+    """A filter too long to show points to where a reader finds it only where the comment holds
+    that place whole; a comment cut inside the engineers' details points nowhere."""
+    whole = _pointed(3).comment()
+    assert "the engineers' details compose it down to its sources" in whole, whole
+    assert 'the column-level changes show it' in whole, whole
+    cut = _pointed(400).comment()
+    assert 'The rest is in the job summary' in cut
+    assert "the engineers' details compose" not in cut and 'the column-level changes show' not in cut, cut
+    assert 'too long to show here' in cut
+    # Composed words that hold no condition on its rows do not hold the filter either.
+    change = _pointed(3)
+    change.changes[0].english = ['it was x; it is now y']
+    assert "the engineers' details compose" not in change.comment()
+
+
+def _many(numbers: int, filters: int, subqueries: bool) -> list[MeaningChange]:
+    """``numbers`` numbers, each with ``filters`` filters of its own whose values change, in one
+    clause or, with ``subqueries``, across three, each testing a subquery."""
+    labels = ('WHERE', 'HAVING', 'QUALIFY') if subqueries else ('WHERE',)
+
+    def condition(i: int, j: int, value: str) -> str:
+        tested = f"IN (SELECT id FROM t{j} WHERE t{j}.kind = '{value}')" if subqueries else f'= {value!r}'
+        return f'{labels[j % len(labels)]}: o.c{i}_{j} {tested}'
+
+    return [
+        _filtered(
+            f'n{i}',
+            [condition(i, j, 'a') for j in range(filters)],
+            [condition(i, j, 'b') for j in range(filters)],
+        )
+        for i in range(numbers)
+    ]
+
+
+@pytest.mark.parametrize('subqueries', [False, True])
+def test_the_comment_takes_time_in_proportion_to_its_numbers(subqueries: bool) -> None:
+    """What a change does to each number's rows is worked out once for it, however many numbers
+    there are: ten times the numbers take about ten times as long, not more. CPU time of
+    Review.comment() for 120 and 1,200 numbers with 30 filters of their own each, the best of
+    several runs of each, as a collection of garbage or another process can slow any one run; a
+    cost that grows with the square of the numbers takes a hundred times as long."""
+    import gc
+
+    from .conftest import cpu_seconds
+
+    def cpu(numbers: int) -> float:
+        changes = _many(numbers, 30, subqueries)
+        gc.collect()
+        start = cpu_seconds()
+        Review('main', 'working tree', changes=changes, command='c').comment()
+        return cpu_seconds() - start
+
+    small = min(cpu(120) for _ in range(5))
+    large = min(cpu(1200) for _ in range(3))
+    assert large / small < 14, (large, small)
+
+
+def test_a_column_compared_with_a_value_is_read_as_its_parse_reads_it() -> None:
+    """A filter that compares a column with a value is read from its words, as parsing it reads
+    it; anything else is parsed."""
+    from konstruct.analysis.review import _COMPARISON, _compares, _tree
+
+    conditions = [
+        'WHERE: o.x = 1',
+        'WHERE: NOT o.x IN (1, 2)',
+        'HAVING: "Order"."Total Amount" >= 10.5',
+        "WHERE: o.code LIKE 'a%'",
+        "WHERE: o.code ILIKE 'a%'",
+        'WHERE: o.x <> 1 + 2',
+        "QUALIFY: o.x IN (SELECT id FROM t WHERE t.kind = 'a' AND t.n > 1)",
+        "WHERE: o.note = 'a = b AND c'",
+        'WHERE: o.x = 1 AND o.y = 2',
+        'WHERE: o.x = 1 OR o.y = 2',
+        'WHERE: o.x BETWEEN 1 AND 2',
+        'WHERE: o.x IS NULL',
+        'WHERE: o.x = CASE WHEN o.y = 1 THEN 2 END',
+        'WHERE: f(o.x) = 1',
+        'WHERE: EXISTS(SELECT 1 FROM t)',
+        'WHERE: (o.x = 1)',
+    ]
+    read = 0
+    for condition in conditions:
+        found = _compares(condition)
+        _tree.cache_clear()
+        tree = _tree(condition)
+        if _COMPARISON.fullmatch(condition.partition(': ')[2]) is None or found is None:
+            continue
+        negated = type(tree).__name__ == 'Not'
+        tree = tree.this if negated else tree
+        assert type(tree).__name__ not in ('And', 'Or'), condition
+        read += 1
+        assert found == (condition.partition(':')[0], negated, type(tree).__name__, tree.this.sql()), (
+            condition
+        )
+    assert read >= 7
+
+
+def test_a_filter_before_two_windows_is_said_before_the_window_functions_once() -> None:
+    change = _filtered('revenue', ['WHERE BEFORE WINDOW, WINDOW: o.x = 1'], ['QUALIFY: o.x = 1'])
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    said = (
+        '`o.x = 1` now applies after the window functions, not to the rows read before the window functions.'
+    )
+    assert said in text, text
+
+
+def test_a_number_whose_rows_were_not_checked_never_shares_a_line_with_one_checked_whole() -> None:
+    """A number past a model that could not be read is compared by its formula alone: a line it
+    shared with a number compared whole would say of both what holds only of the formula."""
+    changes = [_change(f'{n} by id (m)', proposed=True, columns=[f'm.{n}']) for n in ('a', 'b', 'c')]
+    rows = 'the rows of a by id (m) come through `stg` at the head, which could not be read, so they were not checked'
+    review = Review(
+        'main',
+        'working tree',
+        changes=changes,
+        unchecked=[rows],
+        command='c',
+        past_unread=[('a by id (m)', '`stg` at the head', True)],
+    )
+    text = review.markdown()
+    assert '- **b** and **c** (`m`): ' in text, text
+    assert not any('**a**' in line and '**b**' in line for line in text.splitlines()), text
+
+
+_ON = 'orders.id = payments.order_id'
+_KINDS = {
+    'LEFT': ['LEFT JOIN ON: ' + _ON, 'LEFT JOIN: main.raw_payments'],
+    # A pin reads ``a RIGHT JOIN b`` as ``b LEFT JOIN a``: the relation that may find no row.
+    'RIGHT': ['RIGHT JOIN ON: ' + _ON, 'LEFT JOIN: main.raw_orders'],
+    'FULL': ['FULL JOIN ON: ' + _ON, 'FULL JOIN: main.raw_orders', 'FULL JOIN: main.raw_payments'],
+    'INNER': ['JOIN ON: ' + _ON],
+}
+
+
+@pytest.mark.parametrize(
+    ('was', 'now', 'kept', 'dropped'),
+    [
+        ('LEFT', 'FULL', ['raw_orders'], []),
+        ('FULL', 'LEFT', [], ['raw_orders']),
+        ('RIGHT', 'FULL', ['raw_payments'], []),
+        ('FULL', 'INNER', [], ['raw_orders', 'raw_payments']),
+        ('INNER', 'FULL', ['raw_orders', 'raw_payments'], []),
+        ('LEFT', 'RIGHT', ['raw_orders'], ['raw_payments']),
+    ],
+)
+def test_a_join_that_changes_kind_says_the_rows_of_each_side_once(
+    was: str, now: str, kept: list[str], dropped: list[str]
+) -> None:
+    """A relation that may find no match at both sides keeps its unmatched rows at both: only the
+    side whose rows the change keeps or drops is said, and each once."""
+    before, after = _KINDS[was], _KINDS[now]
+    removed = [c for c in before if c not in after]
+    added = [c for c in after if c not in before]
+    text = Review(
+        'main', 'working tree', changes=[_filtered('revenue', removed, added)], command='c'
+    ).markdown()
+    said = [line for line in text.splitlines() if 'no match' in line]
+    expected = [f'rows with no match in `{r}` are now kept' for r in kept]
+    expected += [f'rows with no match in `{r}` are no longer kept' for r in dropped]
+    assert sorted(re.findall(r'rows with no match in `\w+` are (?:now|no longer) kept', text)) == sorted(
+        expected
+    ), text
+    assert said and 'join condition' not in text and 'other condition' not in text, text
+
+
+def test_a_left_join_made_full_is_said_by_the_side_it_now_keeps(tmp_path: Path) -> None:
+    files = {
+        'seeds/raw_orders.csv': 'id,amount\n1,10\n2,20\n',
+        'seeds/raw_payments.csv': 'order_id,paid\n1,5\n3,7\n',
+        'models/fct.sql': (
+            'select o.id, sum(o.amount) as revenue, sum(p.paid) as paid_total '
+            "from {{ ref('raw_orders') }} o left join {{ ref('raw_payments') }} p on p.order_id = o.id "
+            'group by o.id\n'
+        ),
+    }
+    change = {'models/fct.sql': files['models/fct.sql'].replace('left join', 'full join')}
+    text = _shop(tmp_path / 'shop', files, change).review('main').markdown()
+    assert 'rows with no match in `raw_orders` are now kept' in text, text
+    assert '`raw_payments` are' not in text, text
+
+
+def test_a_relation_joined_twice_is_said_by_the_join_that_changed(tmp_path: Path) -> None:
+    """Two joins of one table are told apart by their ON, never by the reading Konstruct names
+    each: the one made an inner join is said, and the other, unchanged, is not."""
+    files = {
+        'seeds/raw_orders.csv': 'id,amount\n1,10\n2,20\n',
+        'seeds/raw_payments.csv': 'order_id,paid,k\n1,5,1\n',
+        'models/fct.sql': (
+            'select o.id, sum(o.amount) as revenue, sum(p.paid) as paid_total, sum(q.paid) as other '
+            "from {{ ref('raw_orders') }} o left join {{ ref('raw_payments') }} p on p.order_id = o.id "
+            "left join {{ ref('raw_payments') }} q on q.order_id = o.id and q.k = 1 group by o.id\n"
+        ),
+    }
+    change = {'models/fct.sql': files['models/fct.sql'].replace('left join', 'join', 1)}
+    text = _shop(tmp_path / 'shop', files, change).review('main').markdown()
+    assert not re.search(r'\w#', text), text
+    assert 'another model' not in text and 'are now kept' not in text, text
+    assert 'the join on `payments.order_id = orders.id` is now an inner join (was a left join)' in text, text
+
+
+def test_a_long_name_in_a_note_is_renamed_in_linear_time() -> None:
+    import time
+
+    review = Review(
+        'main',
+        'working tree',
+        changes=[_change('revenue', proposed=True)],
+        notes=['a.' * 50_000 + 'b'],
+        command='c',
+    )
+    review.tables = {'shop.main.orders', 'a.a.b'}
+    start = time.process_time()
+    review.comment()
+    assert time.process_time() - start < 1
+
+
+def test_a_filter_shortened_is_shortened_alike_at_both_sides() -> None:
+    """A filter that fits at one side and not the other is shown shortened at both, and a line
+    that hides a part that changed is never ranked as one said exactly."""
+    sub = 'EXISTS(SELECT 1 AS "1" FROM "payments" WHERE orders.id = payments.order_id AND p.k = {})'
+    change = _filtered('revenue', ['WHERE: ' + sub.format(1)], ['WHERE: NOT ' + sub.format(22)])
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert '(was `EXISTS(SELECT 1' not in text, text
+    assert '22' in text or change.certainty() != 0, (text, change.certainty())
+    assert 'a subquery in it changes too' in text or '22' in text, text
+
+
+@pytest.mark.parametrize(
+    ('entry', 'name'),
+    [
+        ('LEFT JOIN: `my-proj`.raw.payments', 'payments'),
+        ('LEFT JOIN: "Raw"."Pay.ments"', 'Pay.ments'),
+        ('LEFT JOIN: main.raw_payments', 'raw_payments'),
+    ],
+)
+def test_a_relation_is_named_by_its_last_part_as_sql_quotes_it(entry: str, name: str) -> None:
+    from konstruct.analysis.review import _unique_tables
+
+    inner = (['JOIN ON: ' + _ON], ['LEFT JOIN ON: ' + _ON, entry])
+    text = Review('main', 'working tree', changes=[_filtered('revenue', *inner)], command='c').markdown()
+    assert f'rows with no match in `{name}` are now kept' in text, text
+    assert _unique_tables(['"raw"."pay.ments"', 'shop.main.orders', 'other."pay.ments"']) == {
+        'shop.main.orders'
+    }
+    assert _unique_tables(['`my-proj`.raw.payments', 'shop.main.orders']) == {
+        '`my-proj`.raw.payments',
+        'shop.main.orders',
+    }
+
+
+def test_a_name_renamed_after_a_colon_reads_as_no_emoji() -> None:
+    review = Review(
+        'main',
+        'working tree',
+        changes=[_change('revenue', proposed=True)],
+        notes=['see x:shop.main.fire: now', 'GH-123 and gh-7 are fixed'],
+        command='c',
+    )
+    review.tables = {'shop.main.fire'}
+    text = review.comment()
+    notes = '\n'.join(line for line in text.splitlines() if 'x:' in line or 'GH-' in line)
+    assert 'fire:' in notes and 'main' not in notes and _inert(notes) == [], text
+    assert _inert(prose('see GH-123')) == []
+
+
+@pytest.mark.parametrize(
+    'words',
+    [
+        "rows are kept only where `x = 'it\\'s'` holds and `y = 'b'` is 1",
+        "rows are kept only where `x = 'a\\'` holds and `y = 'b'` is 1",
+        "rows are kept only where `x = 'abc` holds and `y` is 1",
+        "rows are kept only where `x = 'a\\\\'` holds and `y` is 1",
+    ],
+)
+def test_a_quote_escaped_or_left_open_keeps_code_and_words_apart(words: str) -> None:
+    from konstruct.analysis.review import _spans
+
+    assert _spans(words) == words
+
+
+_CARD = (
+    'select o.id, sum(p.amount) as card_paid '
+    "from {{ ref('raw_orders') }} o left join {{ ref('raw_payments') }} p "
+    "on p.order_id = o.id and p.method = 'card' group by o.id\n"
+)
+_PAID = {
+    'seeds/raw_orders.csv': 'id,amount,status,customer_id\n1,10,paid,1\n2,20,open,1\n',
+    'seeds/raw_payments.csv': 'order_id,amount,method,k\n1,5,card,1\n',
+}
+
+
+@pytest.mark.parametrize(
+    ('before', 'after', 'said'), [('left join', 'join', 'no longer'), ('join', 'left join', 'now')]
+)
+def test_a_join_on_several_conditions_that_changes_kind_is_said_once(
+    tmp_path: Path, before: str, after: str, said: str
+) -> None:
+    """An inner join's ON is recorded a condition at a time and an outer join's whole: one join of
+    several conditions that changes only its kind is said by the rows it keeps, never counted as
+    three join conditions."""
+    sql = _CARD.replace('left join', before)
+    files = {**_PAID, 'models/fct.sql': sql}
+    text = (
+        _shop(tmp_path / 'shop', files, {'models/fct.sql': sql.replace(before, after)})
+        .review('main')
+        .markdown()
+    )
+    assert f'- **card paid** (`fct`): rows with no match in `raw_payments` are {said} kept.' in text, text
+    assert 'join condition' not in text and 'other condition' not in text, text
+
+
+_JOINED_TWICE = (
+    'select o.id, sum(p.amount) as a, sum(q.amount) as b '
+    "from {{ ref('raw_orders') }} o left join {{ ref('raw_payments') }} p on p.order_id = o.id and p.k = 1 "
+    "left join {{ ref('raw_payments') }} q on q.order_id = o.id and q.method = 'card' group by o.id\n"
+)
+
+
+@pytest.mark.parametrize(
+    ('before', 'after', 'on', 'kinds'),
+    [
+        (
+            _JOINED_TWICE,
+            _JOINED_TWICE.replace('left join', 'join', 1),
+            'payments.k = 1',
+            ('an inner', 'a left'),
+        ),
+        (
+            _JOINED_TWICE,
+            _JOINED_TWICE.replace(
+                "left join {{ ref('raw_payments') }} q", "join {{ ref('raw_payments') }} q"
+            ),
+            "payments.method = 'card'",
+            ('an inner', 'a left'),
+        ),
+        (
+            _JOINED_TWICE.replace('left join', 'join', 1),
+            _JOINED_TWICE,
+            'payments.k = 1',
+            ('a left', 'an inner'),
+        ),
+    ],
+)
+def test_one_of_two_joins_of_a_relation_on_several_conditions_that_changes_kind_is_said_by_its_on(
+    tmp_path: Path, before: str, after: str, on: str, kinds: tuple[str, str]
+) -> None:
+    files = {**_PAID, 'models/fct.sql': before}
+    text = _shop(tmp_path / 'shop', files, {'models/fct.sql': after}).review('main').markdown()
+    said = (
+        f'the join on `{on} AND payments.order_id = orders.id` is now {kinds[0]} join (was {kinds[1]} join)'
+    )
+    listed = '\n'.join(line for line in text.splitlines() if line.startswith(('- **', '  - ')))
+    assert f'- **a** and **b** (`fct`): for each, {said}.' in listed, text
+    assert 'join condition' not in listed and 'other condition' not in listed and 'no match' not in listed, (
+        text
+    )
+
+
+def test_a_join_that_changes_kind_and_a_condition_is_counted_once() -> None:
+    """The conditions of an inner join that stand in an outer join's ON at the other side are of
+    that join: a join that changes its kind is counted once, beside the conditions it gains."""
+    removed = ["LEFT JOIN ON: orders.id = payments.order_id AND payments.method = 'card'"]
+    added = ['JOIN ON: orders.id = payments.order_id', "JOIN ON: payments.method = 'cash'"]
+    text = Review(
+        'main', 'working tree', changes=[_filtered('revenue', removed, added)], command='c'
+    ).markdown()
+    assert '- **revenue** (`orders`): 2 join conditions change.' in text, text
+    added.append('JOIN ON: orders.id = refunds.order_id')
+    text = Review(
+        'main', 'working tree', changes=[_filtered('revenue', removed, added)], command='c'
+    ).markdown()
+    assert '- **revenue** (`orders`): 3 join conditions change.' in text, text
+    either = "(payments.k = 1 OR payments.method = 'card')"
+    kind = (
+        [f'LEFT JOIN ON: orders.id = payments.order_id AND {either}', 'LEFT JOIN: main.raw_payments'],
+        ['JOIN ON: orders.id = payments.order_id', f'JOIN ON: {either[1:-1]}'],
+    )
+    text = Review('main', 'working tree', changes=[_filtered('revenue', *kind)], command='c').markdown()
+    assert '- **revenue** (`orders`): rows with no match in `raw_payments` are no longer kept.' in text, text
+    # Its ON alike at both sides, with no relation recorded that may find no match, the join is
+    # said by its ON.
+    alike = (removed, [*added[:1], "JOIN ON: payments.method = 'card'"])
+    text = Review('main', 'working tree', changes=[_filtered('revenue', *alike)], command='c').markdown()
+    said = "the join on `orders.id = payments.order_id AND payments.method = 'card'` is now an inner join"
+    assert f'- **revenue** (`orders`): {said} (was a left join).' in text, text
+
+
+_WINDOWED = (
+    'select customer_id, sum(running) as running_total from (select customer_id, status, '
+    'sum(amount) over (partition by customer_id order by id) as running '
+    "from {{ ref('raw_orders') }}{inner}) t{outer} group by customer_id\n"
+)
+_LIMITED = (
+    'select customer_id, sum(amount) as total from (select customer_id, status, amount '
+    "from {{ ref('raw_orders') }}{inner} order by id limit 10) t{outer} group by customer_id\n"
+)
+
+
+@pytest.mark.parametrize('model', [_WINDOWED, _LIMITED])
+@pytest.mark.parametrize('outward', [True, False])
+def test_a_filter_moved_past_a_window_or_a_limit_in_a_subquery_is_never_said_to_be_read_first(
+    tmp_path: Path, model: str, outward: bool
+) -> None:
+    """A WHERE over a subquery stands after the subquery's window functions and limit, which its
+    clause does not record: a filter moved there, or back, is a condition that changes, never one
+    said to apply to the rows read."""
+    where = " where status = 'paid'"
+    inside, outside = (
+        model.replace('{inner}', where).replace('{outer}', ''),
+        model.replace('{inner}', '').replace('{outer}', where),
+    )
+    before, after = (inside, outside) if outward else (outside, inside)
+    files = {**_PAID, 'models/fct.sql': before}
+    text = _shop(tmp_path / 'shop', files, {'models/fct.sql': after}).review('main').markdown()
+    assert 'now applies' not in text and 'a condition on its rows changes' in text, text
+
+
+def test_a_name_that_ends_in_a_colon_and_a_word_reads_as_no_emoji() -> None:
+    """Konstruct writes a colon after a name: one that ends in ``:fire`` is not read as an emoji."""
+    text = Review(
+        'main', 'working tree', changes=[_filtered('net:fire', [], ['WHERE: o.x = 1'])], command='c'
+    ).comment()
+    title = text.split('\n', 1)[0]
+    assert title.startswith('### Konstruct: Net:') and _inert(title) == [], text
+
+
+def test_a_name_holds_no_character_that_reorders_the_text_around_it() -> None:
+    """A bidirectional control character in a name (an override or an isolate) would show the
+    comment's words in another order than they are."""
+    controls = '؜‎‏‪‫‬‭‮⁦⁧⁨⁩'
+    name = f'net{controls}revenue'
+    change = _filtered(name, [], [f"WHERE: o.status = 'p{controls}aid'"])
+    review = Review('main', 'working tree', changes=[change], notes=[f'see {name}'], command='c')
+    for text in (review.comment(), review.markdown()):
+        assert not set(controls) & set(text) and 'netrevenue' in text, text
+
+
+def test_a_long_name_is_shown_without_its_reading_in_linear_time() -> None:
+    import time
+
+    from konstruct.analysis.review import _unlabelled
+
+    start = time.process_time()
+    assert _unlabelled('a' * 100_000 + ' x.orders#2.id') == 'a' * 100_000 + ' x.orders.id'
+    assert _unlabelled('a$' * 50_000) == 'a$' * 50_000
+    assert time.process_time() - start < 1
+
+
+_RANGED = (
+    'select o.id, sum(p.amount) as paid_revenue '
+    "from {{ ref('raw_orders') }} o left join {{ ref('raw_payments') }} p on o.id = p.order_id and {on} "
+    'group by o.id\n'
+)
+
+
+@pytest.mark.parametrize(
+    'on',
+    [
+        'o.amount between p.amount and p.amount + 10',
+        "case when p.method = 'card' and p.k = 1 then true else false end",
+    ],
+)
+def test_a_join_whose_on_holds_an_and_of_one_condition_that_changes_kind_is_said_once(
+    tmp_path: Path, on: str
+) -> None:
+    """The AND of a BETWEEN, or one inside a CASE, is part of one condition: a join whose ON holds
+    one and that changes only its kind is said by the rows it keeps, never counted as three join
+    conditions and another."""
+    from konstruct.analysis.review import _conjuncts
+
+    sql = _RANGED.replace('{on}', on)
+    files = {**_PAID, 'models/fct.sql': sql}
+    text = (
+        _shop(tmp_path / 'shop', files, {'models/fct.sql': sql.replace('left join', 'inner join')})
+        .review('main')
+        .markdown()
+    )
+    said = '- **paid revenue** (`fct`): rows with no match in `raw_payments` are no longer kept.'
+    assert said in text, text
+    assert 'join condition' not in text and 'other condition' not in text, text
+    assert _conjuncts('JOIN ON: a BETWEEN 1 AND 2 AND b = 1 AND c NOT BETWEEN d AND (e AND f)') == (
+        'a BETWEEN 1 AND 2',
+        'b = 1',
+        'c NOT BETWEEN d AND (e AND f)',
+    )
+    assert _conjuncts("JOIN ON: CASE WHEN a AND b THEN 1 END = 1 AND c = 'x AND y'") == (
+        'CASE WHEN a AND b THEN 1 END = 1',
+        "c = 'x AND y'",
+    )
+
+
+def test_a_join_of_a_model_that_changes_only_its_kind_is_said_by_its_on(tmp_path: Path) -> None:
+    """A model's rows record an inner join's ON whole, as an outer join's: one that changes only
+    its kind is said so, never counted as two join conditions; ONs are compared as the conditions
+    they join with AND, in any order."""
+    sql = (
+        'select o.id, p.amount as paid '
+        "from {{ ref('raw_orders') }} o left join {{ ref('raw_payments') }} p "
+        "on o.id = p.order_id and p.method = 'card'\n"
+    )
+    files = {**_PAID, 'models/fct.sql': sql}
+    text = (
+        _shop(tmp_path / 'shop', files, {'models/fct.sql': sql.replace('left join', 'inner join')})
+        .review('main')
+        .markdown()
+    )
+    said = (
+        '- **Rows:** in `fct` (`models/fct.sql`), the join on `orders.id = payments.order_id AND '
+        "payments.method = 'card'` is now an inner join (was a left join); it reaches 2 columns"
+    )
+    assert said in text and 'join condition' not in text, text
+    on = "orders.id = payments.order_id AND payments.method = 'card'"
+    swapped = "payments.method = 'card' AND orders.id = payments.order_id"
+    change = _filtered('revenue', [f'LEFT JOIN ON: {on}'], [f'INNER JOIN ON: {swapped}'])
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert 'is now an inner join (was a left join)' in text and 'join condition' not in text, text
+
+
+def test_a_filter_moved_into_a_grouped_or_windowed_subquery_is_never_said_to_apply_elsewhere(
+    tmp_path: Path,
+) -> None:
+    """A WHERE over a grouped subquery already applies to its groups, and one over a subquery
+    with window functions already applies after them: a filter moved from there into the
+    subquery's HAVING or QUALIFY, or back, is a condition that changes."""
+    grouped = (
+        "with t as (select customer_id, sum(amount) total from {{ ref('raw_orders') }} group by 1{inner}) "
+        'select sum(total) as revenue from t{outer}\n'
+    )
+    windowed = (
+        'select customer_id, sum(running) as running_total from (select customer_id, status, '
+        "sum(amount) over (partition by customer_id order by id) as running from {{ ref('raw_orders') }}"
+        '{inner}) t{outer} group by customer_id\n'
+    )
+    cases = [
+        (grouped, ' having sum(amount) > 30', ' where total > 30'),
+        (windowed, " qualify status = 'paid'", " where status = 'paid'"),
+    ]
+    for at, (model, inner, outer) in enumerate(cases):
+        where = model.replace('{inner}', '').replace('{outer}', outer)
+        moved = model.replace('{inner}', inner).replace('{outer}', '')
+        for step, (before, after) in enumerate([(where, moved), (moved, where)]):
+            files = {**_PAID, 'models/fct.sql': before}
+            project = _shop(tmp_path / f'shop{at}{step}', files, {'models/fct.sql': after})
+            text = project.review('main').markdown()
+            assert 'now applies' not in text and 'a condition on its rows changes' in text, text
+    # The two read the same rows: the filter applied to the groups before the change too.
+    rows = '(values (1, 50), (1, 70), (2, 10), (2, 5)) o(customer_id, amount)'
+    found = [
+        duckdb.connect()
+        .execute(
+            sql.replace('{inner}', inner).replace('{outer}', outer).replace("{{ ref('raw_orders') }}", rows)
+        )
+        .fetchall()
+        for sql, inner, outer in [
+            (grouped, '', ' where total > 30'),
+            (grouped, ' having sum(amount) > 30', ''),
+        ]
+    ]
+    assert found[0] == found[1] == [(120,)], found
+
+
+def test_a_left_join_added_beside_a_join_that_changes_kind_is_not_said_to_keep_rows(tmp_path: Path) -> None:
+    """Only a join at both sides keeps, or no longer keeps, the rows of no match: a left join the
+    change adds is a join condition that changes."""
+    files = {**_PAID, 'seeds/raw_customers.csv': 'id,name\n1,a\n'}
+    before = (
+        'select o.id, sum(p.amount) as paid_revenue '
+        "from {{ ref('raw_orders') }} o left join {{ ref('raw_payments') }} p on o.id = p.order_id "
+        'group by o.id\n'
+    )
+    after = before.replace('left join', 'inner join').replace(
+        ' group by', " left join {{ ref('raw_customers') }} c on o.customer_id = c.id group by"
+    )
+    for step, (was, now) in enumerate([(before, after), (after, before)]):
+        project = _shop(tmp_path / f'shop{step}', {**files, 'models/fct.sql': was}, {'models/fct.sql': now})
+        text = project.review('main').markdown()
+        assert '`raw_customers` are' not in text and 'a join condition changes' in text, text
+    kind = ('an inner join (was a left join)', 'a left join (was an inner join)')
+    assert f'the join on `orders.id = payments.order_id` is now {kind[1]}' in text, text
+
+
+def test_a_filter_named_by_its_digest_is_counted_as_too_long_to_show(tmp_path: Path) -> None:
+    """A filter too long for Konstruct to keep its text is named by a digest of it, which the
+    comment never shows."""
+    values = ', '.join(f"'v{i}'" for i in range(1500))
+    sql = (
+        'select o.id, sum(o.amount) as revenue '
+        f"from {{{{ ref('raw_orders') }}}} o where o.status in ({values}) group by o.id\n"
+    )
+    files = {**_PAID, 'models/fct.sql': sql}
+    review = _shop(tmp_path / 'shop', files, {'models/fct.sql': sql.replace("'v7'", "'w7'")}).review('main')
+    for text in (review.markdown(), review.comment()):
+        # The engineers' details compose the filter down to its sources as far as Konstruct keeps it.
+        listed = text.partition('<details>')[0]
+        said = '- **revenue** (`fct`): 2 conditions on its rows change, too long to show here.'
+        assert 'KONSTRUCT_DIGEST' not in listed and said in listed, listed
+
+
+def test_distinct_over_several_columns_is_one_change() -> None:
+    change = _filtered('revenue', [], ['DISTINCT: orders.amount', 'DISTINCT: orders.customer_id'])
+    text = Review('main', 'working tree', changes=[change], command='c').markdown()
+    assert '- **revenue** (`orders`): what its rows are made distinct on changes.' in text, text
+
+
+def test_a_long_word_is_read_for_a_reading_in_linear_time() -> None:
+    import time
+
+    from konstruct.analysis.review import _READ_AS
+
+    start = time.process_time()
+    assert not list(_READ_AS.finditer('a' * 100_000))
+    assert [m[2] for m in _READ_AS.finditer('a' * 100_000 + ' orders#2')] == ['orders']
+    assert time.process_time() - start < 1
+
+
+_REJECTED = {
+    'seeds/raw_orders.csv': 'id,amount,customer_id\n1,10,1\n2,20,1\n3,30,2\n4,40,2\n5,50,3\n',
+    'seeds/raw_payments.csv': 'order_id,paid,method,k\n1,5,card,1\n2,0,cash,2\n3,7,cash,1\n6,9,card,2\n',
+    'seeds/raw_tiers.csv': 'tier,name\n1,a\n2,b\n',
+}
+_JOINED = "{{ ref('raw_orders') }} o {kind} join {{ ref('raw_payments') }} p on p.order_id = o.id"
+
+
+@pytest.mark.parametrize(
+    ('model', 'before', 'after'),
+    [
+        (
+            f'select o.customer_id, sum(o.amount) as revenue from {_JOINED} where p.paid > 0 group by 1',
+            '',
+            'left',
+        ),
+        (
+            f"select o.customer_id, sum(o.amount) as revenue from {_JOINED} where p.method = 'card' group by 1",
+            '',
+            'left',
+        ),
+        (
+            f'select o.customer_id, sum(o.amount) as revenue from {_JOINED} where p.paid > 0 group by 1',
+            'left',
+            '',
+        ),
+        (
+            f'with j as (select o.customer_id, o.amount, p.paid from {_JOINED}) '
+            'select customer_id, sum(amount) as revenue from j where paid > 0 group by 1',
+            'left',
+            '',
+        ),
+        (
+            f'select o.customer_id, sum(o.amount) as revenue from {_JOINED} '
+            "join {{ ref('raw_tiers') }} t on t.tier = p.k group by 1",
+            'left',
+            '',
+        ),
+    ],
+)
+def test_a_join_whose_unmatched_rows_something_else_rejects_is_said_by_its_on(
+    tmp_path: Path, model: str, before: str, after: str
+) -> None:
+    """A filter or another inner join that reads the relation a join may find no match in drops
+    its rows with no match at both sides: the join that changes its kind is said by its ON, never
+    as keeping, or no longer keeping, rows it never kept."""
+    sides = [model.replace('{kind}', kind) + '\n' for kind in (before, after)]
+    con = duckdb.connect()
+    for path, text in _REJECTED.items():
+        name = Path(path).stem
+        header, *rows = text.strip().split('\n')
+        values = ', '.join(
+            '(' + ', '.join(f"'{v}'" if not v.isdigit() else v for v in row.split(',')) + ')' for row in rows
+        )
+        con.execute(f'create table {name} as select * from (values {values}) t({header})')
+    found = [
+        sorted(con.execute(re.sub(r"\{\{ ref\('(\w+)'\) \}\}", r'\1', side)).fetchall()) for side in sides
+    ]
+    assert found[0] == found[1], found
+    project = _shop(
+        tmp_path / 'shop', {**_REJECTED, 'models/fct.sql': sides[0]}, {'models/fct.sql': sides[1]}
+    )
+    said = project.review('main').markdown().partition('<details>')[0]
+    kinds = ('an inner join', 'a left join') if after == '' else ('a left join', 'an inner join')
+    assert 'no match in' not in said, said
+    assert f'is now {kinds[0]} (was {kinds[1]})' in said, said
+
+
+def test_a_filter_on_the_other_side_of_a_join_leaves_its_rows_of_no_match_said(tmp_path: Path) -> None:
+    """A filter that reads only the side every row of which a left join keeps drops none of the
+    rows it finds no match for: the join is still said by the rows it now keeps."""
+    sql = (
+        "select o.customer_id, sum(o.amount) as revenue from {{ ref('raw_orders') }} o join "
+        "{{ ref('raw_payments') }} p on p.order_id = o.id where o.amount > 15 group by 1\n"
+    )
+    files = {**_REJECTED, 'models/fct.sql': sql}
+    project = _shop(tmp_path / 'shop', files, {'models/fct.sql': sql.replace(' join ', ' left join ', 1)})
+    said = project.review('main').markdown()
+    assert '- **revenue** (`fct`): rows with no match in `raw_payments` are now kept.' in said, said
+
+
+_CUSTOMERS = {**_REJECTED, 'seeds/raw_customers.csv': 'id,tier,name\n1,1,a\n2,2,b\n3,1,b\n'}
+_THROUGH = (
+    "select o.customer_id, sum(o.amount) as revenue from {{ ref('raw_orders') }} o {kind} join "
+    "{{ ref('raw_payments') }} p on p.order_id = o.id left join {{ ref('raw_customers') }} c on c.tier = p.k"
+)
+
+
+@pytest.mark.parametrize(
+    ('model', 'before', 'after'),
+    [
+        (_THROUGH + " where c.name = 'a' group by 1", 'left', ''),
+        (_THROUGH + " where c.name = 'a' group by 1", '', 'left'),
+        (_THROUGH + ' where c.id is not null group by 1', 'left', ''),
+        (_THROUGH + " join {{ ref('raw_customers') }} c2 on c2.id = c.id group by 1", 'left', ''),
+    ],
+)
+def test_a_join_whose_unmatched_rows_a_join_through_them_drops_is_said_by_its_on(
+    tmp_path: Path, model: str, before: str, after: str
+) -> None:
+    """An outer join on the relation a join may find no match in, filtered or inner joined after,
+    drops its rows with no match at both sides: any condition that reads that relation, but for
+    the join's own ON, says the join by its ON."""
+    sides = [model.replace('{kind}', kind) + '\n' for kind in (before, after)]
+    con = duckdb.connect()
+    for path, text in _CUSTOMERS.items():
+        header, *rows = text.strip().split('\n')
+        values = ', '.join(
+            '(' + ', '.join(v if v.isdigit() else f"'{v}'" for v in row.split(',')) + ')' for row in rows
+        )
+        con.execute(f'create table {Path(path).stem} as select * from (values {values}) t({header})')
+    found = [
+        sorted(con.execute(re.sub(r"\{\{ ref\('(\w+)'\) \}\}", r'\1', side)).fetchall()) for side in sides
+    ]
+    assert found[0] == found[1], found
+    project = _shop(
+        tmp_path / 'shop', {**_CUSTOMERS, 'models/fct.sql': sides[0]}, {'models/fct.sql': sides[1]}
+    )
+    said = project.review('main').markdown().partition('<details>')[0]
+    kinds = ('an inner join', 'a left join') if after == '' else ('a left join', 'an inner join')
+    assert 'no match in' not in said and f'is now {kinds[0]} (was {kinds[1]})' in said, said
