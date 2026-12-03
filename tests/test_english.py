@@ -352,6 +352,19 @@ def test_formulas_that_differ_read_differently(dialect: str, one: str, other: st
     assert read(one) != read(other)
 
 
+def test_a_modulo_with_no_value_for_a_zero_divisor_says_so() -> None:
+    """Where a dialect gives no value for ``x % 0`` (MySQL, SQLite, Spark), the sentence says so,
+    as it does for ``x / 0``: otherwise one modulo read in two dialects would be one sentence for
+    two formulas."""
+    a, b = exp.column('a', 't'), exp.column('b', 't')
+    names = Names(column_keys([a, b]))
+    safe = exp.Mod(this=a.copy(), expression=b.copy(), safe=True)
+    assert Wording('mysql', names).sentence(safe) == '[a] modulo [b], with no value where [b] is 0'
+    assert Wording('duckdb', names).sentence(exp.Mod(this=a, expression=b)) == '[a] modulo [b]'
+    nested = exp.Add(this=safe, expression=exp.Literal.number(1))
+    assert Wording('mysql', names).sentence(nested) == '([a] modulo [b], with no value where [b] is 0) plus 1'
+
+
 def test_postgres_and_duckdb_division_read_differently() -> None:
     """Postgres divides whole numbers as whole numbers; DuckDB does not."""
     assert (
