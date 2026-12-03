@@ -194,6 +194,7 @@ def load(
                     'materialized': config.get('materialized'),
                     'tags': item.get('tags', []),
                     'dbt_name': item['name'],
+                    **({'contract_enforced': True} if (config.get('contract') or {}).get('enforced') else {}),
                     'checksum': (item.get('checksum') or {}).get('checksum'),
                     **_seed(config),
                     **_incremental(config),

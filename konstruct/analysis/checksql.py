@@ -272,8 +272,14 @@ def _rebuilt(graph: Graph, relation: Node) -> bool:
     a table, rather than one merged into the rows of its earlier runs, or one a pre- or post-hook,
     or a project's ``on-run-start`` or ``on-run-end`` hook, can change after its query wrote it. A
     dbt model read from its uncompiled SQL may not: the reading leaves out the Jinja only dbt runs
-    (``{% if execute %}``, ``run_query``, a macro it cannot read), which can filter the rows."""
-    if relation.attrs.get('hooks') or relation.attrs.get('lineage') == 'from uncompiled SQL':
+    (``{% if execute %}``, ``run_query``, a macro it cannot read), which can filter the rows. Nor
+    does one under an enforced contract hold its query's values: dbt inserts them into the column
+    types the contract declares, which can drop a collation that compares two values equal."""
+    if (
+        relation.attrs.get('hooks')
+        or relation.attrs.get('contract_enforced')
+        or relation.attrs.get('lineage') == 'from uncompiled SQL'
+    ):
         return False
     materialized = str(relation.attrs.get('materialized') or '').lower()
     if materialized:
