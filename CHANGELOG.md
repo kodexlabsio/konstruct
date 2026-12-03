@@ -1,3 +1,15 @@
+## v0.13.32 (2026-12-03)
+
+### Fix
+
+- **deps**: Bump duckdb from 2.0.0 to 2.0.1
+- **deps**: Bump the rust-dependencies group across 1 directory with 4 updates
+- **deps**: Bump github/codeql-action/init from 4.39.3 to 4.39.4
+- **deps**: Bump ossf/scorecard-action from 2.5.0 to 2.6.0
+- **deps**: Bump github/codeql-action/analyze from 4.39.3 to 4.39.4
+- **deps**: Bump astral-sh/setup-uv from 10.3.3 to 10.4.0
+- **deps**: Bump github/codeql-action/upload-sarif from 4.39.3 to 4.39.4
+
 ## v0.13.31 (2026-12-03)
 
 ### Feat
