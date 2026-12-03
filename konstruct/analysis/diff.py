@@ -953,11 +953,10 @@ class Context:
                 from konstruct.inputs.dbt_commit import files_manifest
 
                 manifest = files_manifest(project, target=dbt.target_name(project, configured))
-            macro_paths = [p for p in project.source_paths if p.name == 'macros' or 'macro' in p.name]
             renderer = Renderer(
                 project.root,
                 manifest,
-                macro_paths=macro_paths or None,
+                macro_paths=project.macro_paths,
                 target_name=dbt.target_name(project, configured),
             )
             for node_id, item in manifest.get('nodes', {}).items():
