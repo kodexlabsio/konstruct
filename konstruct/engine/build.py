@@ -905,10 +905,12 @@ class Builder:
             self.default_catalog = self.default_catalog or loaded.default_catalog
             self.default_schema = self.default_schema or loaded.default_schema
         self.inputs['dbt_projects'] = len(self.loads)
-        if self.config.dbt_vars:
-            # What a later reading of the project's commits renders with, so both sides of a
-            # change read alike (konstruct.inputs.dbt.built_vars).
-            self.graph.meta['dbt_vars'] = self.config.dbt_vars
+        invocation = self.config.options.get('vars')
+        if invocation:
+            # Only the invocation's vars: a later reading of a commit puts them over that commit's
+            # own [dbt] vars, as this build put them over the working tree's
+            # (konstruct.inputs.dbt.built_vars).
+            self.graph.meta['dbt_vars'] = invocation
         return projects
 
     def fetch_packages(self, project: dbt.DbtProject, stack: contextlib.ExitStack) -> Fetched | None:
@@ -3241,8 +3243,9 @@ def merge_repository(
         # Name the repository: its konstruct.toml is not the one the user ran Konstruct on.
         raise UntrustedConfig(f'repositories: {os.path.relpath(path, config.root)}: {error}') from error
     # dbt's vars are one invocation's: those this build reads its own dbt projects with ([dbt]
-    # vars with --vars over them) go over the repository's own, as a base built from a commit,
-    # given the vars graph.json records, reads them (konstruct.inputs.dbt.built_vars).
+    # vars with --vars over them) go over the repository's own, as they do in a base built from
+    # a commit, whose own [dbt] vars go under the --vars graph.json records
+    # (konstruct.inputs.dbt.built_vars).
     sub_config.override(**{**config.options, 'vars': config.dbt_vars})
     builder = Builder(sub_config, update=update)
     other = builder.run()
