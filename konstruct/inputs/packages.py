@@ -734,7 +734,13 @@ def _distinct(
     would each replace the other, the one the project names itself is kept, else neither."""
     by_name: dict[str, list[tuple[bool, Package]]] = {}
     for key, (_, package) in chosen.items():
-        by_name.setdefault(package.name, []).append((key in direct, package))
+        group = by_name.setdefault(package.name, [])
+        same = next((at for at, (_, other) in enumerate(group) if other.root == package.root), None)
+        if same is None:
+            group.append((key in direct, package))
+        elif key in direct:
+            # One package named twice (`acme/x` and `acme/x.git` at the commit main is at) is one.
+            group[same] = (True, group[same][1])
     kept: list[Package] = []
     problems: list[str] = []
     for name in sorted(by_name):
