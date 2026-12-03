@@ -110,6 +110,11 @@ pub trait Object {
     fn truthy(&self) -> bool {
         true
     }
+    /// Whether the attribute `name` stands in for what the renderer does not know, such as the
+    /// adapter's type when no manifest or profile names it.
+    fn unknown(&self, _name: &str) -> bool {
+        false
+    }
     fn items(&self) -> Option<Vec<Value>> {
         None
     }

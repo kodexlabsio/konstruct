@@ -29,8 +29,21 @@ def project_vars(
     included, sees these in the project's models; a block under the name of one of ``packages``
     is for that package's own models, which are not rendered here, and is not a var. A value that
     is itself a template (``{{ env_var(...) }}``) is dbt's to render, with what only dbt has, so it
-    is not known here. Only read, as data; nothing in them runs.
+    is not known here (:func:`templated_vars` names them). Only read, as data; nothing in them
+    runs.
     """
+    return {k: v for k, v in _project_vars(project_root, project_name, packages).items() if not _templated(v)}
+
+
+def templated_vars(
+    project_root: Path, project_name: str | None = None, packages: Collection[str] = ()
+) -> set[str]:
+    """The vars a dbt project sets to a template, which :func:`project_vars` leaves out: what
+    ``var()`` gives for them is dbt's to render, and a default does not stand in for it."""
+    return {k for k, v in _project_vars(project_root, project_name, packages).items() if _templated(v)}
+
+
+def _project_vars(project_root: Path, project_name: str | None, packages: Collection[str]) -> dict[str, Any]:
     import yaml
 
     from konstruct.core import yamlio
@@ -48,7 +61,7 @@ def project_vars(
     own = values.get(name) if name else None
     if isinstance(own, dict):
         found.update({str(k): v for k, v in own.items()})
-    return {k: v for k, v in found.items() if not _templated(v)}
+    return found
 
 
 def _templated(value: Any) -> bool:
@@ -155,6 +168,13 @@ class Renderer:
         """The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that does
         not parse or fails as it runs."""
         return self._core.render(sql)
+
+    def render_known(self, sql: str) -> tuple[str, bool]:
+        """The SQL rendered as :meth:`render` renders it, and whether the render knew every value it
+        used: False when it stood in for a name, attribute or macro nothing defines, a ``var`` with
+        no value and no default, an ``env_var`` with no default, or the type of an adapter no one
+        named, where dbt would fail or read what Konstruct does not."""
+        return self._core.render_known(sql)
 
 
 def render_model(sql: str, renderer: Renderer | None, fallback: Callable[[str], str]) -> str:

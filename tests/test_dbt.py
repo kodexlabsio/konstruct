@@ -453,6 +453,68 @@ def test_models_dbt_disables_are_left_out_without_a_manifest(tmp_path: Path) -> 
     ]
 
 
+def test_an_enabled_config_konstruct_cannot_evaluate_keeps_the_model_and_says_so(tmp_path: Path) -> None:
+    """dbt decides from what Konstruct may not know: a macro of a package that is not installed, a
+    name nothing defines, a var or env_var with no default, or the adapter. Such a model is kept,
+    and the warning names it, rather than dropped on a guess. A config() dbt never runs, in a
+    comment or a raw block, gives nothing, and one inside a block may not run either."""
+    (tmp_path / 'dbt_project.yml').write_text(
+        "name: shop\nvars:\n  api: rest\n  feature_on: \"{{ env_var('FEATURE', 'true') }}\"\n"
+    )
+    models = tmp_path / 'models'
+    models.mkdir()
+    files = {
+        'unknown_macro': '{{ config(enabled=missing_pkg.is_on() == true) }}\nselect 1 as id',
+        'unknown_name': '{{ config(enabled=some_flag == true) }}\nselect 1 as id',
+        'var_no_default': "{{ config(enabled=var('missing_var') == 'x') }}\nselect 1 as id",
+        'env_no_default': "{{ config(enabled=env_var('KONSTRUCT_TEST_UNSET') == 'true') }}\nselect 1 as id",
+        'target_type': "{{ config(enabled=target.type == 'duckdb') }}\nselect 1 as id",
+        'adapter_type': "{{ config(enabled=adapter.type() == 'duckdb') }}\nselect 1 as id",
+        'in_a_block': "{% if target.name == 'dev' %}{{ config(enabled=false) }}{% endif %}\nselect 1 as id",
+        'templated_var': "{{ config(enabled=var('feature_on', false)) }}\nselect 1 as id",
+        'broken': '{{ config(enabled=) }}\nselect 1 as id',
+        'jinja_comment': '{# {{ config(enabled=false) }} #}\nselect 1 as id',
+        'raw_block': '{% raw %}{{ config(enabled=false) }}{% endraw %}\nselect 1 as id',
+        # What Konstruct knows still decides: a default, a project var, and a SQL comment, whose
+        # Jinja dbt renders.
+        'env_default': "{{ config(enabled=env_var('KONSTRUCT_TEST_UNSET', 'false') == 'true') }}\nselect 1",
+        'graphql': "{{ config(enabled=var('api') == 'graphql') }}\nselect 1 as id",
+        'sql_comment': '-- {{ config(enabled=false) }}\nselect 1 as id',
+    }
+    for name, sql in files.items():
+        (models / f'{name}.sql').write_text(sql)
+    graph = Graph()
+    loaded = dbt.load(dbt.find_projects(tmp_path)[0], graph, dialect=None)
+    assert loaded is not None
+    unsure = [
+        'adapter_type',
+        'broken',
+        'env_no_default',
+        'in_a_block',
+        'target_type',
+        'templated_var',
+        'unknown_macro',
+        'unknown_name',
+        'var_no_default',
+    ]
+    assert sorted(m.node_id.split('.')[-1] for m in loaded.models) == sorted(
+        [*unsure, 'jinja_comment', 'raw_block']
+    )
+    (warning,) = [w for w in graph.warnings if 'dbt enables' in w]
+    assert warning == (
+        f'dbt: shop: whether dbt enables {len(unsure)} models depends on what Konstruct does not know '
+        '(a macro or name nothing defines, a var or env_var without a default, the adapter, or a '
+        f'block around config()), so they are kept: {", ".join(unsure)}'
+    )
+    # Ten are named, so a package whose every model asks a macro that is not installed is one line.
+    many = [f'm{n:02}' for n in range(12)]
+    assert dbt.unsure_enabled(many).endswith(
+        'so they are kept: m00, m01, m02, m03, m04, m05, m06, m07, m08, m09 and 2 more'
+    )
+    one = dbt.unsure_enabled(['m'])
+    assert one.startswith('whether dbt enables 1 model depends') and one.endswith('so it is kept: m')
+
+
 # A hand-written manifest covers what jaffle_shop does not: sources, uncompiled SQL and packages.
 
 
