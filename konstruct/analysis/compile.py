@@ -134,7 +134,8 @@ class Fact:
     """One thing the compiled SQL rests on, with how far to trust it."""
 
     kind: str
-    """``metric``, ``grain``, ``column``, ``relationship``, ``key`` or ``filter``."""
+    """``metric``, ``grain``, ``column``, ``aggregation`` (a sum the metric does not declare),
+    ``relationship``, ``key`` or ``filter``."""
     name: str
     """What it is: the metric's name, a relation's grain, a column, a relationship's columns, a
     filter."""
@@ -926,6 +927,19 @@ class _Compiler:
                 self.result.aggregation = 'none'
             elif metric.additive:
                 value = exp.Sum(this=value)
+                # A term held in a column names where its value is, not how it combines across
+                # rows: an average or a ratio defined in prose would be summed all the same.
+                label = self.graph.label(self.column) if self.column is not None else metric.name
+                self.fact(
+                    'aggregation',
+                    f'SUM({label})',
+                    'inferred',
+                    None,
+                    [
+                        f'{metric.name} does not declare how its values combine across rows; adding up '
+                        f'{label} is read from its SQL'
+                    ],
+                )
             else:
                 self.not_additive(metric)
                 return
