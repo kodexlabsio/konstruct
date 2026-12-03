@@ -12,9 +12,10 @@ matches several rows, a cross join, a union). Each relation on the way down is c
   be unique (:func:`konstruct.semantics.ontology.unique_columns`), so that it matches at most one
   row. An inner or semi join also drops no row only when a ``not_null`` test and a
   ``relationships`` test on that exact foreign key column, targeting the joined column, vouch that
-  every row matches; so does an outer join when the column's table is read only on its nullable
-  side (the relation's ``nullable`` attribute), or is joined through such a table, since its rows
-  then reach the result only where they match;
+  every row matches, each failing on any row that breaks it (no ``severity: warn``, ``where`` or
+  ``error_if`` threshold); so does an outer join when the column's table is read only on its
+  nullable side (the relation's ``nullable`` attribute), or is joined through such a table, since
+  its rows then reach the result only where they match;
 - a self join is safe only when both of its columns are unique, and a join between two tables the
   column reads is checked both ways;
 - an inner or semi join whose ON sets no column of one relation equal to one of another (``ON
@@ -34,7 +35,7 @@ from sqlglot import exp
 
 from konstruct.core.graph import RELATION_KINDS, Graph, Node
 from konstruct.core.sql import PARSE_ERRORS, split_conjuncts
-from konstruct.semantics.ontology import join_columns, resolve_column, unique_columns
+from konstruct.semantics.ontology import column_tests, join_columns, resolve_column, unique_columns
 
 # The conditions that decide which rows a relation keeps, by their label without what follows it.
 # UNION, INTERSECT and EXCEPT are recorded only when they remove rows (UNION DISTINCT, any INTERSECT
@@ -53,19 +54,11 @@ class Rows:
     def __init__(self, graph: Graph) -> None:
         self.graph = graph
         self.unique = unique_columns(graph)
-        self.not_null: set[str] = set()
-        self.references: set[tuple[str, str]] = set()  # (foreign key, the column it refers to)
+        # Only the tests that fail when a single row breaks them, on every row (column_tests).
+        tests = column_tests(graph)
+        self.not_null: set[str] = set(tests.not_null)
+        self.references: set[tuple[str, str]] = set(tests.links)  # (foreign key, the column it refers to)
         self.memo: dict[tuple[str, frozenset[str]], str | None] = {}  # (relation, ours) -> change
-        for node in graph.nodes.values():
-            if node.kind != 'test':
-                continue
-            edges = graph.out_edges(node.id, 'tests')
-            columns = [e.target for e in edges if e.attrs.get('role') is None]
-            if node.attrs.get('test') == 'not_null':
-                self.not_null.update(columns)
-            elif node.attrs.get('test') == 'relationships':
-                targets = [e.target for e in edges if e.attrs.get('role') == 'relationship target']
-                self.references.update((c, t) for c in columns for t in targets)
 
     def changed(self, start: Node) -> str | None:
         """How the rows of a relation on the way from ``start`` down to source differ from the
