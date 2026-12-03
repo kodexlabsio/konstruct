@@ -358,6 +358,17 @@ def test_a_source_that_is_not_text_is_a_yaml_error(tmp_path: Path) -> None:
     assert yamlio.read(tmp_path / 'a.yml', yaml.SafeLoader) == {'a': 1}
 
 
+def test_merge_keys_read_as_yaml_1_1_says() -> None:
+    """A mapping's own keys override the ones it merges, and an earlier mapping of a merged
+    sequence overrides a later one, whatever the length of the key: PyYAML 6.0.4 reads both
+    differently (see ``SafeLoader`` in test_yaml_differential.py)."""
+    text = 'a: &a {k: 1}\nb: &b {<<: *a, k: 2}\nc: {<<: *b}\nd: {<<: [{kk: 1, k: 1}, {kk: 2, j: 3}], j: 0}\n'
+    value = _core.yaml_load(text)
+    assert value['b'] == value['c'] == {'k': 2}
+    assert value['d'] == {'kk': 1, 'k': 1, 'j': 0}
+    assert _core.yaml_load(text, lines=True)['c'] == {'k': 2, '__line__': 3}
+
+
 def test_documents_with_merge_keys_and_lines_are_read_without_a_thread_each() -> None:
     """Building the values uses no thread, which would cost about a millisecond a file."""
     text = 'base: &b {x: 1}\nm: {<<: *b, y: 2}\n'

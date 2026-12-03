@@ -33,10 +33,61 @@ _STAGES = {
 _GUARDED = re.compile(r'a lone surrogate|an integer of more than')
 
 
+class SafeLoader(yaml.SafeLoader):
+    """PyYAML's safe loader, with merge keys flattened as YAML 1.1 reads them and as PyYAML did up
+    to 6.0.3: a mapping's own keys override the merged ones, and an earlier mapping of a merged
+    sequence overrides a later one. PyYAML 6.0.4 (yaml/pyyaml#937) keeps the first merged pair of
+    each key instead, telling keys apart by the identity of their text, which CPython shares for a
+    one-character key and not for a longer one: ``{<<: [{ab: 1}, {ab: 2}]}`` gives ``ab: 2``, and
+    after ``a: &a {k: 1}`` and ``b: &b {<<: *a, k: 2}``, ``{<<: *b}`` gives ``k: 1`` where ``b``
+    has ``k: 2``. It also lists merged keys in another order. The core keeps the reading and the
+    order of 6.0.3."""
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        merge: list[tuple[yaml.Node, yaml.Node]] = []
+        index = 0
+        while index < len(node.value):
+            key_node, value_node = node.value[index]
+            if key_node.tag == 'tag:yaml.org,2002:merge':
+                del node.value[index]
+                if isinstance(value_node, yaml.MappingNode):
+                    merged = [value_node]
+                elif isinstance(value_node, yaml.SequenceNode):
+                    merged = value_node.value
+                else:
+                    raise yaml.constructor.ConstructorError(
+                        'while constructing a mapping',
+                        node.start_mark,
+                        f'expected a mapping or list of mappings for merging, but found {value_node.id}',
+                        value_node.start_mark,
+                    )
+                flattened = []
+                for sub in merged:
+                    if not isinstance(sub, yaml.MappingNode):
+                        raise yaml.constructor.ConstructorError(
+                            'while constructing a mapping',
+                            node.start_mark,
+                            f'expected a mapping for merging, but found {sub.id}',
+                            sub.start_mark,
+                        )
+                    self.flatten_mapping(sub)
+                    flattened.append(sub.value)
+                # The later of a sequence first, so that the earlier, set last, wins.
+                for pairs in reversed(flattened):
+                    merge.extend(pairs)
+            else:
+                if key_node.tag == 'tag:yaml.org,2002:value':
+                    key_node.tag = 'tag:yaml.org,2002:str'
+                index += 1
+        if merge:
+            node.value = merge + node.value
+
+
 def pyyaml(source: str | bytes) -> tuple[str, Any]:
-    """What PyYAML's own safe loader (the pure Python one) makes of ``source``."""
+    """What PyYAML's own safe loader (the pure Python one) makes of ``source``, merge keys read as
+    :class:`SafeLoader` says."""
     try:
-        return 'value', yaml.load(source, Loader=yaml.SafeLoader)
+        return 'value', yaml.load(source, Loader=SafeLoader)
     except yaml.YAMLError as error:
         return 'error', error
     except (ValueError, OverflowError, LookupError, AttributeError, TypeError, RecursionError) as error:
@@ -194,6 +245,7 @@ TYPES = [
     # merge
     'base: &b {x: 1, y: 2}\nother: &o {y: 3, z: 4}\nm: {<<: *b, y: 9}\nn: {<<: [*b, *o]}\nl:\n  <<: [*o, *b]\n  w: 0',
     'a: &a {k: 1}\nb: &b {<<: *a, j: 2}\nc: {<<: *b}\nd: {"<<": 1, <<: *a}',
+    'a: &a {k: 1}\nb: &b {<<: *a, k: 2}\nc: {<<: *b}\nd: {<<: [{kk: 1}, {kk: 2}], j: 0}\ne: {<<: [{x: 1}, {y: 2}]}',
     'a: {<<: [{<<: 1}, 5]}',
     'a: {<<: [{<<: {a: 1}}, {<<: [{b: 2}, 7]}, 5]}',
     'a: {<<: {<<: {<<: 1}}, <<: 2}',
@@ -519,7 +571,7 @@ def test_any_bytes_read_as_they_did(data: bytes) -> None:
     assert_same_reading(b'\xef\xbb\xbf' + data)
 
 
-class LineLoader(yaml.SafeLoader):
+class LineLoader(SafeLoader):
     """``konstruct.semantics.definitions._LineLoader`` as main has it: the oracle of ``lines=True``."""
 
 
