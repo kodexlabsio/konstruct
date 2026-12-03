@@ -168,7 +168,29 @@ def test_star_over_an_unknown_relation_uses_the_columns_the_query_asks_for() -> 
         'order_total_cents': [src(relation, 'order_total')],
         'order_total': [src(relation, 'order_total', 'transformed')],
     }
-    assert any('unknown columns: db.raw.unknown_orders' in e for e in result.errors)
+    # The star's columns do not reach the output, which names each of its own: no warning.
+    assert result.errors == []
+
+
+@pytest.mark.parametrize(
+    ('sql', 'warned'),
+    [
+        ('with s as (select * from raw.unknown) select id as a, name as b from s', False),
+        ('select a from (select * from raw.unknown) s', False),
+        ('with s as (select * from raw.unknown) select * from s', True),
+        ('with s as (select * from raw.unknown), t as (select * from s) select * from t', True),
+        ('with s as (select * from raw.unknown) select s.*, 1 as one from s', True),
+        ('with s as (select * from raw.unknown) select a from s union all select * from raw.other', True),
+        ('with s as (select * from raw.unknown) select * from (select a from s) x', False),
+    ],
+)
+def test_a_star_over_unknown_columns_is_warned_of_only_where_it_reaches_the_output(
+    sql: str, warned: bool
+) -> None:
+    """A query's columns are all known when its output names each one, whatever a CTE or
+    subquery's star reads on the way: a model that reads them then expands a star over it."""
+    result = one(sql, schema={})
+    assert any(e.startswith('SELECT * over relations with unknown columns') for e in result.errors) is warned
 
 
 STAGED = {'db.raw.stg': {'id': 'int', 'amount': 'int'}, 'db.raw.other': {'id': 'int'}}
@@ -293,27 +315,33 @@ def test_a_star_over_relations_whose_columns_were_only_guessed_does_not_pick_one
 
 
 @pytest.mark.parametrize(
-    ('sql', 'columns'),
+    ('sql', 'columns', 'warned'),
     [
-        ('select o.region from raw.src_a o', {'region'}),
-        ("select * from raw.src_a where region = 'x'", {'id', 'amount', 'region'}),
+        ('select o.region from raw.src_a o', {'region'}, False),
+        ("select * from raw.src_a where region = 'x'", {'id', 'amount', 'region'}, True),
         (
             "with x as (select * from raw.src_a) select * from x where region = 'x'",
             {'id', 'amount', 'region'},
+            True,
         ),
-        ('with x as (select * from raw.src_a), y as (select * from x) select region from y', {'region'}),
+        (
+            'with x as (select * from raw.src_a), y as (select * from x) select region from y',
+            {'region'},
+            False,
+        ),
     ],
 )
 def test_a_relation_whose_columns_were_only_guessed_has_the_columns_a_query_names(
-    sql: str, columns: set[str]
+    sql: str, columns: set[str], warned: bool
 ) -> None:
     result = one(
         sql, schema={'db.raw.src_a': {'id': 'UNKNOWN', 'amount': 'UNKNOWN'}}, guessed={'db.raw.src_a'}
     )
     assert result.columns == {name: [src('db.raw.src_a', name)] for name in columns}
-    # What a star selects from such a relation may not be all it has, and the warning says so.
+    # What a star selects from such a relation may not be all it has, and the warning says so
+    # where the star's columns are the output's.
     star = ['SELECT * over relations with unknown columns: db.raw.src_a']
-    assert result.errors == (star if '*' in sql else [])
+    assert result.errors == (star if warned else [])
 
 
 @pytest.mark.parametrize(
