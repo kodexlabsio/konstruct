@@ -342,6 +342,15 @@ def _add_test(graph: Graph, item: dict[str, Any], path: str | None) -> None:
     )
     targets = item.get('depends_on', {}).get('nodes', [])
     attached = item.get('attached_node') or (targets[0] if len(targets) == 1 else None)
+    model = str((meta.get('kwargs') or {}).get('model') or '')
+    if attached is None and 'source(' in model and ')' in model.partition('source(')[2]:
+        names = [a.strip().strip('\'"') for a in model.partition('source(')[2].partition(')')[0].split(',')]
+        read = [
+            t
+            for t in targets
+            if len(names) == 2 and t.startswith('source.') and t.endswith(f'.{names[0]}.{names[1]}')
+        ]
+        attached = read[0] if len(read) == 1 else None
     column = item.get('column_name')
     if attached and column and graph.column(attached, column):
         graph.add_edge(node.id, column_id(attached, column), 'tests')
