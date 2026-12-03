@@ -2951,12 +2951,12 @@ class Canonical:
                     self.term_lists[condition] = terms
                 found.add(condition)
                 if clause.join is not None:
-                    # A join whose ON does not name the reading it joins, as ``ON TRUE`` does not,
-                    # names it in its label too: which reading it is is which rows it joins.
+                    # A join whose ON names no relation or reading it joins, as ``ON TRUE`` does
+                    # not, names them in its label too: which they are is which rows it joins.
                     joined = scope.selected_sources.get(clause.join.this.alias_or_name)
                     readings = self._readings_in(joined[1], self.segment(joined[0])) if joined else []
-                    for reading in readings:
-                        if reading not in text:
+                    if not any(re.search(rf'(?<![\w"]){re.escape(r)}(?![\w"#])', text) for r in readings):
+                        for reading in readings:
                             label = clause.label.replace('JOIN ON', f'JOIN {reading} ON')
                             found.add(in_context(f'{label}: {text}', side, steps + before))
                 filtered = {
@@ -2984,10 +2984,13 @@ class Canonical:
         return sorted(found)
 
     def _readings_in(self, source: exp.Table | Scope, path: str) -> list[str]:
-        """The readings of relations the statement reads more than once that ``source``, read
-        through the CTE references ``path`` names, reads."""
+        """The relations ``source``, read through the CTE references ``path`` names, reads, each
+        named as :meth:`relation` names it: a reading of a relation the statement reads more than
+        once, and otherwise the relation. The rows of a table function are a condition of their
+        own (``ROWS FROM``)."""
         if isinstance(source, exp.Table):
-            return [self.relation(source, path)] if id(source) in self.repeated else []
+            named = isinstance(source.this, exp.Identifier) or id(source) in self.repeated
+            return [self.relation(source, path)] if named else []
         found: list[str] = []
         for branch in source.set_operation_scopes if isinstance(source.expression, exp.SetOperation) else []:
             found += self._readings_in(branch, path)
