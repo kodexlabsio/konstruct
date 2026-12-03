@@ -4,7 +4,9 @@ one line when nothing changes meaning."""
 
 from __future__ import annotations
 
+import functools
 import json
+import re
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
@@ -2739,3 +2741,50 @@ def test_a_column_read_through_a_numbered_reading_of_a_model_is_of_that_model() 
     assert _reads('shop.main.sessions.id', 'shop.main.sessions')
     assert not _reads('raw."events#1/2(shop.main.sessions_v2)".id', 'shop.main.sessions')
     assert not _reads('raw."events#1/2".id', 'shop.main.sessions')
+
+
+def test_a_model_left_joined_per_key_renamed_word_for_word_changes_no_number(tmp_path: Path) -> None:
+    """A model a number reads through a left join to one row per key, renamed with its SQL as it
+    was: the join is to the same rows under the new name, so no number over it changes. The base
+    names the model the head no longer has, which must not keep its join apart from the head's."""
+    lines = "select order_id, amount as line_amount from {{ ref('raw_items') }} where amount > 0\n"
+    fct = (
+        "with lines as (select order_id, sum(line_amount) as items from {{ ref('LINES') }} group by order_id)\n"
+        'select o.customer_id, sum(o.amount) as revenue, sum(l.items) as item_revenue\n'
+        "from {{ ref('raw_orders') }} o left join lines l on o.id = l.order_id group by o.customer_id\n"
+    )
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'seeds/raw_items.csv': 'order_id,amount\n1,4\n1,6\n3,30\n',
+        'models/int_lines_enriched.sql': lines,
+        'models/fct.sql': fct.replace('LINES', 'int_lines_enriched'),
+    }
+    change = {
+        'models/int_lines_enriched.sql': None,
+        'models/int_order_lines_enriched.sql': lines,
+        'models/fct.sql': fct.replace('LINES', 'int_order_lines_enriched'),
+    }
+    seeds = {'raw_orders': ORDERS, 'raw_items': files['seeds/raw_items.csv']}
+    assert _duck(
+        tmp_path, seeds, {'int_lines_enriched': lines}, fct.replace('LINES', 'int_lines_enriched')
+    ) == _duck(
+        tmp_path, seeds, {'int_order_lines_enriched': lines}, fct.replace('LINES', 'int_order_lines_enriched')
+    )
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert result.changes == [], [(c.name, c.plain) for c in result.changes]
+
+
+def _duck(root: Path, seeds: dict[str, str], models: dict[str, str], sql: str) -> list[tuple[Any, ...]]:
+    """The rows ``sql`` gives in DuckDB, sorted, over ``seeds`` (CSV text by table) and ``models``
+    (SQL by view), each ``{{ ref('name') }}`` read as the table or view of that name."""
+    con = duckdb.connect()
+    try:
+        for name, text in seeds.items():
+            (root / f'{name}.csv').write_text(text)
+            con.execute(f"create table {name} as select * from read_csv_auto('{root / f'{name}.csv'}')")
+        unref = functools.partial(re.sub, r"\{\{\s*ref\('(\w+)'\)\s*\}\}", r'\1')
+        for name, text in models.items():
+            con.execute(f'create view {name} as {unref(text)}')
+        return sorted(con.execute(unref(sql)).fetchall(), key=repr)
+    finally:
+        con.close()
