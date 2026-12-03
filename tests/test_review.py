@@ -3586,3 +3586,37 @@ def test_a_count_of_rows_moves_with_the_rows_of_every_model_on_its_way(tmp_path:
     assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
+
+
+LATER_ABSENT = 'parent_id,day,present\n1,2026-01-01,1\n1,2026-01-03,0\n2,2026-01-02,1\n'
+
+
+@pytest.mark.parametrize(
+    ('pick', 'moves'),
+    [
+        ('first(w order by last_day desc nulls last)', True),
+        ('arg_max(w, last_day)', True),
+        ('max(w)', False),
+    ],
+)
+def test_a_value_picked_by_a_joined_order_moves_with_the_rows_behind_that_order(
+    tmp_path: Path, pick: str, moves: bool
+) -> None:
+    """A value an aggregate picks by an order (``FIRST(w ORDER BY last_day)``, ``ARG_MAX(w,
+    last_day)``) reads the column it is ordered by: a filter inside the left-joined grouping that
+    column comes from changes which row is picked, and the total over the picks moves. A maximum of
+    the value alone reads none of the grouping, and keeps its rows."""
+    base = _PLAIN_HEAD.replace('WHERE ', '')
+    head = _PLAIN_HEAD.replace('WHERE', 'where present = 1')
+    seeds = {'raw_groups': GROUPS, 'raw_att': LATER_ABSENT}
+    picks = f"select active, {pick} as top_w from {{{{ ref('base_groups') }}}} group by active\n"
+    totals = "select sum(top_w) as total_top_amount from {{ ref('picks') }}\n"
+    before = _duck(tmp_path, seeds, {'base_groups': base, 'picks': picks}, totals)
+    after = _duck(tmp_path, seeds, {'base_groups': head, 'picks': picks}, totals)
+    assert (before != after) == moves, (before, after)
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()}
+    files |= {'models/base_groups.sql': base, 'models/picks.sql': picks, 'models/totals.sql': totals}
+    result = _shop(tmp_path / 'shop', files, {'models/base_groups.sql': head}).review('main')
+    assert [c.name for c in result.changes if not c.name.endswith('(base_groups)')] == (
+        ['total top amount (totals)'] if moves else []
+    ), [(c.name, c.rows_removed, c.rows_added) for c in result.changes]
