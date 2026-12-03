@@ -757,6 +757,104 @@ def test_dbt_target_must_name_a_target(tmp_path: Path, written: str) -> None:
         load_config(tmp_path)
 
 
+def test_dbt_vars_are_read_from_konstruct_toml_and_the_options_go_over_them(tmp_path: Path) -> None:
+    (tmp_path / 'konstruct.toml').write_text(
+        '[dbt]\nvars = { claims_enabled = true, start = 2024-01-01, regions = ["eu"] }\n'
+    )
+    config = load_config(tmp_path)
+    assert config.dbt_vars == {'claims_enabled': True, 'start': '2024-01-01', 'regions': ['eu']}
+    config.override(vars={'claims_enabled': False})
+    assert config.dbt_vars == {'claims_enabled': False, 'start': '2024-01-01', 'regions': ['eu']}
+    assert config.options['vars'] == {'claims_enabled': False}
+    (tmp_path / 'konstruct.toml').write_text('[dbt]\nrun = false\n')
+    assert load_config(tmp_path).dbt_vars == {}
+
+
+@pytest.mark.parametrize(
+    'written', ['vars = 3', 'vars = ["claims_enabled"]', 'vars = "claims_enabled: true"']
+)
+def test_dbt_vars_must_be_a_table(tmp_path: Path, written: str) -> None:
+    (tmp_path / 'konstruct.toml').write_text(f'[dbt]\n{written}\n')
+    with pytest.raises(ConfigError, match=r'\[dbt\] vars is a mapping of names to values'):
+        load_config(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ('text', 'read'),
+    [
+        ('{"claims_enabled": true, "rate": 2}', {'claims_enabled': True, 'rate': 2}),
+        ('{claims_enabled: true, regions: [eu, us]}', {'claims_enabled': True, 'regions': ['eu', 'us']}),
+        ('start: 2024-01-01\nend: null', {'start': '2024-01-01', 'end': None}),
+        ('', {}),
+    ],
+)
+def test_vars_are_yaml_or_json_as_dbt_takes_them(text: str, read: dict[str, Any]) -> None:
+    from konstruct.engine.config import parse_vars
+
+    assert parse_vars(text) == read
+
+
+_ALIASES = 'a: &a [x, x, x, x, x, x, x, x, x, x]\n' + ''.join(
+    f'{n}: &{n} [{", ".join([f"*{p}"] * 10)}]\n' for p, n in zip('abcd', 'bcde', strict=True)
+)
+
+
+@pytest.mark.parametrize(
+    ('text', 'error'),
+    [
+        ('{claims_enabled: [', r'^the value is not YAML or JSON: .+ \(line 1, column \d+\)$'),
+        ('[claims_enabled]', 'the value is a mapping of names to values'),
+        ('claims_enabled', 'the value is a mapping of names to values'),
+        ('{1: true}', 'a var is named by text, not 1'),
+        ('a: ' + '[' * 40 + ']' * 40, 'nests deeper than 32 levels'),
+        ('a: ' + 'x' * 70_000, 'it may be at most 65536'),
+        (_ALIASES, 'holds more than 10000 values'),
+    ],
+)
+def test_vars_that_are_not_a_mapping_or_too_large_are_refused(text: str, error: str) -> None:
+    from konstruct.engine.config import parse_vars
+
+    with pytest.raises(ConfigError, match=error):
+        parse_vars(text)
+
+
+def _gated_project(root: Path) -> None:
+    """A dbt project without a manifest whose ``claims`` model a var enables, reading the column
+    another var names."""
+    (root / 'models').mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (root / 'models' / 'orders.sql').write_text('select 1 as id, 2 as amount, 3 as tax')
+    (root / 'models' / 'claims.sql').write_text(
+        "{{ config(enabled=var('claims_enabled', false)) }}\n"
+        "select id, {{ var('measure', 'amount') }} as total from {{ ref('orders') }}"
+    )
+
+
+def test_vars_given_to_the_build_enable_a_model_and_change_its_lineage(tmp_path: Path) -> None:
+    from konstruct import Project
+
+    _gated_project(tmp_path)
+    project = Project(tmp_path)
+    graph = project.build(run_dbt=False, warehouses=False, update=True).graph
+    assert 'model.shop.orders' in graph.nodes and 'model.shop.claims' not in graph.nodes
+    assert 'dbt_vars' not in graph.meta
+    for measure in ('amount', 'tax'):
+        # Built with the cache of the last build: a var that changes the SQL is analysed afresh.
+        given = {'claims_enabled': True, 'measure': measure}
+        graph = project.build(run_dbt=False, warehouses=False, update=True, vars=given).graph
+        column = graph.column('model.shop.claims', 'total')
+        assert column is not None
+        assert [e.target for e in graph.out_edges(column.id, 'derived_from')] == [
+            f'model.shop.orders#{measure}'
+        ]
+        assert graph.meta['dbt_vars'] == given
+    # konstruct.toml's vars, and those given over them.
+    (tmp_path / 'konstruct.toml').write_text('[dbt]\nvars = { claims_enabled = true }\n')
+    assert 'model.shop.claims' in Project(tmp_path).build(run_dbt=False, warehouses=False).graph.nodes
+    graph = Project(tmp_path).build(run_dbt=False, warehouses=False, vars={'claims_enabled': False}).graph
+    assert 'model.shop.claims' not in graph.nodes
+
+
 def test_an_input_changed_while_the_build_runs_is_reported_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

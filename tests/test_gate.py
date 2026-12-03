@@ -240,10 +240,11 @@ def test_the_build_options_reach_the_update(repo: Path, monkeypatch: pytest.Monk
         return real(self, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Project, 'build', build)
-    assert main(['gate', '-C', str(repo), '--base', 'HEAD', '--no-dbt', '--no-warehouse', '-q']) == 0
+    gate = ['gate', '-C', str(repo), '--base', 'HEAD', '--no-dbt', '--no-warehouse', '-q', '--vars', 'a: 1']
+    assert main(gate) == 0
     # The update builds with the project's configuration, widened by the plugins the base enables.
     assert [{k: v for k, v in c.items() if k != 'config'} for c in calls] == [
-        {'update': True, 'run_dbt': False, 'warehouses': False}
+        {'update': True, 'run_dbt': False, 'warehouses': False, 'vars': {'a': 1}}
     ]
     calls.clear()
     assert main(['gate', '-C', str(repo), '--base', 'HEAD', '--no-update', '-q']) == 0

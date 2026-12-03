@@ -16,6 +16,7 @@ run = true                        # run `dbt docs generate` when artefacts are m
 target = "prod"                   # target.name in models Konstruct renders; default: DBT_TARGET, else the profile's target, else prod
 fetch_packages = false             # fetch the dbt packages a project without a manifest or dbt_packages/ names (trusted projects only)
 package_hosts = ["git.example.com"] # hosts a git package may be fetched from besides github.com, gitlab.com and bitbucket.org (trusted projects only)
+vars = { claims_enabled = true }  # dbt vars, as `dbt build --vars` gives them; --vars goes over these
 
 [airflow]
 dags = ["orchestration/dags"]     # default: Python files that look like DAGs
@@ -115,6 +116,10 @@ namespaces = ["sales"]
 [warehouse.properties]            # passed to pyiceberg.catalog.load_catalog
 credential = "${ICEBERG_CREDENTIAL}"
 ```
+
+## dbt Vars
+
+`[dbt] vars` sets dbt vars for every build, as `dbt build --vars` does: what `var()` gives in the models Konstruct renders itself, in the macros they call (a package's too) and in the templates of sources and `enabled` settings, and so which models a var enables. dbt's order holds: `--vars` on the command line (`build`, `review`, `gate`) goes over `[dbt] vars`, name by name, and both go over the vars in `dbt_project.yml`, including a block under the project's name, and then a `var()` call's default. Values are TOML values, read as data; a date is given as its text. A project whose `target/manifest.json` Konstruct reads is read as dbt compiled it: give dbt the same vars when you run it, or let Konstruct run it, which passes them on. `review`, `diff`, `gate` and `timeline` read each commit with the vars the graph was built with. Vars do not need the project to be trusted.
 
 ## Trusting a Project's Connections
 

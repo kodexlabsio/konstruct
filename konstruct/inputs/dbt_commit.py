@@ -9,7 +9,8 @@ manifest and changes it to what the commit's files say:
   whose file is today's keeps the SQL dbt compiled; a snapshot's is the body of its
   ``{% snapshot %}`` block, and one defined in YAML (dbt 1.9) keeps today's;
 - a model, seed, snapshot or singular test whose file is gone is left out, and a model or seed
-  whose file is new is added, with the dependencies its refs and sources name;
+  whose file is new is added, with the dependencies its refs and sources name, but a model its
+  ``config(enabled=...)``, its YAML or dbt_project.yml disables, as dbt leaves it out;
 - documented columns, descriptions, constraints, configuration and generic tests are those of the
   commit's YAML, and a source is there only when the commit's YAML declares it;
 - the semantic layer (``semantic_models:`` and ``metrics:``) and the exposures are those the
@@ -33,15 +34,18 @@ import os
 import re
 import stat
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from konstruct.core import jsonio, yamlio
 from konstruct.inputs import dbt
+
+if TYPE_CHECKING:
+    from konstruct.inputs.packages import Package
 
 _CALL_REF = re.compile(r"""\bref\(\s*['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?""")
 _CALL_SOURCE = re.compile(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]""")
@@ -85,6 +89,9 @@ def manifest_at(
     compiled_from: dict[str, str] | None = None,
     packages: Collection[str] = (),
     target: str = dbt.DEFAULT_TARGET,
+    *,
+    fetched: Sequence[Package] | None = None,
+    vars: Mapping[str, Any] | None = None,
 ) -> ManifestAt:
     """The manifest and catalog of ``project``, whose files are as they are at a commit, from
     ``manifest`` and ``catalog`` as they are now. ``keep`` chooses which of the project's files
@@ -97,7 +104,10 @@ def manifest_at(
     ``packages`` are the installed packages (:func:`installed_packages`), whose macros a model
     rendered here goes without, as they are not in git: those models are listed in
     :attr:`ManifestAt.package_macros`. ``target`` is what ``target.name`` gives the templates of
-    the project's YAML (:func:`konstruct.inputs.dbt.target_name`)."""
+    the project's YAML (:func:`konstruct.inputs.dbt.target_name`), ``fetched`` the packages
+    Konstruct fetched for a project without ``dbt_packages/``, whose macros those templates may
+    call, and ``vars`` the vars given, over the project's own
+    (:func:`konstruct.inputs.jinja.project_vars`)."""
     own = _own_package(manifest, project)
     nodes: dict[str, Any] = {k: dict(v) for k, v in (manifest.get('nodes') or {}).items()}
     sources: dict[str, Any] = {k: dict(v) for k, v in (manifest.get('sources') or {}).items()}
@@ -175,14 +185,14 @@ def manifest_at(
                 result.package_macros.append(str(item.get('name')))
     like = _typical(nodes, own) or _default(project, own)
     documents = _documents(project, files)
-    render = _template_renderer(project, keep, target)
+    render = _template_renderer(project, keep, target, fetched, vars)
     declared = {
         str(entry['name']): entry.get('config')
         for _, data in documents
         for entry in data.get('models') or []
         if isinstance(entry, dict) and entry.get('name')
     }
-    enabled = _Enabled.of(project, own)
+    enabled = _Enabled.of(project, own, vars, fetched)
 
     def built(path: str, raw: str) -> bool:
         return enabled.model(path, raw, declared.get(Path(path).stem), render)
@@ -454,11 +464,14 @@ def files_manifest(
     *,
     target: str = dbt.DEFAULT_TARGET,
     unsure: list[str] | None = None,
+    packages: Sequence[Package] | None = None,
+    vars: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A manifest for ``project`` made from its files alone, for a project dbt has not parsed:
-    each model and seed from its file, its dependencies from its refs and sources, the sources and
-    tests its YAML declares, in a database named after the project. Rendered by Konstruct's own
-    sandbox, as each commit's files are (:func:`manifest_at`), so two commits read alike. The
+    each model dbt enables and each seed from its file, its dependencies from its refs and
+    sources, the sources and tests its YAML declares, in a database named after the project.
+    Rendered by Konstruct's own sandbox, as each commit's files are (:func:`manifest_at`), so two
+    commits read alike, with the ``packages`` Konstruct fetched and the ``vars`` given. The
     models kept although whether dbt enables them cannot be told
     (:attr:`ManifestAt.unsure_enabled`) are added to ``unsure``."""
     empty = {
@@ -466,7 +479,7 @@ def files_manifest(
         'nodes': {},
         'sources': {},
     }
-    made = manifest_at(empty, None, project, keep, target=target)
+    made = manifest_at(empty, None, project, keep, target=target, fetched=packages, vars=vars)
     if unsure is not None:
         unsure.extend(made.unsure_enabled)
     return made.manifest
@@ -576,13 +589,19 @@ def _yaml(text: str) -> Any:
 
 class _TemplateRenderer:
     """A renderer of the short templates a source's YAML may hold (``{{ env_var('RAW', 'raw')
-    }}``, ``{{ target.schema }}``) and a model's ``enabled``, by the sandbox with its defaults,
-    made once it is needed."""
+    }}``, ``{{ target.schema }}``) and a model's ``enabled``, by the sandbox with the project's
+    macros, those of its ``packages`` and the ``vars`` given, made once it is needed."""
 
     def __init__(
-        self, project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]], target: str
+        self,
+        project: dbt.DbtProject,
+        keep: Callable[[Iterable[Path]], list[Path]],
+        target: str,
+        packages: Sequence[Package] | None = None,
+        vars: Mapping[str, Any] | None = None,
     ) -> None:
         self.project, self.keep, self.target = project, keep, target
+        self.packages, self.vars = packages, vars
         self.made: Any = None
 
     def _renderer(self) -> Any:
@@ -592,8 +611,11 @@ class _TemplateRenderer:
             self.made = Renderer(
                 self.project.root,
                 {'metadata': {'project_name': self.project.name}},
+                macro_paths=self.project.macro_paths,
                 keep=self.keep,
                 target_name=self.target,
+                packages=self.packages,
+                vars=self.vars,
             )
         return self.made
 
@@ -608,10 +630,14 @@ class _TemplateRenderer:
 
 
 def _template_renderer(
-    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]], target: str
+    project: dbt.DbtProject,
+    keep: Callable[[Iterable[Path]], list[Path]],
+    target: str,
+    packages: Sequence[Package] | None = None,
+    vars: Mapping[str, Any] | None = None,
 ) -> _TemplateRenderer:
     """The renderer of a project's short templates (:class:`_TemplateRenderer`)."""
-    return _TemplateRenderer(project, keep, target)
+    return _TemplateRenderer(project, keep, target, packages, vars)
 
 
 def _rendered(value: Any, render: Callable[[str], str], default: Any) -> Any:
@@ -844,7 +870,13 @@ class _Enabled:
     """The models kept because whether dbt enables them depends on what Konstruct does not know."""
 
     @classmethod
-    def of(cls, project: dbt.DbtProject, own: str) -> _Enabled:
+    def of(
+        cls,
+        project: dbt.DbtProject,
+        own: str,
+        vars: Mapping[str, Any] | None = None,
+        fetched: Sequence[Package] | None = None,
+    ) -> _Enabled:
         from konstruct.inputs.jinja import known_packages, project_vars, templated_vars
 
         try:
@@ -857,9 +889,11 @@ class _Enabled:
             for p in project.paths.get('model', [])
             if p.resolve().is_relative_to(root)
         ]
-        packages = known_packages(project.root, ())
-        variables = project_vars(project.root, own, packages)
-        templated = templated_vars(project.root, own, packages)
+        # A block of vars under a fetched package's name is that package's, as it is when the
+        # project's models are rendered (konstruct.inputs.dbt.load).
+        packages = known_packages(project.root, ()) | {p.name for p in fetched or ()}
+        variables = project_vars(project.root, own, packages, vars)
+        templated = templated_vars(project.root, own, packages, vars or {})
         return cls(config if isinstance(config, dict) else {}, own, variables, paths, templated)
 
     def __call__(self, section: str, path: str, entry: dict[str, Any]) -> bool:
