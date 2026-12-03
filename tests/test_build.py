@@ -1182,6 +1182,31 @@ def test_a_manifest_made_with_other_vars_is_a_warning_when_dbt_cannot_run(
     )
 
 
+def test_a_manifest_that_links_to_itself_is_read_as_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository may commit ``target/manifest.json`` as a link to itself, which cannot be
+    resolved: the build reads the models from their files, as for a manifest that is not there,
+    and neither the record of its vars nor the check that it is inside the project fails."""
+    from konstruct import Project
+    from konstruct.interfaces.status import inspect
+
+    for variable in ('CI', 'GITHUB_ACTIONS'):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    root = tmp_path / 'repo'
+    (root / 'models').mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nmodel-paths: ['models']\n")
+    (root / 'models' / 'orders.sql').write_text('select 1 as id\n')
+    (root / 'target').mkdir()
+    (root / 'target' / 'manifest.json').symlink_to('manifest.json')
+    for _ in range(2):  # and again, with the first build's graph.json beside it
+        graph = Project(root).build(warehouses=False).graph
+        assert 'model.shop.orders' in graph.nodes
+        assert any(w.startswith('dbt: shop: target/manifest.json is missing') for w in graph.warnings)
+    assert inspect(root).dbt_projects[0]['artefacts'] == 'no target/manifest.json yet'
+
+
 def test_an_input_changed_while_the_build_runs_is_reported_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
