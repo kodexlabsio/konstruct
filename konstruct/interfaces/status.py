@@ -294,11 +294,14 @@ def inspect(
         if config.dbt_projects is not None
         else dbt.find_projects(root)
     )
+    record = dbt.VarsRecord.read(config.out_dir, root)
     for project in projects:
         if not project.manifest_path.is_file():
             artefacts = 'no target/manifest.json yet'
         elif dbt.artefacts_stale(project):
             artefacts = 'target/manifest.json is older than the project files'
+        elif dbt.artefacts_stale(project, config.dbt_vars, record.made_with(project)):
+            artefacts = 'target/manifest.json was made with other vars than [dbt] vars'
         else:
             artefacts = 'artefacts up to date' + (
                 '' if project.catalog_path.is_file() else ' (no catalog.json)'

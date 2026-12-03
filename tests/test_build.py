@@ -855,6 +855,108 @@ def test_vars_given_to_the_build_enable_a_model_and_change_its_lineage(tmp_path:
     assert 'model.shop.claims' not in graph.nodes
 
 
+def _vars_dbt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A `dbt` on PATH that writes a manifest of the ``orders`` model, and of ``claims`` when its
+    ``--vars`` enable it, as dbt leaves a disabled model out, and records each run's arguments."""
+    import stat
+    import sys
+
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    log = tmp_path / 'dbt-runs'
+    fake = bin_dir / 'dbt'
+    fake.write_text(
+        f'#!{sys.executable}\n'
+        'import json, pathlib, sys\n'
+        'args = sys.argv[1:]\n'
+        f'with open({str(log)!r}, "a") as f:\n'
+        '    f.write(json.dumps(args) + "\\n")\n'
+        'given = json.loads(args[args.index("--vars") + 1]) if "--vars" in args else {}\n'
+        'names = ["orders"] + (["claims"] if given.get("claims_enabled") else [])\n'
+        'nodes = {f"model.shop.{n}": {"unique_id": f"model.shop.{n}", "resource_type": "model",\n'
+        '    "name": n, "alias": n, "package_name": "shop", "database": "db", "schema": "main",\n'
+        '    "relation_name": f\'"db"."main"."{n}"\', "original_file_path": f"models/{n}.sql",\n'
+        '    "fqn": ["shop", n], "raw_code": "select 1 as id", "compiled_code": "select 1 as id",\n'
+        '    "language": "sql", "depends_on": {"nodes": [], "macros": []}, "config": {},\n'
+        '    "columns": {}} for n in names}\n'
+        'pathlib.Path("target").mkdir(exist_ok=True)\n'
+        'pathlib.Path("target/manifest.json").write_text(json.dumps(\n'
+        '    {"metadata": {"adapter_type": "duckdb", "project_name": "shop"}, "nodes": nodes}))\n'
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
+    monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    return log
+
+
+def test_a_manifest_made_with_other_vars_is_made_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dbt decides which models a var enables when it writes the manifest, so a manifest made with
+    other vars than the build's is stale: dbt runs again with the build's, and a later build
+    without vars no longer keeps the model the earlier vars enabled."""
+    from konstruct import Project
+
+    log = _vars_dbt(tmp_path, monkeypatch)
+    root = tmp_path / 'repo'
+    _gated_project(root)
+    project = Project(root)
+
+    def runs() -> list[list[str]]:
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+
+    graph = project.build(warehouses=False, vars={'claims_enabled': True}).graph
+    assert 'model.shop.claims' in graph.nodes
+    assert runs()[-1][-2:] == ['--vars', '{"claims_enabled":true}']
+    graph = project.build(warehouses=False, vars={'claims_enabled': True}).graph
+    assert len(runs()) == 1 and 'model.shop.claims' in graph.nodes
+    graph = project.build(warehouses=False).graph
+    assert len(runs()) == 2 and '--vars' not in runs()[-1]
+    assert 'model.shop.claims' not in graph.nodes
+    project.build(warehouses=False)
+    assert len(runs()) == 2
+    # A record of other vars than those a manifest dbt wrote since was made with does not apply.
+    log.unlink()
+    project.build(warehouses=False, vars={'claims_enabled': True})
+    assert len(runs()) == 1
+    (root / 'target' / 'manifest.json').write_text((root / 'target' / 'manifest.json').read_text() + ' ')
+    project.build(warehouses=False)
+    assert len(runs()) == 1
+
+
+def test_a_manifest_made_with_other_vars_is_a_warning_when_dbt_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without running dbt the manifest is read as it is, so the models it enables follow the vars
+    dbt was run with, not the build's, and the build says so."""
+    from konstruct import Project
+
+    _vars_dbt(tmp_path, monkeypatch)
+    root = tmp_path / 'repo'
+    _gated_project(root)
+    project = Project(root)
+    project.build(warehouses=False)
+    graph = project.build(run_dbt=False, warehouses=False, vars={'claims_enabled': True}).graph
+    assert 'model.shop.claims' not in graph.nodes
+    [warning] = [w for w in graph.warnings if 'vars' in w]
+    assert warning == (
+        'dbt: shop: target/manifest.json was not made with the vars this build is given '
+        '([dbt] vars and --vars), and running dbt is disabled; the models it enables, and their '
+        'compiled SQL, follow the vars dbt was run with: run dbt with the same vars, or let Konstruct run it'
+    )
+    [source] = [s for s in graph.meta['sources'] if s['input'] == 'dbt']
+    assert source['note'] == 'manifest was made with other vars; running dbt is disabled'
+    graph = project.build(run_dbt=False, warehouses=False).graph
+    assert not any('vars' in w for w in graph.warnings)
+    from konstruct.interfaces.status import inspect
+
+    assert inspect(root).dbt_projects[0]['artefacts'].startswith('artefacts up to date')
+    (root / 'konstruct.toml').write_text('[dbt]\nvars = { claims_enabled = true }\n')
+    assert inspect(root).dbt_projects[0]['artefacts'] == (
+        'target/manifest.json was made with other vars than [dbt] vars'
+    )
+
+
 def test_an_input_changed_while_the_build_runs_is_reported_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

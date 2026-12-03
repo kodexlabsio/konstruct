@@ -426,12 +426,111 @@ def macro_file(project_root: Path, item: dict[str, Any], macro: dict[str, Any]) 
     return installed if installed.is_file() else None
 
 
-def artefacts_stale(project: DbtProject) -> bool:
-    if not project.manifest_path.is_file():
-        return True
+def artefacts_stale(
+    project: DbtProject, vars: Mapping[str, Any] | None = None, made_with: Mapping[str, Any] | None = None
+) -> bool:
+    """Whether dbt's artefacts need dbt to run again: the manifest is missing, older than the
+    project's files or names one that is gone, or was ``made_with`` other vars than the ``vars``
+    a build reads the project with (:class:`VarsRecord`), since dbt decides which models a var
+    enables, and compiles their SQL, when it writes the manifest."""
+    return not project.manifest_path.is_file() or not same_vars(vars, made_with) or _older(project)
+
+
+def _older(project: DbtProject) -> bool:
     return _newest_source_mtime(project) > project.manifest_path.stat().st_mtime or _names_a_missing_file(
         project
     )
+
+
+def same_vars(one: Mapping[str, Any] | None, other: Mapping[str, Any] | None) -> bool:
+    """Whether two sets of vars are the same, as dbt reads them: ``1`` is not ``true``, nor
+    ``1.0``, as Python's own comparison would have it."""
+    return jsonio.dumps(dict(one or {}), sort_keys=True) == jsonio.dumps(dict(other or {}), sort_keys=True)
+
+
+VARS_RECORD = 'dbt_vars.json'
+"""The file in the output directory that records the vars Konstruct last ran dbt with in each
+dbt project (:class:`VarsRecord`)."""
+_MAX_RECORD_BYTES = 1024 * 1024
+
+
+@dataclass
+class VarsRecord:
+    """The vars Konstruct last gave dbt in each dbt project, and the manifest dbt wrote with them,
+    kept in the output directory (:data:`VARS_RECORD`), so that a manifest made with other vars
+    than a build's is stale (:func:`artefacts_stale`). A manifest written since (by dbt run by
+    hand, or by a checkout) was made with vars Konstruct does not know, and is read as made with
+    none, as a manifest Konstruct never made is."""
+
+    path: Path
+    root: Path
+    """The project whose build keeps the record, which its dbt projects are named relative to."""
+    projects: dict[str, Any] = field(default_factory=dict)
+    changed: bool = False
+
+    @classmethod
+    def read(cls, out_dir: Path, root: Path) -> VarsRecord:
+        """The record in ``out_dir`` of the build of ``root``; an empty one where there is none,
+        or it cannot be read. A symbolic link in its place is not followed."""
+        path = out_dir / VARS_RECORD
+        found: Any = None
+        try:
+            if path.is_file() and not path.is_symlink() and path.stat().st_size <= _MAX_RECORD_BYTES:
+                found = jsonio.loads(path.read_bytes())
+        except (OSError, ValueError):
+            found = None
+        projects = found.get('projects') if isinstance(found, dict) else None
+        return cls(path, root, dict(projects) if isinstance(projects, dict) else {})
+
+    @staticmethod
+    def carry(out_dir: Path, scratch: Path) -> None:
+        """Give a build into ``scratch``, which never runs dbt, the record of the project's own
+        output directory, so it reads the manifests as made with the vars they were."""
+        found = out_dir / VARS_RECORD
+        if found.is_file() and not found.is_symlink():
+            jsonio.write_text(scratch / VARS_RECORD, found.read_text(encoding='utf-8'))
+        else:
+            (scratch / VARS_RECORD).unlink(missing_ok=True)
+
+    def _key(self, project: DbtProject) -> str:
+        # Relative to the project, so the record names no path of the machine.
+        return os.path.relpath(project.root.resolve(), self.root.resolve())
+
+    @staticmethod
+    def _manifest(project: DbtProject) -> list[int] | None:
+        try:
+            found = project.manifest_path.stat()
+        except OSError:
+            return None
+        return [found.st_mtime_ns, found.st_size]
+
+    def made_with(self, project: DbtProject) -> dict[str, Any]:
+        """The vars the project's manifest was made with: those Konstruct gave dbt when it wrote
+        it, else none."""
+        entry = self.projects.get(self._key(project))
+        if not isinstance(entry, dict) or entry.get('manifest') != self._manifest(project):
+            return {}
+        given = entry.get('vars')
+        return dict(given) if isinstance(given, dict) else {}
+
+    def ran(self, project: DbtProject, vars: Mapping[str, Any] | None) -> None:
+        """Record that dbt wrote the project's manifest with ``vars``."""
+        key, manifest = self._key(project), self._manifest(project)
+        if vars and manifest is not None:
+            self.projects[key] = {'manifest': manifest, 'vars': dict(vars)}
+        else:
+            self.projects.pop(key, None)
+        self.changed = True
+
+    def save(self) -> None:
+        """Write the record, if it changed, whole; with nothing to record, remove it."""
+        if not self.changed:
+            return
+        if not self.projects:
+            self.path.unlink(missing_ok=True)
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        jsonio.write_text(self.path, jsonio.dumps({'version': 1, 'projects': self.projects}, indent=True))
 
 
 def ensure_artefacts(
@@ -441,6 +540,7 @@ def ensure_artefacts(
     graph: Graph,
     why_not: str = 'running dbt is disabled',
     vars: Mapping[str, Any] | None = None,
+    record: VarsRecord | None = None,
 ) -> str:
     """Run ``dbt docs generate`` (or ``dbt parse``) when the artefacts are missing or stale.
     Returns what happened, for the build summary.
@@ -451,11 +551,25 @@ def ensure_artefacts(
         graph: The graph that receives the warnings.
         why_not: Why dbt is not run when ``run_dbt`` is false, for the warning and the summary.
         vars: The vars dbt is given, as its ``--vars``.
+        record: The vars Konstruct last ran dbt with (:class:`VarsRecord`): a manifest made with
+            others is stale, and a run of dbt is recorded in it. Without one, a manifest is read
+            as made with no vars.
     """
-    if not artefacts_stale(project):
+    made_with = record.made_with(project) if record is not None else {}
+    if not artefacts_stale(project, vars, made_with):
         return 'artefacts up to date'
     missing = not project.manifest_path.is_file()
-    state = 'missing' if missing else 'older than the project files'
+    older = not missing and _older(project)
+    state = 'missing' if missing else 'older than the project files' if older else 'made with other vars'
+
+    def other_vars(why: str) -> None:
+        if not missing and not same_vars(vars, made_with):
+            graph.warn(
+                f'dbt: {project.name}: target/manifest.json was not made with the vars this build is '
+                f'given ([dbt] vars and --vars), and {why}; the models it enables, and their compiled '
+                'SQL, follow the vars dbt was run with: run dbt with the same vars, or let Konstruct run it'
+            )
+
     if not run_dbt:
         if missing:
             graph.warn(
@@ -463,15 +577,19 @@ def ensure_artefacts(
                 "read from their files, rendered by Konstruct's own sandbox"
             )
             return f'no manifest; {why_not}; models read from their files'
-        graph.warn(f'dbt: {project.name}: target/manifest.json is {state}; using it anyway')
-        return f'manifest is stale; {why_not}'
+        if older:
+            graph.warn(f'dbt: {project.name}: target/manifest.json is {state}; using it anyway')
+        other_vars(why_not)
+        return f'manifest is stale; {why_not}' if older else f'manifest was made with other vars; {why_not}'
     dbt = shutil.which('dbt')
     if dbt is None:
-        graph.warn(
-            f'dbt: {project.name}: target/manifest.json is {state} and dbt is not on PATH; '
-            'run `dbt docs generate` in the project'
-        )
-        return f'manifest is {state} and dbt is not on PATH'
+        if missing or older:
+            graph.warn(
+                f'dbt: {project.name}: target/manifest.json is {state} and dbt is not on PATH; '
+                'run `dbt docs generate` in the project'
+            )
+        other_vars('dbt is not on PATH')
+        return f'manifest {"is" if missing or older else "was"} {state} and dbt is not on PATH'
     env = dict(os.environ)
     # Konstruct makes no network requests of its own beyond the warehouses; dbt's anonymous usage
     # events would be one, so they are turned off for the runs Konstruct starts.
@@ -492,6 +610,8 @@ def ensure_artefacts(
             check=False,
         )
         if result.returncode == 0:
+            if record is not None:
+                record.ran(project, vars)
             if command == ['parse']:
                 graph.warn(
                     f'dbt: {project.name}: `dbt docs generate` failed, so models are read from '
