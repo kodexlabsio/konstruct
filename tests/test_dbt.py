@@ -327,6 +327,30 @@ def test_uncompiled_manifest_renders_refs_and_sources(tmp_path: Path) -> None:
     assert result.counts == {'model': 3, 'seed': 0, 'snapshot': 0, 'test': 0, 'source': 1, 'exposure': 0}
 
 
+def test_an_uncompiled_model_renders_the_macros_of_the_project_s_macro_paths(tmp_path: Path) -> None:
+    """dbt reads macros from the folders ``macro-paths`` names, whatever they are called, and only
+    from those: a macro in ``jinja/`` renders, one left in ``macros/`` does not."""
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nmacro-paths: [jinja]\n')
+    (tmp_path / 'jinja').mkdir()
+    (tmp_path / 'jinja' / 'keep.sql').write_text(
+        '{% macro latest_only(col) %}qualify row_number() over (partition by {{ col }}) = 1{% endmacro %}'
+    )
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'old.sql').write_text('{% macro stale() %}where false{% endmacro %}')
+    manifest = _manifest()
+    manifest['nodes']['model.shop.daily']['raw_code'] = (
+        "select kind from {{ ref('stg_events') }} {{ latest_only('kind') }} {{ stale() }}"
+    )
+    (tmp_path / 'target').mkdir()
+    (tmp_path / 'target' / 'manifest.json').write_text(json.dumps(manifest))
+    result = dbt.load(dbt.find_projects(tmp_path)[0], Graph(), dialect=None)
+    assert result is not None
+    daily = next(m for m in result.models if m.node_id == 'model.shop.daily')
+    assert daily.sql is not None
+    assert 'qualify row_number() over (partition by kind) = 1' in daily.sql
+    assert 'where false' not in daily.sql
+
+
 def test_render_refs_with_packages_and_versions() -> None:
     manifest = _manifest()
     sql = (

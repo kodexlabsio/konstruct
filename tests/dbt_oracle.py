@@ -215,8 +215,7 @@ def load(
             models.append(ModelSql(node.id, relation, compiled, True, upstream))
         elif raw and item.get('language', 'sql') == 'sql':
             if renderer is None:
-                macro_paths = [p for p in project.source_paths if 'macro' in p.name]
-                renderer = Renderer(project.root, manifest, macro_paths=macro_paths or None, keep=keep)
+                renderer = Renderer(project.root, manifest, macro_paths=project.macro_paths, keep=keep)
             sql = render_model(raw, renderer, lambda text: render_refs(text, manifest))
             models.append(ModelSql(node.id, relation, sql, False, upstream))
 
