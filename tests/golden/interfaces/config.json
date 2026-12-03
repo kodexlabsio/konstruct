@@ -5,6 +5,7 @@
  "dagster.paths": "key",
  "dbt": "key",
  "dbt.fetch_packages": "key",
+ "dbt.package_hosts": "key",
  "dbt.projects": "key",
  "dbt.run": "key",
  "dbt.target": "key",

@@ -4,8 +4,9 @@ A repository's ``konstruct.toml`` and ``profiles.yml`` can name a warehouse, rea
 variables into its connection and point Konstruct at paths outside the checkout, and its dbt
 project runs its own macros and SQL when dbt runs. Konstruct uses those settings, and runs dbt,
 only once the user has trusted the project: ``konstruct trust`` records a SHA-256 of the
-connection and path settings in a file of the user's own (``trusted.json`` in the user's
-configuration directory), and any change to them no longer matches the record, so the project
+connection and path settings, and of those that choose what the build fetches, in a file of the
+user's own (``trusted.json`` in the user's configuration directory), and any change to them no
+longer matches the record, so the project
 is untrusted again until it is reviewed and trusted once more. Until then the build skips those
 connections, never expands the environment for them, refuses paths outside the project and
 does not run dbt. The record does not cover the dbt project's models and macros.
@@ -41,6 +42,10 @@ SETTINGS = ('warehouse', 'usage')
 """The keys of ``konstruct.toml`` that carry connections or read through them, recorded as written. Path settings
 (:data:`konstruct.engine.config.PATH_SETTINGS`) are recorded with where each leads when that is
 outside the project."""
+
+REQUESTS = {'dbt': ('fetch_packages', 'package_hosts')}
+"""The keys in tables of ``konstruct.toml`` that choose what the build requests and from where
+(the dbt packages fetched and the hosts they come from), recorded as written."""
 
 _UNTRUSTED = 'the project is not trusted'
 _ADVICE = 'run `konstruct trust` after reviewing it'
@@ -257,6 +262,11 @@ def _content(
     if config.config_file is not None:
         data = read_settings(config.config_file)
         settings: dict[str, Any] = {k: v for k, v in data.items() if k in SETTINGS}
+        for table, keys in REQUESTS.items():
+            given = data.get(table)
+            chosen = {k: given[k] for k in keys if k in given} if isinstance(given, dict) else {}
+            if chosen:
+                settings[f'[{table}]'] = chosen
         outside = [*paths_outside(config.root, data), *duckdb_paths_outside(config.root, data)]
         if outside:
             settings['paths outside the project'] = [[setting, str(where)] for _, setting, where in outside]
