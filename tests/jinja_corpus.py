@@ -404,6 +404,15 @@ CASES: dict[str, tuple[str, dict[str, str]]] = {
         "{% macro cols() %}{{ return(['a', 'b']) }}{% endmacro %}{% for c in cols() %}{{ c }}{% endfor %}",
         {},
     ),
+    'macro_returns_boolean': (
+        '{% macro flag(name, default) %}{{ return(var(name, default)) }}{% endmacro %}'
+        "{% if flag('clinical_enabled', false) %}clinical{% else %}none{% endif %}",
+        {},
+    ),
+    'macro_return_ends_the_macro': (
+        "{% macro m() %}a{{ return('b') }}c{% endmacro %}{{ m() }}|{{ m() | length }}",
+        {},
+    ),
     'macro_docs_block': ('{% docs foo %}text{% enddocs %}select 1', {}),
     'macro_test_block': ('{% test t(model) %}select 1{% endtest %}select 2', {}),
     'macro_materialization_block': ('{% materialization m, default %}select 1{% endmaterialization %}x', {}),
