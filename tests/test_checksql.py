@@ -2637,11 +2637,13 @@ def test_an_aggregate_the_project_adds_up_at_the_grain_of_the_rows_it_is_joined_
     assert only(items.check(subtotal), 'fan-out').severity == 'warning'
 
 
+COPIED_SOME = ('sampled', 'sampled_after', 'wanted', 'unmatched', 'second', 'hooked', 'pruned', 'cased')
 RAW_SHOP_MODELS = {
     'staging/sources.yml': (
         'version: 2\nsources:\n  - name: raw\n    schema: raw\n    tables:\n'
         '      - {name: items}\n      - {name: products}\n      - {name: orders}\n      - {name: events}\n'
         '      - {name: supplies}\n      - {name: payments}\n      - {name: amounts}\n'
+        + ''.join(f'      - {{name: {name}}}\n' for name in (*COPIED_SOME, 'cased_orders'))
     ),
     'staging/stg_items.sql': "select id as item_id, order_id, sku as product_id from {{ source('raw', 'items') }}",
     'staging/stg_products.sql': (
@@ -2673,6 +2675,41 @@ RAW_SHOP_MODELS = {
             )
         )
     ),
+    # Each passes its own unique test while its source repeats a key: a sample, a join to rows of
+    # no relation or on no pair of columns, a hook that deletes rows after the query wrote them, and
+    # a UNION ALL whose collation tells apart values its source compares equal.
+    'staging/stg_sampled.sql': "select id as sampled_id from {{ source('raw', 'sampled') }} tablesample reservoir(1 rows)",
+    'staging/stg_sampled_after.sql': (
+        "select id as sampled_after_id from {{ source('raw', 'sampled_after') }} using sample 1 rows"
+    ),
+    'staging/stg_wanted.sql': (
+        'with params as (select 2 as wanted) '
+        "select t.id as wanted_id from {{ source('raw', 'wanted') }} t join params p on t.id = p.wanted"
+    ),
+    'staging/stg_unmatched.sql': (
+        "select t.id as unmatched_id from {{ source('raw', 'unmatched') }} t join (select 1 as x) s on false"
+    ),
+    'staging/stg_second.sql': (
+        "select t.id as second_id from {{ source('raw', 'second') }} t join (select 1 as x) s on t.id = 2"
+    ),
+    'staging/stg_hooked.sql': (
+        "{{ config(materialized='table', post_hook=\"delete from {{ this }} where hooked_id in "
+        '(select hooked_id from {{ this }} group by hooked_id having count(*) > 1)") }}\n'
+        "select id as hooked_id from {{ source('raw', 'hooked') }}"
+    ),
+    'pruned/stg_pruned.sql': "select id as pruned_id from {{ source('raw', 'pruned') }}",
+    'staging/stg_cased.sql': (
+        "select id as cased_id from {{ source('raw', 'cased') }} union all select null::varchar collate c"
+    ),
+    'staging/stg_cased_orders.sql': "select ref as cased_order_ref, amount from {{ source('raw', 'cased_orders') }}",
+    'staging/copied_some.yml': (
+        'version: 2\nmodels:\n'
+        + ''.join(
+            f'  - name: stg_{name}\n    columns:\n      - name: {name}_id\n        tests: [unique]\n'
+            for name in COPIED_SOME
+        )
+        + '  - name: stg_cased_orders\n    columns:\n      - name: cased_order_ref\n        tests: [unique]\n'
+    ),
     'marts/order_items.sql': (
         'select i.item_id, i.order_id, i.product_id, p.product_price '
         "from {{ ref('stg_items') }} i left join {{ ref('stg_products') }} p on p.product_id = i.product_id"
@@ -2691,6 +2728,16 @@ create table raw.events as select * from (values (1, 'click'), (1, 'view'), (2, 
 create table raw.supplies as select * from (values ('a', 40), ('a', 60), ('b', 10)) v(sku, cost);
 create table raw.payments as select * from (values (1), (1), (2)) v(id);
 create table raw.amounts as select * from (values (1, 'a', 5), (1, 'b', 7)) v(id, k, v);
+create table raw.sampled as select * from (values (1), (1), (2)) v(id);
+create table raw.sampled_after as from raw.sampled;
+create table raw.wanted as from raw.sampled;
+create table raw.unmatched as from raw.sampled;
+create table raw.second as from raw.sampled;
+create table raw.hooked as from raw.sampled;
+create table raw.pruned as from raw.sampled;
+create table raw.cased (id varchar collate nocase);
+insert into raw.cased values ('A'), ('a');
+create table raw.cased_orders as select * from (values ('a', 10)) v(ref, amount);
 """
 
 
@@ -2708,6 +2755,9 @@ def raw_shop(tmp_path_factory: pytest.TempPathFactory) -> Checker:
     root = tmp_path_factory.mktemp('raw_shop')
     (root / 'dbt_project.yml').write_text(
         "name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: [models]\n"
+        'models:\n  shop:\n    pruned:\n      +materialized: table\n'
+        '      +post-hook: "delete from {{ this }} where pruned_id in '
+        '(select pruned_id from {{ this }} group by pruned_id having count(*) > 1)"\n'
     )
     (root / 'profiles.yml').write_text(
         'shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: shop.duckdb\n'
@@ -2739,6 +2789,33 @@ def test_a_key_a_view_copies_row_for_row_is_a_key_of_its_source(raw_shop: Checke
     assert frozenset({'id'}) in keys['items']
     assert frozenset({'id'}) in keys['orders']
     assert keys['events'] == keys['supplies'] == keys['payments'] == keys['amounts'] == []
+
+
+def test_a_view_that_keeps_some_rows_or_a_table_a_hook_changes_shows_no_key_of_its_source(
+    raw_shop: Checker,
+) -> None:
+    """Each model of COPIED_SOME passes its unique test, yet its source repeats the key: a sample
+    keeps one of the repeated rows, a join to rows of no relation or on no pair of columns keeps
+    some, a hook deletes the repeated ones after the query wrote them (in the model's config or
+    the project's), and a UNION ALL with a NULL of another collation tells apart 'A' and 'a',
+    which the source's collation compares equal. None shows the source's key, so a join to the
+    source on it is a fan-out, and DuckDB shows that it is."""
+    keys = {r.name: raw_shop.relation_keys(r) for r in raw_shop.graph.relations()}
+    con = duckdb.connect()
+    con.execute(RAW_SHOP_ROWS)
+    for name in COPIED_SOME:
+        assert keys[name] == [], name
+        sql, alone = (
+            ('select sum(o.amount) from raw.cased_orders o join raw.cased t on t.id = o.ref', 'select 10')
+            if name == 'cased'
+            else (
+                f'select sum(o.order_total) from raw.orders o join raw.{name} t on t.id = o.id',
+                'select sum(order_total) from raw.orders',
+            )
+        )
+        assert 'fan-out' in rules(raw_shop.check(sql)), sql
+        assert con.execute(sql).fetchall() != con.execute(alone).fetchall(), sql
+    con.close()
 
 
 def test_a_raw_value_the_project_adds_up_at_the_grain_of_the_rows_it_is_joined_to_is_not_a_fan_out(

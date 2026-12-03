@@ -69,21 +69,22 @@ def shown(version: ApiVersion) -> str:
 # a name assigned it, or from ``dict(...)``, ``{**...}``, ``getattr`` or ``... or {}`` of it.
 _KONSTRUCT_ATTRS = frozenset(
     {
-        'aggregates_rows', 'also_via', 'approved', 'bash_command', 'broader', 'checksum', 'column', 'column_types', 'columns', 'columns_from',
-        'columns_guessed', 'command', 'composed_from', 'conditions', 'connection', 'currency', 'dag', 'dbt_metric', 'dbt_name', 'dbt_project',
-        'declared_in', 'declared_loader', 'definition', 'delimiter', 'documented_only', 'entities', 'error_if', 'exceptions', 'expression', 'fields',
-        'filters', 'format', 'formula', 'formula_dialect', 'fqn', 'grain', 'identifier_fields', 'in_warehouse', 'incremental_strategy', 'inferred',
-        'iri', 'joins', 'kind', 'label', 'lacking_columns', 'line', 'lineage', 'loaded', 'loaded_by', 'loader',
-        'loader_role',
-        'masking_policy', 'materialized', 'materialized_view', 'maturity', 'measure_filters', 'measures', 'metric_expression', 'metric_rows', 'model',
-        'nested', 'nullable', 'operator', 'orchestrator', 'ossie_authored', 'ossie_columns',
-        'ossie_dataset', 'ossie_expression', 'ossie_key', 'ossie_metric', 'ossie_reads',
-        'outside_warehouse', 'owner', 'package', 'partitioned_by', 'parts', 'paths', 'pipeline', 'primary_key',
-        'primary_key_enforced', 'read_before', 'registry', 'related', 'repository', 'role', 'row_conditions',
-        'row_reading', 'same_relation', 'schedule', 'semantic_key', 'sensitivity', 'sensors', 'severity',
-        'shaped_by', 'source_name', 'sql_path',
-        'star_reads', 'status', 'synonyms', 'table_type', 'tags', 'test', 'transform', 'type', 'unique_key',
-        'unit', 'unread_filters', 'url', 'usage', 'verified', 'via', 'view_sql', 'warehouse_tags', 'where',
+        'aggregates_rows', 'also_via', 'approved', 'bash_command', 'broader', 'checksum', 'column',
+        'column_types', 'columns', 'columns_from', 'columns_guessed', 'command', 'composed_from',
+        'conditions', 'connection', 'currency', 'dag', 'dbt_metric', 'dbt_name', 'dbt_project', 'declared_in',
+        'declared_loader', 'definition', 'delimiter', 'documented_only', 'entities', 'error_if', 'exceptions',
+        'expression', 'fields', 'filters', 'format', 'formula', 'formula_dialect', 'fqn', 'grain', 'hooks',
+        'identifier_fields', 'in_warehouse', 'incremental_strategy', 'inferred', 'iri', 'joins', 'kind',
+        'label', 'lacking_columns', 'line', 'lineage', 'loaded', 'loaded_by', 'loader', 'loader_role',
+        'masking_policy', 'materialized', 'materialized_view', 'maturity', 'measure_filters', 'measures',
+        'metric_expression', 'metric_rows', 'model', 'nested', 'nullable', 'operator', 'orchestrator',
+        'ossie_authored', 'ossie_columns', 'ossie_dataset', 'ossie_expression', 'ossie_key', 'ossie_metric',
+        'ossie_reads', 'outside_warehouse', 'owner', 'package', 'partitioned_by', 'parts', 'paths',
+        'pipeline', 'primary_key', 'primary_key_enforced', 'read_before', 'registry', 'related', 'repository',
+        'role', 'row_conditions', 'row_reading', 'same_relation', 'schedule', 'semantic_key', 'sensitivity',
+        'sensors', 'severity', 'shaped_by', 'source_name', 'sql_path', 'star_reads', 'status', 'synonyms',
+        'table_type', 'tags', 'test', 'transform', 'type', 'unique_key', 'unit', 'unread_filters', 'url',
+        'usage', 'verified', 'via', 'view_sql', 'warehouse_tags', 'where',
     }
 )  # fmt: skip
 
