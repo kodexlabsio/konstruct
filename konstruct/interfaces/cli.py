@@ -985,10 +985,17 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
             return 2
     # Each side's meaning is built from its own files, so changed inputs since the build do not matter.
     project = _project(args)
-    if args.vars:
+    if args.vars or ((args.no_dbt or args.no_warehouse) and not project.has_graph()):
         # Both sides are read with the vars the graph is built with.
+        if not project.has_graph():
+            console.info(f'no graph yet; building {project.path}')
         with console.progress(f'Building {project.path}'):
-            project.build(update=True, vars=args.vars)
+            project.build(
+                update=True,
+                vars=args.vars,
+                run_dbt=False if args.no_dbt else None,
+                warehouses=not args.no_warehouse,
+            )
     project = _ready(project, args, console, warn_stale=False)
     try:
         with console.progress(f'Comparing the meaning with {args.base or "the merge base with main"}'):
@@ -2238,6 +2245,14 @@ def parser() -> argparse.ArgumentParser:
         help='with a pull request: do not fetch the dbt packages its project names',
     )
     _vars_option(reviewing, 'the build and both sides of the change')
+    reviewing.add_argument(
+        '--no-dbt', action='store_true', help='never run dbt when building the graph for the review'
+    )
+    reviewing.add_argument(
+        '--no-warehouse',
+        action='store_true',
+        help='connect to no warehouse when building the graph for the review',
+    )
     reviewing.set_defaults(func=cmd_review, refresh=False, no_build=False)
 
     noting = add(

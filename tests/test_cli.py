@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -264,6 +265,41 @@ def test_review_reads_both_sides_with_the_dbt_vars(
     assert code == 0 and json.loads(out)['diff']['counts']['removed'] == 0
     code, out, _ = run(capsys, *reviewed, '--vars', '{claims_enabled: true}')
     assert code == 0 and json.loads(out)['diff']['counts']['removed'] == 1
+
+
+@pytest.mark.parametrize('given', [['--vars', '{claims_enabled: true}'], []])
+def test_review_builds_without_dbt_or_warehouses_when_asked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, given: list[str]
+) -> None:
+    """The build review makes, for --vars or for a project with no graph yet, runs no dbt and
+    connects to no warehouse with --no-dbt and --no-warehouse, even in a trusted project."""
+    from konstruct.interfaces.project import Project
+    from tests.test_history import commit, git
+
+    git(tmp_path, 'init', '-q', '-b', 'main')
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    commit(tmp_path, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    builds: list[dict[str, Any]] = []
+    real = Project.build
+
+    def build(self: Project, **options: Any) -> Any:
+        builds.append(options)
+        return real(self, **options)
+
+    monkeypatch.setattr(Project, 'build', build)
+    reviewed = ['-q', '-C', str(tmp_path), 'review', '--base', 'HEAD', '--json', *given]
+    code, _, _ = run(capsys, *reviewed, '--no-dbt', '--no-warehouse')
+    assert code == 0
+    assert [(b.get('run_dbt'), b.get('warehouses')) for b in builds] == [(False, False)]
+    builds.clear()
+    code, _, _ = run(capsys, *reviewed)
+    assert code == 0
+    assert [(b.get('run_dbt'), b.get('warehouses', True)) for b in builds] == (
+        [(None, True)] if given else []
+    )
 
 
 def test_empty_project(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
