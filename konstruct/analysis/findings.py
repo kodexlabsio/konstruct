@@ -23,10 +23,16 @@ more, in this order:
   where there is data to check it against and verify has not run, that the lineage is unchecked;
 * ``reach``: the project's own column (not a package's, such as elementary's) whose change
   reaches the most exposures, and then the most of the project's own columns, with what it
-  reaches counted as ``konstruct impact`` counts it.
+  reaches counted as ``konstruct impact`` counts it;
+* ``read``: the column read most directly, by the columns derived from it and the relations that
+  join or filter on it, as REPORT.md's Most used columns counts it, when it is not the column the
+  reach names;
+* ``gap``: the columns of models and built tables with no upstream column, as REPORT.md lists them.
 
 Each kind but ``conflict`` gives at most one finding. A finding that cannot be made (a file an
-earlier run wrote that this Konstruct cannot read) is left out with a note, never raised.
+earlier run wrote that this Konstruct cannot read) is left out with a note, never raised. After
+them comes one command to run next: opening graph.html, when the build wrote one and the graph
+holds anything to draw.
 
 They read only the graph and what earlier runs wrote beside it, never the warehouse, so a project
 with no definitions and no warehouse still gets the static ones.
@@ -71,7 +77,8 @@ class Finding:
     """One thing worth acting on, and the command that shows more."""
 
     kind: str
-    """``conflict``, ``definition``, ``claim`` or ``reach``."""
+    """``conflict``, ``definition``, ``claim``, ``reach``, ``read`` or ``gap``, or ``next`` for
+    :attr:`TopFindings.next`."""
     text: str
     """What was found."""
     action: str
@@ -99,6 +106,9 @@ class TopFindings:
     """Time taken."""
     notes: list[str] = field(default_factory=list)
     """What could not be read, such as a ``conflict_data.json`` written by a newer Konstruct."""
+    next: Finding | None = None
+    """The one command to run next, after the findings: opening graph.html, when the build wrote
+    one beside the graph and the graph holds a relation."""
 
     def summary(self) -> str:
         count = len(self.findings)
@@ -110,6 +120,8 @@ class TopFindings:
         data: dict[str, Any] = {'summary': self.summary(), 'findings': [f.to_dict() for f in self.findings]}
         if self.notes:
             data['notes'] = list(self.notes)
+        if self.next is not None:
+            data['next'] = self.next.to_dict()
         return data
 
     def text(self, style: Style | None = None) -> str:
@@ -151,7 +163,13 @@ def top_findings(
         *made('claim', lambda: _claim(graph, out_dir, _has_warehouse(graph))),
         *made('reach', lambda: _reach(graph)),
     ]
+    named = {subject for f in found for subject in f.subjects}
+    found += [*made('read', lambda: _most_read(graph, named)), *made('gap', lambda: _gap(graph))]
     result = TopFindings(found[:limit], notes=notes)
+    if out_dir is not None and (out_dir / 'graph.html').is_file() and any(graph.relations()):
+        result.next = Finding(
+            'next', 'graph.html draws the graph and its column lineage', 'open it', 'konstruct open'
+        )
     result.seconds = time.perf_counter() - started
     return result
 
@@ -822,3 +840,56 @@ def _reach(graph: Graph) -> Finding | None:
     reached = ', '.join(parts[:-1]) + f' and {parts[-1]}'
     text = f'a change to {label} reaches {reached}'
     return Finding('reach', text, 'see everything downstream', f'konstruct impact {label}', [label])
+
+
+# read
+
+
+def _most_read(graph: Graph, named: set[str]) -> Finding | None:
+    """The column read most directly, as REPORT.md's Most used columns counts it: the columns
+    derived from it and the relations that join or filter on it. None when another finding already
+    names it, as the reach does a column it starts from."""
+    from konstruct.outputs.report import hubs
+
+    ranked = hubs(graph, 2)
+    if not ranked or graph.label(ranked[0][0]) in named:
+        return None
+    column, count = ranked[0]
+    label = graph.label(column)
+    derived = len(graph.in_edges(column.id, 'derived_from'))
+    joined = count - derived
+    readers = [_phrase(derived, 'column')] if derived else []
+    if joined:
+        verb = 'joins or filters' if joined == 1 else 'join or filter'
+        readers.append(f'{"by " if derived else ""}{_phrase(joined, "relation")} that {verb} on it')
+    alone = len(ranked) == 1 or ranked[1][1] < count
+    text = (
+        f'{label} is read directly by {" and ".join(readers)}, '
+        f'{"more than" if alone else "as much as"} any other column'
+    )
+    return Finding('read', text, 'see what reads it', f'konstruct impact {label} --depth 1', [label])
+
+
+# gap
+
+
+def _gap(graph: Graph) -> Finding | None:
+    """The columns of models and built tables with no upstream column, as REPORT.md lists them:
+    a constant, a column the SQL does not build, or SQL Konstruct could not resolve."""
+    from konstruct.outputs.report import analyse
+
+    missing = analyse(graph).no_lineage
+    if not missing:
+        return None
+    labels = [graph.label(c) for c in missing]
+    if len(labels) == 1:
+        owner = graph.parent_of(missing[0])
+        kind = 'a model' if owner is not None and owner.kind in ('model', 'snapshot') else 'a built table'
+        text = f'{labels[0]}, a column of {kind}, has no upstream column'
+        action = 'see what is known of it'
+    else:
+        shown = labels[:3] + ([f'{len(labels) - 3} more'] if len(labels) > 3 else [])
+        listed = ', '.join(shown[:-1]) + f' and {shown[-1]}'
+        text = f'{len(labels)} columns of models and built tables have no upstream column: {listed}'
+        action = 'see what is known of the first'
+    return Finding('gap', text, action, f'konstruct explain {labels[0]}', labels[:3])
