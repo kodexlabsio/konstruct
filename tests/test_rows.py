@@ -64,8 +64,8 @@ def graph(tmp_path: Path) -> Graph:
     return g
 
 
-def _test(graph: Graph, kind: str, column: str, target: str | None = None) -> None:
-    test = graph.add_node(Node(f'test.shop.{kind}_{column}', 'test', kind, attrs={'test': kind}))
+def _test(graph: Graph, kind: str, column: str, target: str | None = None, **config: str) -> None:
+    test = graph.add_node(Node(f'test.shop.{kind}_{column}', 'test', kind, attrs={'test': kind, **config}))
     graph.add_edge(test.id, column, 'tests')
     if target is not None:
         graph.add_edge(test.id, target, 'tests', role='relationship target')
@@ -103,6 +103,30 @@ def test_an_inner_join_keeps_the_rows_only_when_tests_vouch_for_the_foreign_key(
     assert _changed(graph, 'matched') is not None  # not_null alone: an order may name no customer
     _test(graph, 'relationships', 'table.raw.orders#customer_id', 'table.raw.customers#customer_id')
     assert _changed(graph, 'matched') is None
+
+
+@pytest.mark.parametrize('weak', ['not_null', 'relationships'])
+@pytest.mark.parametrize(
+    'config', [{'severity': 'warn'}, {'where': "status = 'placed'"}, {'error_if': '>10'}], ids=str
+)
+def test_a_test_that_lets_some_rows_fail_vouches_for_no_join(
+    graph: Graph, weak: str, config: dict[str, str]
+) -> None:
+    """A not_null or relationships test that only warns, holds on only the rows its ``where``
+    selects, or fails only past a threshold, passes with orders that name no customer: it does
+    not show that the inner join keeps every order, as a unique test so configured shows no key."""
+    _test(graph, 'not_null', 'table.raw.orders#customer_id', **(config if weak == 'not_null' else {}))
+    _test(
+        graph,
+        'relationships',
+        'table.raw.orders#customer_id',
+        'table.raw.customers#customer_id',
+        **(config if weak == 'relationships' else {}),
+    )
+    assert _changed(graph, 'matched') == (
+        'an inner join in main.matched on orders.customer_id, which no not_null and relationships tests '
+        'vouch for'
+    )
 
 
 def test_the_ossie_export_leaves_out_what_a_join_would_miscount(tmp_path: Path) -> None:
