@@ -2311,6 +2311,28 @@ def test_every_column_the_sql_names_is_read_even_where_nothing_uses_it() -> None
     assert one(f'with p as (select * from {PAYMENTS}) select order_id from p').columns_read == []
 
 
+def test_a_column_a_star_leaves_out_renames_or_replaces_is_read() -> None:
+    """``SELECT * EXCLUDE (total)`` fails without total as surely as ``SELECT total``, and so does a
+    REPLACE of it, through a CTE as from the relation. A RENAME of it is counted too, with caution:
+    DuckDB passes over a name it cannot find."""
+    assert one(f'select * exclude (total) from {ORDERS}', schema=STARRED).columns_read == [(ORDERS, 'total')]
+    assert one(f'select o.* rename (total as t2) from {ORDERS} o', schema=STARRED).columns_read == [
+        (ORDERS, 'total')
+    ]
+    assert one(f'select * replace (1 as total) from {ORDERS}', schema=STARRED).columns_read == [
+        (ORDERS, 'total')
+    ]
+    assert one(
+        f'with x as (select * from {ORDERS}) select * exclude (total) from x', schema=STARRED
+    ).columns_read == [(ORDERS, 'total')]
+    assert one(
+        f'select * exclude (total) from {ORDERS} o join {PAYMENTS} p on p.order_id = o.id', schema=STARRED
+    ).columns_read == [(ORDERS, 'id'), (ORDERS, 'total'), (PAYMENTS, 'order_id')]
+
+
+STARRED = {ORDERS: {'id': 'int', 'total': 'int'}, PAYMENTS: {'id': 'int', 'order_id': 'int'}}
+
+
 def test_a_sample_is_a_condition() -> None:
     """TABLESAMPLE and DuckDB's USING SAMPLE keep some of the rows they read."""
     assert one(f'select id from {ORDERS} tablesample reservoir(1 rows)').conditions == [
