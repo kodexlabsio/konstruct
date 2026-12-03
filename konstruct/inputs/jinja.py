@@ -32,28 +32,25 @@ def project_vars(
     the project's name. dbt picks a var by the package of the model it compiles, so a macro, a
     package's included, sees these in the project's models; a block under the name of one of
     ``packages`` is for that package's own models, which are not rendered here, and is not a var.
-    A value in dbt_project.yml that is itself a template (``{{ env_var(...) }}``) is dbt's to
-    render, with what only dbt has, so it is not known here (:func:`templated_vars` names them).
-    Only read, as data; nothing in them runs.
+    A value that is itself a template (``{{ env_var(...) }}``), in dbt_project.yml or ``given``, is
+    dbt's to render, with what only dbt has, so it is not known here (:func:`templated_vars` names
+    them). Only read, as data; nothing in them runs.
     """
-    found = {
-        k: v for k, v in _project_vars(project_root, project_name, packages).items() if not _templated(v)
-    }
-    found.update(given or {})
-    return found
+    found = {**_project_vars(project_root, project_name, packages), **(given or {})}
+    return {k: v for k, v in found.items() if not _templated(v)}
 
 
 def templated_vars(
     project_root: Path,
     project_name: str | None = None,
     packages: Collection[str] = (),
-    given: Collection[str] = (),
+    given: Mapping[str, Any] | None = None,
 ) -> set[str]:
-    """The vars a dbt project sets to a template, which :func:`project_vars` leaves out: what
-    ``var()`` gives for them is dbt's to render, and a default does not stand in for it. A var
-    ``given`` (by ``--vars`` or ``[dbt] vars``) is known, whatever dbt_project.yml sets it to."""
-    found = _project_vars(project_root, project_name, packages)
-    return {k for k, v in found.items() if _templated(v) and k not in given}
+    """The vars set to a template, which :func:`project_vars` leaves out: what ``var()`` gives for
+    them is dbt's to render, and a default does not stand in for it. A var ``given`` (by
+    ``--vars`` or ``[dbt] vars``) goes over what dbt_project.yml sets it to, as it does in dbt."""
+    found = {**_project_vars(project_root, project_name, packages), **(given or {})}
+    return {k for k, v in found.items() if _templated(v)}
 
 
 def _project_vars(project_root: Path, project_name: str | None, packages: Collection[str]) -> dict[str, Any]:
