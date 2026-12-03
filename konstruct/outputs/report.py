@@ -121,10 +121,12 @@ def render(graph: Graph) -> str:
     stats = graph.stats()
     meta = graph.meta
     inputs = meta.get('inputs', {})
+    repository = meta.get('repository')
+    origin = repository.get('url') if isinstance(repository, dict) else None
     lines = [
         '# Konstruct report',
         '',
-        f'Built {meta.get("generated_at", "")} from `{meta.get("root", "")}` by Konstruct '
+        f'Built {meta.get("generated_at", "")} from `{origin or meta.get("root", "")}` by Konstruct '
         f'{meta.get("konstruct_version", "")} in {meta.get("build_seconds", "?")}s. SQL dialect: '
         f'{meta.get("dialect") or "sqlglot default"}.',
         '',
