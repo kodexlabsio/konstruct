@@ -57,7 +57,7 @@ Each `konstruct build` writes `konstruct-out/BRIEF.md`: the business terms the p
 - `held in`: the columns that hold it;
 - `not`: the columns that compute it another way, as `konstruct conflicts` finds them among the columns the project's terms bind, with what each does differently; `two ways` where two columns the term binds compute it differently, or where a dbt metric and a documented model of the project compute it differently, naming both.
 
-Retired terms follow, each with the columns that must no longer be used for it. The brief stays under 12,000 characters, and one term's entry under 2,500: a longer entry is left out and named, and the others are kept. When the terms do not fit, approved terms come first, then agreed and declared ones, then drafts; within each, a term with a required filter or a column that computes it another way comes first, then measures, then the terms whose columns are read most. The terms left out are named, and `konstruct define` gives each.
+Retired terms follow, each with the columns that must no longer be used for it. The brief stays under 12,000 characters, and one term's entry under 2,500: a longer entry is left out and named, and the others are kept. When the terms do not fit, approved terms come first, then agreed and declared ones, then drafts; within each, a term with a required filter or a column that computes it another way comes first, then measures, then the terms whose columns are read most. The terms left out are named, and `konstruct define` gives each. A term whose name is only invisible or control characters, which the brief never writes, is shown as `(unnamed term)`.
 
 With `--target`, `konstruct install` puts the brief the last build wrote where each agent reads it in every conversation:
 

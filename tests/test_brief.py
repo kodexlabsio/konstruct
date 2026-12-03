@@ -234,6 +234,26 @@ def test_free_text_is_only_an_approved_or_agreed_terms(tmp_path: Path) -> None:
     ]
 
 
+def test_a_term_with_no_visible_name_has_a_placeholder_heading(tmp_path: Path) -> None:
+    unnamed = '  - name: "\\u200b\\u2066"\n    status: {status}\n    definition: hidden\n    columns: [{column}]\n'
+    approved = unnamed.format(status='approved', column='orders.amount')
+    retired = unnamed.format(status='retired', column='finance.revenue')
+    brief = render(make_project(tmp_path / 'approved', {}, DEFINITIONS.format(terms=approved)).graph)
+    assert '\n### \n' not in brief
+    assert entry(brief, '(unnamed term)')[:2] == ['- approved', '- means: hidden']
+    brief = render(make_project(tmp_path / 'retired', {}, DEFINITIONS.format(terms=retired)).graph)
+    assert '\n### (unnamed term) (retired)\n' in brief and '\n### (retired)' not in brief
+    # Left out for room, it is named by the placeholder too, never by an empty name.
+    many = ''.join(
+        f'  - name: Term {i}\n    status: approved\n    definition: short\n    columns: [orders.amount]\n'
+        for i in range(10)
+    )
+    draft = unnamed.format(status='draft', column='orders.amount')
+    graph = make_project(tmp_path / 'room', {}, DEFINITIONS.format(terms=many + draft)).graph
+    left = render(graph, limit=1_700).split('left out for room: ', 1)[1]
+    assert '(unnamed term)' in left and ', ,' not in left and ', and' not in left
+
+
 def test_one_entry_too_long_leaves_the_others(tmp_path: Path) -> None:
     filters = ', '.join(f'"orders.status <> \'{"x" * 390}{i}\'"' for i in range(30))
     big = f'  - name: Big\n    status: approved\n    columns: [orders.amount]\n    filters: [{filters}]\n'
