@@ -296,8 +296,16 @@ class Builder:
         of :func:`konstruct._core.file_identity` only, as the build may not read them. A new one, or
         one no longer as found, is judged by the same rule, so a file there that becomes an input
         counts as a change.
-        Files the build is told where to find (dbt's artefacts, profiles) have no such rule."""
+        Files the build is told where to find (dbt's artefacts, profiles) have no such rule.
+
+        While the project is untrusted, a path that leads outside it (through a symbolic link, or
+        named outright) is not watched: walking it would record the names, sizes and times of
+        files elsewhere on the machine in graph.json. A trusted project watches the files outside
+        it that it reads, such as a package installed as a link."""
+        root = None if self.config.trusted else self.config.root.resolve()
         for path in paths:
+            if root is not None and not path.resolve().is_relative_to(root):
+                continue
             if path.is_dir():
                 name = self.rel_path(path)
                 self.watched.add(name)
@@ -829,6 +837,8 @@ class Builder:
             # dbt_project.yml was read when the project was found, the repository's own
             # profiles.yml is read to connect, and the renderer reads installed packages' macros.
             self.watch_read(project.root / 'dbt_project.yml', project.found)
+            for warning in project.warnings:
+                self.graph.warn(warning)
             self.watch(*project.source_paths)
             self.watch(*repository_profiles(self.config, [project]))
             packages = project.root / 'dbt_packages'
