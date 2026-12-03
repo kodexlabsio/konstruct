@@ -2301,6 +2301,13 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
     dropped: set[str] = set()
     ons = [k for k in added if k.startswith('LEFT JOIN ON: ')]
     for relation in joined:
+        grouped_join = _grouped_join(graph, relation, keys)
+        if grouped_join:
+            # A model left joins a query of its own grouped by the key it joins the relation by.
+            dropped |= {f'LEFT JOIN: {relation}', *(grouped_join[0] & set(added))}
+            bodies = _bodies(_joined_conditions(graph, relation, grouped_join[1]))
+            dropped |= {k for k in added if k.partition(': ')[2] in bodies}
+            continue
         # The join's ON names the relation, or composed down to source, the columns it passes on.
         # Renumbered, it can read as the other side's ON of another join (``orders#1`` and
         # ``orders#(d)`` are both ``orders``), so it is found among all of them by its reading.
@@ -2341,6 +2348,69 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
         bodies = _bodies(_joined_conditions(graph, relation, pairs))
         dropped |= {k for k in added if k.partition(': ')[2] in bodies}
     return [r for r in rows if _condition_key(r) not in dropped]
+
+
+def _grouped_join(graph: Graph, relation: str, keys: set[str]) -> tuple[set[str], list[list[str]]] | None:
+    """Where a model left joins ``relation`` through a query of its own grouped by the columns the
+    join's ON reads of it, or by some of them, so the query holds one row per key: the ON and the
+    grouping as the conditions ``keys`` compose them, and the ON's pairs, read at the model. None
+    when no such join gives ``keys`` both.
+
+    The grouping is of the joined query, not of the query that joins it, when it holds on every row
+    the model reads of ``relation`` and on none it reads of another relation: grouped after the
+    join, by the joined side's key, it would merge the rows the join repeats, and hold on both."""
+    from konstruct.analysis.lock import Pinner
+
+    node = graph.node_for_relation(relation.replace('"', '').partition('#')[0])
+    if node is None or node.kind == 'column' or '#' in relation:
+        return None
+    name = (node.relation or '').lower()
+    pinner: Any = None
+    for owner in graph.nodes.values():
+        nullable = owner.attrs.get('nullable')
+        if owner.kind == 'column' or not isinstance(nullable, dict) or nullable.get(name) != 'LEFT':
+            continue
+        conditions = [str(c) for c in owner.attrs.get('conditions') or []]
+        ons = [i for i, c in enumerate(conditions) if c.startswith('LEFT JOIN ON') and _reads(c, name)]
+        groups = [
+            i
+            for i, c in enumerate(conditions)
+            if c.partition(': ')[0].partition(' BEFORE ')[0] == 'GROUP BY'
+            and all(_reads(k, name) for k in _top_level(c.partition(': ')[2]))
+        ]
+        if len(ons) != 1 or not groups:
+            continue
+        pairs = [
+            [_uncast_name(side) for side in part.split(' = ')]
+            for part in conditions[ons[0]].partition(': ')[2].split(' AND ')
+            if part.count(' = ') == 1
+        ]
+        joined = {side.lower() for pair in pairs for side in pair if _reads(side, name)}
+        columns = graph.columns_of(owner.id)
+        theirs = [c for c in columns if c.attrs.get('row_reading') == name]
+        others = [c for c in columns if c.attrs.get('row_reading') not in (None, name)]
+        for group in groups:
+            by = {_uncast_name(k).lower() for k in _top_level(conditions[group].partition(': ')[2])}
+            held = [c.attrs.get('row_conditions') for c in [*theirs, *others]]
+            if (
+                not by <= joined
+                or not theirs
+                or not others
+                or not all(isinstance(h, list) for h in held)
+                or not all(group in c.attrs['row_conditions'] for c in theirs)
+                or any(group in c.attrs['row_conditions'] for c in others)
+            ):
+                continue
+            if pinner is None:
+                pinner = Pinner(graph, Path(str(graph.meta.get('root') or '.')), None)
+            found = {
+                _condition_key(text)
+                for index in (ons[0], group)
+                for text in pinner.condition(owner, conditions[index])[0]
+            }
+            if found <= keys:
+                return found, pairs
+    return None
 
 
 def _same_join(graph: Graph, relation: str, keys: set[str], old: set[str]) -> bool:
