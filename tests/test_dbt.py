@@ -407,6 +407,45 @@ def test_missing_manifest_without_dbt_is_a_warning(tmp_path: Path, monkeypatch: 
     assert loaded is not None and loaded.models == []
 
 
+def test_models_dbt_disables_are_left_out_without_a_manifest(tmp_path: Path) -> None:
+    # A package such as Fivetran's ships two versions of each model and enables one by a var, and a
+    # project can turn a folder off in dbt_project.yml; dbt leaves a disabled model out of the
+    # manifest, so a build from the files alone must too.
+    (tmp_path / 'dbt_project.yml').write_text(
+        'name: shop\n'
+        'vars:\n  use_returns: false\n  api: rest\n'
+        'models:\n  shop:\n    legacy:\n      +enabled: false\n'
+    )
+    models = tmp_path / 'models'
+    (models / 'legacy').mkdir(parents=True)
+    files = {
+        'orders': 'select 1 as id',
+        'off': "{{ config(enabled=false, materialized='table') }}\nselect 1 as id",
+        'returns': "{{ config(enabled=var('use_returns', true)) }}\nselect 1 as id",
+        'rest_orders': "{{ config(enabled=var('api', 'graphql') == 'rest') }}\nselect 1 as id",
+        'gql_orders': "{{ config(enabled=var('api', 'rest') == var('api_override', 'graphql')) }}\nselect 1 as id",
+        'both': "{{ config(enabled=(var('use_returns', true) or var('api') in ['rest'])) }}\nselect 1 as id",
+        'unknown': "{{ config(enabled=fivetran_utils.enabled_vars(['x'])) }}\nselect 1 as id",
+        'legacy/old_orders': 'select 1 as id',
+        'legacy/kept': '{{ config(enabled=True) }}\nselect 1 as id',
+        'hidden': 'select 1 as id',
+    }
+    for name, sql in files.items():
+        (models / f'{name}.sql').write_text(sql)
+    (models / 'schema.yml').write_text('models:\n  - name: hidden\n    config:\n      enabled: false\n')
+    project = dbt.find_projects(tmp_path)[0]
+    loaded = dbt.load(project, Graph(), dialect=None)
+    assert loaded is not None
+    # A config() Konstruct cannot evaluate (a package's macro) leaves the model in, as before.
+    assert sorted(m.node_id for m in loaded.models) == [
+        'model.shop.both',
+        'model.shop.kept',
+        'model.shop.orders',
+        'model.shop.rest_orders',
+        'model.shop.unknown',
+    ]
+
+
 # A hand-written manifest covers what jaffle_shop does not: sources, uncompiled SQL and packages.
 
 
