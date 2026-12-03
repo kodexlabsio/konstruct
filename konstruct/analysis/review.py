@@ -2375,13 +2375,55 @@ def _grouped_by(graph: Graph, relation: str, pairs: list[list[str]]) -> bool:
     if node is None or node.kind == 'column' or '#' in relation:
         return False
     names = {_uncast_name(side).rpartition('.')[2].strip('"`').lower() for pair in pairs for side in pair}
+    names |= {column.name.lower() for column in _joined_columns(graph, node, pairs)}
     grouping = [
-        _uncast_name(body).rpartition('.')[2].strip('"`').lower()
+        _uncast_name(key).rpartition('.')[2].strip('"`').lower()
         for k in _condition_keys(node.attrs.get('conditions') or [])
         if k.startswith('GROUP BY: ')
-        for body in [k.partition(': ')[2]]
+        for key in _top_level(k.partition(': ')[2])
     ]
     return bool(grouping) and set(grouping) <= names
+
+
+def _top_level(body: str) -> list[str]:
+    """The parts of ``body`` a comma outside brackets and quotes parts: the keys of one GROUP BY."""
+    parts, depth, quote, start = [], 0, '', 0
+    for i, char in enumerate(body):
+        if quote:
+            quote = '' if char == quote else quote
+        elif char in '\'"`':
+            quote = char
+        elif char in '([':
+            depth += 1
+        elif char in ')]':
+            depth -= 1
+        elif char == ',' and depth == 0:
+            parts.append(body[start:i].strip())
+            start = i + 1
+    return [*parts, body[start:].strip()]
+
+
+def _joined_columns(graph: Graph, node: Node, pairs: list[list[str]]) -> list[Node]:
+    """The columns of the relation ``node`` that pass on, unchanged and through models that only
+    pass it on, a column a side of ``pairs`` names in full: the columns a join composed down to
+    source reads of it, under the names the relation gives them (``store_cd`` as ``store_code``)."""
+    sides = {_column_id(graph, _uncast_name(side)) for pair in pairs for side in pair} - {None}
+    return [column for column in graph.columns_of(node.id) if sides and _origin(graph, column) in sides]
+
+
+def _origin(graph: Graph, column: Node) -> str:
+    """The id of the column ``column`` passes on unchanged, through columns that each read one
+    column and only pass it on; its own id when it computes its value."""
+    seen = {column.id}
+    while (
+        len(edges := graph.out_edges(column.id, 'derived_from')) == 1
+        and ((expression := column.attrs.get('expression')) is None or _BARE.match(str(expression)))
+        and (target := graph.nodes.get(edges[0].target)) is not None
+        and target.id not in seen
+    ):
+        column = target
+        seen.add(column.id)
+    return column.id
 
 
 def _column_id(graph: Graph, text: str) -> str | None:
@@ -2471,12 +2513,11 @@ def _joined_conditions(graph: Graph, relation: str, pairs: list[list[str]]) -> l
     node = graph.node_for_relation(relation.replace('"', '').partition('#')[0])
     if node is None or node.kind == 'column':
         return []
-    for pair in pairs:
-        for side in pair:
-            column = graph.column(node.id, side.rpartition('.')[2].strip('"`'))
-            if column is not None:
-                root = Path(str(graph.meta.get('root') or '.'))
-                return [str(c) for c in Pinner(graph, root, None).pin(column).conditions]
+    named = [graph.column(node.id, side.rpartition('.')[2].strip('"`')) for pair in pairs for side in pair]
+    for column in [*named, *_joined_columns(graph, node, pairs)]:
+        if column is not None:
+            root = Path(str(graph.meta.get('root') or '.'))
+            return [str(c) for c in Pinner(graph, root, None).pin(column).conditions]
     return []
 
 
