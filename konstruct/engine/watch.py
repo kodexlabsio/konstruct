@@ -139,7 +139,12 @@ def changed_inputs(graph_path: Path, graph: Graph, judged: Judged | None = None)
     graph.json's own time, as it always was.
 
     ``judged`` is kept from one check to the next by a caller that checks again (see
-    :data:`Judged`), so a file beside an input is read once for each change to it."""
+    :data:`Judged`), so a file beside an input is read once for each change to it.
+
+    A graph built from a repository on GitHub (``repository`` in its meta) has none: its inputs
+    were in a temporary clone, removed once it was built."""
+    if graph.meta.get('repository'):
+        return []
     try:
         written = graph_path.stat().st_mtime_ns
     except OSError:

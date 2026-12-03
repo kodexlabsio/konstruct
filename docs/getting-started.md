@@ -23,13 +23,57 @@ For a warehouse extra, name it in the requirement, for example
 `uv tool install "konstruct[snowflake] @ git+https://github.com/kodexlabsio/konstruct"` (or `[bigquery]`, `[databricks]`, `[trino]`, `[rdf]` for SKOS and OWL vocabularies, `[all]`).
 To pin a release, add its tag: `git+https://github.com/kodexlabsio/konstruct@v0.8.0`. Each [release](https://github.com/kodexlabsio/konstruct/releases) also has wheels attached, which install without compiling: for Linux on x86_64, aarch64, ppc64le, s390x, riscv64 and loongarch64 (glibc 2.28 or newer, 2.31 for riscv64 and 2.36 for loongarch64), for macOS on Apple silicon and Intel, and for Windows on x64 and arm64. Install one with `uv tool install <wheel URL or file>`. Each file attached, the sdist and the CycloneDX SBOM of the locked dependencies too, has a signed build provenance attestation; `gh attestation verify <file> -R kodexlabsio/konstruct` checks a downloaded file.
 
-To see what Konstruct finds before pointing it at a repository of your own, review a public dbt pull request on GitHub. Konstruct fetches only the dbt project's files from git, runs nothing from the repository, and prints which business numbers the change gives a new meaning (see [A Pull Request on GitHub](guide/github-action.md#a-pull-request-on-github)):
+## Try It on a Public Project
+
+To see what Konstruct finds before pointing it at a repository of your own, build a public dbt project on GitHub, given by its URL or as `OWNER/REPO`:
+
+```bash
+uvx --from git+https://github.com/kodexlabsio/konstruct konstruct build https://github.com/dbt-labs/jaffle-shop
+```
+
+```text
+$ konstruct build dbt-labs/jaffle-shop
+Built dbt-labs/jaffle-shop at 5beb145
+
+  dbt                 jaffle_shop (.)  13 models, 6 seeds, 27 tests, 6 sources  (no manifest; running dbt is disabled; models read from their files)
+  dbt semantic layer  jaffle_shop      23 terms
+
+  graph               13 models, 6 seeds, 6 sources, 23 terms, 27 tests; 138 columns
+  lineage             85 of 86 columns of models and built tables (99%)
+  warnings            14
+                      - dbt: jaffle_shop: target/manifest.json is missing and running dbt is disabled; the models are read from their files, rendered by Konstruct's own sandbox
+                      - dbt: jaffle_shop: no catalog.json and 25 dbt node(s) not found in a warehouse, so their column types are unknown; run `dbt docs generate`
+                      - dbt model stg_customers: SELECT * over relations with unknown columns: jaffle_shop.raw.raw_customers
+                      - dbt model stg_orders: SELECT * over relations with unknown columns: jaffle_shop.raw.raw_orders
+                      - dbt model stg_order_items: SELECT * over relations with unknown columns: jaffle_shop.raw.raw_items
+                      and 9 more in konstruct-out/dbt-labs-jaffle-shop/REPORT.md
+  wrote               graph.json, REPORT.md, graph.html, ontology.yml, BRIEF.md, explain.json to konstruct-out/dbt-labs-jaffle-shop in 0.4s
+
+Findings
+  reach  a change to ecom.raw_products.type reaches 12 columns in 4 relations; see everything downstream: `konstruct impact ecom.raw_products.type --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
+```
+
+The outputs are in `konstruct-out/OWNER-REPO/` in the current directory: open `graph.html` in a browser and read `BRIEF.md`, the project's business definitions as a coding agent would get them. Query the graph with `--graph`, as the commands of the findings do; a command that runs the project, such as `konstruct verify`, needs a clone of the repository.
+
+Konstruct clones the repository into a temporary directory with one commit and without its files' contents (a shallow, blobless partial clone), checks out only the dbt project's directory, builds it and removes the clone. Nothing from the repository runs: no dbt, no package installation, and none of the warehouse connections, paths or plugins its `konstruct.toml` names, as for a project you have not trusted; Git LFS files stay as the pointers the commit holds. Without dbt's artefacts or a warehouse, Konstruct renders the models itself and column types are unknown, and the build's warnings say so.
+
+- **The commit.** `@REF` builds a branch, a tag or a commit given by its full hash, as in `dbt-labs/jaffle-shop@main`; without it, the default branch.
+- **The dbt project** is the one with the most SQL files, the one nearest the top on a tie, and the build also reads the projects inside its directory. `--project-dir DIR` picks another, by its directory in the repository, and Konstruct names the others.
+- **Outputs.** `--out DIR` writes them elsewhere. graph.json records the repository, the commit and the project under `meta.repository`, and queries do not call it out of date, as its inputs are gone.
+- **Limits.** `--max-size MB` (default 500) bounds the temporary clone on disk and `--timeout SECONDS` (default 600) the time fetching takes; reaching either stops the build with a message naming the option to raise.
+- **A directory comes first.** When the current directory has a directory named like `OWNER/REPO`, that directory is built.
+
+A private or missing repository, a ref it does not have and a repository with no `dbt_project.yml` each end with a message and exit status 1. For a private repository, clone it and run `konstruct build` in the clone.
+
+Konstruct reviews a public dbt pull request in the same way, and prints which business numbers the change gives a new meaning (see [A Pull Request on GitHub](guide/github-action.md#a-pull-request-on-github)):
 
 ```bash
 uvx --from git+https://github.com/kodexlabsio/konstruct konstruct review https://github.com/derekschultz/nhl-data-pipeline/pull/3
 ```
 
-Then, in a repository with dbt models, SQL, DAGs or a warehouse:
+## On Your Own Repository
+
+In a repository with dbt models, SQL, DAGs or a warehouse:
 
 ```bash
 cd your-data-repo
