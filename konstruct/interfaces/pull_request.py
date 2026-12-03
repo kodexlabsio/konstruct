@@ -114,7 +114,8 @@ def _merge_base(git: Git, clone: Path, pull: PullRequest, head: str) -> str:
 
     A pull request merged with a merge commit has its head in the base branch's history, so the
     merge base with the branch as it is now would be the head itself: the base is then taken at
-    the merge commit's first parent, the base branch as it was when the pull request merged."""
+    the first parent of the commit through which the head entered the branch's first-parent line,
+    the base branch as it was when the change reached it."""
     branch = _base_branch(pull)
     tip: str | None = None
     if branch is not None:
@@ -130,9 +131,12 @@ def _merge_base(git: Git, clone: Path, pull: PullRequest, head: str) -> str:
         if found.returncode != 0:
             raise FetchError(f'{pull.name}: the repository has no default branch to compare with')
         tip = 'origin/HEAD'
-    merged = git(
-        'rev-list', '--first-parent', '--ancestry-path', f'{head}..{tip}', where=clone
-    ).stdout.split()
+    # The first-parent line is walked whole, and the commits that contain the head are found
+    # without it: a head merged into another branch first (a staging branch, say) reaches the
+    # base branch through a second parent further down, which a first-parent walk never sees.
+    contains = set(git('rev-list', '--ancestry-path', f'{head}..{tip}', where=clone).stdout.split())
+    line = git('rev-list', '--first-parent', f'{head}..{tip}', where=clone).stdout.split()
+    merged = [c for c in line if c in contains]
     if merged:
         tip = f'{merged[-1]}^1'
     base = git('merge-base', tip, head, where=clone)

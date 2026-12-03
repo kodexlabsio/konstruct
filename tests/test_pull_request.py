@@ -164,6 +164,34 @@ def test_a_merged_pull_request_is_compared_with_main_as_it_was(
     assert data['base'] == fork and data['changes']
 
 
+def test_a_pull_request_merged_through_another_branch_is_compared_with_main_as_it_was(
+    tmp_path: Path, github: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pull request merged into a staging branch, which merged into main later: its head is in
+    main's history, but not on main's first-parent line, where the change entered main."""
+    work = _shop(tmp_path)
+    git(work, 'checkout', '-q', '-b', 'staging', 'tax')
+    (work / 'CHANGELOG.md').write_text('Tax.\n')
+    commit(work, 'Note the tax', 'Sam', '2026-02-03T10:00:00+00:00')
+    git(work, 'checkout', '-q', 'main')
+    git(
+        work,
+        'merge',
+        '-q',
+        '--no-ff',
+        '--no-edit',
+        'staging',
+        author='Ada',
+        committed='2026-02-04T10:00:00+00:00',
+    )
+    bare = _publish(work, github)
+    git(work, 'push', '-q', str(bare), 'tax:refs/pull/7/head')
+    fork = git(work, 'merge-base', 'main^1', 'tax').strip()
+    assert main(['-q', 'review', PULL, '--json']) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data['base'] == fork and data['changes']
+
+
 def test_the_base_branch_comes_from_the_api(
     tmp_path: Path, github: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
