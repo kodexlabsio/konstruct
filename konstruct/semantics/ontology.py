@@ -351,10 +351,21 @@ def enforced_key(graph: Graph, relation: Node) -> list[str]:
 def fails_on_any_row(test: Node) -> bool:
     """Whether ``test`` fails when a single row breaks it, so that passing guarantees it: not one
     with ``severity: warn``, whose failures only warn, nor one whose ``error_if`` threshold lets
-    some rows fail (``>10``)."""
+    some rows fail (``>10``). Nor one that is not dbt's own test of its name: another package's
+    (``namespace``), or one a macro of the project or a package replaces (``test_macro``), whose
+    SQL can pass on any rows; nor one whose ``fail_calc`` counts the failures as something else
+    than ``count(*)``, or whose ``limit`` fetches no failing row."""
     severity = str(test.attrs.get('severity') or 'error').strip().lower()
     threshold = str(test.attrs.get('error_if') or '!= 0').replace(' ', '')
-    return severity != 'warn' and threshold in ('!=0', '>0', '>=1')
+    limit = test.attrs.get('limit')
+    return (
+        severity != 'warn'
+        and threshold in ('!=0', '>0', '>=1')
+        and not test.attrs.get('namespace')
+        and not test.attrs.get('test_macro')
+        and not test.attrs.get('fail_calc')
+        and (limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1))
+    )
 
 
 def holds_on_every_row(test: Node) -> bool:

@@ -376,7 +376,16 @@ def test_a_unique_test_on_some_rows_is_no_key() -> None:
 
 @pytest.mark.parametrize(
     'lenient',
-    [{'where': 'is_current'}, {'severity': 'warn'}, {'error_if': '>10'}, {'severity': 'WARN'}],
+    [
+        {'where': 'is_current'},
+        {'severity': 'warn'},
+        {'error_if': '>10'},
+        {'severity': 'WARN'},
+        {'namespace': 'lax'},
+        {'test_macro': 'macro.shop.test_not_null'},
+        {'fail_calc': '0'},
+        {'limit': 0},
+    ],
 )
 def test_a_not_null_or_relationships_test_that_does_not_hold_on_every_row_vouches_for_nothing(
     lenient: dict[str, str],
@@ -415,11 +424,30 @@ def test_primary_keys_are_keys_and_composite_ones_are_not() -> None:
 
 @pytest.mark.parametrize(
     'config',
-    [{'severity': 'warn'}, {'error_if': '>10'}, {'severity': 'warn', 'error_if': '!= 0'}],
-    ids=['a warning', 'ten failures allowed', 'a warning on one failure'],
+    [
+        {'severity': 'warn'},
+        {'error_if': '>10'},
+        {'severity': 'warn', 'error_if': '!= 0'},
+        {'namespace': 'lax'},
+        {'test_macro': 'macro.shop.test_unique'},
+        {'fail_calc': '0'},
+        {'limit': 0},
+    ],
+    ids=[
+        'a warning',
+        'ten failures allowed',
+        'a warning on one failure',
+        "another package's test",
+        "the project's own test macro",
+        'failures counted as none',
+        'no failure fetched',
+    ],
 )
-def test_a_unique_test_whose_failures_do_not_fail_it_is_no_key(config: dict[str, str]) -> None:
-    """A test that only warns, or that lets some rows fail, passes on a column that repeats."""
+def test_a_unique_test_whose_failures_do_not_fail_it_is_no_key(config: dict[str, object]) -> None:
+    """A test that only warns, or that lets some rows fail, passes on a column that repeats; so
+    does one that is not dbt's own (another package's ``unique``, or a ``test_unique`` macro of
+    the project's that replaces dbt's), one whose ``fail_calc`` counts failures as something other
+    than ``count(*)``, and one whose ``limit: 0`` fetches no failing row."""
     g = shop()
     g.nodes['test.shop.unique_customers_customer_id'].attrs.update(config)
     ontology = derive(g)

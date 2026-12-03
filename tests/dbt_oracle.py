@@ -315,9 +315,28 @@ def _threshold(value: Any) -> str | None:
     return text if text and text.replace(' ', '') not in ('!=0', '>0', '>=1') else None
 
 
+DBT_TESTS = ('unique', 'not_null', 'relationships', 'accepted_values')
+
+
+def _test_macro(item: dict[str, Any]) -> str | None:
+    """The macro a test of one of dbt's own names runs, where it is not dbt's."""
+    name = (item.get('test_metadata') or {}).get('name')
+    macros = (item.get('depends_on') or {}).get('macros')
+    if (
+        name not in ('unique', 'not_null', 'relationships', 'accepted_values')
+        or not isinstance(macros, list)
+        or not macros
+    ):
+        return None
+    if f'macro.dbt.test_{name}' in macros:
+        return None
+    return next((m for m in macros if isinstance(m, str) and m.endswith(f'.test_{name}')), 'unknown')
+
+
 def _add_test(graph: Graph, item: dict[str, Any], path: str | None) -> None:
     meta = item.get('test_metadata') or {}
     config = item.get('config') or {}
+    fail_calc = config.get('fail_calc')
     node = graph.add_node(
         Node(
             id=item['unique_id'],
@@ -335,11 +354,18 @@ def _add_test(graph: Graph, item: dict[str, Any], path: str | None) -> None:
                     'column': item.get('column_name'),
                     'where': config.get('where'),
                     'columns': (meta.get('kwargs') or {}).get('combination_of_columns'),
+                    'namespace': meta.get('namespace')
+                    if meta.get('namespace') != 'dbt' and meta.get('name') in DBT_TESTS
+                    else None,
+                    'test_macro': _test_macro(item),
+                    'fail_calc': fail_calc if str(fail_calc).replace(' ', '').lower() != 'count(*)' else None,
                 }.items()
                 if v
             },
         )
     )
+    if config.get('limit') is not None:
+        node.attrs['limit'] = config['limit']
     targets = item.get('depends_on', {}).get('nodes', [])
     attached = item.get('attached_node') or (targets[0] if len(targets) == 1 else None)
     model = str((meta.get('kwargs') or {}).get('model') or '')
