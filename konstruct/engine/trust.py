@@ -275,9 +275,12 @@ def _content(
             name = _name(config.config_file, top)
             content[name] = settings
             files.append(name)
-            # Only connections expand the environment; a var's text is given to dbt as written.
+            # Konstruct expands ${NAME} only in connections. dbt renders the text of a var as
+            # Jinja, so an env_var() in one reads the environment when dbt runs.
             expanded = {k: v for k, v in settings.items() if not k.startswith('[')}
             variables.update(_TOML_VARIABLE.findall(json.dumps(expanded, default=str)))
+            given = settings.get('[dbt]', {}).get('vars')
+            variables.update(v for text in _texts(given) for v in _PROFILE_VARIABLE.findall(text))
     found = dbt_projects(config)
     projects.extend(project.name for project in found)
     for path in repository_profiles(config, found):
@@ -293,6 +296,20 @@ def _content(
                 other, top, files, variables, projects, seen
             )
     return content
+
+
+def _texts(value: Any) -> Iterator[str]:
+    """Every name and text in ``value``, however deep, without recursion."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            pending.extend(str(k) for k in item)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
 
 
 def _name(path: Path, root: Path) -> str:
