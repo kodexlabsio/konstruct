@@ -727,6 +727,23 @@ def parse_problem(error: Exception, sql: str, dialect: str | None) -> str:
     return f'{where}(dialect {dialect or "not set"})' + (f': {reason}' if reason else '')
 
 
+_QUOTED_QUERY = re.compile(r'\b(?:SELECT|WITH)\b')
+"""Where sqlglot's message of a failed lineage begins to quote the query, which it writes in upper
+case (``... with index 14 in query: SELECT ...``)."""
+
+
+def lineage_problem(error: Exception) -> str:
+    """Why column lineage failed, from the first line of ``error``, without the query some of
+    sqlglot's messages quote whole: the SQL can hold a password, and its text would be written to
+    REPORT.md (``Cannot find column's source with index 14 in the query``)."""
+    text = _first_line(error)
+    quoted = _QUOTED_QUERY.search(text)
+    if quoted is None:
+        return text
+    head = re.sub(r'\s+in(?:\s+query)?$', '', text[: quoted.start()].rstrip(' :('))
+    return f'{head} in the query' if head else 'the query could not be read'
+
+
 def _first_line(error: Exception, sql: str = '') -> str:
     """The first line of an error's message, which is what a problem shows of it. sqlglot's
     tokenizer quotes the hundred characters around where it stopped, which can hold a password
@@ -813,7 +830,7 @@ def _analyse_statement(
         RecursionError,
         AssertionError,
     ) as error:
-        result.errors.append(f'{LINEAGE_FAILED}: {_first_line(error)}')
+        result.errors.append(f'{LINEAGE_FAILED}: {lineage_problem(error)}')
     return result
 
 

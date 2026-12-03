@@ -23,6 +23,7 @@ from konstruct._core import file_identity as identity
 from konstruct.core import jsonio
 from konstruct.core.graph import RELATION_KINDS, Edge, Graph, Node, relation_key
 from konstruct.core.sql import (
+    LINEAGE_FAILED,
     PARSE_ERRORS,
     PARTIAL_COLUMNS,
     PLACEHOLDER,
@@ -1538,6 +1539,8 @@ class Builder:
                             statement.errors = [
                                 f'could not parse the SQL rendered from {node.path}{e[len(UNPARSED) :]}'
                                 if e.startswith(UNPARSED)
+                                else f'{LINEAGE_FAILED} in {node.path}{e[len(LINEAGE_FAILED) :]}'
+                                if e.startswith(LINEAGE_FAILED)
                                 else e
                                 for e in statement.errors
                             ]
