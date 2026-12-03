@@ -53,6 +53,7 @@ from konstruct.engine.config import (
     how_found,
     load_config,
     repository_profiles,
+    within,
 )
 from konstruct.engine.snapshot import LFS_POINTER
 from konstruct.engine.watch import seen_files, watched_files
@@ -310,7 +311,7 @@ class Builder:
         it that it reads, such as a package installed as a link."""
         root = None if self.config.trusted else self.config.root.resolve()
         for path in paths:
-            if root is not None and not path.resolve().is_relative_to(root):
+            if root is not None and not within(path, root):
                 continue
             if path.is_dir():
                 name = self.rel_path(path)
