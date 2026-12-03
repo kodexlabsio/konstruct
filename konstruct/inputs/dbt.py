@@ -585,6 +585,9 @@ def load(
         graph, catalog, project.name, root, graph_root, dialect, project.macro_paths, keep, variables, named
     )
     models = [ModelSql(*row) for row in found['models']]
+    if found['run_hooks']:
+        # on-run-start and on-run-end: SQL dbt runs around the build, which can change any table.
+        graph.meta.setdefault('dbt_run_hooks', {})[project.name] = found['run_hooks']
     if found['unrendered']:
         by_name, by_package, sources = found['tables']
         for at, raw in found['unrendered'].items():

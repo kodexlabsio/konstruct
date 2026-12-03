@@ -267,17 +267,17 @@ class SqlCheck:
 _PLURALS = {'query': 'queries', 'person': 'people'}
 
 
-def _rebuilt(relation: Node) -> bool:
+def _rebuilt(graph: Graph, relation: Node) -> bool:
     """Whether ``relation`` holds the rows of its own query: a view, or a dbt model built whole as
-    a table, rather than one merged into the rows of its earlier runs, or one a pre- or post-hook
-    can change after its query wrote it. A dbt model read from its uncompiled SQL may not: the
-    reading leaves out the Jinja only dbt runs (``{% if execute %}``, ``run_query``, a macro it
-    cannot read), which can filter the rows."""
+    a table, rather than one merged into the rows of its earlier runs, or one a pre- or post-hook,
+    or a project's ``on-run-start`` or ``on-run-end`` hook, can change after its query wrote it. A
+    dbt model read from its uncompiled SQL may not: the reading leaves out the Jinja only dbt runs
+    (``{% if execute %}``, ``run_query``, a macro it cannot read), which can filter the rows."""
     if relation.attrs.get('hooks') or relation.attrs.get('lineage') == 'from uncompiled SQL':
         return False
     materialized = str(relation.attrs.get('materialized') or '').lower()
     if materialized:
-        return materialized in ('view', 'table')
+        return materialized == 'view' or (materialized == 'table' and not graph.meta.get('dbt_run_hooks'))
     return str(relation.attrs.get('table_type') or '').lower() == 'view' and not relation.attrs.get(
         'materialized_view'
     )
@@ -577,7 +577,7 @@ class Checker:
         while stack:
             column = graph.nodes.get(stack.pop())
             relation = graph.parent_of(column) if column is not None else None
-            if column is None or relation is None or not _rebuilt(relation):
+            if column is None or relation is None or not _rebuilt(graph, relation):
                 continue
             edges = graph.out_edges(column.id, 'derived_from')
             if len(edges) != 1 or edges[0].attrs.get('transform') != 'direct' or not self._bare(column):
