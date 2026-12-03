@@ -182,10 +182,16 @@ class Git:
         """Run git, stopping it when the clone outgrows its limit or the time runs out."""
         # On every command, as a checkout of a partial clone fetches the contents it needs.
         command = ['git', *protocols(), *(['-C', str(where)] if where else []), *args]
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            process = subprocess.Popen(
-                command, stdout=out, stderr=err, env=self.env, stdin=subprocess.DEVNULL
-            )
+        with (
+            # git reads ~/.netrc (and on Windows _netrc) whatever its configuration says, and sends
+            # the password it holds for a host to that host, so git's home is an empty directory
+            # of its own: no credential of the user's goes with a fetch the repository chose.
+            tempfile.TemporaryDirectory(prefix='konstruct-git-home-') as home,
+            tempfile.TemporaryFile() as out,
+            tempfile.TemporaryFile() as err,
+        ):
+            env = {**self.env, 'HOME': home, 'USERPROFILE': home, 'XDG_CONFIG_HOME': home}
+            process = subprocess.Popen(command, stdout=out, stderr=err, env=env, stdin=subprocess.DEVNULL)
             try:
                 while True:
                     try:

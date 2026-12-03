@@ -372,6 +372,73 @@ def test_git_reads_none_of_the_user_s_configuration(
         assert not {'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_ASKPASS'} & set(env)
 
 
+def test_git_sends_none_of_the_user_s_netrc_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git reads the user's ~/.netrc whatever its configuration says, and sends the password it
+    holds for a host to that host: a repository's packages file could name a private repository
+    of the user's own and have it fetched with their credentials. git runs with a home of its own,
+    which holds nothing."""
+    import http.server
+
+    from konstruct.interfaces import github as fetching
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / '.netrc').write_text('machine 127.0.0.1 login ada password secret\n')
+    (home / '.netrc').chmod(0o600)
+    for name in ('HOME', 'USERPROFILE'):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
+    for name in ('http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'):
+        monkeypatch.delenv(name, raising=False)
+    for name in ('no_proxy', 'NO_PROXY'):
+        monkeypatch.setenv(name, '127.0.0.1')
+    seen: list[str | None] = []
+
+    class Stub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get('Authorization'))
+            if self.headers.get('Authorization'):
+                self.send_response(404)
+            else:
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="private"')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = http.server.HTTPServer(('127.0.0.1', 0), Stub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{server.server_address[1]}/acme/private.git'
+    try:
+        # git as the user runs it sends the password, so the stub would see one sent.
+        subprocess.run(
+            ['git', '-c', 'protocol.http.allow=always', 'ls-remote', url],
+            env={
+                **os.environ,
+                'GIT_TERMINAL_PROMPT': '0',
+                'GIT_CONFIG_NOSYSTEM': '1',
+                'GIT_CONFIG_GLOBAL': os.devnull,
+            },
+            capture_output=True,
+            check=False,
+        )
+        assert any(seen)
+        seen.clear()
+        clone = tmp_path / 'clone'
+        clone.mkdir()
+        run = fetching.Git(clone, 10**9, time.monotonic() + 60, 'acme/private')
+        done = run('-c', 'protocol.http.allow=always', 'ls-remote', url)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert done.returncode != 0
+    assert seen and not any(seen)
+
+
 def test_git_fetches_from_github_over_https_alone() -> None:
     from konstruct.interfaces import github as fetching
 
