@@ -739,7 +739,10 @@ def test_vars_a_committed_graph_records_are_read_only_within_their_bounds(
     (root / 'models' / 'orders.sql').write_text("select {{ var('measure', 2) }} as id\n")
     result = Project(root).diff(base='HEAD')
     assert [r.label for r in result.relations] == ['orders']
-    assert 'meta.dbt_vars in graph.json cannot be read as dbt vars' in caplog.text
+    # The command line's log format adds the konstruct: prefix.
+    assert [r.getMessage() for r in caplog.records if 'meta.dbt_vars' in r.getMessage()] == [
+        'meta.dbt_vars in graph.json cannot be read as dbt vars; each commit is read without them'
+    ]
 
 
 def test_both_sides_of_a_diff_read_the_projects_dbt_vars(tmp_path: Path) -> None:
