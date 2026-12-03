@@ -2191,14 +2191,14 @@ def test_rows_from_unnest_and_lateral_are_a_condition() -> None:
 
 def test_a_join_whose_on_names_no_column_of_what_it_joins_names_the_relation() -> None:
     """``JOIN c ON TRUE`` joins every row of c, and ``JOIN c ON a.amount > 10`` every row of c to
-    some rows of a: which relation it joins is which rows it adds, so its label names it, as it
-    names each reading of a relation read more than once. Two such joins to different relations
-    are two conditions, not one; a join whose ON names a column of what it joins needs no name."""
+    some rows of a: which relation it joins is which rows it adds, so a relation that no ON of the
+    query's inner joins names is listed as joined, as each reading of a relation read more than once
+    is. Two such joins to different relations are two conditions, not one; a relation whose column
+    an ON names needs no name. An outer join names what it joins on its own side."""
     joined = one(
         f'select o.id, p.method from {ORDERS} o join {CUSTOMERS} c on o.customer_id = c.id join {PAYMENTS} p on TRUE'
     )
     assert joined.conditions == [
-        'JOIN ON: TRUE',
         f'JOIN ON: {ORDERS}.customer_id = {CUSTOMERS}.id',
         f'JOIN {PAYMENTS} ON: TRUE',
     ]
@@ -2207,10 +2207,92 @@ def test_a_join_whose_on_names_no_column_of_what_it_joins_names_the_relation() -
         f'LEFT JOIN {PAYMENTS} ON: {ORDERS}.amount > 10',
     ]
     both = one(f'select count(*) from {ORDERS} o join {CUSTOMERS} c on TRUE join {PAYMENTS} p on TRUE')
-    assert both.conditions == ['JOIN ON: TRUE', f'JOIN {CUSTOMERS} ON: TRUE', f'JOIN {PAYMENTS} ON: TRUE']
+    assert both.conditions == [
+        f'JOIN {CUSTOMERS} ON: TRUE',
+        f'JOIN {ORDERS} ON: TRUE',
+        f'JOIN {PAYMENTS} ON: TRUE',
+    ]
     assert (
         one(f'select count(*) from {ORDERS} o join {CUSTOMERS} c on TRUE').conditions
         != one(f'select count(*) from {ORDERS} o join {PAYMENTS} p on TRUE').conditions
+    )
+
+
+JOINED_TABLES = {
+    'db.main.o': {'id': 'int', 'amount': 'int'},
+    'db.main.p': {'id': 'int', 'order_id': 'int'},
+    'db.main.c': {'id': 'int'},
+}
+JOINED_ROWS = (
+    'create table o as select * from (values (1, 5), (2, 20), (3, 30)) v(id, amount); '
+    'create table p as select * from (values (1, 1), (2, 1), (3, 2)) v(id, order_id); '
+    'create table c as select * from (values (1), (2)) v(id)'
+)
+
+
+def _joined(sql: str) -> tuple[list[tuple[Any, ...]], tuple[Any, ...]]:
+    """The rows DuckDB returns for ``sql`` over o, p and c, and what the build records of it: its
+    conditions in the form diff and the lockfile compare them in, its formulas, and the relations
+    on the side of an outer join that may find no row."""
+    connection = duckdb.connect()
+    connection.execute(JOINED_ROWS)
+    rows = sorted(connection.execute(sql).fetchall(), key=repr)
+    result = one(sql, schema=JOINED_TABLES)
+    conditions = sorted(canonical_condition(c, 'duckdb') for c in result.conditions)
+    return rows, (conditions, result.expressions, result.nullable)
+
+
+@pytest.mark.parametrize(
+    ('first', 'second'),
+    [
+        ('select count(*) from o join p on TRUE', 'select count(*) from p join o on TRUE'),
+        ('select count(*) from o join p on o.amount > 10', 'select count(*) from p join o on o.amount > 10'),
+        (
+            'select count(*) from o join p on o.amount > 10 join c on TRUE',
+            'select count(*) from o join p on TRUE join c on o.amount > 10',
+        ),
+        (
+            'select count(*) from o join c on TRUE join p on p.order_id = o.id',
+            'select count(*) from p join o on o.id = p.order_id join c on TRUE',
+        ),
+        ('select count(*) from o cross join p', 'select count(*) from o join p on TRUE'),
+        ('select count(*) from o, p', 'select count(*) from p cross join o'),
+    ],
+)
+def test_inner_joins_print_the_same_whichever_side_each_relation_is_written_on(
+    first: str, second: str
+) -> None:
+    """An inner join is commutative and associative: which relation is written first, and which of
+    two inner joins an ON is written on, change no row, so they change nothing printed. A cross
+    join, a comma join and ``ON TRUE`` are the same join."""
+    (rows, printed), (other_rows, other) = _joined(first), _joined(second)
+    assert rows == other_rows
+    assert printed == other
+
+
+@pytest.mark.parametrize(
+    ('first', 'second'),
+    [
+        ('select count(*) from o join p on TRUE', 'select count(*) from o join p on TRUE join c on TRUE'),
+        ('select count(*) from o join p on o.amount > 10', 'select count(*) from o join c on o.amount > 10'),
+        ('select count(*) from o join p on o.amount > 10', 'select count(*) from o join p on TRUE'),
+        (
+            'select count(*) from o left join p on p.order_id = o.id',
+            'select count(*) from p left join o on p.order_id = o.id',
+        ),
+    ],
+)
+def test_joins_that_return_other_rows_print_differently(first: str, second: str) -> None:
+    (rows, printed), (other_rows, other) = _joined(first), _joined(second)
+    assert rows != other_rows
+    assert printed != other
+
+
+def test_an_outer_join_prints_which_side_it_keeps() -> None:
+    """A LEFT JOIN is not commutative: written the other way round, it keeps the other side's rows."""
+    assert (
+        _joined('select count(*) from o left join p on TRUE')[1]
+        != _joined('select count(*) from p left join o on TRUE')[1]
     )
 
 
