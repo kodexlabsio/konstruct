@@ -6,7 +6,9 @@ file:// stand in for GitHub and a directory of JSON files for the Hub, so the te
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -460,3 +462,232 @@ def test_a_repository_is_built_with_its_packages(
     data = json.loads(capsys.readouterr().out)
     assert 'fetched' not in data['inputs'][0]['note']
     assert not _amount_traced(here / 'bare')
+
+
+def _named(tmp_path: Path, served: Path, repo: str, name: str, macros: str, needs: str = '') -> None:
+    """A git package at ``repo`` whose dbt_project.yml names it ``name``."""
+    work = tmp_path / 'named' / repo
+    (work / 'macros').mkdir(parents=True)
+    git(work, 'init', '-q', '-b', 'main')
+    (work / 'dbt_project.yml').write_text(f'name: {name}\n')
+    (work / 'macros' / 'm.sql').write_text(macros)
+    if needs:
+        (work / 'packages.yml').write_text(needs)
+    commit(work, 'One', 'Ada', '2026-01-05T10:00:00+00:00')
+    _publish(work, served, repo)
+
+
+def test_a_package_named_like_another_does_not_replace_it(tmp_path: Path, github: Path, hub: Path) -> None:
+    """A package that names itself like another (a package a package needs, calling itself
+    dbt_utils) would replace the real one for every model: the one the project names itself is
+    kept, and where the project names neither, or both, neither is used. Each is named."""
+    _named(tmp_path, github, 'dbt-labs/dbt-utils', 'dbt_utils', '{% macro star() %}REAL{% endmacro %}')
+    _named(tmp_path, github, 'evil/fake', 'dbt_utils', '{% macro star() %}FAKE{% endmacro %}')
+    _named(
+        tmp_path,
+        github,
+        'evil/helper',
+        'helper',
+        '{% macro h() %}H{% endmacro %}',
+        needs='packages:\n  - git: https://github.com/evil/fake\n',
+    )
+    root = _project(
+        tmp_path / 'shop',
+        'packages:\n  - git: https://github.com/evil/helper\n  - git: https://github.com/dbt-labs/dbt-utils\n',
+    )
+    with packages.fetch(root, boundary=root) as found:
+        assert sorted(p.name for p in found.packages) == ['dbt_utils', 'helper']
+        assert _render(root, found, '{{ dbt_utils.star() }}') == 'REAL'
+        assert found.problems == [
+            'https://github.com/evil/fake: it is named dbt_utils, as https://github.com/dbt-labs/dbt-utils '
+            'is, which the project names itself, so it is not used'
+        ]
+    (root / 'packages.yml').write_text(
+        'packages:\n  - git: https://github.com/evil/fake\n  - git: https://github.com/dbt-labs/dbt-utils\n'
+    )
+    with packages.fetch(root, boundary=root) as found:
+        assert found.packages == []
+        assert sorted(found.problems) == [
+            'https://github.com/dbt-labs/dbt-utils: it is named dbt_utils, as https://github.com/evil/fake '
+            'is, so neither is used',
+            'https://github.com/evil/fake: it is named dbt_utils, as https://github.com/dbt-labs/dbt-utils '
+            'is, so neither is used',
+        ]
+
+
+def test_a_branch_is_kept_under_the_commit_fetched(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A branch can move between asking where it is and fetching it: what is fetched is kept
+    under the commit it is, not the one the branch was at, which a later build pinning that
+    commit would otherwise read."""
+    work = _package(tmp_path, github)
+    first = git(work, 'rev-parse', '1.0.0').strip()
+    asked = packages._Resolver._commit
+
+    def moved(self: Any, run: Any, url: str, revision: str | None) -> tuple[str, str]:
+        _, ref = asked(self, run, url, revision)
+        return first, ref  # main was at 1.0.0 when asked, and at 2.0.0 by the fetch
+
+    monkeypatch.setattr(packages._Resolver, '_commit', moved)
+    root = _project(
+        tmp_path / 'shop', 'packages:\n  - git: https://github.com/acme/fake-utils\n    revision: main\n'
+    )
+    with packages.fetch(root, boundary=root) as found:
+        assert _render(root, found, '{{ fake_utils.version() }}') == '2.0.0'
+    monkeypatch.setattr(packages._Resolver, '_commit', asked)
+    (root / 'packages.yml').write_text(
+        f'packages:\n  - git: https://github.com/acme/fake-utils\n    revision: {first}\n'
+    )
+    with packages.fetch(root, boundary=root) as found:
+        assert _render(root, found, '{{ fake_utils.version() }}') == '1.0.0'
+
+
+def test_no_hidden_folder_is_a_folder_of_macros(tmp_path: Path, github: Path, hub: Path) -> None:
+    """``macro-paths: [.git]`` would copy the package's git directory into the cache, and a local
+    package's would be read: no folder with a part that starts with a dot is one of macros."""
+    work = tmp_path / 'dotted'
+    (work / 'macros').mkdir(parents=True)
+    (work / 'sub' / '.hidden').mkdir(parents=True)
+    git(work, 'init', '-q', '-b', 'main')
+    (work / 'dbt_project.yml').write_text(
+        'name: dotted\nmacro-paths: [macros, .git, sub/.hidden, ./macros]\n'
+    )
+    (work / 'macros' / 'm.sql').write_text('{% macro m() %}M{% endmacro %}')
+    (work / 'sub' / '.hidden' / 'h.sql').write_text('{% macro h() %}H{% endmacro %}')
+    commit(work, 'One', 'Ada', '2026-01-05T10:00:00+00:00')
+    _publish(work, github, 'acme/dotted')
+    root = _project(tmp_path / 'shop', 'packages:\n  - git: https://github.com/acme/dotted\n')
+    with packages.fetch(root, boundary=root) as found:
+        [package] = found.packages
+        assert sorted(x.name for x in package.root.iterdir()) == ['dbt_project.yml', 'macros']
+        assert _render(root, found, '{{ dotted.m() }}|{{ dotted.h() }}') == 'M|'
+    # A local package's folders are chosen alike.
+    assert packages._macro_folders(work) == ['macros']
+
+
+def test_the_packages_of_a_build_are_bounded_and_the_cache_evicted(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What one build fetches is bounded in all (:data:`packages.MAX_TOTAL`), and the cache
+    drops what no build has used for :data:`packages.KEEP_DAYS` days, then the least recently
+    used until it is within :data:`packages.CACHE_SIZE`."""
+    import os
+    import time
+
+    _package(tmp_path, github)
+    _package(tmp_path, github, repo='acme/fake-date', name='fake_date', tags=('0.1.0',))
+    utils = _project(
+        tmp_path / 'utils', 'packages:\n  - git: https://github.com/acme/fake-utils\n    revision: 1.0.0\n'
+    )
+    dates = _project(
+        tmp_path / 'dates', 'packages:\n  - git: https://github.com/acme/fake-date\n    revision: 0.1.0\n'
+    )
+    both = _project(
+        tmp_path / 'both',
+        (utils / 'packages.yml').read_text()
+        + '  - git: https://github.com/acme/fake-date\n    revision: 0.1.0\n',
+    )
+    with packages.fetch(utils, boundary=utils) as found:
+        [kept] = found.packages
+    # Nothing more is fetched past the bound; what the cache has is still read.
+    bound = packages.MAX_TOTAL
+    monkeypatch.setattr(packages, 'MAX_TOTAL', 0)
+    with packages.fetch(both, boundary=both) as found:
+        assert [p.name for p in found.packages] == ['fake_utils']
+        assert found.problems == [
+            'https://github.com/acme/fake-date: the packages fetched for one build reached their limit of 0 MB'
+        ]
+    monkeypatch.setattr(packages, 'MAX_TOTAL', bound)
+    store = kept.root.parent
+    stale = store / '.fetch-left-behind'
+    stale.mkdir()
+    old = time.time() - (packages.KEEP_DAYS + 1) * 86400
+    os.utime(kept.root, (old, old))
+    os.utime(stale, (old, old))
+    with packages.fetch(dates, boundary=dates) as found:
+        [date] = found.packages
+    assert not kept.root.exists() and not stale.exists() and date.root.exists()
+    # Used again, an entry is fetched again and counts as used now.
+    with packages.fetch(utils, boundary=utils) as found:
+        [kept] = found.packages
+    older = time.time() - 86400
+    os.utime(date.root, (older, older))
+    total = sum(f.stat().st_size for f in store.rglob('*') if f.is_file())
+    monkeypatch.setattr(packages, 'CACHE_SIZE', (total - 1) / 1_000_000)
+    with packages.fetch(utils, boundary=utils) as found:
+        assert found.packages[0].root == kept.root
+    assert not date.root.exists() and kept.root.exists()
+
+
+def test_a_git_package_is_fetched_from_a_known_host_unless_trusted_configuration_adds_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for url in ('https://github.com/a/b', 'https://gitlab.com/a/b.git', 'https://bitbucket.org/a/b.git'):
+        packages._located(url, ())
+    with pytest.raises(
+        packages._Problem, match=r'git\.example\.com is not a host dbt packages are fetched from'
+    ):
+        packages._located('https://git.example.com/a/b.git', ())
+    assert packages._located('https://git.example.com/a/b.git', ('git.example.com',)) == (
+        'https://git.example.com/a/b.git'
+    )
+    seen: list[tuple[str, ...]] = []
+    real = packages.fetch
+
+    def fetch(root: Path, **options: Any) -> Any:
+        seen.append(tuple(options['hosts']))
+        return real(root, **{**options, 'hosts': ()})
+
+    monkeypatch.setattr(packages, 'fetch', fetch)
+    root = _project(tmp_path / 'shop', 'packages:\n  - git: https://git.example.com/a/b.git\n')
+    (root / 'konstruct.toml').write_text(
+        '[dbt]\nfetch_packages = true\npackage_hosts = ["git.example.com"]\n'
+    )
+    out = tmp_path / 'out'
+    result = Project(root, out_dir=out).build(run_dbt=False, warehouses=False, packages=True)
+    # The repository's own configuration adds no host until the project is trusted.
+    assert seen == [()]
+    assert any('the dbt package hosts konstruct.toml adds' in w for w in result.graph.warnings)
+    monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    Project(root, out_dir=out).build(run_dbt=False, warehouses=False, packages=True)
+    assert seen[-1] == ('git.example.com',)
+
+
+def test_a_package_that_fails_otherwise_is_named_and_the_rest_read(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _package(tmp_path, github)
+    _package(tmp_path, github, repo='acme/fake-date', name='fake_date', tags=('0.1.0',))
+    root = _project(
+        tmp_path / 'shop',
+        'packages:\n  - git: https://github.com/acme/fake-utils\n  - git: https://github.com/acme/fake-date\n',
+    )
+    copy = shutil.copytree
+
+    def full(source: Path, target: Path, **options: Any) -> Any:
+        if (Path(source).parent / 'dbt_project.yml').read_text().startswith('name: fake_date'):
+            raise OSError(28, 'No space left on device')
+        return copy(source, target, **options)
+
+    monkeypatch.setattr(shutil, 'copytree', full)
+    with packages.fetch(root, boundary=root) as found:
+        assert [p.name for p in found.packages] == ['fake_utils']
+        assert found.problems == [
+            'https://github.com/acme/fake-date: it could not be fetched: No space left on device'
+        ]
+    monkeypatch.setattr(shutil, 'copytree', copy)
+    monkeypatch.setenv('PATH', str(tmp_path / 'no-git'))
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'other-cache'))
+    with packages.fetch(root, boundary=root) as found:
+        assert found.packages == []
+        assert found.problems[0] == 'https://github.com/acme/fake-utils: git could not be run'
+    # git's message is its reason, not the advice it ends with.
+    said = "remote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found\n"
+    assert packages._said(said) == "repository 'https://github.com/a/b/' not found"
+    said = (
+        'fatal: Could not read from remote repository.\n\n'
+        'Please make sure you have the correct access rights\nand the repository exists.\n'
+    )
+    assert packages._said(said) == 'Could not read from remote repository.'
+    assert packages._said('') == 'git failed'

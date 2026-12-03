@@ -278,6 +278,10 @@ class Config:
     (:mod:`konstruct.inputs.packages`). From the configuration file it needs trust, as it makes
     requests the repository chooses; ``konstruct build OWNER/REPO`` turns it on, and
     ``--no-packages`` off."""
+    package_hosts: list[str] = field(default_factory=list)
+    """``[dbt] package_hosts``: hosts a git package may be fetched from besides github.com,
+    gitlab.com and bitbucket.org. From the configuration file, so used only once the project is
+    trusted."""
     dag_paths: list[Path] | None = None
     dagster_paths: list[Path] | None = None
     spark_paths: list[Path] | None = None
@@ -756,6 +760,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         dbt_projects=_listed(data, root, 'dbt', 'projects'),
         dbt_target=_target(dbt.get('target')),
         fetch_packages=_flag(dbt, 'fetch_packages', '[dbt] fetch_packages', False),
+        package_hosts=_hosts(dbt.get('package_hosts')),
         dag_paths=_listed(data, root, 'airflow', 'dags'),
         dagster_paths=_listed(data, root, 'dagster', 'paths'),
         spark_paths=_listed(data, root, 'spark', 'paths'),
@@ -787,6 +792,15 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         trusted=False,
     )
     return config, data
+
+
+def _hosts(value: Any) -> list[str]:
+    if value is None:
+        return []
+    host = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}')
+    if not isinstance(value, list) or not all(isinstance(v, str) and host.fullmatch(v) for v in value):
+        raise ConfigError('[dbt] package_hosts is a list of host names: package_hosts = ["git.example.com"]')
+    return list(value)
 
 
 def _target(value: Any) -> str | None:
