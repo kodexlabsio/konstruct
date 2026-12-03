@@ -1,3 +1,9 @@
+## v0.13.38 (2026-12-03)
+
+### Fix
+
+- **query**: Give a term no brief SQL when only its column says to add it up
+
 ## v0.13.37 (2026-12-03)
 
 ### Fix
