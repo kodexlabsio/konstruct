@@ -6,8 +6,10 @@ without its file contents, the pull request's head is fetched from ``pull/N/head
 dbt project's directory is checked out, at the base and then at the head, so git fetches the
 contents of that directory alone. The base is the merge base of the head with the pull request's
 base branch, which the GitHub REST API names (with ``GITHUB_TOKEN`` when it is set); without the
-API, the default branch is the base branch. Nothing from the repository is run, and the clone is
-bounded in size and time and removed afterwards.
+API, the default branch is the base branch, and the review says so. A head on the base branch's
+own first-parent line, as a fast-forward merge leaves it, gives no sign of where the pull request
+began, and is refused unless the API names a base before it. Nothing from the repository is run,
+and the clone is bounded in size and time and removed afterwards.
 """
 
 from __future__ import annotations
@@ -83,6 +85,8 @@ class Fetched:
     """The pull request's head commit, as a full hash."""
     others: tuple[str, ...] = ()
     """The other dbt projects whose SQL the pull request changes."""
+    notes: tuple[str, ...] = ()
+    """What the reader should know about how the base was chosen."""
 
 
 def _api(path: str) -> Any:
@@ -109,17 +113,24 @@ def _base_branch(pull: PullRequest) -> tuple[str, str] | None:
         return None
 
 
-def _merge_base(git: Git, clone: Path, pull: PullRequest, head: str) -> str:
-    """The commit the pull request is compared with: the merge base of its head with its base branch.
+def _merge_base(git: Git, clone: Path, pull: PullRequest, head: str) -> tuple[str, tuple[str, ...]]:
+    """The commit the pull request is compared with: the merge base of its head with its base
+    branch, and what the reader should know about how it was chosen.
 
     A pull request merged with a merge commit has its head in the base branch's history, so the
     merge base with the branch as it is now would be the head itself: the base is then taken at
     the first parent of the commit through which the head entered the branch's first-parent line,
-    the base branch as it was when the change reached it."""
+    the base branch as it was when the change reached it. A head on that line itself, as a
+    fast-forward merge or the branch pushed as the base branch leaves it, gives no sign of where
+    the pull request began, so it is refused rather than compared with itself or a commit of its
+    own."""
     branch = _base_branch(pull)
     tip: str | None = None
+    name = ''
+    notes: tuple[str, ...] = ()
     if branch is not None:
         ref, sha = branch
+        name = ref
         if git('cat-file', '-e', f'{sha}^{{commit}}', where=clone).returncode != 0:
             git('fetch', '--quiet', '--no-tags', 'origin', sha, where=clone)
         if git('cat-file', '-e', f'{sha}^{{commit}}', where=clone).returncode == 0:
@@ -131,6 +142,14 @@ def _merge_base(git: Git, clone: Path, pull: PullRequest, head: str) -> str:
         if found.returncode != 0:
             raise FetchError(f'{pull.name}: the repository has no default branch to compare with')
         tip = 'origin/HEAD'
+        default = git('rev-parse', '--abbrev-ref', 'origin/HEAD', where=clone).stdout.strip()
+        name = default.removeprefix('origin/') or 'the default branch'
+        if branch is None:
+            notes = (
+                f"GitHub's API did not name the base branch of {pull.name}, so it is compared with "
+                f'the default branch, {name}; if it was opened against another branch, set GITHUB_TOKEN '
+                'and review it again',
+            )
     # The first-parent line is walked whole, and the commits that contain the head are found
     # without it: a head merged into another branch first (a staging branch, say) reaches the
     # base branch through a second parent further down, which a first-parent walk never sees.
@@ -142,7 +161,20 @@ def _merge_base(git: Git, clone: Path, pull: PullRequest, head: str) -> str:
     base = git('merge-base', tip, head, where=clone)
     if base.returncode != 0 or not base.stdout.strip():
         raise FetchError(f'{pull.name}: its head shares no history with its base branch')
-    return base.stdout.strip()
+    if base.stdout.strip() == head:
+        # The oldest commit of that line after the head has the head as its first parent: the
+        # pull request's own commits are then on the line too, and nothing marks the first.
+        ask = (
+            "review it with GitHub's API (set GITHUB_TOKEN)"
+            if branch is None
+            else "GitHub's API names no base before it"
+        )
+        raise FetchError(
+            f'{pull.name}: its head is on the first-parent line of {name}, as a fast-forward merge leaves '
+            f'it, so the commit it began from cannot be told from git; {ask}, or clone the repository and '
+            'run konstruct review --base BASE --head HEAD there'
+        )
+    return base.stdout.strip(), notes
 
 
 def choose(
@@ -227,11 +259,11 @@ def fetch(
         if fetched.returncode != 0:
             raise FetchError(f'{pull.owner}/{pull.repo} has no pull request {pull.number}')
         head = git('rev-parse', 'FETCH_HEAD^{commit}', where=clone).stdout.strip()
-        base = _merge_base(git, clone, pull, head)
+        base, notes = _merge_base(git, clone, pull, head)
         changed = git('diff', '--no-renames', '--name-only', '-z', base, head, where=clone).stdout.split('\0')
         names = github.files(git, clone, head)
         chosen, others = choose(github.projects(names), [c for c in changed if c], project, pull)
         # Only the project's directory is checked out: at the base first, then at the head, so
         # git fetches the contents both sides need in a batch each.
         github.check_out(git, clone, chosen, [base, head])
-        yield Fetched(clone / chosen if chosen != '.' else clone, chosen, base, head, tuple(others))
+        yield Fetched(clone / chosen if chosen != '.' else clone, chosen, base, head, tuple(others), notes)
