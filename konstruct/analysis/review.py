@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import os
 import re
 import stat
@@ -44,7 +45,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
@@ -71,6 +72,12 @@ rest are listed by model, collapsed, so that a reviewer reads a short list."""
 NAMED = 3
 """How many numbers the first line names when the project declares none: those whose kind of
 change is most often a real one (:meth:`MeaningChange.certainty`)."""
+SHARED = 5
+"""The most numbers a line of the list names when the change does the same thing to them; the
+rest are counted on it and listed by model, collapsed, with the other numbers not listed."""
+ADDED = 5
+"""The most columns added with nothing downstream that a model's line in the engineers' details
+names; the rest are counted."""
 MANY = 10
 """Past this many numbers not named, the first line says how many models they are in."""
 TITLE = 320
@@ -92,7 +99,7 @@ SEEDS = "the repository's sample data (dbt seeds, not production)"
 """What the data effect ran on when it ran on the seeds."""
 _READING = re.compile(r'"([A-Za-z_][\w$]*)#\([^"]*\)"')
 """A table named with the reading it was reached through (``"raw_orders#(stg_orders#1/1)"``)."""
-_LABEL = re.compile(r'(["`]?)([A-Za-z_][\w$]*)#(?=[\d(])(?:\d+(?:/\d+)*)?(?:\([^()"`]*\))*\1')
+_LABEL = re.compile(r'(["`]?)(?<![\w$])([A-Za-z_][\w$]*)#(?=[\d(])(?:\d+(?:/\d+)*)?(?:\([^()"`]*\))*\1')
 """A table named with any reading of it, quoted or not (``"orders#(stg_orders#1/1)"``,
 ``orders#1/2``): how Konstruct tells readings apart, which a reader is not shown."""
 WITHOUT_NULLS = 'the two are equal on every input where no value is missing and every group has rows'
@@ -124,19 +131,36 @@ _FALLBACK = {
 """What a change to each fact does to a number, as a title says it, where nothing more is known."""
 
 
-_LINK = re.compile(r'\b(https?|ftp)://|\b(www)\.', re.IGNORECASE)
-"""What GitHub links by itself in prose: a URL or a host that starts with ``www.``."""
+_LINK = re.compile(r'(https?|ftp)://|(www)\.', re.IGNORECASE)
+"""What GitHub links by itself in prose, after any character: a URL or a host that starts with
+``www.``."""
 
 
 _EDGE_UNDERSCORE = re.compile(r'(?<![^\W_])_|_(?![^\W_])')
 """An underscore at the edge of a word, which may open or close emphasis."""
 
+_JOINER = '&#8288;'
+"""A word joiner, which shows as nothing: after ``@``, ``#``, ``GH-`` or ``:`` it keeps GitHub
+from reading a mention, an address, a reference (``#123``, ``GH-123``) or an emoji (``:name:``),
+which it finds in the text once entities are read."""
+_REFERENCE = re.compile(
+    r'(?<=&#64;)|(?<!&)#(?=\d)|(?<!\w)GH-(?=\d)|:(?=(?:"[^"]*"|[\w+.$-])+(?::|$))', re.IGNORECASE
+)
+"""Where a word joiner goes (:data:`_JOINER`). A colon before a dotted name is one before what the
+name may be shortened to (:func:`_named`), which reads as an emoji when it is a word; one before a
+word that ends the text, before the colon Konstruct may write after a name."""
+_BIDI = re.compile('[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+"""A character that sets the direction of the text around it, which would show a comment's words
+in another order than they are."""
+
 
 def prose(value: Any) -> str:
     """``value`` as prose in markdown that a repository or the data wrote: on one line, whatever
     line breaks it holds (a carriage return ends a line in markdown too), and with no mention,
-    link, image, HTML, emphasis or code span it holds read as markdown, nor a URL linked."""
+    link, image, HTML, emphasis, strikethrough or code span it holds read as markdown, nor a URL,
+    an address, a reference or an emoji linked."""
     one_line = ' '.join(str(value).split())
+    one_line = one_line if one_line.isascii() else ' '.join(_BIDI.sub('', one_line).split())
     defanged = _LINK.sub(lambda m: f'{m[1]}[:]//' if m[1] else f'{m[2]}[.]', one_line)
     escaped = (
         defanged.replace('\\', '\\\\')
@@ -148,14 +172,18 @@ def prose(value: Any) -> str:
         .replace(']', '\\]')
         .replace('`', '\\`')
         .replace('*', '\\*')
+        .replace('~', '\\~')
     )
+    escaped = _REFERENCE.sub(lambda m: m[0] + _JOINER, escaped)
     # An underscore inside a word never starts emphasis in GitHub's markdown, so names keep theirs.
     return _EDGE_UNDERSCORE.sub(r'\\_', escaped)
 
 
 def code(value: Any) -> str:
-    """``value`` as a markdown code span, whatever backticks it holds."""
+    """``value`` as a markdown code span, whatever backticks it holds; one of only spaces, or
+    none, as a span of one space, since an empty one would be read as a run of backticks."""
     shown = ' '.join(str(value).split())
+    shown = (shown if shown.isascii() else ' '.join(_BIDI.sub('', shown).split())) or ' '
     run = max((len(m) for m in re.findall(r'`+', shown)), default=0)
     fence = '`' * (run + 1)
     pad = ' ' if shown.startswith('`') or shown.endswith('`') or run else ''
@@ -312,6 +340,14 @@ class MeaningChange:
     """Whether its formula changes only in what it casts its values to."""
     part: tuple[str, str] | None = field(default=None, repr=False, compare=False)
     """The smallest part of its formula that changed, as SQL at the base and at the head."""
+    rejecting: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    """The tables, by the names its conditions give them, whose columns a condition at both sides
+    reads: one may drop the rows a join finds no match in (:func:`_rejecting`)."""
+    _said: dict[tuple[tuple[str, ...], ...], _Rows] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    """What the change does to its rows (:func:`_rows`), by the conditions it holds, worked out
+    once for each number rather than in a cache every review shares."""
 
     @property
     def departs(self) -> bool:
@@ -389,21 +425,21 @@ class MeaningChange:
 
     def certainty(self) -> int:
         """How often a change of this kind is a real change of the number's meaning, as a rank,
-        smaller first: ``0`` a filter added or removed with no join or grouping changed beside it,
-        ``1`` a formula changed other than in its casts, ``2`` any other change of its rows (a
-        join, a grouping, or a filter beside them), ``3`` a formula changed only in its casts, or
-        a condition moved to another model. On the public dbt pull requests the review was
-        measured on, the first two were real changes about nine times in ten and eight in ten,
-        the third about half the time, and the last almost never."""
-        conditions = [*self.rows_added, *self.rows_removed]
-        filters = [c for c in conditions if _condition(c) == 'filter']
+        smaller first: ``0`` a filter added, removed or changed with no join or grouping changed
+        beside it, ``1`` a formula changed other than in its casts, ``2`` any other change of its
+        rows (a join, a grouping, a filter beside them, or a filter moved to another step of its
+        model), ``3`` a formula changed only in its casts, or a condition moved to another model.
+        On the public dbt pull requests the review was measured on, the first two were real
+        changes about nine times in ten and eight in ten, the third about half the time, and the
+        last almost never."""
         if self.rows_moved:
             return 3
-        if filters:
-            # Named only when the one change to its rows can be shown exactly.
-            said = _filter_changes(self.rows_removed, self.rows_added)
-            alone = len(filters) == len(conditions)
-            return 0 if alone and len(said) == 1 and said[0] is not None else 2
+        if any(_condition(c) == 'filter' for c in [*self.rows_added, *self.rows_removed]):
+            # Named only when the one change to its rows can be shown exactly, and is not a filter
+            # applied at another step.
+            moved = {_sql(c) for c in self.rows_removed} & {_sql(c) for c in self.rows_added}
+            exact = _exact(self.rows_removed, self.rows_added, self._rows(False))
+            return 0 if exact is not None and not moved else 2
         if 'formula' in self.fields and self.formula_before != self.formula_after:
             return 3 if self.cast_only else 1
         return 2
@@ -427,9 +463,15 @@ class MeaningChange:
         the list: a filter as the condition the rows now need or no longer need, a formula in
         words when they are short and plain, or as SQL, whole or by the part of it that changed,
         and otherwise what kind of change it is. SQL is shown whole or not at all."""
-        found = self._filtered()
+        found = self._filtered() or self._formula()
         if found is not None:
             return found
+        if self.headline and _fits(self.headline, HEADLINE) and not _nested(self.headline):
+            return prose(self.headline)
+        return ' and '.join(_FALLBACK[f] for f in self.fields or ['definition'])
+
+    def _formula(self) -> str | None:
+        """What the change does to the number's formula, as :meth:`brief` says it, or None."""
         if 'formula' in self.fields and self.formula_before and self.formula_after:
             if self.formula_before != self.formula_after:
                 plain = self.headline.startswith('is now ') and '`' not in self.headline
@@ -440,11 +482,9 @@ class MeaningChange:
                 )
                 if before is not None and after is not None and _fits(before + after, BRIEF):
                     return f'is now {code(after)} (was {code(before)})'
-            if self.part is not None and _fits(self.part[0] + self.part[1], BRIEF):
+            if self.part is not None and len(self.part[0] + self.part[1]) <= BRIEF:
                 return f'its formula has {code(self.part[1])} where it had {code(self.part[0])}'
-        if self.headline and _fits(self.headline, HEADLINE) and not _nested(self.headline):
-            return prose(self.headline)
-        return ' and '.join(_FALLBACK[f] for f in self.fields or ['definition'])
+        return None
 
     @property
     def exact(self) -> bool:
@@ -454,19 +494,70 @@ class MeaningChange:
         return not all(part in vague for part in self.brief().split(' and '))
 
     def _filtered(self) -> str | None:
-        """The filter the change adds, removes or changes, as :meth:`brief` says it, or None for
-        none: each change only as it can be shown exactly (:func:`_filter_changes`), else what
-        kind of change it is, never a count of conditions that a changed one would make two."""
-        said = _filter_changes(self.rows_removed, self.rows_added)
-        if not said:
+        """What the change does to the number's filters, as :meth:`brief` says it, or None for a
+        change of no filter: the first condition :meth:`reasons` shows, and how many more change,
+        else what kind of change it is."""
+        if not any(_condition(c) == 'filter' for c in [*self.rows_removed, *self.rows_added]):
             return None
-        exact = [p for p in said if p is not None]
-        if not exact:
+        rows = self._rows()
+        if not rows.shown:
             return _FALLBACK['rows']
-        more = len(said) - 1
-        return exact[0] + (
+        more = len(rows.shown) - 1 + sum(count for _, count in rows.counted)
+        return rows.shown[0][0] + (
             f', and {more} more condition{"s" if more != 1 else ""} on its rows change' if more else ''
         )
+
+    def reasons(self, many: bool = False, pointing: bool = True) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """What the change does to the number, as markdown, for the list, said of several numbers
+        when ``many``: what it does to each part of it but its rows (:meth:`brief`, where no
+        condition on its rows changes), and each condition on its rows shown or counted
+        (:class:`_Rows`), filters too long to show pointing to the words the engineers' details
+        compose them in, where ``pointing`` and those words hold them."""
+        rows = self._rows()
+        parts = []
+        if not rows.shown and not rows.counted:
+            parts.append(self.brief())
+        elif 'formula' in self.fields:
+            parts.append(self._formula() or _FALLBACK['formula'])
+        # A part of it that changed and the words so far leave out is said by its kind.
+        for name in self.fields:
+            if name not in ('formula', 'rows') and not any(_FALLBACK[name] in p for p in parts):
+                parts.append(_FALLBACK[name])
+        where = (
+            "the engineers' details compose {} down to {} sources" if pointing and self._composed() else ''
+        )
+        return tuple(parts), tuple(rows.lines(many, where))
+
+    def _composed(self) -> bool:
+        """Whether the words composed down to its sources hold the filters on its rows: a sentence
+        of what its rows no longer need where a filter is removed, and of what they now need where
+        one is added, none of them naming a part by its digest (:data:`konstruct.core.sql.DIGEST`)."""
+        from konstruct.core.sql import DIGEST
+
+        def holds(conditions: list[str], start: str) -> bool:
+            filtered = any(_condition(c) == 'filter' for c in conditions)
+            return not filtered or any(e.startswith(start) for e in self.english)
+
+        return (
+            bool(self.english)
+            and not any(DIGEST in e for e in self.english)
+            and holds(self.rows_removed, 'no longer: ')
+            and holds(self.rows_added, 'now: ')
+        )
+
+    def _rows(self, moved: bool = True) -> _Rows:
+        """What the change does to the conditions on its rows (:func:`_rows`), with or without
+        those it moves to another model."""
+        key = (
+            tuple(self.rows_removed),
+            tuple(self.rows_added),
+            tuple(self.rows_moved) if moved else (),
+            self.rejecting,
+        )
+        found = self._said.get(key)
+        if found is None:
+            found = self._said[key] = _rows(*key)
+        return found
 
     def kind(self) -> str:
         """What kind of number it is, for a reader."""
@@ -504,7 +595,8 @@ class MeaningChange:
 
         def condition(text: str, done: str) -> str:
             shown = _short(_unlabelled(_bare(text)))
-            kind = _condition(text)
+            # A column a DISTINCT is on is no distinct of its own.
+            kind = _condition(text).replace('distinct', 'condition')
             return (
                 f'the {kind} {code(shown)} {done}'
                 if shown is not None
@@ -654,8 +746,16 @@ def _short(text: str, limit: int = SENTENCE) -> str | None:
     """``text`` with each subquery in it as ``(SELECT ...)``, or None when that is still longer
     than ``limit`` characters: the detail says what changed, not every step of it, and shows a
     piece of SQL whole or not at all."""
+    found = _cut(text)[0]
+    return found if len(found) <= limit else None
+
+
+def _cut(text: str) -> tuple[str, tuple[str, ...]]:
+    """``text`` with each subquery in it as ``(SELECT ...)`` (:func:`_short`), and the subqueries
+    left out."""
     found = str(text)
     start = 0
+    cut: list[str] = []
     while (match := _SUBQUERY.search(found, start)) is not None:
         depth, end = 0, None
         for at in range(match.start(), len(found)):
@@ -665,9 +765,10 @@ def _short(text: str, limit: int = SENTENCE) -> str | None:
                 break
         if end is None:
             break
+        cut.append(found[match.start() : end + 1])
         found = f'{found[: match.start()]}(SELECT ...){found[end + 1 :]}'
         start = match.start() + len('(SELECT ...)')
-    return found if len(found) <= limit else None
+    return found, tuple(cut)
 
 
 def _fits(text: str, limit: int) -> bool:
@@ -690,64 +791,830 @@ def _condition(text: str) -> str:
         return 'join'
     if label == 'GROUP BY':
         return 'grouping'
+    if label in ('DISTINCT', 'DISTINCT ON'):
+        return 'distinct'
     return 'condition'
 
 
-def _noun(label: str) -> str:
-    """What a filter of the clause ``label`` keeps, as a reader says it: never the clause's name
-    as Konstruct labels it (``LEFT JOIN WHERE``)."""
+def _noun(label: str, many: bool = False) -> str:
+    """What a filter of the clause ``label`` keeps, as a reader says it of one number or of
+    ``many``: never the clause's name as Konstruct labels it (``LEFT JOIN WHERE``)."""
     label = label.partition(' BEFORE ')[0]
     if label == 'HAVING':
         return 'groups'
     if 'JOIN' in label:
-        return 'the rows it joins'
+        return 'the rows they join' if many else 'the rows it joins'
     return 'rows'
 
 
-def _filter_changes(removed: list[str], added: list[str]) -> list[str | None]:
-    """What the change does to each filter, in a few words as markdown, or None for one that
-    cannot be shown exactly: a filter of one clause at both sides is one change, said by the parts
-    of it that differ (a condition added to it, one taken from it, or the smallest part that reads
-    otherwise); one at a side alone is added or removed."""
+def _exact(removed: list[str], added: list[str], said: _Rows | None = None) -> str | None:
+    """The one change to a model's rows, said exactly (:func:`_rows`, or ``said`` where it is
+    worked out), where its conditions are filters and one line says every change to them, or
+    None."""
+    if not all(_condition(c) == 'filter' for c in [*removed, *added]):
+        return None
+    said = said or _rows(tuple(removed), tuple(added), ())
+    return said.shown[0][0] if len(said.shown) == 1 and not said.counted and not said.hidden else None
+
+
+def _clause(condition: str) -> str:
+    return condition.partition(': ')[0].partition(' BEFORE ')[0]
+
+
+@functools.lru_cache(maxsize=4096)
+def _tree(condition: str) -> Any:
+    """A condition parsed, once: read, never changed."""
+    return _parsed(_unlabelled(_bare(condition)), None)
+
+
+_COMPARISON = re.compile(
+    r'(NOT )?((?:"[^"]+"|[A-Za-z_][\w$]*)(?:\.(?:"[^"]+"|[A-Za-z_][\w$]*))*) (=|<>|!=|<=|>=|<|>|IN|LIKE|ILIKE) (.+)',
+    re.IGNORECASE,
+)
+"""A filter that compares a column with a value: ``[NOT] name op value``."""
+_COMPARED = {'=': 'EQ', '<>': 'NEQ', '!=': 'NEQ', '<': 'LT', '>': 'GT', '<=': 'LTE', '>=': 'GTE'}
+_BINDS = re.compile(
+    r'[=<>!]|\b(?:AND|OR|NOT|IS|IN|LIKE|ILIKE|BETWEEN|COLLATE|ESCAPE|OVERLAPS)\b', re.IGNORECASE
+)
+"""What, outside brackets and quotes in the value a filter compares with, may bind its parts
+otherwise than as one comparison."""
+
+
+def _outside(text: str) -> str | None:
+    """``text`` without what is in brackets or quotes, or None where they do not close."""
+    found, depth, at = [], 0, 0
+    while at < len(text):
+        char = text[at]
+        if char in '\'"`':
+            end = text.find(char, at + 1)
+            while end >= 0 and text[end + 1 : end + 2] == char:
+                end = text.find(char, end + 2)
+            if end < 0:
+                return None
+            at = end + 1
+            found.append(' ')
+            continue
+        depth += {'(': 1, ')': -1}.get(char, 0)
+        if depth < 0:
+            return None
+        if depth == 0 and char != ')':
+            found.append(char)
+        at += 1
+    return ''.join(found) if depth == 0 else None
+
+
+def _compares(condition: str) -> tuple[Any, ...] | None:
+    """What a filter tests and how (``d >=`` of ``d >= '2025-01-01'``, ``x IN`` of ``x IN (SELECT
+    ...)``, or that something ``EXISTS``), with its clause, or None for a filter of several tests:
+    two filters that test alike are one whose value changed. A column compared with a value is
+    read from its words; any other filter is parsed."""
+    from sqlglot import exp
+
+    sql = _sql(condition)
+    match = _COMPARISON.fullmatch(sql)
+    if match is not None and (rest := _outside(match[4])) is not None and not _BINDS.search(rest):
+        operator = match[3].upper()
+        kind = _COMPARED.get(operator) or {'IN': 'In', 'LIKE': 'Like', 'ILIKE': 'ILike'}[operator]
+        return _clause(condition), bool(match[1]), kind, match[2]
+    tree = _tree(condition)
+    negated = isinstance(tree, exp.Not)
+    tree = tree.this if negated else tree
+    while isinstance(tree, exp.Paren):
+        tree = tree.this
+    if not isinstance(tree, exp.Expression) or isinstance(tree, exp.Connector):
+        return None
+    this = tree.args.get('this')
+    # What a query tests is in the query, which is the value that changed.
+    tested = this if isinstance(this, exp.Expression) and not isinstance(this, exp.Query) else None
+    return _clause(condition), negated, type(tree).__name__, tested.sql() if tested is not None else None
+
+
+@functools.lru_cache(maxsize=4096)
+def _sql(condition: str) -> str:
+    """A condition's SQL, without its clause, as a reader is shown it, worked out once."""
+    return _unlabelled(_bare(condition))
+
+
+@functools.lru_cache(maxsize=4096)
+def _listing(sql: str) -> str | None:
+    """``sql`` as the list shows it: whole where it fits, else with each subquery as ``(SELECT
+    ...)`` (:func:`_short`), or None where neither fits or it holds a part too long for Konstruct
+    to keep, which it names by a digest (:data:`konstruct.core.sql.DIGEST`), worked out once."""
+    from konstruct.core.sql import DIGEST
+
+    if DIGEST in sql:
+        return None
+    return sql if len(sql) <= BRIEF else _short(sql, BRIEF)
+
+
+def _place(label: str, many: bool = False) -> str | None:
+    """Where a filter of the clause ``label`` applies, as a reader says it (``to the rows read
+    before the window functions``), each kind of step once
+    (:func:`konstruct.analysis.explain.before_steps`), or None for a clause with no such words."""
+    from konstruct.analysis.explain import STEP_WORDS, before_steps
+
+    base, _, before = label.partition(': ')[0].partition(' BEFORE ')
+    if base.endswith('JOIN WHERE'):
+        found = 'to the rows they join' if many else 'to the rows it joins'
+    else:
+        found = {
+            'WHERE': 'to the rows read',
+            'HAVING': 'to the groups',
+            'QUALIFY': 'after the window functions',
+        }.get(base, '')
+    steps = [s for s in before.split(', ') if s]
+    if not found or not all(s in STEP_WORDS for s in steps):
+        return None
+    return f'{found} {before_steps(steps)}'.rstrip()
+
+
+def _placed(was: str, now: str) -> bool:
+    """Whether where a filter that moved from the clause of ``was`` to that of ``now`` applies is
+    told at both sides. A clause records the windows and limits it stands before, never those it
+    stands after or the grouping of a subquery it reads: one that stands before none, where the
+    other stands before some, may stand after them, in a query over a subquery that has them, or
+    they may be gone. A QUALIFY stands after the window functions, so only a clause that stands
+    before them tells it apart; and a WHERE that tests an aggregate or a window function (or a
+    function that may be one) reads a subquery that computes it, so already applies to its groups
+    or after its window functions."""
+    from sqlglot import exp
+
+    steps = [c.partition(': ')[0].partition(' BEFORE ')[2] for c in (was, now)]
+    clauses = [_clause(c) for c in (was, now)]
+    if any(c == 'WHERE' or c.endswith('JOIN WHERE') for c in clauses):
+        tree = _tree(now)
+        if not isinstance(tree, exp.Expression) or tree.find(exp.AggFunc, exp.Window, exp.Anonymous):
+            return False
+    if 'QUALIFY' in clauses and clauses[0] != clauses[1]:
+        at = clauses.index('QUALIFY')
+        other = set(steps[1 - at].split(', '))
+        return 'WINDOW' in other and (bool(steps[at]) or other == {'WINDOW'})
+    return bool(steps[0]) == bool(steps[1])
+
+
+def _count(kind: str, count: int, whose: str, more: bool, where: str) -> str:
+    """How many conditions of ``kind`` on ``whose`` rows the change counts, ``more`` when other
+    conditions are said before them; for filters too long to show, ``where`` says where a reader
+    finds them (its two ``{}`` take *it* and *its*, or *them* and *their*), or nothing."""
+    one = count == 1
+    if kind == 'join':
+        return 'a join condition changes' if one else f'{count} join conditions change'
+    if kind == 'grouping':
+        return f'what {whose} rows are grouped by changes'
+    if kind == 'distinct':
+        return f'what {whose} rows are made distinct on changes'
+    if kind == 'moved':
+        return 'a condition moves to another model' if one else f'{count} conditions move to other models'
+    if kind == 'filter':
+        many = f'{count} more conditions' if more else f'{count} conditions'
+        said = ('1 more condition' if more else 'a condition') if one else many
+    else:
+        said = (
+            ('another condition' if more else 'a condition')
+            if one
+            else f'{count} {"other " if more else ""}conditions'
+        )
+    said += f' on {whose} rows {"changes" if one else "change"}'
+    if kind != 'filter':
+        return said
+    found = where.format('it' if one else 'them', 'its' if one else 'their')
+    return f'{said}, too long to show here' + (f'; {found}' if found else '')
+
+
+@dataclass(frozen=True)
+class _Rows:
+    """What a change does to the conditions on the rows of a number or a model, worked out once
+    for its conditions: each filter it shows, said of one number and of several, and how many
+    conditions of each kind it counts instead (``filter`` for one too long to show, ``join``,
+    ``grouping``, ``distinct``, ``condition`` and ``moved`` to another model), so every condition
+    is shown or counted."""
+
+    shown: tuple[tuple[str, str], ...] = ()
+    counted: tuple[tuple[str, int], ...] = ()
+    hidden: int = 0
+    """How many of the filters shown are shortened where they changed, so are not said exactly."""
+
+    def lines(self, many: bool, where: str = '') -> list[str]:
+        """Each condition shown, then each count, as markdown, said of several numbers when
+        ``many``; ``where`` is where a reader finds the filters too long to show (:func:`_count`)."""
+        whose = 'their' if many else 'its'
+        lines = [several if many else one for one, several in self.shown]
+        for kind, count in self.counted:
+            lines.append(_count(kind, count, whose, bool(lines), where))
+        return lines
+
+
+def _pair(condition: str, twin: str, alike: bool) -> tuple[str, str, bool] | None:
+    """A filter ``condition`` that became ``twin``, said of one number and of several by what
+    differs in it, and whether that says every part that changed; or None where the two read alike
+    as far as they can be shown. Two that test the same thing the same way (``alike``) are shown
+    whole where each fits; others, by the part that changed where the two do not fit together.
+    The two are shown alike, whole or each subquery shortened, so neither hides what the other
+    shows; a line that shortens a subquery that changed says so, and does not say every part that
+    changed."""
+    from konstruct.core.sql import DIGEST
+
+    before, after = _sql(condition), _sql(twin)
+    if DIGEST in before or DIGEST in after:
+        return None
+    label = _clause(condition)
+    whole = None
+    shown = _both(before, after)
+    exact = True
+    if shown is not None and shown[0] != shown[1]:
+        was, now, exact = shown
+        also = '' if exact else ', and a subquery in it changes too'
+        whole = (
+            f'{_noun(label)} now need {code(now)} (was {code(was)}){also}',
+            f'{_noun(label, True)} now need {code(now)} (was {code(was)}){also}',
+        )
+    if alike and whole is not None and exact:
+        return (*whole, True)
+    one, several = (_changed_filter(label, before, after, many) for many in (False, True))
+    if one is not None and several is not None:
+        return one, several, True
+    return (*whole, exact) if whole is not None else None
+
+
+def _both(before: str, after: str) -> tuple[str, str, bool] | None:
+    """A filter before and after a change as the list shows them, alike: each whole where both
+    fit, else each with its subqueries shortened (:func:`_short`), and whether nothing shortened
+    differs; None where they do not fit so."""
+    if len(before) <= BRIEF and len(after) <= BRIEF:
+        return before, after, True
+    (was, gone), (now, kept) = _cut(before), _cut(after)
+    if len(was) > BRIEF or len(now) > BRIEF:
+        return None
+    return was, now, gone == kept
+
+
+def _rows(
+    removed: tuple[str, ...], added: tuple[str, ...], moved: tuple[str, ...], rejecting: tuple[str, ...] = ()
+) -> _Rows:
+    """The :class:`_Rows` of a change that removes ``removed``, adds ``added`` and moves ``moved``
+    to another model, where a condition at both sides reads the tables ``rejecting``
+    (:func:`_rejecting`). A filter at both sides in another clause, or before other steps, moved, and
+    is said so. The one filter of a clause at each side, or a filter removed and one added that
+    test the same thing the same way, are one filter that changed (``rows now need `d >=
+    '2023-10-01'` (was `d >= '2025-01-01'`)``), said by the part that differs (:func:`_pair`);
+    every other filter is added or removed, and one that reads as another does shown is counted.
+    Other conditions are counted by kind: a clause with conditions at both sides changed as many
+    as its larger side holds."""
     old = [c for c in removed if _condition(c) == 'filter']
     new = [c for c in added if _condition(c) == 'filter']
-    said: list[str | None] = []
-
-    def clause(condition: str) -> str:
-        return condition.partition(': ')[0].partition(' BEFORE ')[0]
-
+    shown: list[tuple[str, str]] = []
+    counts: Counter[str] = Counter()
+    by_sql: dict[str, list[str]] = {}
+    for condition in new:
+        by_sql.setdefault(_sql(condition), []).append(condition)
     for condition in list(old):
-        label = clause(condition)
-        # A clause with one filter at each side changed it; with more, which became which is
-        # not known, so each is said as added or removed.
-        twins = [c for c in new if clause(c) == label]
-        if len(twins) != 1 or sum(clause(c) == label for c in old) != 1:
+        twins = by_sql.get(_sql(condition))
+        if not twins:
             continue
-        twin = twins[0]
+        twin = twins.pop(0)
         old.remove(condition)
         new.remove(twin)
-        said.append(_changed_filter(_noun(label), _unlabelled(_bare(condition)), _unlabelled(_bare(twin))))
-    for condition in new:
-        shown = _short(_unlabelled(_bare(condition)), BRIEF)
-        said.append(
-            f'{_noun(condition.partition(": ")[0])} now need {code(shown)}' if shown is not None else None
+        text = _listing(_sql(twin))
+        places = [(_place(twin, many), _place(condition, many)) for many in (False, True)]
+        if text is None:
+            counts['filter'] += 1
+        elif not _placed(condition, twin) or any(now is None or now == was for now, was in places):
+            counts['condition'] += 1
+        else:
+            (now, was), (now_many, was_many) = places
+            shown.append(
+                (
+                    f'{code(text)} now applies {now}, not {was}',
+                    f'{code(text)} now applies {now_many}, not {was_many}',
+                )
+            )
+
+    # Only what may be shown is parsed to be compared, so a filter too long to show is paired only
+    # as the one filter of its clause at each side, where which became which is known anyway.
+    def key(condition: str) -> Any:
+        return _compares(condition) if _listing(_sql(condition)) is not None else None
+
+    hidden = 0
+
+    def settle(condition: str, twin: str, alike: bool) -> None:
+        # Two that test alike and cannot be told apart shown are counted; others, listed apart.
+        nonlocal hidden
+        line = _pair(condition, twin, alike)
+        if line is None and not alike:
+            return
+        old.remove(condition)
+        new.remove(twin)
+        if line is None:
+            counts['filter'] += 1
+        else:
+            shown.append(line[:2])
+            hidden += not line[2]
+
+    for label in dict.fromkeys(map(_clause, old)):
+        was_side = [c for c in old if _clause(c) == label]
+        now_side = [c for c in new if _clause(c) == label]
+        if len(was_side) == 1 and len(now_side) == 1:
+            alike = key(was_side[0]) is not None and key(was_side[0]) == key(now_side[0])
+            settle(was_side[0], now_side[0], alike)
+    pairs: dict[Any, tuple[list[str], list[str]]] = {}
+    for side, conditions in enumerate((old, new)):
+        for condition in conditions:
+            found = key(condition)
+            if found is not None:
+                pairs.setdefault(found, ([], []))[side].append(condition)
+    for was_side, now_side in pairs.values():
+        if len(was_side) == 1 and len(now_side) == 1:
+            settle(was_side[0], now_side[0], True)
+    sides = [(c, 'now need') for c in new] + [(c, 'no longer need') for c in old]
+    texts = Counter(_listing(_sql(c)) for c, _ in sides)
+    for condition, verb in sides:
+        text = _listing(_sql(condition))
+        # Two filters that read alike shown, a subquery of each cut, are told apart only whole.
+        if text is None or (texts[text] > 1 and text != _sql(condition)):
+            counts['filter'] += 1
+            continue
+        label = _clause(condition)
+        said = (f'{_noun(label)} {verb} {code(text)}', f'{_noun(label, True)} {verb} {code(text)}')
+        if said in shown:
+            counts['condition'] += 1
+        else:
+            shown.append(said)
+    # A join whose ON holds the same conditions at both sides changed only its kind. Where every
+    # outer join the change touches is such a join, each relation that may now, or no longer, find
+    # no match says what it does to the rows, once, by the name a model reads it by rather than the
+    # schema the warehouse keeps it in; one that may find none at both sides keeps its unmatched
+    # rows at both. Otherwise a relation may be one a join the change adds or removes reads, so
+    # each join is said by its ON, as is one of two joins of a relation, told apart by its ON alone
+    # as the reading Konstruct tells them apart by is never shown; and so is one whose relation of
+    # no match another condition reads at either side (a filter, or a join a filter reads in turn),
+    # which may drop those rows, so it never kept them. An ON is compared as the
+    # conditions it joins with AND, written a condition at a time or whole (:func:`_joined_back`).
+    removed, added, paired = _joined_back(removed, added)
+    ons: list[dict[frozenset[str], list[str]]] = [{}, {}]
+    for side, entries in enumerate((removed, added)):
+        for entry in entries:
+            if _condition(entry) == 'join':
+                ons[side].setdefault(frozenset(_conjuncts(entry)), []).append(entry)
+    changed = sorted(
+        (
+            (base[0], head[0])
+            for key, base in ons[0].items()
+            if len(base) == 1
+            and len(head := ons[1].get(key, [])) == 1
+            and _join_kind(base[0]) != _join_kind(head[0])
+        ),
+        key=lambda pair: _sql(pair[1]),
+    )
+    ends = {c for pair in changed for c in pair}
+    outer = [(c, True) for c in added if _clause(c).endswith(' JOIN')]
+    outer += [(c, False) for c in removed if _clause(c).endswith(' JOIN')]
+    own = all(c in ends for side in ons for found in side.values() for c in found if _join_kind(c) != 'inner')
+    said_once: set[str] = set()
+    if changed:
+        kept: dict[str, set[bool]] = {}
+        for condition, gained in outer if own else ():
+            kept.setdefault(_last_part(_bare(condition)), set()).add(gained)
+        lines = [
+            f'rows with no match in {code(name)} are {"now" if True in when else "no longer"} kept'
+            for name, when in kept.items()
+            if len(when) == 1
+        ]
+        others = [c for c in (*removed, *added) if c not in ends]
+        dropped = {*rejecting, *_rejecting(others)}
+        if (
+            any(_LABEL.search(_bare(c)) for c, _ in outer)
+            or any(_read_as(_bare(c)) in dropped for c, _ in outer)
+            or not lines
+        ):
+            lines = []
+            for was, now in changed:
+                listed = _listing(_sql(now))
+                if listed is None:
+                    counts['join'] += 1
+                    continue
+                since, then = _kind_words(_join_kind(now)), _kind_words(_join_kind(was))
+                lines.append(f'the join on {code(listed)} is now {since} (was {then})')
+        shown += [(line, line) for line in lines]
+        said_once = ends | ({c for c, _ in outer} if own else set())
+    rest_removed = [c for c in removed if c not in said_once]
+    rest_added = [c for c in added if c not in said_once]
+    for was, now in paired:
+        if was in rest_removed and now in rest_added:
+            rest_removed.remove(was)
+            rest_added.remove(now)
+            counts['join'] += 1
+    for kind in ('join', 'grouping', 'distinct', 'condition'):
+        clauses = {_clause(c) for c in [*rest_removed, *rest_added] if _condition(c) == kind}
+        counts[kind] += sum(
+            max(sum(_clause(c) == label for c in rest_removed), sum(_clause(c) == label for c in rest_added))
+            for label in clauses
         )
-    for condition in old:
-        shown = _short(_unlabelled(_bare(condition)), BRIEF)
-        said.append(
-            f'{_noun(condition.partition(": ")[0])} no longer need {code(shown)}'
-            if shown is not None
-            else None
+    counts['moved'] = len(moved)
+    order = ('filter', 'join', 'grouping', 'distinct', 'condition', 'moved')
+    return _Rows(tuple(shown), tuple((kind, counts[kind]) for kind in order if counts[kind]), hidden)
+
+
+_AND_TOKENS = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"|`[^`]*`|[()\[\]]|\b(?:CASE|END|BETWEEN)\b| AND ")
+"""What tells an AND between two conditions: a quoted string or name, which it may be inside, a
+bracket or a ``CASE ... END``, which it may be inside, a ``BETWEEN``, whose AND it may be, or the
+AND."""
+
+
+def _and_parts(text: str) -> list[str] | None:
+    """The parts of ``text`` joined with AND outside brackets, quotes and ``CASE ... END``, as
+    written: the AND of a ``BETWEEN`` is part of its condition. None where its brackets do not
+    close."""
+    # The BETWEENs whose AND is still to come, at each depth of brackets.
+    parts, open_betweens, start = [], [0], 0
+    for token in _AND_TOKENS.finditer(text):
+        found = token[0]
+        if found in ('(', '[', 'CASE'):
+            open_betweens.append(0)
+        elif found in (')', ']', 'END'):
+            open_betweens.pop()
+            if not open_betweens:
+                return None
+        elif found == 'BETWEEN':
+            open_betweens[-1] += 1
+        elif found == ' AND ' and open_betweens[-1]:
+            open_betweens[-1] -= 1
+        elif found == ' AND ' and len(open_betweens) == 1:
+            parts.append(text[start : token.start()])
+            start = token.end()
+    return [*parts, text[start:]] if len(open_betweens) == 1 else None
+
+
+@functools.lru_cache(maxsize=4096)
+def _conjuncts(condition: str) -> tuple[str, ...]:
+    """The conditions a join's ON ``condition`` joins with AND (:func:`_and_parts`), each without
+    brackets around it: Konstruct writes an inner join's ON a condition at a time and an outer
+    join's whole. It is read as text: parsing every ON of a large review is slow; an ON whose
+    brackets do not close is one condition."""
+    on = _bare(condition)
+    parts = _and_parts(on) if ' AND ' in on else None
+    return tuple(_unbracketed(part) for part in parts or [on])
+
+
+def _joined_back(
+    removed: tuple[str, ...], added: tuple[str, ...]
+) -> tuple[tuple[str, ...], tuple[str, ...], list[tuple[str, str]]]:
+    """``removed`` and ``added`` with the conditions of an inner join's ON that stand in an outer
+    join's ON at the other side joined back into one, and each such pair (removed, added): a join
+    that changed its kind, and perhaps some of its conditions, is one join that changed, never one
+    condition per part of its ON. A number's rows record an inner join's ON a condition at a time,
+    a model's whole: either is read as the conditions it joins with AND (:func:`_conjuncts`).
+    Where they are all of the outer join's conditions, the inner join reads as its ON does, so the
+    two read alike."""
+    if not any('JOIN ON' in c for c in (*removed, *added)):
+        return removed, added, []
+    sides = [list(removed), list(added)]
+    paired: list[tuple[str, str]] = []
+
+    def steps(condition: str) -> str:
+        return condition.partition(': ')[0].partition(' BEFORE ')[2]
+
+    joins = [[c for c in side if _condition(c) == 'join'] for side in sides]
+    for at in (0, 1):
+        outer = [c for c in joins[at] if _join_kind(c) != 'inner']
+        inner: dict[tuple[str, str], list[str]] = {}
+        for c in joins[1 - at] if outer else ():
+            if _join_kind(c) == 'inner':
+                for part in _conjuncts(c):
+                    inner.setdefault((steps(c), part), []).append(c)
+        other, taken = sides[1 - at], set()
+        for condition in outer if inner else ():
+            parts = set(_conjuncts(condition))
+            ands = [
+                c
+                for p in dict.fromkeys(_conjuncts(condition))
+                for c in inner.get((steps(condition), p), ())
+                if c not in taken and set(_conjuncts(c)) <= parts
+            ]
+            ands = list(dict.fromkeys(ands))
+            labels = {c.partition(': ')[0] for c in ands}
+            if len(labels) != 1:
+                continue
+            whole = {p for c in ands for p in _conjuncts(c)} == parts
+            joined = f'{labels.pop()}: {_bare(condition) if whole else " AND ".join(map(_bare, ands))}'
+            other.insert(other.index(ands[0]), joined)
+            for c in ands:
+                other.remove(c)
+            taken.update(ands)
+            paired.append((condition, joined) if at == 0 else (joined, condition))
+    return tuple(sides[0]), tuple(sides[1]), paired
+
+
+_QUALIFIER = re.compile(r'(?<![\w$."])("[^"]+"|[A-Za-z_][\w$]*)\.(?=["A-Za-z_])')
+"""A table qualifying a column (``payments`` of ``payments.paid``): read as text, so a name
+inside a string may be read too, which only says less."""
+
+
+def _rejecting(conditions: Iterable[str]) -> set[str]:
+    """The tables, as conditions name them, whose columns any of ``conditions`` but a grouping
+    reads: a filter, an inner join, or an outer join that a filter or an inner join reads in turn,
+    may drop the rows an outer join finds no match in, so any condition that reads a table but the
+    join's own ON may. A grouping keeps every row it groups."""
+    return {
+        found[1].strip('"').lower()
+        for c in conditions
+        if _condition(c) != 'grouping'
+        for found in _QUALIFIER.finditer(_bare(c))
+    }
+
+
+def _read_as(relation: str) -> str:
+    """A relation (``main.raw_payments``) by the name its columns are qualified with in a
+    condition (``payments``, :func:`konstruct.analysis.english.business_name`)."""
+    from konstruct.analysis.english import business_name
+
+    return business_name(relation).replace(' ', '_').lower()
+
+
+def _join_kind(condition: str) -> str:
+    """The kind of the join a condition is the ON of, in lower case: ``left`` for ``LEFT JOIN ON``,
+    ``inner`` for ``JOIN ON``."""
+    words = [w for w in _clause(condition).partition('JOIN')[0].split() if w not in ('INNER', 'OUTER')]
+    return ' '.join(words).lower() or 'inner'
+
+
+def _kind_words(kind: str) -> str:
+    """A kind of join (:func:`_join_kind`) as a reader says it: ``a left join``."""
+    return f'{"an" if kind[:1] in "aeiou" else "a"} {kind} join'
+
+
+@functools.lru_cache(maxsize=4096)
+def _last_part(name: str) -> str:
+    """The last part of a relation's name as SQL quotes it, without the reading of it Konstruct
+    names: ``Pay.ments`` of ``"Raw"."Pay.ments"``, and ``payments`` of a BigQuery name whose
+    project, quoted in backticks, holds a hyphen."""
+    found = ''
+    if '"' in name or '`' in name:
+        from sqlglot import exp
+
+        from konstruct.core.sql import PARSE_ERRORS
+
+        with contextlib.suppress(*PARSE_ERRORS):
+            found = exp.to_table(name).name
+    return _unlabelled(found or name.rpartition('.')[2])
+
+
+def _unique_tables(names: Collection[str]) -> set[str]:
+    """Of ``names``, relations' names in lower case, those qualified whose last part
+    (:func:`_last_part`) names no other: the comment may name them by that part."""
+    short = Counter(_last_part(r) for r in names)
+    return {r for r in names if '.' in r and short[_last_part(r)] == 1}
+
+
+def _each(brief: str) -> str:
+    """What the change does to a number, as :meth:`MeaningChange.brief` says it, said of each of
+    several numbers it does it to."""
+    if brief.startswith(('is ', 'has ', 'now ', 'no longer ')):
+        return f'each {brief}'
+    return f'for each, {brief}'
+
+
+def _together(changes: list[MeaningChange], partial: Collection[str] = ()) -> list[list[MeaningChange]]:
+    """``changes`` grouped, in order, by what the change does to them as :meth:`MeaningChange.reasons`
+    says it, by the parts of them it changes, and by the SQL it changes: a line that shortens a
+    subquery, says a part of a filter or only the kind of a change leaves out what may tell two
+    changes apart. A number whose data moved is alone, and one of ``partial``, by name, compared
+    by its formula alone, shares a line only with others compared so."""
+    vague = set(_FALLBACK.values())
+    groups: dict[tuple[Any, ...], list[MeaningChange]] = {}
+    for change in changes:
+        reasons = change.reasons()
+        said = 'formula' in change.fields or vague & set(reasons[0])
+        formula = (change.formula_before, change.formula_after) if said else ()
+        key: tuple[Any, ...] = (
+            reasons,
+            tuple(change.fields),
+            formula,
+            tuple(change.rows_removed),
+            tuple(change.rows_added),
+            tuple(change.rows_moved),
+            change.name in partial,
         )
-    return said
+        if change.movement():
+            key += (id(change),)
+        groups.setdefault(key, []).append(change)
+    return list(groups.values())
+
+
+def _members(changes: list[MeaningChange]) -> str:
+    """Numbers by their short names, as markdown, those of one model together beside its name."""
+    by_model: dict[str, list[str]] = {}
+    for change in changes:
+        by_model.setdefault(change.model, []).append(f'**{prose(change.short)}**')
+    groups = []
+    for model, names in by_model.items():
+        listed = f'{", ".join(names[:-1])} and {names[-1]}' if len(names) > 1 else names[0]
+        groups.append(f'{listed} ({code(model)})' if model else listed)
+    return '; '.join(groups)
+
+
+def _word_char(char: str) -> bool:
+    return char.isalnum() or char == '_'
+
+
+def _closes(text: str, mark: str) -> list[int]:
+    """For each place in ``text``, where a string or a name quoted with ``mark`` whose content
+    starts there ends, a mark doubled being one inside it, as SQL writes it; or -1. A mark after
+    a backslash is one inside it, as the dialects that escape with a backslash write it (BigQuery's
+    ``'it\\'s'``), where the string then ends before the next backtick: else the backslash is
+    the last of the string, as in the dialects that do not."""
+    size = len(text)
+    ends = [-1] * (size + 2)
+    tick = size + 1
+    for at in range(size - 1, -1, -1):
+        char = text[at]
+        if char == '`':
+            tick = at
+        after = text[at + 1 : at + 2]
+        if char == '\\' and (after == '\\' or (after == mark and 0 <= ends[at + 2] < tick)):
+            ends[at] = ends[at + 2]
+        elif char != mark:
+            ends[at] = ends[at + 1]
+        else:
+            ends[at] = ends[at + 2] if after == mark else at
+    return ends
+
+
+def _code_ends(text: str, strings: list[int]) -> list[int]:
+    """For each place in ``text``, where code that starts there ends: the backtick that closes it,
+    outside the strings (``strings``, from :func:`_closes`) and names it quotes, or -1 where none
+    does. A backtick before a word that a later one closes quotes a name in the code (BigQuery's
+    ``orders.`odd col` ``). Worked out once, from the end, so reading words takes time in their
+    length, whatever quotes they hold."""
+    size = len(text)
+    shut = {"'": strings, '"': _closes(text, '"')}
+    tick = [-1] * (size + 2)
+    found = [-1] * (size + 2)
+    for at in range(size - 1, -1, -1):
+        char = text[at]
+        tick[at] = at if char == '`' else tick[at + 1]
+        if char in shut:
+            # A quote that nothing closes quotes nothing: it is a character of the code.
+            end = shut[char][at + 1]
+            found[at] = found[end + 1] if end >= 0 else found[at + 1]
+        elif char == '`':
+            name = tick[at + 1] if _word_char(text[at + 1 : at + 2] or ' ') else -1
+            found[at] = found[name + 1] if name >= 0 and found[name + 1] >= 0 else at
+        else:
+            found[at] = found[at + 1]
+    return found
+
+
+def _spans(text: str) -> str:
+    """``text``, words that may hold code spans (``rows are kept only where `x` is 1``), as
+    markdown: the code shown as code, and the rest, strings quoted in words whatever backticks
+    they hold, as :func:`prose`. A quote inside a word is an apostrophe, which quotes nothing."""
+
+    def words(part: str) -> str:
+        found = prose(part)
+        if not found:
+            return ' ' if part[:1].isspace() or part[-1:].isspace() else ''
+        return (' ' if part[:1].isspace() else '') + found + (' ' if part[-1:].isspace() else '')
+
+    strings = _closes(text, "'")
+    ends = _code_ends(text, strings)
+    parts: list[str] = []
+    at = start = 0
+    while at < len(text):
+        char = text[at]
+        if char == "'" and not (at and _word_char(text[at - 1])):
+            # A string quoted in words holds no code.
+            at = max(strings[at + 1], at) + 1
+        elif char == '`' and (end := ends[at + 1]) > at + 1:
+            # Two spans side by side would be one run of backticks: a space keeps them apart.
+            between = words(text[start:at]) or (' ' if parts else '')
+            parts += [between, code(text[at + 1 : end])]
+            at = start = end + 1
+        else:
+            at += 1
+    return ''.join([*parts, words(text[start:])]).strip()
+
+
+_CHAIN = re.compile(r'(?<![\w$."/])(?:"[^"]+"|[A-Za-z_][\w$]*)(?:\.(?:"[^"]+"|[A-Za-z_][\w$]*))+(?![\w$/])')
+"""A dotted name, as SQL writes a column or a table (``shop.main."orders".amount``), not part of a
+file's path."""
+_PART = re.compile(r'"[^"]+"|[A-Za-z_][\w$]*')
+_QUOTED = re.compile(r"'(?:[^']|'')*'")
+_CODE = re.compile(r'(?<![\\`])(`+)(?!`).+?(?<!`)\1(?!`)')
+"""A code span, not a backtick :func:`prose` escapes."""
+
+
+def _split(part: str, pattern: re.Pattern[str] | None, inside: str, outside: str) -> list[tuple[str, str]]:
+    """``part`` in pieces, those ``pattern`` matches of the kind ``inside``, the rest ``outside``."""
+    found, at = [], 0
+    for match in pattern.finditer(part) if pattern is not None else ():
+        found += [(part[at : match.start()], outside), (match[0], inside)]
+        at = match.end()
+    return [*found, (part[at:], outside)]
+
+
+_WORDS_QUOTED = re.compile(r"(?<![\w'])'(?:[^']|'')*'(?![\w'])")
+"""A string quoted in words: a quote inside or at the end of a word is an apostrophe."""
+
+
+def _pieces(line: str, paths: re.Pattern[str] | None) -> list[tuple[str, str]]:
+    """``line``, a line of markdown, in pieces, each with what it holds: ``names`` that may be
+    renamed, ``text`` that names nothing (a path ``paths`` matches, or a string quoted in code),
+    or names that are ``unsure``: a string quoted in words may be a name or a value, and code
+    whose quotes do not pair cannot be told apart at all."""
+    found: list[tuple[str, str]] = []
+    at = 0
+    for span in [*_CODE.finditer(line), None]:
+        words = line[at : span.start() if span else len(line)]
+        for part, kind in _split(words, paths, 'text', 'names'):
+            found.extend(
+                _split(part, _WORDS_QUOTED, 'unsure', 'names') if kind == 'names' else [(part, kind)]
+            )
+        if span is None:
+            break
+        for part, kind in _split(span[0], paths, 'text', 'names'):
+            if kind == 'names' and part.count("'") % 2:
+                kind = 'unsure'
+            found.extend(_split(part, _QUOTED, 'text', 'names') if kind == 'names' else [(part, kind)])
+        at = span.end()
+    return found
+
+
+def _qualified(name: str, tables: Collection[str]) -> int:
+    """How many parts of the dotted ``name`` are a relation of ``tables`` it is in, or 0. A
+    relation's name has :data:`_MOST_PARTS` parts at most, so only those are read, and a long
+    chain of names takes time in its length."""
+    parts = [m[0].strip('"') for m in itertools.islice(_PART.finditer(name), _MOST_PARTS)]
+    for end in range(len(parts), 1, -1):
+        if '.'.join(parts[:end]).lower() in tables:
+            return end
+    return 0
+
+
+_MOST_PARTS = 4
+"""The most parts a relation's name has: a catalog, a database, a schema and a table."""
+
+
+def _local(text: str, tables: Collection[str], paths: re.Pattern[str] | None = None) -> str:
+    """``text``, a line of markdown, with each relation the warehouse qualifies
+    (``shop.main.orders``) by the name the project gives it (``orders``), where ``tables`` holds
+    the qualified name: what a column is, in the model's words, not where the warehouse keeps it.
+    Only names in the pieces :func:`_pieces` says may be renamed are."""
+    if not tables:
+        return text
+
+    def chain(match: re.Match[str]) -> str:
+        end = _qualified(match[0], tables)
+        return '.'.join(_PART.findall(match[0])[end - 1 :]) if end else match[0]
+
+    pieces = _pieces(text, paths)
+    return ''.join(_CHAIN.sub(chain, part) if kind == 'names' else part for part, kind in pieces)
+
+
+def _named(texts: list[str], tables: Collection[str], paths: Collection[str]) -> list[str]:
+    """``texts``, markdown shown together, with relations by the project's names (:func:`_local`),
+    outside fenced blocks and the paths of ``paths``. A relation named where it cannot be renamed
+    for certain (:func:`_pieces`), or escaped by :func:`prose`, keeps its qualified name in all of
+    them, so it is named one way."""
+    if not tables:
+        return texts
+    # A path in a directory is no name (:data:`_CHAIN`); one at the root may begin with a relation's.
+    rooted = {f for p in paths if '/' not in p and _qualified(p, tables) for f in (p, prose(p))}
+    skip = re.compile('|'.join(map(re.escape, sorted(rooted, key=len, reverse=True)))) if rooted else None
+    shown: list[list[tuple[str, bool]]] = []
+    for text in texts:
+        fenced, lines = False, []
+        for line in text.split('\n'):
+            if _FENCE.match(line):
+                fenced = not fenced
+            lines.append((line, fenced))
+        shown.append(lines)
+    kept = set(tables)
+    for line, inside in (line for lines in shown for line in lines):
+        for part, kind in [] if inside else _pieces(line, skip):
+            if kind == 'text':
+                continue
+            # A name prose escapes (an underscore at its edge) is not found as a name.
+            plain = {m[0] for m in _CHAIN.finditer(part)}
+            for match in _CHAIN.finditer(part.replace('\\_', '_')):
+                end = _qualified(match[0], kept)
+                if end and (kind == 'unsure' or match[0] not in plain):
+                    kept.discard('.'.join(p.strip('"') for p in _PART.findall(match[0])[:end]).lower())
+    return [
+        '\n'.join(line if inside else _local(line, kept, skip) for line, inside in lines) for lines in shown
+    ]
 
 
 _LISTS = {'partition_by': 'partitions by', 'order': 'orders by', 'group': 'groups by'}
 
 
-def _changed_filter(noun: str, before: str, after: str) -> str | None:
-    """A filter that reads otherwise at the head, said exactly in a few words, or None."""
+def _changed_filter(label: str, before: str, after: str, many: bool = False) -> str | None:
+    """A filter of the clause ``label`` that reads otherwise at the head, said exactly in a few
+    words of one number or of ``many``, or None."""
     from sqlglot import exp
+
+    noun = _noun(label, many)
+    # What the condition is on, as the noun has it: rows or groups are the number's own.
+    owned = noun if noun.startswith('the ') else f'{"their" if many else "its"} {noun}'
 
     was, now = _parsed(before, None), _parsed(after, None)
     if was is None or now is None:
@@ -764,19 +1631,20 @@ def _changed_filter(noun: str, before: str, after: str) -> str | None:
     )
     gained = [c for c in second if c not in first]
     lost = [c for c in first if c not in second]
-    if gained and not lost and all(_fits(c, BRIEF) for c in gained):
+    # What is shown is shown whole, so it is what must fit.
+    if gained and not lost and len(''.join(gained)) <= BRIEF:
         return f'{noun} now also need {" and ".join(code(c) for c in gained)}'
-    if lost and not gained and all(_fits(c, BRIEF) for c in lost):
+    if lost and not gained and len(''.join(lost)) <= BRIEF:
         return f'{noun} no longer need {" and ".join(code(c) for c in lost)}'
     if len(gained) != 1 or len(lost) != 1:
         return None
-    if _fits(gained[0] + lost[0], BRIEF):
+    if len(gained[0] + lost[0]) <= BRIEF:
         return f'{noun} now need {code(gained[0])} (was {code(lost[0])})'
     part = _part(lost[0], gained[0], None)
-    if part is not None and part[0] and part[1] and _fits(part[0] + part[1], BRIEF):
-        return f'the condition on its {noun} has {code(part[1])} where it had {code(part[0])}'
+    if part is not None and part[0] and part[1] and len(part[0] + part[1]) <= BRIEF:
+        return f'the condition on {owned} has {code(part[1])} where it had {code(part[0])}'
     listed = _listed_part(_parsed(lost[0], None), _parsed(gained[0], None))
-    return f'the condition on its {noun} {listed}' if listed is not None else None
+    return f'the condition on {owned} {listed}' if listed is not None else None
 
 
 def _listed_part(was: Any, now: Any) -> str | None:
@@ -800,7 +1668,7 @@ def _listed_part(was: Any, now: Any) -> str | None:
             rest[1].set(key, None)
             items = gained or lost
             text = ', '.join(n.sql(comments=False) for n in items)
-            if (gained and lost) or rest[0] != rest[1] or not _fits(text, BRIEF):
+            if (gained and lost) or rest[0] != rest[1] or len(text) > BRIEF:
                 return None
             return f'now also {verb} {code(text)}' if gained else f'no longer {verb} {code(text)}'
     return None
@@ -909,6 +1777,21 @@ class Review:
     """The last of :attr:`unchecked`, those of a model that could not be read at one side, each as
     the number's name, the models it is computed from with the side each could not be read at, and
     whether its rows alone were not checked (its formula was)."""
+    tables: set[str] = field(default_factory=set, repr=False, compare=False)
+    """The relations of the graph by the names the warehouse qualifies them with, lower case,
+    whose last part names no other relation, qualified or not: the comment names them by that
+    part, as the models do."""
+    _said: dict[tuple[tuple[str, ...], ...], _Rows] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    """What a change does to rows, by the conditions it removes, adds and moves: worked out once
+    for the numbers of this review that share them, and kept as long as the review."""
+
+    def _share(self) -> None:
+        """Let the numbers of the review work out what the change does to their rows once for
+        all of them that share the same conditions (:meth:`MeaningChange._rows`)."""
+        for change in self.changes:
+            change._said = self._said
 
     @property
     def quiet(self) -> bool:
@@ -1006,6 +1889,7 @@ class Review:
         numbers computed in the SQL whose kind of change is most often a real one, each with what
         the change does to it, then how many more may change; first, the models that could not be
         read, and never an all clear while one could not."""
+        self._share()
         declared, inferred = self.declared, self.inferred
         breaking = len(self.breaking)
         broken = f'{breaking} breaking change{"s" if breaking != 1 else ""}' if breaking else ''
@@ -1133,12 +2017,8 @@ class Review:
         columns = f'{reached} column{"s" if reached != 1 else ""}'
         if len(self.rows) == 1:
             row = self.rows[0]
-            said = _filter_changes(row['removed'], row['added'])
-            conditions = [*row['removed'], *row['added']]
-            exact = (
-                len(said) == 1 and said[0] is not None and all(_condition(c) == 'filter' for c in conditions)
-            )
-            what = f': {said[0]}' if exact else ''
+            said = _exact(row['removed'], row['added'])
+            what = f': {said}' if said is not None else ''
             return f'row logic changed in {code(row["relation"])}{what}, which reaches {columns}; check the numbers computed over its rows'
         names = ', '.join(code(r['relation']) for r in self.rows[:3]) + (
             f' and {len(self.rows) - 3} more' if len(self.rows) > 3 else ''
@@ -1170,10 +2050,28 @@ class Review:
         collapsed the numbers Konstruct proposes from the SQL that may change meaning, one line
         each; and last, counted in one line and collapsed beneath it, the numbers computed past a
         model that could not be read."""
+        return self._markdown()[0]
+
+    def _paths(self) -> set[str]:
+        """The files the review names: those of the change, and those on each number's way."""
+        found = {str(r['path']) for r in [*self.rows, *self.unreadable]}
+        found |= {f for c in self.changes for f in c.files}
+        if self.diff is not None:
+            found |= {*self.diff.files, *(r.path for r in self.diff.relations)}
+        return found
+
+    def _markdown(self, after: str = '', pointing: bool = True) -> tuple[str, str]:
+        """:meth:`markdown`, and ``after``, markdown shown below it, with relations named alike in
+        both (:func:`_named`). Where ``pointing``, a filter too long to show points to the
+        engineers' details, unless the markdown is cut inside them."""
+        self._share()
+        below = after
         detail = self.diff.summary() if self.diff is not None else ''
         if self.quiet:
             listed = _listed(self.diff) if self.diff is not None else ''
-            return f'**Konstruct:** no business number changes meaning{f" ({listed})" if listed else ""}.\n'
+            quiet = f'**Konstruct:** no business number changes meaning{f" ({listed})" if listed else ""}.\n'
+            text, after = _named([quiet, after], self.tables, self._paths())
+            return text, after
         lines = [f'### Konstruct: {self.title()}', '']
         if self.unread and self.changes:
             lines += [f'**Not checked:** {self._unread()}.', '']
@@ -1212,17 +2110,22 @@ class Review:
         for text in proposed:
             lines.append(f'- **Not checked:** {prose(text)}.')
         for row in self.rows:
-            said = [p for p in _filter_changes(row['removed'], row['added']) if p is not None]
-            what = (
-                '; '.join(said)
-                if said and len(said) == len(_filter_changes(row['removed'], row['added']))
-                else 'a join or filter condition changed'
-            )
+            shows = 'the column-level changes show {}' if pointing and self.diff is not None else ''
+            said = _rows(tuple(row['removed']), tuple(row['added']), ()).lines(False, shows)
             count = int(row['columns'])
+            columns = f'{count} column{"s" if count != 1 else ""}'
+            where = f'in {code(row["relation"])} ({code(row["path"])})'
+            if len(said) <= 1:
+                what = said[0] if said else 'a condition on its rows changes'
+                lines.append(
+                    f'- **Rows:** {where}, {what}; it reaches {columns}, and no number listed here shows it.'
+                )
+                continue
             lines.append(
-                f'- **Rows:** in {code(row["relation"])} ({code(row["path"])}), {what}; it reaches '
-                f'{count} column{"s" if count != 1 else ""}, and no number listed here shows it.'
+                f'- **Rows:** {where}, the conditions on its rows change; they reach {columns}, '
+                'and no number listed here shows them:'
             )
+            lines += [f'  - {p}' for p in said]
         if self.unreadable or proposed or self.rows:
             lines.append('')
         for item in self.breaking:
@@ -1250,7 +2153,7 @@ class Review:
             lines += ['', '</details>', '']
         possible = [c for c in self.changes if not c.declared and all(c is not u for u in unmoved)]
         if possible:
-            lines += self._possible(possible, bool(declared), max(LISTED - len(shown), 0))
+            lines += self._possible(possible, bool(declared), max(LISTED - len(shown), 0), pointing)
         engineers = self._engineers(detail)
         if engineers:
             lines += [
@@ -1267,23 +2170,30 @@ class Review:
         else:
             ran = f'for the data effect, run {code(self.command)}'
         lines.append(f'<sub>Konstruct compared {code(self.base)} with {code(self.head)}; {ran}.</sub>')
-        return fitted(
-            '\n'.join(lines) + '\n',
-            LIMIT,
-            '<sub>The rest is cut, as a pull request comment holds no more; `konstruct review` prints it whole.</sub>',
-        )
+        text, after = _named(['\n'.join(lines) + '\n', after], self.tables, self._paths())
+        cut = '<sub>The rest is cut, as a pull request comment holds no more; `konstruct review` prints it whole.</sub>'
+        found = fitted(text, LIMIT, cut)
+        if pointing and not _holds(text, found):
+            return self._markdown(below, False)
+        return found, after
 
     def comment(self, gate: Gate | None = None, limit: int = COMMENT, more: str | None = None) -> str:
         """The pull request comment: the review as :meth:`markdown` gives it, then the gate's result
         when it failed or there is something to review, within ``limit`` characters. The review is
         cut first, at a line outside any fenced block, with each collapsed section it leaves open
         closed; then the gate's findings; and a line then says the rest is in the job summary, at
-        ``more`` when given."""
-        review = self.markdown()
+        ``more`` when given. A filter too long to show points to the engineers' details only where
+        the comment holds them whole."""
         shown = gate.markdown() if gate is not None and (not gate.passed or not self.quiet) else ''
+        found, review = self._comment(shown, limit, more, True)
+        return found if _holds(review, found) else self._comment(shown, limit, more, False)[0]
+
+    def _comment(self, gate: str, limit: int, more: str | None, pointing: bool) -> tuple[str, str]:
+        """:meth:`comment` with the gate's findings ``gate``, and the review it cuts."""
+        review, shown = self._markdown(gate, pointing)
         whole = f'{review.rstrip()}\n\n{shown}' if shown else review
         if len(whole) <= limit:
-            return whole
+            return whole, review
         rest = (
             f'<sub>The rest is in the [job summary]({more}).</sub>'
             if more
@@ -1292,22 +2202,30 @@ class Review:
         room = limit - len(rest) - 4
         if shown:
             shown = fitted(shown, max(room - len(review) - 2, room // 2))
-            review = fitted(review, room - len(shown) - 2)
-            return f'{review.rstrip()}\n\n{shown.rstrip()}\n\n{rest}\n'
-        return f'{fitted(review, room).rstrip()}\n\n{rest}\n'
+            kept = fitted(review, room - len(shown) - 2)
+            return f'{kept.rstrip()}\n\n{shown.rstrip()}\n\n{rest}\n', review
+        return f'{fitted(review, room).rstrip()}\n\n{rest}\n', review
 
-    def _possible(self, possible: list[MeaningChange], other: bool, room: int) -> list[str]:
-        """The numbers Konstruct proposes from the SQL that may change meaning: the first ``room``
-        listed one line each, and the rest by model, collapsed."""
+    def _possible(
+        self, possible: list[MeaningChange], other: bool, room: int, pointing: bool = True
+    ) -> list[str]:
+        """The numbers Konstruct proposes from the SQL that may change meaning: in ``room`` lines,
+        numbers alike sharing one (:func:`_together`), and the rest by model, collapsed; filters
+        too long to show point to the engineers' details where ``pointing``."""
         count = len(possible)
         label = (
             f'{count}{" other" if other else ""} number{"s" if count != 1 else ""} computed in the SQL may '
             'change meaning (proposed by Konstruct, check each)'
         )
-        visible, rest = possible[:room], possible[room:]
+        # Numbers that share a line are cut together, never split between the list and the rest.
+        groups = _together(possible, {name for name, _, rows in self.past_unread if rows})
+        visible = groups[:room]
+        # Past SHARED names, a line counts the rest of its numbers, listed with those not listed.
+        rest = [c for members in visible for c in members[SHARED:]]
+        rest += [c for members in groups[room:] for c in members]
         lines: list[str] = []
         if visible:
-            lines += [f'**{label}:**', '', *(f'- {self._line(c)}' for c in visible), '']
+            lines += [f'**{label}:**', '', *self._grouped(visible, pointing), '']
         if rest:
             lines += self._by_model(rest, f'{len(rest)} more' if visible else label)
         return lines
@@ -1336,13 +2254,28 @@ class Review:
             found += f' Shown on {prose(", ".join(r.name for r in change.readers))}.'
         return found
 
-    def _line(self, change: MeaningChange) -> str:
-        """A number Konstruct proposes from the SQL, in one line: its short name, its model and
-        what the change may do to it."""
-        model = f' ({code(change.model)})' if change.model else ''
-        found = f'**{prose(change.short)}**{model}: {change.brief()}'
-        moved = change.movement()
-        return found + (f'; {prose(moved)}' if moved else '') + '.'
+    def _grouped(self, groups: list[list[MeaningChange]], pointing: bool = True) -> list[str]:
+        """Numbers Konstruct proposes from the SQL, grouped by :func:`_together`, as list items: what
+        the change does to each group said once (:meth:`MeaningChange.reasons`), each condition
+        on a line of its own when several change, and the first :data:`SHARED` numbers named; a
+        number whose data moved on its own, with how it moved."""
+        lines: list[str] = []
+        for members in groups:
+            many = len(members) > 1
+            parts, conditions = members[0].reasons(many, pointing)
+            listed = len(conditions) > 1
+            header = [f'the conditions on {"their" if many else "its"} rows change']
+            said = [*parts, *(header if listed else conditions)]
+            if many and (parts or not listed):
+                said[0] = _each(said[0])
+            moved = None if many else members[0].movement()
+            if moved:
+                said.append(prose(moved))
+            more = len(members) - SHARED
+            names = _members(members[:SHARED]) + (f', and {more} more listed below' if more > 0 else '')
+            lines.append(f'- {names}: {"; ".join(said)}{":" if listed else "."}')
+            lines += [f'  - {c}' for c in conditions] if listed else []
+        return lines
 
     def _rest(self, rest: list[MeaningChange], label: str) -> list[str]:
         """``rest`` collapsed under ``label``, one line each, or past :data:`LISTED`, by model."""
@@ -1367,18 +2300,22 @@ class Review:
     def _engineers(self, detail: str) -> list[str]:
         lines: list[str] = []
         if self.diff is not None and not detail.startswith('No change'):
-            lines += [
-                f'**Column-level changes:** {prose(detail)}',
-                '',
-                _table(self.diff.markdown().split('\n', 1)[1].strip()),
-            ]
+            added, table = _added(self.diff)
+            lines += [f'**Column-level changes:** {prose(detail)}', '']
+            lines += [*added, *([''] if added else []), table]
+        # Numbers composed down to the same sentences are said once, the first SHARED named.
+        composed: dict[tuple[str, ...], list[MeaningChange]] = {}
         for change in self.changes:
             if change.english:
-                lines += [
-                    *([''] if lines else []),
-                    f'**{prose(change.name)}**, composed down to its sources:',
-                ]
-                lines += [f'- {prose(_unlabelled(e))}' for e in change.english]
+                composed.setdefault(tuple(change.english), []).append(change)
+        for english, changes in composed.items():
+            names = [f'**{prose(c.name)}**' for c in changes[:SHARED]]
+            listed = f'{", ".join(names[:-1])} and {names[-1]}' if len(names) > 1 else names[0]
+            if len(changes) > SHARED:
+                listed = f'{", ".join(names)}, and {len(changes) - SHARED} more'
+            each = 'each composed down to its sources' if len(changes) > 1 else 'composed down to its sources'
+            lines += [*([''] if lines else []), f'{listed}, {each}:']
+            lines += [f'- {_spans(_unlabelled(e))}' for e in english]
         if self.notes:
             lines += [*([''] if lines else []), 'Notes:', '', *(f'- {prose(n)}' for n in self.notes)]
         return lines
@@ -1400,6 +2337,17 @@ class Review:
 
     def __str__(self) -> str:
         return self.text()
+
+
+_ENGINEERS = '<details><summary>For engineers:'
+"""How the engineers' details, which a filter too long to show points to, start."""
+
+
+def _holds(whole: str, cut: str) -> bool:
+    """Whether ``cut``, ``whole`` as a comment holds it, holds the engineers' details of ``whole``
+    whole, or ``whole`` has none."""
+    start = whole.find(_ENGINEERS)
+    return start < 0 or whole[start : whole.find('\n</details>', start)] in cut
 
 
 _FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
@@ -1496,7 +2444,7 @@ def _said(change: MeaningChange) -> str:
     kept = [found for p in change.plain if (found := _short(_unlabelled(p), SENTENCE)) is not None]
     if not kept:
         return change.brief()
-    said = prose('; '.join(kept))
+    said = '; '.join(_spans(k) for k in kept)
     return said + ('; and more, too long to show here' if len(kept) < len(change.plain) else '')
 
 
@@ -1537,8 +2485,9 @@ def _models(count: int, kind: str = 'changed') -> str:
 
 def _unmark(line: str) -> str:
     """A markdown line as plain text."""
-    line = line.replace('**', '').replace('&lt;', '<').replace('&gt;', '>').replace('&#64;', '@')
-    line = line.replace('\\[', '[').replace('\\]', ']').replace('\\\\', '\\').replace('&amp;', '&')
+    line = line.replace('**', '').replace(_JOINER, '').replace('&lt;', '<').replace('&gt;', '>')
+    line = line.replace('&#64;', '@').replace('\\[', '[').replace('\\]', ']').replace('\\~', '~')
+    line = line.replace('\\\\', '\\').replace('&amp;', '&')
     return re.sub(r'`+ ?([^`]*?) ?`+', r'\1', line)
 
 
@@ -1889,6 +2838,11 @@ def review(
         head_commit=head_commit,
         diff=changed,
     )
+    # A relation is named by its last part only where no other relation has that name, qualified
+    # or not, at the head or, removed by the change, at the base.
+    names = {str(n.relation or n.name).lower() for n in graph.relations()}
+    names |= {r.label.lower() for r in changed.relations if r.status == 'removed'}
+    result.tables = _unique_tables(names)
     has_seeds = any(n.kind == 'seed' and 'dbt' in n.origins for n in graph.relations())
     data = '--seeds' if has_seeds else '--warehouse FILE'
     result.command = f'konstruct verify --effect --base {result.base} {data}'
@@ -2332,6 +3286,33 @@ _ESCAPED = re.compile(r'(?<=[\w"])%(?:2e|22)(?=[\w"])', re.IGNORECASE)
 """A dot or a double quote as a reading's label escapes it inside a name (``orders%2eid``)."""
 
 
+def _added(diff: Diff) -> tuple[list[str], str]:
+    """The columns ``diff`` adds with nothing downstream, as one line for each relation with
+    every name, and the column-level table without them: a row for each would be empty but for
+    its name."""
+    from konstruct.analysis.diff import code_cell
+
+    lines, rows = [], set()
+    for relation in diff.relations:
+        added = [
+            c.column for c in relation.columns if c.change == 'added' and not (c.impact or {}).get('total')
+        ]
+        if not added:
+            continue
+        count = len(added)
+        names = ', '.join(code(c) for c in added[:ADDED])
+        more = f' and {count - ADDED} more' if count > ADDED else ''
+        lines.append(
+            f'- {count} column{"s" if count != 1 else ""} added to {code(relation.label)}: {names}{more}'
+        )
+        rows |= {f'| {code_cell(f"{relation.label}.{c}")} | added |  |  |' for c in added}
+    kept = [line for line in diff.markdown().split('\n')[1:] if line not in rows]
+    table = _table('\n'.join(kept).strip())
+    # A table left with its header alone says nothing.
+    table = re.sub(r'^\| Column \| Change \| Detail \| Downstream \|\n\|[-|]+\|(?:\n\n|\n?$)', '', table)
+    return lines, table
+
+
 def _table(markdown: str) -> str:
     """The column-level review as a reader is shown it (:func:`_unlabelled`), without SQL
     comments, and without a row whose two sides then read alike or a condition removed and added
@@ -2424,7 +3405,16 @@ def _meaning(
     steps = _deciding(was, now, dialect)
     old_rows = _condition_keys(was.get('rows'), renumbered, steps)
     new_rows = _condition_keys(now.get('rows'), renumbered, steps)
+    old_rows = _aligned(
+        tuple(old_rows), tuple(new_rows), str(was.get('formula') or ''), str(now.get('formula') or '')
+    )
     removed, added = [r for r in old_rows if r not in new_rows], [r for r in new_rows if r not in old_rows]
+    # What else at both sides reads a relation, so may drop the rows a join finds no match in it.
+    rejecting = tuple(
+        sorted(_rejecting(plain.sql(_plain(r)) for r in old_rows if r in new_rows))
+        if any(' JOIN' in _clause(r) for r in (*removed, *added))
+        else ()
+    )
     if changed is not None:
         # A model the change renames, read word for word under its new name, joins the same rows.
         removed, added = _renamed(removed, added, graph, changed)
@@ -2508,6 +3498,7 @@ def _meaning(
         rows_removed=removed,
         rows_added=added,
         rows_moved=moved,
+        rejecting=rejecting,
         columns=[str(c) for c in facts.get('columns') or []],
         unit=unit,
         definition=_definition(graph, change),
@@ -2793,6 +3784,51 @@ def _renumbered(was: Any, now: Any) -> frozenset[str]:
     )
 
 
+_READ_AS = re.compile(r'(["`]?)(?<![\w$])([A-Za-z_][\w$]*)#(?=[\d(])((?:\d+(?:/\d+)*)?(?:\([^()"`]*\))*)\1')
+"""A table named with a reading of it (:data:`_LABEL`), with the reading apart."""
+
+
+@functools.lru_cache(maxsize=1024)
+def _aligned(was: tuple[str, ...], now: tuple[str, ...], formula: str, then: str) -> list[str]:
+    """``was``, a number's conditions at the base, with the readings of each relation read as often
+    at both sides, more than once, numbered as they match ``now`` best: how Konstruct numbers two
+    readings of one relation can change with the query around them, so the same join of each
+    would read as another. Readings are renumbered only where the base's formula ``formula``,
+    renumbered alike, is the head's ``then``, or names no reading of the relation at either side,
+    as a self-join whose sides change places, read by its formula, joins other rows."""
+    from itertools import permutations
+
+    def readings(rows: Iterable[str]) -> dict[str, list[str]]:
+        found: dict[str, set[str]] = {}
+        for row in rows:
+            for match in _READ_AS.finditer(row):
+                found.setdefault(match[2], set()).add(match[3])
+        return {r: sorted(labels) for r, labels in found.items()}
+
+    def renumbered(text: str, relation: str, to: dict[str, str]) -> str:
+        return _READ_AS.sub(
+            lambda m: f'{m[1]}{m[2]}#{to.get(m[3], m[3])}{m[1]}' if m[2] == relation else m[0], text
+        )
+
+    before, after = readings(was), readings(now)
+    rows = list(was)
+    for relation, labels in before.items():
+        theirs = after.get(relation, [])
+        if not 1 < len(labels) == len(theirs) <= 4:
+            continue
+        named = any(f'{relation}#' in text for text in (formula, then))
+        best, fewest = rows, len(set(rows) ^ set(now))
+        for order in permutations(theirs):
+            to = dict(zip(labels, order, strict=True))
+            if named and renumbered(formula, relation, to) != then:
+                continue
+            found = [renumbered(r, relation, to) for r in rows]
+            if (differ := len(set(found) ^ set(now))) < fewest:
+                best, fewest = found, differ
+        rows = best
+    return rows
+
+
 def _condition_key(
     condition: str, renumbered: Collection[str] = frozenset(), steps: _Deciding | None = None
 ) -> str:
@@ -2813,13 +3849,13 @@ def _condition_key(
     if clause in _CONFIG:
         return ''
     body = _NUMBERED.sub(lambda m: m[2] if m[2] in renumbered else m[0], body)
-    if label.endswith('JOIN ON') and '(' not in body and ' BETWEEN ' not in body:
+    if label.endswith('JOIN ON') and '(' not in body and (found := _and_parts(body)) is not None:
         # A join of columns written the other way round is the same join.
         parts = [
             ' = '.join(sorted(sides))
             if len(sides := p.split(' = ')) == 2 and all(map(_BARE.match, sides))
             else p
-            for p in body.split(' AND ')
+            for p in found
         ]
         body = ' AND '.join(sorted(parts))
     return f'{label}{colon}{body}'
