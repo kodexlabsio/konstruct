@@ -393,6 +393,130 @@ def joined_reading(label: str) -> tuple[str, str | None]:
     return f'{match[1]} ON{sep}{before}', match[2]
 
 
+_ORDINALS = ('first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth')
+_READING = re.compile(r'(\d+)?((?:/\d+)*)(?:\((.+)\))?')
+
+
+def _ordinal(number: str) -> str:
+    value = int(number)
+    if 0 < value <= len(_ORDINALS):
+        return _ORDINALS[value - 1]
+    suffix = 'th' if 10 <= value % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(value % 10, 'th')
+    return f'{value}{suffix}'
+
+
+def reading_words(name: str) -> str:
+    """A relation's name as words, where it names one reading of a relation a query reads more
+    than once (see :func:`konstruct.core.graph.split_reading`): ``orders#2`` is ``the second
+    reading of orders``, ``orders#2/1`` the second reading through the first reference to the CTE
+    that reads it, ``orders#2/1/3`` through the first reference to one CTE and then the third to
+    another that reads that one, and ``orders#(base#1)`` orders as read through the first reading
+    of base."""
+    relation, reading = split_reading(name)
+    if not reading:
+        return relation
+    match = _READING.fullmatch(reading)
+    if match is None or not any(match.groups()):
+        return f'{relation} (reading {reading})'
+    number, path, through = match.groups()
+    text = f'the {_ordinal(number)} reading of {relation}' if number else relation
+    references = [_ordinal(r) for r in path.split('/') if r]
+    if len(references) == 1:
+        text += f', through the {references[0]} reference to its CTE'
+    elif references:
+        text += f', through the {references[0]} reference to one CTE' + ''.join(
+            f', then the {r} to another' for r in references[1:]
+        )
+    if through:
+        text += f', as read through {reading_words(through)}'
+    return text
+
+
+def reading_note(reading: str) -> str:
+    """Which reading of a relation ``reading`` (the part of its label after ``#``) names, in words
+    that follow the relation's name: ``2`` is ``second reading``, ``(stg_orders)`` ``read through
+    stg_orders`` and ``2/1`` ``second reading, through the first reference to its CTE``."""
+    match = _READING.fullmatch(reading)
+    if match is None or not any(match.groups()):
+        return f'reading {reading}'
+    number, path, through = match.groups()
+    parts = [f'{_ordinal(number)} reading'] if number else []
+    references = [_ordinal(r) for r in path.split('/') if r]
+    if len(references) == 1:
+        parts.append(f'through the {references[0]} reference to its CTE')
+    elif references:
+        parts.append(
+            f'through the {references[0]} reference to one CTE'
+            + ''.join(f', then the {r} to another' for r in references[1:])
+        )
+    if through:
+        parts.append(f'read through {reading_words(through)}')
+    return ', '.join(parts)
+
+
+_PART = r'(?:[A-Za-z_][\w$]*|"[^"]*"|`[^`]*`)'
+_LABELLED = re.compile(
+    rf'((?:{_PART}\.)*)(["`]?)([A-Za-z_][\w$]*)#((?:\d+(?:/\d+)*)?(?:\([^()"`]*\))?)\2((?:\.{_PART})?)'
+)
+"""A name, with what qualifies it and the column after it, whose relation is labelled with a reading
+(``ecom."raw_orders#(stg_orders)".order_total``, ``"base#1".id``)."""
+_ESCAPED = re.compile(r'(?<=[\w"])%(?:2e|22)(?=[\w"])', re.IGNORECASE)
+
+
+def readable(text: str) -> str:
+    """``text``, SQL that Konstruct wrote, with each relation labelled with a reading named in words
+    after the column it qualifies: ``ecom."raw_orders#(stg_orders)".order_total`` is
+    ``ecom.raw_orders.order_total (read through stg_orders)``. The label tells readings apart in a
+    formula, which locks, identities and graph.json keep; this is how text shows one to a reader."""
+    if '#' not in text:
+        return text
+
+    def worded(match: re.Match[str]) -> str:
+        prefix, _, name, reading, column = match.groups()
+        if not reading:
+            return match[0]
+        note = _ESCAPED.sub(lambda m: '.' if m[0].lower() == '%2e' else '"', reading_note(reading))
+        return f'{prefix}{name}{column} ({note})'
+
+    return _LABELLED.sub(worded, text)
+
+
+_CLAUSE_WORDS = {
+    'WHERE': 'filtered by',
+    'HAVING': 'groups filtered by',
+    'QUALIFY': 'filtered after the window functions by',
+    'GROUP BY': 'grouped by',
+    'DISTINCT': 'made distinct on',
+    'DISTINCT ON': 'made distinct on',
+    'ORDER BY': 'ordered by',
+    'LIMIT': 'limited to',
+    'SELECT': 'selected',
+}
+STEP_WORDS = {'WINDOW': 'the window functions', 'LIMIT': 'the limit'}
+"""The steps of a query a condition can come before, in words."""
+
+
+def clause_words(label: str) -> tuple[str, str]:
+    """A condition's clause (``LEFT JOIN ON BEFORE WINDOW``) in plain words, and the steps of the
+    query it comes before: ``('left joined on', 'before the window functions')``. A clause with no
+    wording here (a dbt materialisation) is in lower case."""
+    base, _, before = label.partition(' BEFORE ')
+    base, reading = joined_reading(base)
+    if base in _CLAUSE_WORDS:
+        words = _CLAUSE_WORDS[base]
+    elif base.endswith((' JOIN ON', ' JOIN WHERE')) or base in ('JOIN ON', 'JOIN WHERE'):
+        join, _, kind = base.rpartition(' ')
+        words = join.lower().removesuffix('join') + 'joined'
+        if reading is not None:
+            words += f' to {readable(reading)}'
+        words += ' on' if kind == 'ON' else ' where'
+    else:
+        words = base.lower()
+    steps = [STEP_WORDS.get(s, s.lower()) for s in before.split(', ') if s]
+    after = f'before {" and ".join(steps)}' if steps else ''
+    return words, after
+
+
 def split_condition(text: str) -> tuple[str, str]:
     """A recorded condition as its clause and its SQL: ``WHERE: a > 0`` gives ``('WHERE', 'a > 0')``.
     A condition with no clause gives an empty one."""

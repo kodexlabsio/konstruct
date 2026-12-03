@@ -180,16 +180,36 @@ def _type(entry: Item) -> Cell:
 
 
 def _conditions(style: Style, values: Sequence[str], *, indent: int = 2) -> Lines:
-    """Join, filter and grouping conditions, the clause aligned and the SQL highlighted."""
-    from konstruct.analysis.explain import split_condition
+    """Join, filter and grouping conditions, the clause in words and aligned, the SQL highlighted,
+    and the steps of the query it comes before after it."""
+    from konstruct.analysis.explain import clause_words, split_condition
 
-    split = [split_condition(v) for v in values]
-    width = max((len(p) for p, _ in split), default=0)
+    split = [
+        (clause_words(clause) if clause else ('', ''), rest) for clause, rest in map(split_condition, values)
+    ]
+    width = max((width_of(words) for (words, _), _ in split), default=0)
     lines: Lines = []
-    for clause, rest in split:
-        lead = Text(' ' * indent, (clause.ljust(width), 'keyword'), '  ' if clause else '')
-        lines += wrap(style, sql(rest), first=lead, hanging=indent + width + 2)
+    for (words, after), rest in split:
+        lead = Text(' ' * indent, (words.ljust(width), 'keyword'), '  ' if words else '')
+        body = sql(rest)
+        if after:
+            body.append('  ').append((f'({after})', 'dim'))
+        lines += wrap(style, body, first=lead, hanging=indent + width + 2)
     return lines
+
+
+def _condition(condition: str) -> Text:
+    """One recorded condition on a line: its clause in words, its SQL, and the steps of the query it
+    comes before (``grouped by orders.id  (before the window functions)``)."""
+    from konstruct.analysis.explain import clause_words, split_condition
+
+    clause, rest = split_condition(condition)
+    words, after = clause_words(clause) if clause else ('', '')
+    text = Text((words, 'keyword'), ' ') if words else Text()
+    text.append(sql(rest))
+    if after:
+        text.append('  ').append((f'({after})', 'dim'))
+    return text
 
 
 def _items(style: Style, entries: Sequence[Item], *, depth: bool = True) -> Lines:
@@ -626,7 +646,6 @@ _CHANGE_ROLES = {'added': 'ok', 'removed': 'error', 'changed': 'warn'}
 
 
 def diff_lines(result: Diff, style: Style) -> Lines:
-    from konstruct.analysis.explain import split_condition
 
     files = len(result.source_files)
     lines = [
@@ -667,11 +686,8 @@ def diff_lines(result: Diff, style: Style) -> Lines:
             lines += impact(change.impact)
         for sign, conditions in (('+', relation.conditions_added), ('-', relation.conditions_removed)):
             for condition in conditions:
-                clause, rest = split_condition(condition)
                 lead = Text(label('rows', 'accent'), (f'{sign} ', 'ok' if sign == '+' else 'error'))
-                if clause:
-                    lead.append((clause, 'keyword')).append(' ')
-                lines += wrap(style, sql(rest), first=lead, hanging=width + 4)
+                lines += wrap(style, _condition(condition), first=lead, hanging=width + 4)
         if relation.conditions_added or relation.conditions_removed:
             lines += impact(relation.rows_impact)
     for dag in result.dags:
@@ -905,7 +921,7 @@ def receipt_lines(result: Receipt, style: Style) -> Lines:
         lines += [blank(), Text((pin.column, 'strong'))]
         if pin.formula:
             lines += formula(style, pin.formula)
-        facts_: list[tuple[str, Cell]] = [('rows', c) for c in pin.conditions]
+        facts_: list[tuple[str, Cell]] = [('rows', _condition(c)) for c in pin.conditions]
         facts_ += [
             ('sources', ', '.join(pin.sources)),
             ('type', pin.type or ''),
@@ -958,8 +974,8 @@ def receipt_check_lines(result: ReceiptCheck, style: Style) -> Lines:
             for word, value in (('was', change.formula_before), ('now', change.formula_after)):
                 if value and ('formula' in change.reasons or word == 'was'):
                     lines += formula(style, value, indent=6, lead=f'{word}  ')
-            facts: list[tuple[str, Cell]] = [('condition +', c) for c in change.conditions_added]
-            facts += [('condition -', c) for c in change.conditions_removed]
+            facts: list[tuple[str, Cell]] = [('condition +', _condition(c)) for c in change.conditions_added]
+            facts += [('condition -', _condition(c)) for c in change.conditions_removed]
             facts += [('source +', c) for c in change.sources_added]
             facts += [('source -', c) for c in change.sources_removed]
             facts += [
@@ -1321,8 +1337,9 @@ def conflicts_lines(result: Conflicts, style: Style) -> Lines:
             if difference.side:
                 who = f' only in {conflict.a.label if difference.side == "a" else conflict.b.label}'
             lead = Text('    ', ('- ', 'dim'), (difference.kind, 'warn'), f'{who}: ')
-            clause, rest = split_condition(difference.detail)
-            body = Text((clause, 'keyword'), ' ', sql(rest)) if clause else Text(difference.detail)
+            clause, _ = split_condition(difference.detail)
+            # A clause of the SQL (``WHERE``) is worded as conditions are; other details are prose.
+            body = _condition(difference.detail) if clause and clause.isupper() else Text(difference.detail)
             if difference.path:
                 body.append((f'  ({difference.path})', 'dim'))
             lines += wrap(style, body, first=lead, hanging=6)
