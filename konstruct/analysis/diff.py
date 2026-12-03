@@ -37,8 +37,11 @@ from konstruct.semantics.definitions import FILE_NAMES as DEFINITION_FILES
 # The SQL parser and Jinja are imported where versions are compared, not here: the hook and the
 # laws read the base commit through this module's git functions alone.
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from konstruct.core.sql import StatementLineage
     from konstruct.inputs.jinja import Renderer
+    from konstruct.inputs.packages import Package
     from konstruct.interfaces.layout import Style
 
 
@@ -928,9 +931,13 @@ def _configured_target(root: Path) -> str | None:
 
 class Context:
     """What comparing versions of a project's files needs: the graph's schema and dialect, and
-    each dbt model's manifest entry and Jinja renderer."""
+    each dbt model's manifest entry and Jinja renderer. ``packages`` are the dbt packages
+    Konstruct fetched for a project, by its resolved directory, which both sides of a model are
+    rendered with; a project not among them reads those in its ``dbt_packages/``."""
 
-    def __init__(self, graph: Graph, root: Path) -> None:
+    def __init__(
+        self, graph: Graph, root: Path, packages: Mapping[Path, Sequence[Package]] | None = None
+    ) -> None:
         from konstruct.inputs.jinja import Renderer
 
         self.graph = graph
@@ -958,6 +965,7 @@ class Context:
                 manifest,
                 macro_paths=project.macro_paths,
                 target_name=dbt.target_name(project, configured),
+                packages=(packages or {}).get(project.root.resolve()),
             )
             for node_id, item in manifest.get('nodes', {}).items():
                 self.manifests[node_id] = manifest
@@ -1017,8 +1025,16 @@ class Context:
         )
 
 
-def diff(graph: Graph, root: Path, *, base: str | None = None, head: str | None = None) -> Diff:
-    """Compare ``base`` (default: the merge base with main) with ``head`` (default: the working tree)."""
+def diff(
+    graph: Graph,
+    root: Path,
+    *,
+    base: str | None = None,
+    head: str | None = None,
+    packages: Mapping[Path, Sequence[Package]] | None = None,
+) -> Diff:
+    """Compare ``base`` (default: the merge base with main) with ``head`` (default: the working
+    tree), rendering dbt models with ``packages`` where a project has them (:class:`Context`)."""
     repository = Path(run_git(root, 'rev-parse', '--show-toplevel').strip())
     given_base, given_head = base, head
     base, base_dated = _resolve(root, base) if base else (default_base(root), False)
@@ -1031,7 +1047,7 @@ def diff(graph: Graph, root: Path, *, base: str | None = None, head: str | None 
         base_commit=base if base_dated else None,
         head_commit=head if head_dated else None,
     )
-    context = Context(graph, root)
+    context = Context(graph, root, packages)
     prefix = root.resolve().relative_to(repository.resolve())
     by_path: dict[str, list[Node]] = {}
     for node in graph.nodes.values():
