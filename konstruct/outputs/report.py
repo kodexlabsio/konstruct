@@ -9,12 +9,16 @@ from pathlib import Path
 
 from konstruct.core import jsonio
 from konstruct.core.graph import RELATION_KINDS, Graph, Node
+from konstruct.outputs.brief import one_line
 
 LIST_LIMIT = 50
 LISTED_WARNINGS = 10
 """The most warnings REPORT.md lists whole; more are counted by kind, with a few of each."""
 EXAMPLES = 5
 """The warnings of each kind REPORT.md shows when it counts them by kind."""
+KINDS = 12
+"""The most kinds REPORT.md counts warnings under; past that, the fewest are counted under Other."""
+OTHER = 'Other'
 
 PROJECTS = 'How the dbt projects were read'
 """The kind of the warnings about a whole dbt project (``dbt: shop: ...``): a missing manifest or
@@ -138,35 +142,64 @@ def _bullets(graph: Graph, nodes: Iterable[Node], detail: bool = True) -> list[s
     return lines or ['None.']
 
 
-def warning_kind(warning: str) -> str:
+def input_names(graph: Graph) -> frozenset[str]:
+    """The inputs a warning's kind may name: those Konstruct knows, and the plugins that ran in
+    the build of ``graph``, by the names the plugin registry allows."""
+    from konstruct.inputs.ingestion import LOADER_OF
+    from konstruct.plugins.registry import NAME, RESERVED
+
+    ran = {
+        str(source.get('input'))
+        for source in graph.meta.get('sources') or []
+        if isinstance(source, dict) and NAME.match(str(source.get('input')))
+    }
+    return frozenset({*RESERVED, *LOADER_OF.values(), 'ontology', *ran})
+
+
+def _escaped(text: str) -> str:
+    """``text`` as plain text in a Markdown table cell or heading: on one line, with no control
+    or invisible character, and each punctuation character escaped, so none ends the cell or
+    starts emphasis, a link or HTML."""
+    return re.sub(r'([!-/:-@\[-`{-~])', r'\\\1', one_line(text))
+
+
+def warning_kind(warning: str, inputs: frozenset[str] = frozenset()) -> str:
     """The kind of a build warning, as REPORT.md counts it: one of :data:`WARNING_KINDS`, else
-    :data:`PROJECTS` for a warning about a whole dbt project (``dbt: shop: ...``), else what it is
-    about (``Other warnings about dbt models``, ``Warnings about ontology``), else ``Other``."""
+    :data:`PROJECTS` for a warning about a whole dbt project (``dbt: shop: ...``), else the input
+    it is about where that is one of ``inputs`` (:func:`input_names`), as ``Warnings about
+    airflow``, else :data:`OTHER`. A kind is never the repository's text: a warning's first word
+    can be a directory's name."""
     for name, pattern in WARNING_KINDS:
         if pattern.search(warning):
             return name
     head, colon, _ = warning.partition(': ')
     if not colon:
-        return 'Other'
+        return OTHER
     if head == 'dbt':
         return PROJECTS
     if head.startswith('dbt model '):
         return 'Other warnings about dbt models'
-    return f'Warnings about {head.split(" ")[0]}'
+    word = head.split(' ')[0]
+    return f'Warnings about {_escaped(word)}' if word in inputs else OTHER
 
 
-def warning_lines(warnings: list[str]) -> list[str]:
-    """The Warnings section's lines: each warning, those about a whole dbt project first, or past
-    :data:`LISTED_WARNINGS`, a count of each kind (:func:`warning_kind`), :data:`PROJECTS` first
-    and then most first, then the first few of each."""
+def warning_lines(warnings: list[str], inputs: frozenset[str] = frozenset()) -> list[str]:
+    """The Warnings section's lines: each warning on one line, those about a whole dbt project
+    first, or past :data:`LISTED_WARNINGS`, a count of each kind (:func:`warning_kind`),
+    :data:`PROJECTS` first and then most first, at most :data:`KINDS` of them, then the first few
+    of each."""
     if not warnings:
         return ['None.']
     if len(warnings) <= LISTED_WARNINGS:
-        return [f'- {w}' for w in sorted(warnings, key=lambda w: warning_kind(w) != PROJECTS)]
+        return [_listed(w) for w in sorted(warnings, key=lambda w: warning_kind(w, inputs) != PROJECTS)]
     kinds: dict[str, list[str]] = {}
     for warning in warnings:
-        kinds.setdefault(warning_kind(warning), []).append(warning)
+        kinds.setdefault(warning_kind(warning, inputs), []).append(warning)
     ordered = sorted(kinds.items(), key=lambda item: (item[0] != PROJECTS, -len(item[1]), item[0]))
+    if len(ordered) > KINDS:
+        kept = [item for item in ordered if item[0] != OTHER][: KINDS - 1]
+        named = {name for name, _ in kept}
+        ordered = [*kept, (OTHER, [w for name, found in ordered if name not in named for w in found])]
     lines = [
         f'{len(warnings)} warnings. graph.json lists them all.',
         '',
@@ -175,10 +208,16 @@ def warning_lines(warnings: list[str]) -> list[str]:
         *(f'| {name} | {len(found)} |' for name, found in ordered),
     ]
     for name, found in ordered:
-        lines += ['', f'### {name} ({len(found)})', '', *(f'- {w}' for w in found[:EXAMPLES])]
+        lines += ['', f'### {name} ({len(found)})', '', *(_listed(w) for w in found[:EXAMPLES])]
         if len(found) > EXAMPLES:
             lines.append(f'- and {len(found) - EXAMPLES} more (see graph.json)')
     return lines
+
+
+def _listed(warning: str) -> str:
+    """A warning as an item of the list: one line, whatever line breaks the repository's text in
+    it holds, with no link, image or HTML tag in it read as such."""
+    return f'- {one_line(warning, len(warning), prose=True)}'
 
 
 def render(graph: Graph) -> str:
@@ -328,7 +367,7 @@ def render(graph: Graph) -> str:
         '## Warnings',
         '',
     ]
-    lines += warning_lines(graph.warnings)
+    lines += warning_lines(graph.warnings, input_names(graph))
     return '\n'.join(lines) + '\n'
 
 
