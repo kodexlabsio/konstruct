@@ -547,9 +547,12 @@ class Artefact:
         keep: Callable[[list[Path]], Iterable[Path]] | None,
         variables: dict[str, Any] | None = None,
         target_name: str | None = None,
+        packages: Sequence[tuple[str, StrPath, Sequence[StrPath]]] | None = None,
+        dispatch: Sequence[tuple[str, Sequence[str]]] | None = None,
     ) -> dict[str, Any]:
         """Adds the manifest's models, seeds, snapshots, sources, exposures and tests to ``graph``
-        and returns what the build needs of them: ``models`` (node id, relation, SQL or None for a
+        and returns what the build needs of them (``packages`` and ``dispatch`` are as
+        :class:`Renderer` takes them): ``models`` (node id, relation, SQL or None for a
         template that did not render, whether dbt compiled it, upstream ids), ``unrendered`` (the
         raw text of those, by position) and ``tables`` for a plain reading of them, ``catalogued``,
         ``counts``, ``default_catalog``, ``default_schema`` and ``manifest_checksum``."""
@@ -564,8 +567,11 @@ def relation_name(name: str, dialect: str | None = None) -> str | None:
 
 @final
 class Renderer:
-    """Renders models of one dbt project, with its macros and its installed packages' macros, in a
-    sandbox that reads no file but the macros', runs no query and reaches no environment."""
+    """Renders models of one dbt project, with its macros and its packages' macros, in a sandbox
+    that reads no file but the macros', runs no query and reaches no environment. The packages are
+    those installed in ``dbt_packages/``, or ``packages``: each a name, the directory its files
+    are confined to and the folders of its macros. ``dispatch`` is the search order of each macro
+    namespace dbt_project.yml gives one, which ``adapter.dispatch`` follows."""
 
     adapter_type: str
     def __init__(
@@ -578,6 +584,8 @@ class Renderer:
         keep: Callable[[list[Path]], Iterable[Path]] | None = None,
         variables: dict[str, Any] | None = None,
         target_name: str | None = None,
+        packages: Sequence[tuple[str, StrPath, Sequence[StrPath]]] | None = None,
+        dispatch: Sequence[tuple[str, Sequence[str]]] | None = None,
     ) -> None: ...
     @staticmethod
     def bare() -> Renderer:

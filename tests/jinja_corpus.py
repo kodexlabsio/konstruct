@@ -1032,7 +1032,7 @@ CASES: dict[str, tuple[str, dict[str, str]]] = {
             'macros/a.sql': '{% macro a() %}A{% endmacro %}{% docs x %}doc{% enddocs %}',
         },
     ),
-    'pkg_macro_test_block_breaks_file': (
+    'pkg_macro_test_block_is_a_macro': (
         'select {{ a() }}',
         {
             'macros/a.sql': '{% macro a() %}A{% endmacro %}{% test t(model) %}select 1{% endtest %}',

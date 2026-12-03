@@ -20,7 +20,7 @@ from konstruct._core import Tree, read_artefact, relation_name
 from konstruct._core import file_identity as identity
 from konstruct.core import jsonio, yamlio
 from konstruct.core.graph import Graph, Node, NodeKind
-from konstruct.inputs.jinja import known_packages, project_vars
+from konstruct.inputs.jinja import dispatch_order, known_packages, project_vars
 
 log = logging.getLogger(__name__)
 
@@ -607,7 +607,17 @@ def load(
         graph.meta.setdefault('overviews', {})[project.name] = overview
     variables = project_vars(root, manifest.project_name(), known_packages(root, manifest.macro_packages()))
     found = manifest.load(
-        graph, catalog, project.name, root, graph_root, dialect, project.macro_paths, keep, variables, named
+        graph,
+        catalog,
+        project.name,
+        root,
+        graph_root,
+        dialect,
+        project.macro_paths,
+        keep,
+        variables,
+        named,
+        dispatch=dispatch_order(root),
     )
     models = [ModelSql(*row) for row in found['models']]
     if found['run_hooks']:

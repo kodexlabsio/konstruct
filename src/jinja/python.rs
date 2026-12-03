@@ -197,6 +197,49 @@ pub(crate) fn macro_text(
     Ok(texts.join("\n"))
 }
 
+/// A package Konstruct fetched itself: its name, the directory its files are confined to, and
+/// the folders of its macros.
+pub(crate) type Fetched = (String, PathBuf, Vec<PathBuf>);
+
+/// The names and macros of a project's packages, in the order they are read: those `given`, each
+/// read only within its own directory, or, with none given, those installed in the project's
+/// `dbt_packages/`, in sorted order and read as the project's own files are (through `keep`).
+pub(crate) fn package_macros(
+    py: Python<'_>,
+    root: &Path,
+    given: Option<Vec<Fetched>>,
+    keep: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<(String, String)>> {
+    if let Some(given) = given {
+        return given
+            .iter()
+            .map(|(name, directory, bases)| {
+                Ok((name.clone(), macro_text(py, directory, bases, None)?))
+            })
+            .collect();
+    }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(root.join("dbt_packages"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+        .iter()
+        .map(|package| {
+            let name = package
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Ok((name, macro_text(py, root, &[package.join("macros")], keep)?))
+        })
+        .collect()
+}
+
 fn text_of(item: &Bound<'_, PyAny>, key: &str) -> Option<String> {
     item.get_item(key)
         .ok()?
@@ -261,7 +304,7 @@ pub struct Renderer {
 #[pymethods]
 impl Renderer {
     #[new]
-    #[pyo3(signature = (project_root, manifest, *, adapter_type=None, macro_paths=None, keep=None, variables=None, target_name=None))]
+    #[pyo3(signature = (project_root, manifest, *, adapter_type=None, macro_paths=None, keep=None, variables=None, target_name=None, packages=None, dispatch=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -272,6 +315,8 @@ impl Renderer {
         keep: Option<Bound<'_, PyAny>>,
         variables: Option<Bound<'_, PyDict>>,
         target_name: Option<String>,
+        packages: Option<Vec<Fetched>>,
+        dispatch: Option<Vec<(String, Vec<String>)>>,
     ) -> PyResult<Self> {
         guarded(|| {
             let metadata = manifest
@@ -288,30 +333,7 @@ impl Renderer {
                 .filter(|text| !text.is_empty())
                 .or_else(|| from_metadata("adapter_type"))
                 .unwrap_or_else(|| "default".to_string());
-            let mut packages = Vec::new();
-            let packages_dir = project_root.join("dbt_packages");
-            if packages_dir.is_dir() {
-                let mut found: Vec<PathBuf> = std::fs::read_dir(&packages_dir)
-                    .map(|entries| {
-                        entries
-                            .flatten()
-                            .map(|e| e.path())
-                            .filter(|p| p.is_dir())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                found.sort();
-                for package in found {
-                    let name = package
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    packages.push((
-                        name,
-                        macro_text(py, &project_root, &[package.join("macros")], keep.as_ref())?,
-                    ));
-                }
-            }
+            let packages = package_macros(py, &project_root, packages, keep.as_ref())?;
             let bases = macro_paths.unwrap_or_else(|| vec![project_root.join("macros")]);
             let macros = Macros {
                 packages,
@@ -319,6 +341,7 @@ impl Renderer {
                 project_name: from_metadata("project_name"),
                 variables: variables_of(variables.as_ref())?,
                 target_name: target_or_prod(target_name),
+                dispatch: dispatch.unwrap_or_default(),
             };
             let engine = Engine::new(tables(manifest)?, &adapter_type, macros);
             Ok(Renderer {

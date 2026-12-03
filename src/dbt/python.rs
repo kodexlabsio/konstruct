@@ -13,7 +13,9 @@ use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PyString};
 
-use crate::jinja::python::{guarded, macro_text, target_or_prod, variables_of};
+use crate::jinja::python::{
+    Fetched, guarded, macro_text, package_macros, target_or_prod, variables_of,
+};
 use crate::jinja::{Macros, Renderer, Tables};
 use crate::json::tape::{Doc, Kind, Number, Tape};
 use crate::model::{Graph, Node};
@@ -922,7 +924,7 @@ impl Artefact {
     /// dbt compiled it, and its upstream ids), the tables a plain reading of the uncompiled ones
     /// needs, the nodes the catalog lists the columns of, the counts of each kind, the most common
     /// database and schema, and the manifest's invocation id.
-    #[pyo3(signature = (graph, catalog, project_name, root, graph_root, dialect, macro_paths, keep, variables=None, target_name=None))]
+    #[pyo3(signature = (graph, catalog, project_name, root, graph_root, dialect, macro_paths, keep, variables=None, target_name=None, packages=None, dispatch=None))]
     #[allow(clippy::too_many_arguments)]
     fn load<'py>(
         &self,
@@ -937,6 +939,8 @@ impl Artefact {
         keep: Option<Bound<'py, PyAny>>,
         variables: Option<Bound<'py, PyDict>>,
         target_name: Option<String>,
+        packages: Option<Vec<Fetched>>,
+        dispatch: Option<Vec<(String, Vec<String>)>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         guarded(|| {
             let doc = self.doc();
@@ -1061,6 +1065,8 @@ impl Artefact {
                             keep.as_ref(),
                             variables.as_ref(),
                             target_name.clone(),
+                            packages.clone(),
+                            dispatch.clone(),
                         )?);
                     }
                     let rendered = renderer.as_ref().and_then(|r| r.render(&raw).ok());
@@ -1243,6 +1249,7 @@ fn nonempty_or_none(doc: Doc<'_>, item: usize, key: &str) -> Option<String> {
 
 impl Artefact {
     /// The renderer of this manifest's project: its `ref` and `source` tables, and its macros.
+    #[allow(clippy::too_many_arguments)]
     fn renderer(
         &self,
         py: Python<'_>,
@@ -1251,6 +1258,8 @@ impl Artefact {
         keep: Option<&Bound<'_, PyAny>>,
         variables: Option<&Bound<'_, PyDict>>,
         target_name: Option<String>,
+        packages: Option<Vec<Fetched>>,
+        dispatch: Option<Vec<(String, Vec<String>)>>,
     ) -> PyResult<Renderer> {
         let doc = self.doc();
         let metadata = present(doc, 0, "metadata");
@@ -1260,27 +1269,7 @@ impl Artefact {
                 .map(Cow::into_owned)
         };
         let adapter = from_metadata("adapter_type").unwrap_or_else(|| "default".to_string());
-        let mut packages = Vec::new();
-        let installed = root.join("dbt_packages");
-        if installed.is_dir() {
-            let mut found: Vec<PathBuf> = std::fs::read_dir(&installed)
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| p.is_dir())
-                        .collect()
-                })
-                .unwrap_or_default();
-            found.sort();
-            for package in found {
-                let name = package
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                packages.push((name, macro_text(py, root, &[package.join("macros")], keep)?));
-            }
-        }
+        let packages = package_macros(py, root, packages, keep)?;
         let bases = macro_paths.map_or_else(|| vec![root.join("macros")], <[PathBuf]>::to_vec);
         let macros = Macros {
             packages,
@@ -1288,6 +1277,7 @@ impl Artefact {
             project_name: from_metadata("project_name"),
             variables: variables_of(variables)?,
             target_name: target_or_prod(target_name),
+            dispatch: dispatch.unwrap_or_default(),
         };
         Ok(Renderer::new(self.tables_of(doc), &adapter, macros))
     }

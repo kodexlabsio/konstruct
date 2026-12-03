@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from konstruct.inputs.jinja import Renderer
+from konstruct.inputs.jinja import Renderer, dispatch_order
 from tests import jinja_oracle
 from tests.conftest import copy_example, dbt_executable, run_dbt
 from tests.jinja_corpus import CASES, MANIFEST
@@ -97,6 +97,27 @@ def test_the_adapter_type_chooses_the_dispatched_macro(tmp_path: Path) -> None:
     assert Renderer(tmp_path, MANIFEST, adapter_type='snowflake').render('{{ f() }}') == 'S'
     assert Renderer(tmp_path, MANIFEST, adapter_type='postgres').render('{{ f() }}') == 'D'
     assert Renderer(tmp_path, MANIFEST).render('{{ f() }}') == 'D'  # the manifest says duckdb
+
+
+def test_a_namespaced_dispatch_searches_as_dbt_does(tmp_path: Path) -> None:
+    # dbt_utils' generic tests sit beside its macros; a package of them still loads.
+    test = '{% test not_empty(model) %}select 1 from {{ model }}{% endtest %}'
+    project(
+        tmp_path,
+        {
+            'dbt_packages/aaa/macros/f.sql': '{% macro default__f() %}A{% endmacro %}',
+            'dbt_packages/pkg/macros/f.sql': "{% macro f() %}{{ adapter.dispatch('f', 'pkg')() }}{% endmacro %}"
+            '{% macro default__f() %}P{% endmacro %}',
+            'dbt_packages/pkg/macros/tests.sql': test,
+        },
+    )
+    # The project, then the package: not another package that defines the same name first.
+    assert Renderer(tmp_path, MANIFEST).render('{{ pkg.f() }}') == 'P'
+    (tmp_path / 'dbt_project.yml').write_text(
+        'name: shop\ndispatch:\n  - macro_namespace: pkg\n    search_order: [aaa, pkg]\n'
+    )
+    assert dispatch_order(tmp_path) == [('pkg', ['aaa', 'pkg'])]
+    assert Renderer(tmp_path, MANIFEST).render('{{ pkg.f() }}') == 'A'
 
 
 # The Rust renderer against the Jinja2 one, on every model of a project that dbt has only parsed.
