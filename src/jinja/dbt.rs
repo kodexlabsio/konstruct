@@ -357,8 +357,194 @@ impl Object for Adapter {
     }
 }
 
-/// dbt's own cross-database macros (`dbt.date_trunc` and friends), as plain SQL.
-struct DbtBuiltins;
+/// The adapters whose forms of dbt's cross-database macros differ from the plain SQL every
+/// other adapter, and an adapter this renderer cannot know, is given.
+#[derive(Clone, Copy, PartialEq)]
+enum Family {
+    /// DuckDB, an adapter no one named and any other: the portable SQL the renderer always wrote.
+    Plain,
+    Postgres,
+    Redshift,
+    Snowflake,
+    BigQuery,
+    /// Spark and Databricks.
+    Spark,
+}
+
+impl Family {
+    fn of(adapter: &str) -> Family {
+        match adapter {
+            "postgres" => Family::Postgres,
+            "redshift" => Family::Redshift,
+            "snowflake" => Family::Snowflake,
+            "bigquery" => Family::BigQuery,
+            "spark" | "databricks" => Family::Spark,
+            _ => Family::Plain,
+        }
+    }
+
+    /// `api.Column.translate_type(name)`: dbt-core's `Column.TYPE_LABELS`, which BigQuery and
+    /// Spark replace, and the name itself for a type it has no label for. Plain keeps the names
+    /// the renderer always gave.
+    fn translate_type(self, name: &str) -> String {
+        let labels: &[(&str, &str)] = match self {
+            Family::Plain => &[
+                ("STRING", "varchar"),
+                ("TIMESTAMP", "timestamp"),
+                ("FLOAT", "float"),
+                ("INTEGER", "integer"),
+                ("BOOLEAN", "boolean"),
+            ],
+            Family::BigQuery => &[
+                ("STRING", "STRING"),
+                ("TIMESTAMP", "TIMESTAMP"),
+                ("FLOAT", "FLOAT64"),
+                ("INTEGER", "INT64"),
+                ("BOOLEAN", "BOOL"),
+            ],
+            Family::Spark => &[
+                ("STRING", "STRING"),
+                ("TIMESTAMP", "TIMESTAMP"),
+                ("FLOAT", "FLOAT"),
+                ("INTEGER", "INT"),
+                ("BOOLEAN", "BOOLEAN"),
+            ],
+            Family::Postgres | Family::Redshift | Family::Snowflake => &[
+                ("STRING", "TEXT"),
+                ("TIMESTAMP", "TIMESTAMP"),
+                ("FLOAT", "FLOAT"),
+                ("INTEGER", "INT"),
+                ("BOOLEAN", "BOOLEAN"),
+            ],
+        };
+        let upper = name.to_uppercase();
+        labels
+            .iter()
+            .find(|(key, _)| *key == upper)
+            .map_or_else(|| name.to_string(), |(_, label)| (*label).to_string())
+    }
+
+    /// `api.Column.numeric_type(name, precision, scale)`.
+    fn numeric_type(self, name: &str, precision: &str, scale: &str) -> String {
+        match self {
+            Family::Spark => format!("decimal({precision},{scale})"),
+            _ => format!("{name}({precision},{scale})"),
+        }
+    }
+
+    /// `dbt.type_string()` and the other type macros, or `None` for a name that is not one.
+    fn data_type(self, name: &str) -> Option<String> {
+        Some(match name {
+            "type_string" => self.translate_type("string"),
+            "type_timestamp" => self.translate_type("timestamp"),
+            "type_float" => self.translate_type("float"),
+            "type_int" => self.translate_type("integer"),
+            "type_boolean" => self.translate_type("boolean"),
+            "type_bigint" => "bigint".to_string(),
+            "type_numeric" => match self {
+                Family::Plain | Family::BigQuery => "numeric".to_string(),
+                _ => self.numeric_type("numeric", "28", "6"),
+            },
+            _ => return None,
+        })
+    }
+
+    /// `dbt.date_trunc(datepart, date)`.
+    fn date_trunc(self, datepart: &str, date: &str) -> String {
+        match self {
+            Family::BigQuery => format!("timestamp_trunc(cast({date} as timestamp), {datepart})"),
+            _ => format!("date_trunc('{datepart}', {date})"),
+        }
+    }
+
+    /// `dbt.dateadd(datepart, interval, from_date_or_timestamp)`.
+    fn dateadd(self, datepart: &str, interval: &str, from: &str) -> String {
+        match self {
+            Family::Plain => format!("date_add({from}, interval ({interval}) {datepart})"),
+            Family::Postgres => format!("{from} + ((interval '1 {datepart}') * ({interval}))"),
+            Family::Redshift | Family::Snowflake => {
+                format!("dateadd({datepart}, {interval}, {from})")
+            }
+            Family::BigQuery => {
+                format!("datetime_add(cast({from} as datetime), interval {interval} {datepart})")
+            }
+            Family::Spark => match datepart {
+                "day" | "week" => {
+                    let times = if datepart == "week" { 7 } else { 1 };
+                    format!("date_add({from}, cast({interval} * {times} as int))")
+                }
+                "month" | "quarter" | "year" => {
+                    let times = match datepart {
+                        "quarter" => 3,
+                        "year" => 12,
+                        _ => 1,
+                    };
+                    format!("add_months({from}, cast({interval} * {times} as int))")
+                }
+                _ => format!("{from} + interval {interval} {datepart}"),
+            },
+        }
+    }
+}
+
+/// `api`: what a model asks of dbt's API, which is only the adapter's column types; the rest of
+/// it is not defined.
+struct Api(Family);
+
+impl Object for Api {
+    fn type_name(&self) -> &'static str {
+        "_Api"
+    }
+
+    fn attr(&self, name: &str) -> Option<Value> {
+        (name == "Column").then(|| Value::Object(Rc::new(ApiColumn(self.0))))
+    }
+}
+
+struct ApiColumn(Family);
+
+impl Object for ApiColumn {
+    fn type_name(&self) -> &'static str {
+        "_Column"
+    }
+
+    fn attr(&self, _: &str) -> Option<Value> {
+        None
+    }
+
+    fn method(
+        &self,
+        _: &mut dyn Callable,
+        name: &str,
+        args: &[Value],
+        kwargs: &Kwargs,
+    ) -> Option<Result<Value, Error>> {
+        Some(match name {
+            "translate_type" => bind("translate_type", &["dtype"], 1, args, kwargs).map(|bound| {
+                Value::from(
+                    self.0
+                        .translate_type(&bound[0].map(Value::text).unwrap_or_default()),
+                )
+            }),
+            "numeric_type" => bind(
+                "numeric_type",
+                &["dtype", "precision", "scale"],
+                3,
+                args,
+                kwargs,
+            )
+            .map(|bound| {
+                let text = |at: usize| bound[at].map(Value::text).unwrap_or_default();
+                Value::from(self.0.numeric_type(&text(0), &text(1), &text(2)))
+            }),
+            _ => return None,
+        })
+    }
+}
+
+/// dbt's own cross-database macros (`dbt.date_trunc` and friends), written as the profile's
+/// adapter writes them.
+struct DbtBuiltins(Family);
 
 impl Object for DbtBuiltins {
     fn type_name(&self) -> &'static str {
@@ -402,8 +588,8 @@ impl Object for DbtBuiltins {
         Some(bind(name, params, required, args, kwargs).and_then(|bound| {
             let text = |at: usize| bound[at].map(Value::text).unwrap_or_default();
             Ok(Value::from(match name {
-                "date_trunc" => format!("date_trunc('{}', {})", text(0), text(1)),
-                "dateadd" => format!("date_add({}, interval ({}) {})", text(2), text(1), text(0)),
+                "date_trunc" => self.0.date_trunc(&text(0), &text(1)),
+                "dateadd" => self.0.dateadd(&text(0), &text(1), &text(2)),
                 "datediff" => format!("date_diff('{}', {}, {})", text(2), text(0), text(1)),
                 "last_day" => format!("last_day({})", text(0)),
                 "cast" => format!("cast({} as {})", text(0), text(1)),
@@ -434,13 +620,7 @@ impl Object for DbtBuiltins {
                     text(0)
                 ),
                 "current_timestamp" => "current_timestamp".to_string(),
-                "type_string" => "varchar".to_string(),
-                "type_int" => "integer".to_string(),
-                "type_bigint" => "bigint".to_string(),
-                "type_numeric" => "numeric".to_string(),
-                "type_float" => "float".to_string(),
-                "type_boolean" => "boolean".to_string(),
-                _ => "timestamp".to_string(),
+                other => self.0.data_type(other).unwrap_or_default(),
             }))
         }))
     }
@@ -673,7 +853,28 @@ impl Renderer {
         );
         add("log", native("log", |_, _, _| Ok(Value::from(""))));
         add("dbt_utils", Value::Object(Rc::new(Package(HashMap::new()))));
-        add("dbt", Value::Object(Rc::new(DbtBuiltins)));
+        let family = Family::of(adapter_type);
+        add("dbt", Value::Object(Rc::new(DbtBuiltins(family))));
+        add("api", Value::Object(Rc::new(Api(family))));
+        // dbt's own macros are seen by their plain names too, which a project's macro of the
+        // same name replaces.
+        for name in [
+            "type_string",
+            "type_int",
+            "type_bigint",
+            "type_numeric",
+            "type_float",
+            "type_boolean",
+            "type_timestamp",
+        ] {
+            add(
+                name,
+                native(name, move |_, args, kwargs| {
+                    bind(name, &[], 0, args, kwargs)?;
+                    Ok(Value::from(family.data_type(name).unwrap_or_default()))
+                }),
+            );
+        }
         for undefined in ["exceptions", "this", "modules"] {
             add(undefined, Value::Undefined);
         }

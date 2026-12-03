@@ -781,3 +781,139 @@ fn a_render_says_which_relations_it_asked_the_warehouse_for_the_columns_of() {
         shop.render("{{ fill(ref('orders')) }}").unwrap()
     );
 }
+
+fn rendered_for(adapter: &str, sql: &str) -> String {
+    dispatching("", &[], "prod", adapter, &[])
+        .render(sql)
+        .unwrap_or_else(|error| format!("!{error}"))
+}
+
+#[test]
+fn date_trunc_is_written_as_the_adapter_writes_it() {
+    let sql = "{{ dbt.date_trunc('month', 'c') }}";
+    for adapter in [
+        "postgres",
+        "redshift",
+        "snowflake",
+        "databricks",
+        "spark",
+        "duckdb",
+        "default",
+    ] {
+        assert_eq!(
+            rendered_for(adapter, sql),
+            "date_trunc('month', c)",
+            "{adapter}"
+        );
+    }
+    assert_eq!(
+        rendered_for("bigquery", sql),
+        "timestamp_trunc(cast(c as timestamp), month)"
+    );
+}
+
+#[test]
+fn dateadd_is_written_as_the_adapter_writes_it() {
+    let sql = "{{ dbt.dateadd('day', 1, 'c') }}";
+    for (adapter, expected) in [
+        ("postgres", "c + ((interval '1 day') * (1))"),
+        ("redshift", "dateadd(day, 1, c)"),
+        ("snowflake", "dateadd(day, 1, c)"),
+        (
+            "bigquery",
+            "datetime_add(cast(c as datetime), interval 1 day)",
+        ),
+        ("databricks", "date_add(c, cast(1 * 1 as int))"),
+        ("spark", "date_add(c, cast(1 * 1 as int))"),
+        ("duckdb", "date_add(c, interval (1) day)"),
+        ("default", "date_add(c, interval (1) day)"),
+    ] {
+        assert_eq!(rendered_for(adapter, sql), expected, "{adapter}");
+    }
+    assert_eq!(
+        rendered_for("spark", "{{ dbt.dateadd('month', 2, 'c') }}"),
+        "add_months(c, cast(2 * 1 as int))"
+    );
+    assert_eq!(
+        rendered_for("spark", "{{ dbt.dateadd('week', 2, 'c') }}"),
+        "date_add(c, cast(2 * 7 as int))"
+    );
+}
+
+#[test]
+fn the_type_macros_give_the_adapters_type_names_with_or_without_the_dbt_prefix() {
+    let sql = "{{ type_string() }}|{{ dbt.type_string() }}|{{ type_int() }}|{{ type_bigint() }}|{{ type_float() }}|{{ type_numeric() }}|{{ type_timestamp() }}|{{ type_boolean() }}";
+    for (adapter, expected) in [
+        (
+            "postgres",
+            "TEXT|TEXT|INT|bigint|FLOAT|numeric(28,6)|TIMESTAMP|BOOLEAN",
+        ),
+        (
+            "redshift",
+            "TEXT|TEXT|INT|bigint|FLOAT|numeric(28,6)|TIMESTAMP|BOOLEAN",
+        ),
+        (
+            "snowflake",
+            "TEXT|TEXT|INT|bigint|FLOAT|numeric(28,6)|TIMESTAMP|BOOLEAN",
+        ),
+        (
+            "bigquery",
+            "STRING|STRING|INT64|bigint|FLOAT64|numeric|TIMESTAMP|BOOL",
+        ),
+        (
+            "databricks",
+            "STRING|STRING|INT|bigint|FLOAT|decimal(28,6)|TIMESTAMP|BOOLEAN",
+        ),
+        (
+            "spark",
+            "STRING|STRING|INT|bigint|FLOAT|decimal(28,6)|TIMESTAMP|BOOLEAN",
+        ),
+        (
+            "duckdb",
+            "varchar|varchar|integer|bigint|float|numeric|timestamp|boolean",
+        ),
+        (
+            "default",
+            "varchar|varchar|integer|bigint|float|numeric|timestamp|boolean",
+        ),
+    ] {
+        assert_eq!(rendered_for(adapter, sql), expected, "{adapter}");
+    }
+}
+
+#[test]
+fn a_project_macro_named_like_a_type_macro_replaces_it() {
+    let renderer = dispatching(
+        "{% macro type_string() %}mine{% endmacro %}",
+        &[],
+        "prod",
+        "snowflake",
+        &[],
+    );
+    assert_eq!(renderer.render("{{ type_string() }}").unwrap(), "mine");
+}
+
+#[test]
+fn translate_type_gives_the_adapters_type_name() {
+    let sql = "{{ api.Column.translate_type('string') }}|{{ api.Column.translate_type('integer') }}|{{ api.Column.translate_type('Decimal') }}|{{ api.Column.numeric_type('numeric', 10, 2) }}";
+    assert_eq!(
+        rendered_for("snowflake", sql),
+        "TEXT|INT|Decimal|numeric(10,2)"
+    );
+    assert_eq!(
+        rendered_for("bigquery", sql),
+        "STRING|INT64|Decimal|numeric(10,2)"
+    );
+    assert_eq!(
+        rendered_for("duckdb", sql),
+        "varchar|integer|Decimal|numeric(10,2)"
+    );
+    // What the renderer does not know of the API stays what it was.
+    assert_eq!(
+        rendered_for(
+            "snowflake",
+            "{{ api.Relation.create(schema='s', identifier='i') }}"
+        ),
+        "konstruct_macro(s, i)"
+    );
+}
