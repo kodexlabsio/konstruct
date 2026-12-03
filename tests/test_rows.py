@@ -40,6 +40,16 @@ create table main.both_sides as select o.id, o.amount_cents as order_cents, p.am
     o.amount_cents + p.amount_cents as combined from raw.orders o
 left join raw.payments p on p.order_id = o.id;
 create table main.excepted as select amount_cents from raw.orders except select amount_cents from raw.refunds;
+create table main.sampled as select id as order_id, amount_cents from raw.orders tablesample reservoir(1 rows);
+create table main.sampled_after as select id as order_id, amount_cents from raw.orders using sample 1 rows;
+create table main.wanted as with params as (select 2 as wanted) select o.id as order_id, o.amount_cents
+from raw.orders o join params p on o.id = p.wanted;
+create table main.none_matched as select o.id as order_id, o.amount_cents from raw.orders o
+join (select 1 as x) s on false;
+create table main.doubled as select o.id as order_id, o.amount_cents from raw.orders o
+left join (select 1 as x union all select 1) s on true;
+create table main.matched_named as select o.id as order_id, o.amount_cents, c.name from raw.orders o
+join raw.customers c on o.customer_id = c.customer_id and c.name <> 'x';
 create table main.paid_again as select c.customer_id, p.amount_cents, (select count(*) from raw.payments x) as n
 from raw.customers c left join raw.payments p on p.customer_id = c.customer_id;
 """
@@ -186,6 +196,31 @@ def test_unnest_table_functions_and_lateral_change_the_rows(graph: Graph) -> Non
     assert _changed(graph, 'unnested') == 'ROWS FROM in main.unnested'
     assert _changed(graph, 'series') == 'ROWS FROM in main.series'
     assert _changed(graph, 'lateraled') == 'ROWS FROM in main.lateraled'
+
+
+def test_a_sample_changes_the_rows(graph: Graph) -> None:
+    assert _changed(graph, 'sampled') == 'SAMPLE in main.sampled'
+    assert _changed(graph, 'sampled_after') == 'SAMPLE in main.sampled_after'
+
+
+def test_a_join_to_rows_of_no_relation_or_on_no_pair_of_columns_changes_the_rows(graph: Graph) -> None:
+    """A CTE or subquery that reads no relation makes rows of its own, as VALUES does, and an inner
+    join whose ON sets no column of one relation equal to one of another filters the rows it joins,
+    even beside a pair of keys the tests vouch for."""
+    assert _changed(graph, 'wanted') == (
+        'a join in main.wanted on raw.orders.id = 2, which sets no column of one relation equal to one of another'
+    )
+    assert _changed(graph, 'none_matched') == (
+        'a join in main.none_matched on FALSE, which sets no column of one relation equal to one of another'
+    )
+    assert _changed(graph, 'doubled') == 'ROWS FROM in main.doubled'
+    _test(graph, 'not_null', 'table.raw.orders#customer_id')
+    _test(graph, 'relationships', 'table.raw.orders#customer_id', 'table.raw.customers#customer_id')
+    assert _changed(graph, 'matched') is None
+    assert _changed(graph, 'matched_named') == (
+        "a join in main.matched_named on raw.customers.name <> 'x', which sets no column of one relation "
+        'equal to one of another'
+    )
 
 
 def test_a_measure_that_reads_both_sides_of_a_join_is_checked(graph: Graph) -> None:

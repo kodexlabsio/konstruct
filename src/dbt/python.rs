@@ -608,6 +608,30 @@ fn relation_attrs<'py>(
         member_or(py, doc, item, "tags", || PyList::empty(py).into_any())?,
     )?;
     attrs.set_item("dbt_name", member(py, doc, item, "name")?)?;
+    // The SQL dbt runs before and after it builds the node: a hook can change the rows its query
+    // wrote. dbt lists each as `{sql, transaction, index}`; a commit's config() call gives text.
+    let mut hooks = Vec::new();
+    for key in ["pre-hook", "post-hook", "pre_hook", "post_hook"] {
+        let Some(value) = setting(key) else { continue };
+        let listed: Vec<usize> = if doc.kind(value) == Kind::Array {
+            doc.items(value).collect()
+        } else {
+            vec![value]
+        };
+        for hook in listed {
+            let sql = if doc.kind(hook) == Kind::Object {
+                text(doc, hook, "sql")
+            } else {
+                string(doc, hook)
+            };
+            if let Some(sql) = sql.filter(|s| !s.trim().is_empty()) {
+                hooks.push(sql.into_owned());
+            }
+        }
+    }
+    if !hooks.is_empty() {
+        attrs.set_item("hooks", PyList::new(py, hooks)?)?;
+    }
     let checksum = present(doc, item, "checksum").and_then(|c| get(doc, c, "checksum"));
     attrs.set_item("checksum", checksum.map(|v| to_py(py, doc, v)).transpose()?)?;
     // An incremental model's key and strategy, which decide what a run keeps of earlier rows.
