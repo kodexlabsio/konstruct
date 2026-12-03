@@ -2189,6 +2189,31 @@ def test_rows_from_unnest_and_lateral_are_a_condition() -> None:
     assert [c for c in exploded.conditions if c.startswith('ROWS FROM: LATERAL VIEW')]
 
 
+def test_a_join_whose_on_names_no_column_of_what_it_joins_names_the_relation() -> None:
+    """``JOIN c ON TRUE`` joins every row of c, and ``JOIN c ON a.amount > 10`` every row of c to
+    some rows of a: which relation it joins is which rows it adds, so its label names it, as it
+    names each reading of a relation read more than once. Two such joins to different relations
+    are two conditions, not one; a join whose ON names a column of what it joins needs no name."""
+    joined = one(
+        f'select o.id, p.method from {ORDERS} o join {CUSTOMERS} c on o.customer_id = c.id join {PAYMENTS} p on TRUE'
+    )
+    assert joined.conditions == [
+        'JOIN ON: TRUE',
+        f'JOIN ON: {ORDERS}.customer_id = {CUSTOMERS}.id',
+        f'JOIN {PAYMENTS} ON: TRUE',
+    ]
+    assert one(f'select o.id from {ORDERS} o left join {PAYMENTS} p on o.amount > 10').conditions == [
+        f'LEFT JOIN ON: {ORDERS}.amount > 10',
+        f'LEFT JOIN {PAYMENTS} ON: {ORDERS}.amount > 10',
+    ]
+    both = one(f'select count(*) from {ORDERS} o join {CUSTOMERS} c on TRUE join {PAYMENTS} p on TRUE')
+    assert both.conditions == ['JOIN ON: TRUE', f'JOIN {CUSTOMERS} ON: TRUE', f'JOIN {PAYMENTS} ON: TRUE']
+    assert (
+        one(f'select count(*) from {ORDERS} o join {CUSTOMERS} c on TRUE').conditions
+        != one(f'select count(*) from {ORDERS} o join {PAYMENTS} p on TRUE').conditions
+    )
+
+
 def test_rows_a_pivot_or_unpivot_makes_are_a_condition() -> None:
     """A PIVOT groups the rows it reads, one row per value of the columns it does not pivot, and an
     UNPIVOT makes several rows of each: the rows either keeps are those of its SQL, whatever the
@@ -2626,6 +2651,19 @@ def _union_self_join(first: str, second: str) -> dict[str, Any]:
     }
 
 
+def _cross_self_join(relations: list[str]) -> dict[str, Any]:
+    """``select count(*) from t a join <b> on TRUE [join <c> on TRUE]``: every reading joined to
+    every row of the others."""
+    return {
+        'relations': relations,
+        'joins': [('', 'TRUE')] * (len(relations) - 1),
+        'filter': '',
+        'items': ['count(*)'],
+        'form': 'plain',
+        'unknown': False,
+    }
+
+
 def _printed(sql: str, unknown: bool = False) -> tuple[Any, ...]:
     """What the build records of a statement's rows and columns, its conditions in the form diff
     and the lockfile compare them in."""
@@ -2706,6 +2744,7 @@ def self_join_pairs(draw: st.DrawFn) -> tuple[dict[str, Any], dict[str, Any]]:
 @example((_left_self_join('a.id', False), _left_self_join('b.id', False)))
 @example((_left_self_join('a.id', True), _left_self_join('b.id', True)))
 @example((_union_self_join('a', 'b'), _union_self_join('b', 'a')))
+@example((_cross_self_join(['t', 't']), _cross_self_join(['t', 't', 'u'])))
 def test_self_joins_that_return_other_rows_print_differently(
     pair: tuple[dict[str, Any], dict[str, Any]],
 ) -> None:
