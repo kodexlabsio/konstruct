@@ -26,6 +26,7 @@ What it provides:
 - [The Ontology](guide/ontology.md): the entities, measures and relationships Konstruct derives, and the rules it holds them to.
 - [The Graph Viewer](guide/viewer.md): the single-file page Konstruct writes with every build.
 - [The GitHub Action](guide/github-action.md): review pull requests column by column.
+- [Konstruct on Public dbt Projects](guide/public-projects.md): what a build, `konstruct conflicts` and `konstruct review` find in six public dbt projects, each read against the project's SQL.
 - [Command Line](reference/cli.md) and [Python API](reference/python-api.md): every command and class.
 - [The paper](https://kodexlabsio.github.io/konstruct/paper/konstruct.pdf): the design, verification by perturbation and its soundness, and the evaluation, rebuilt from the code with these pages.
 - [The manifesto](https://github.com/kodexlabsio/konstruct/blob/main/MANIFESTO.md): what Konstruct believes about truth in data, and the commitments it makes to its users.
@@ -49,6 +50,7 @@ guide/search
 guide/verify
 guide/reviewing-changes
 guide/review-gallery
+guide/public-projects
 guide/release-notes
 guide/timeline
 guide/github-action
