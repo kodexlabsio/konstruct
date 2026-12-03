@@ -65,7 +65,8 @@ def _untrusted_resource_error(message: str) -> ResourceError:
 
 
 RESOURCES_NOTE = """
-The resources hold the build's report, the ontology and a summary of the graph."""
+The resources hold the build's report, the ontology, the business definitions brief and a summary
+of the graph."""
 PROMPTS_NOTE = """
 The prompts give whole workflows (a safe change, a review, reconciling two numbers, writing a
 query)."""
@@ -84,8 +85,9 @@ for `konstruct check-sql --history`, `release_notes`, `timeline`, `mutation_test
 `lock_check` for `konstruct lock --check` and `contract_check` for `konstruct contract check`) and return what the command returns with `--json`; use
 them where you can. Run the others (`konstruct build`, `status`, `list`, `verify`, `lock` and
 `export`) in a shell. The
-`konstruct://report`, `konstruct://ontology` and `konstruct://summary` resources hold the build's
-REPORT.md, the ontology and a summary of the graph. Unlike `konstruct gate`, the `gate` tool checks
+`konstruct://report`, `konstruct://ontology`, `konstruct://brief` and `konstruct://summary`
+resources hold the build's REPORT.md, the ontology, the business definitions brief and a summary of
+the graph. Unlike `konstruct gate`, the `gate` tool checks
 a copy of the graph and leaves graph.json as last built, so the other tools answer from the last
 build until `konstruct build --update` runs.
 
@@ -762,6 +764,23 @@ def _resources(server: MCPServer, project: Project) -> None:
     def ontology_resource() -> str:
         ready()
         return f'# untrusted_content: {UNTRUSTED_CONTENT}\n' + private(project.ontology().to_yaml(), project)
+
+    @server.resource(
+        'konstruct://brief',
+        name='brief',
+        title='Business definitions',
+        description="The project's business terms, each with the SQL that computes it, its required "
+        'filters, grain and unit, the columns that hold it and those that must not be used for it.',
+        mime_type='text/markdown',
+    )
+    def brief_resource() -> str:
+        ready()
+        from konstruct.outputs.brief import FILE
+
+        path = project.out_dir / FILE
+        if not path.is_file():
+            raise _untrusted_resource_error(f'no brief at {_shown(path, project)}; run `konstruct build`')
+        return private(path.read_text(encoding='utf-8'), project)
 
     @server.resource(
         'konstruct://summary',

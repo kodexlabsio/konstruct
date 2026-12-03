@@ -206,6 +206,7 @@ async def _prompts_and_resources(client: Client) -> None:
     assert {u: r.mime_type for u, r in resources.items()} == {
         'konstruct://report': 'text/markdown',
         'konstruct://ontology': 'application/yaml',
+        'konstruct://brief': 'text/markdown',
         'konstruct://summary': 'application/json',
         'ui://konstruct/impact': 'text/html;profile=mcp-app',
         'ui://konstruct/explain': 'text/html;profile=mcp-app',
@@ -219,6 +220,9 @@ async def _prompts_and_resources(client: Client) -> None:
     assert ontology_text.startswith(f'# untrusted_content: {UNTRUSTED_CONTENT}\n')
     ontology = yaml.safe_load(ontology_text)
     assert [e['name'] for e in ontology['entities']] == ['customer', 'order', 'payment']
+    brief = (await client.read_resource('konstruct://brief')).contents[0].text  # type: ignore[union-attr]
+    assert brief.startswith('## Business definitions\n') and f'\n{UNTRUSTED_CONTENT} ' in brief
+    assert '\n### Order amount\n' in brief
     summary = json.loads((await client.read_resource('konstruct://summary')).contents[0].text)  # type: ignore[union-attr]
     assert summary['untrusted_content'] == UNTRUSTED_CONTENT
     assert summary['nodes']['model'] == 6 and summary['edges']['derived_from'] > 0
@@ -613,16 +617,22 @@ def test_resources_say_when_there_is_no_graph_or_report(jaffle_built_graph: Path
 
     async def main() -> None:
         async with Client(build_server(project)) as client:
-            for uri in ('konstruct://report', 'konstruct://ontology', 'konstruct://summary'):
+            for uri in (
+                'konstruct://report',
+                'konstruct://ontology',
+                'konstruct://brief',
+                'konstruct://summary',
+            ):
                 with pytest.raises(MCPError, match='konstruct build') as raised:
                     await client.read_resource(uri)
                 assert UNTRUSTED_CONTENT in str(raised.value)
             shutil.copy(
                 jaffle_built_graph / 'konstruct-out' / 'graph.json', project / 'konstruct-out' / 'graph.json'
             )
-            with pytest.raises(MCPError, match='no report') as raised:
-                await client.read_resource('konstruct://report')
-            assert UNTRUSTED_CONTENT in str(raised.value)
+            for uri, missing in (('konstruct://report', 'no report'), ('konstruct://brief', 'no brief')):
+                with pytest.raises(MCPError, match=missing) as raised:
+                    await client.read_resource(uri)
+                assert UNTRUSTED_CONTENT in str(raised.value)
             assert (await client.read_resource('konstruct://summary')).contents
 
     anyio.run(main)
@@ -634,7 +644,12 @@ def test_resources_and_errors_give_no_absolute_paths(jaffle_built_graph: Path, t
 
     async def main() -> None:
         async with Client(build_server(jaffle_built_graph)) as client:
-            for uri in ('konstruct://report', 'konstruct://ontology', 'konstruct://summary'):
+            for uri in (
+                'konstruct://report',
+                'konstruct://ontology',
+                'konstruct://brief',
+                'konstruct://summary',
+            ):
                 text = (await client.read_resource(uri)).contents[0].text  # type: ignore[union-attr]
                 assert root not in text and home not in text, uri
             report = (await client.read_resource('konstruct://report')).contents[0].text  # type: ignore[union-attr]
@@ -684,7 +699,7 @@ def test_without_prompts_the_server_names_none(jaffle_built_graph: Path) -> None
         async with Client(server) as client:
             assert (await client.list_prompts()).prompts == []
             resources = (await client.list_resources()).resources
-            assert len([r for r in resources if str(r.uri).startswith('konstruct://')]) == 3
+            assert len([r for r in resources if str(r.uri).startswith('konstruct://')]) == 4
         assert 'prompts' not in (server.instructions or '')
         assert 'prompts' in (build_server(jaffle_built_graph).instructions or '')
 
