@@ -845,9 +845,13 @@ class Builder:
     def load_dbt(self) -> list[dbt.DbtProject]:
         projects = dbt_projects(self.config)
         self.loads: list[dbt.DbtLoad] = []
+        given = self.config.dbt_vars
+        # The vars dbt last wrote each manifest with, when Konstruct ran it.
+        record = dbt.VarsRecord.read(self.config.out_dir, self.config.root)
         for project in projects:
             run_dbt, why_not = self.config.run_dbt, 'running dbt is disabled'
-            if run_dbt and dbt.artefacts_stale(project) and not self.config.trusted:
+            stale = dbt.artefacts_stale(project, given, record.made_with(project))
+            if run_dbt and stale and not self.config.trusted:
                 # dbt runs the repository's macros and models with the user's environment and
                 # profile, whatever the profile names, so only a trusted project runs it.
                 run_dbt, why_not = False, 'dbt is not run until the project is trusted'
@@ -864,7 +868,7 @@ class Builder:
             if packages.is_dir():
                 self.watch(*sorted(p / 'macros' for p in packages.iterdir() if (p / 'macros').is_dir()))
             status = dbt.ensure_artefacts(
-                project, run_dbt=run_dbt, graph=self.graph, why_not=why_not, vars=self.config.dbt_vars
+                project, run_dbt=run_dbt, graph=self.graph, why_not=why_not, vars=given, record=record
             )
             artefacts = [project.manifest_path, project.catalog_path]
             with contextlib.ExitStack() as stack:
@@ -902,6 +906,7 @@ class Builder:
             self.dialect = self.dialect or loaded.dialect
             self.default_catalog = self.default_catalog or loaded.default_catalog
             self.default_schema = self.default_schema or loaded.default_schema
+        record.save()
         self.inputs['dbt_projects'] = len(self.loads)
         if self.config.dbt_vars:
             # What a later reading of the project's commits renders with, so both sides of a
