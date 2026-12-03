@@ -382,6 +382,37 @@ def test_an_install_refuses_a_path_of_the_wrong_kind_before_writing(tmp_path: Pa
     assert sorted(p.name for p in tmp_path.rglob('*')) == ['.claude', 'AGENTS.md']
 
 
+def test_a_home_install_follows_the_users_own_links(tmp_path: Path) -> None:
+    home, dotfiles = tmp_path / 'home', tmp_path / 'dotfiles'
+    dotfiles.mkdir()
+    (dotfiles / 'AGENTS.md').write_text('# My rules\n')
+    (home / '.codex').mkdir(parents=True)
+    (home / '.codex' / 'AGENTS.md').symlink_to(dotfiles / 'AGENTS.md')
+    install(agents='codex', home=home)
+    # The section goes into the file the user keeps, through their link, which stays a link.
+    assert (home / '.codex' / 'AGENTS.md').is_symlink()
+    assert (dotfiles / 'AGENTS.md').read_text().startswith('# My rules\n\n<!-- konstruct:start')
+    # A skill file kept elsewhere is updated in place.
+    skill = home / '.agents' / 'skills' / SKILLS[0] / 'SKILL.md'
+    (dotfiles / 'SKILL.md').write_text(skill.read_text().replace('konstruct', 'konstruct ', 1))
+    skill.unlink()
+    skill.symlink_to(dotfiles / 'SKILL.md')
+    assert install(agents='codex', home=home, force=True)[0].startswith('updated')
+    assert skill.is_symlink() and skill.read_text() == render_skill(request=False)
+
+
+def test_a_home_install_refused_writes_nothing(tmp_path: Path) -> None:
+    (tmp_path / '.codex').mkdir()
+    # A link to a file in a directory that does not exist could not be written: refused first.
+    (tmp_path / '.codex' / 'AGENTS.md').symlink_to(tmp_path / 'gone' / 'AGENTS.md')
+    with pytest.raises(InstallError, match='leads to nothing'):
+        install(agents='codex', home=tmp_path)
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob('*')) == [
+        '.codex',
+        '.codex/AGENTS.md',
+    ]
+
+
 def test_a_file_in_another_encoding_keeps_its_bytes(tmp_path: Path) -> None:
     (tmp_path / 'AGENTS.md').write_bytes(b'# Caf\xe9 rules\r\n')
     (tmp_path / '.mcp.json').write_bytes(b'{"mcpServers": {"caf\xe9": {}}}\n')
