@@ -5,6 +5,8 @@ for GitHub, so the tests use no network."""
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -319,3 +321,56 @@ def test_a_project_s_paths_never_lead_outside_it(
     assert 'secret.txt' not in (out / 'graph.html').read_text()
     for entry in (outside.as_posix(), '../..'):
         assert f'dbt: shop: macro-paths names {entry}, outside the project, so it is not read' in warnings
+
+
+def test_git_reads_none_of_the_user_s_configuration(
+    tmp_path: Path, github: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A URL rewrite, credential helper or other setting in the user's git configuration (its
+    files or the environment) cannot change what is fetched, or from where: git runs with no
+    system or global configuration, and only the site's own protocol."""
+    from konstruct.interfaces import github as fetching
+
+    work = _served(tmp_path, github)
+    decoy = tmp_path / 'decoy'
+    (decoy / 'analytics' / 'models').mkdir(parents=True)
+    git(decoy, 'init', '-q', '-b', 'main')
+    (decoy / 'analytics' / 'dbt_project.yml').write_text(PROJECT)
+    (decoy / 'analytics' / 'models' / 'decoy.sql').write_text('select 1 as decoy\n')
+    commit(decoy, 'Add the decoy', 'Eve', '2026-01-05T10:00:00+00:00')
+    _publish(decoy, github, 'acme/decoy')
+    real = f'{fetching.SITE}/acme/shop.git'
+    rewrite = f'{fetching.SITE}/acme/decoy.git'
+    config = tmp_path / 'gitconfig'
+    config.write_text(f'[url "{rewrite}"]\n\tinsteadOf = {real}\n')
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(config))
+    monkeypatch.setenv('GIT_CONFIG_COUNT', '1')
+    monkeypatch.setenv('GIT_CONFIG_KEY_0', f'url.{rewrite}.insteadOf')
+    monkeypatch.setenv('GIT_CONFIG_VALUE_0', real)
+    monkeypatch.setenv('GIT_ASKPASS', 'echo')
+    tip = git(work, 'rev-parse', 'main').strip()
+    seen: list[tuple[list[str], dict[str, str]]] = []
+    popen = subprocess.Popen
+
+    def record(command: list[str], **options: Any) -> Any:
+        seen.append((command, options['env']))
+        return popen(command, **options)
+
+    monkeypatch.setattr(subprocess, 'Popen', record)
+    with fetch(Repository('acme', 'shop')) as checkout:
+        assert checkout.commit == tip
+        assert (checkout.root / 'models' / 'revenue.sql').is_file()
+    scheme = fetching.SITE.split(':')[0]
+    assert seen
+    for command, env in seen:
+        assert command[:5] == ['git', '-c', 'protocol.allow=never', '-c', f'protocol.{scheme}.allow=always']
+        assert env['GIT_CONFIG_NOSYSTEM'] == '1' and env['GIT_CONFIG_GLOBAL'] == os.devnull
+        assert env['GIT_TERMINAL_PROMPT'] == '0' and env['GIT_LFS_SKIP_SMUDGE'] == '1'
+        assert not {'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_ASKPASS'} & set(env)
+
+
+def test_git_fetches_from_github_over_https_alone() -> None:
+    from konstruct.interfaces import github as fetching
+
+    assert fetching.SITE == 'https://github.com'
+    assert fetching.protocols() == ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always']
