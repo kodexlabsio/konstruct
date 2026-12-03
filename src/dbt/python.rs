@@ -738,6 +738,44 @@ fn add_test<'py>(
             attrs.set_item(key, to_py(py, doc, value)?)?;
         }
     }
+    // Whether passing a test named as one of dbt's own proves what dbt's says: a test of another
+    // package (`namespace`), or one whose macro the project or a package replaces, runs other SQL.
+    let named = test.and_then(|n| string(doc, n)).filter(|n| {
+        matches!(
+            n.as_ref(),
+            "unique" | "not_null" | "relationships" | "accepted_values"
+        )
+    });
+    if let Some(namespace) = meta
+        .and_then(|m| nonempty(doc, m, "namespace"))
+        .filter(|n| named.is_some() && n != "dbt")
+    {
+        attrs.set_item("namespace", namespace)?;
+    }
+    let macros = get(doc, item, "depends_on")
+        .and_then(|d| get(doc, d, "macros"))
+        .filter(|m| doc.kind(*m) == Kind::Array);
+    if let (Some(name), Some(macros)) = (named, macros) {
+        let listed: Vec<Cow<'_, str>> = doc.items(macros).filter_map(|m| string(doc, m)).collect();
+        let own = format!("macro.dbt.test_{name}");
+        // dbt lists every macro a test calls; only a manifest written by hand lists none.
+        if !listed.is_empty() && !listed.iter().any(|m| *m == own) {
+            let suffix = format!(".test_{name}");
+            let used = listed.iter().find(|m| m.ends_with(&suffix));
+            attrs.set_item("test_macro", used.map_or("unknown", |m| m.as_ref()))?;
+        }
+    }
+    // A count of failures other than `count(*)`, or a limit that fetches no failing row, can pass
+    // a test some rows break.
+    if let Some(fail_calc) = config.and_then(|c| present(doc, c, "fail_calc")) {
+        let text = str_of(py, doc, fail_calc)?;
+        if text.replace(' ', "").to_lowercase() != "count(*)" {
+            attrs.set_item("fail_calc", text)?;
+        }
+    }
+    if let Some(limit) = config.and_then(|c| present(doc, c, "limit")) {
+        attrs.set_item("limit", to_py(py, doc, limit)?)?;
+    }
     let created = node(
         py,
         node_id(py, doc, item)?,

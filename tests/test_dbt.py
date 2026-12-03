@@ -144,6 +144,80 @@ def test_a_source_s_relationships_test_tests_its_own_column(tmp_path: Path) -> N
     assert edges == {'source.shop.raw.y#id': None, 'source.shop.raw.x#id': 'relationship target'}
 
 
+def test_a_test_records_what_decides_whether_passing_it_proves_its_claim(tmp_path: Path) -> None:
+    """dbt's own ``unique`` test (its macro ``macro.dbt.test_unique``, in no other namespace) that
+    counts its failing rows (``fail_calc: count(*)``) and fetches at least one proves the column
+    unique. A test of another package, one whose macro the project or a package replaces, one that
+    counts its failures as something else and one that fetches none can pass on any rows."""
+    from konstruct.semantics.ontology import unique_tested
+
+    def test(name: str, namespace: str | None, macro: str, **config: Any) -> dict[str, Any]:
+        return {
+            'unique_id': f'test.shop.{name}',
+            'resource_type': 'test',
+            'name': name,
+            'package_name': 'shop',
+            'attached_node': 'model.shop.m',
+            'column_name': 'k',
+            'depends_on': {'macros': [macro, 'macro.dbt.get_where_subquery'], 'nodes': ['model.shop.m']},
+            'test_metadata': {'name': 'unique', 'namespace': namespace, 'kwargs': {'column_name': 'k'}},
+            'config': {
+                'severity': 'ERROR',
+                'error_if': '!= 0',
+                'fail_calc': 'count(*)',
+                'limit': None,
+                **config,
+            },
+        }
+
+    tests = [
+        test('own', None, 'macro.dbt.test_unique'),
+        test('fetched', 'dbt', 'macro.dbt.test_unique', limit=1, fail_calc='COUNT( * )'),
+        test('lax', 'lax', 'macro.lax.test_unique'),
+        test('replaced', None, 'macro.shop.test_unique'),
+        test('counted', None, 'macro.dbt.test_unique', fail_calc='0'),
+        test('unfetched', None, 'macro.dbt.test_unique', limit=0),
+    ]
+    model = {
+        'unique_id': 'model.shop.m',
+        'resource_type': 'model',
+        'name': 'm',
+        'package_name': 'shop',
+        'relation_name': '"db"."main"."m"',
+        'columns': {'k': {'name': 'k'}},
+    }
+    (tmp_path / 'target').mkdir()
+    (tmp_path / 'target' / 'manifest.json').write_text(
+        json.dumps(
+            {
+                'metadata': {'adapter_type': 'duckdb'},
+                'nodes': {'model.shop.m': model, **{t['unique_id']: t for t in tests}},
+            }
+        )
+    )
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\n')
+    graph = Graph()
+    dbt.load(dbt.find_projects(tmp_path)[0], graph, dialect=None)
+    recorded = {
+        t['name']: {
+            k: v
+            for k, v in graph.nodes[t['unique_id']].attrs.items()
+            if k not in ('test', 'severity', 'column')
+        }
+        for t in tests
+    }
+    assert recorded == {
+        'own': {},
+        'fetched': {'limit': 1},
+        'lax': {'namespace': 'lax', 'test_macro': 'macro.lax.test_unique'},
+        'replaced': {'test_macro': 'macro.shop.test_unique'},
+        'counted': {'fail_calc': '0'},
+        'unfetched': {'limit': 0},
+    }
+    proven = {t['name'] for t in tests if unique_tested(graph, graph.nodes[t['unique_id']])}
+    assert proven == {'own', 'fetched'}
+
+
 def test_exposures(loaded: tuple[Graph, dbt.DbtLoad]) -> None:
     graph, _ = loaded
     exposure = graph.nodes['exposure.jaffle_shop.customer_dashboard']
