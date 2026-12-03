@@ -528,6 +528,34 @@ def test_the_column_read_most_counts_the_joins_on_it_and_is_not_the_reach(tmp_pa
     assert _most_read(graph, {'stg_orders.order_id'}) is None
 
 
+def test_the_column_read_most_is_one_the_project_has(tmp_path: Path) -> None:
+    """A column only inferred from what reads it on a relation whose columns are all known (a path
+    segment such as ``.land`` taken for a column), or one with no name, is never the column read
+    most; with one read more, the finding names the column read most of the rest and claims no
+    more than that. On a relation whose columns are only guessed, an inferred column is real."""
+    from konstruct.analysis.findings import _most_read
+    from konstruct.core.graph import Graph, Node
+
+    graph = Graph()
+    index = graph.add_node(Node('model.p.index', 'model', 'index', relation='db.s.index'))
+    stg = graph.add_node(Node('model.p.stg', 'model', 'stg', relation='db.s.stg'))
+    land = graph.add_column(index, 'land', attrs={'inferred': True})
+    empty = graph.add_column(index, '')
+    key = graph.add_column(stg, 'id')
+    for name in ('a', 'b', 'c', 'd'):
+        reader = graph.add_column(stg, f'{name}_land')
+        graph.add_edge(reader.id, land.id, 'derived_from')
+        graph.add_edge(reader.id, empty.id, 'derived_from')
+    for name in ('a', 'b'):
+        graph.add_edge(graph.add_column(index, f'{name}_id').id, key.id, 'derived_from')
+    finding = _most_read(graph, set())
+    assert finding is not None and finding.subjects == ['stg.id']
+    assert finding.text == 'stg.id is read directly by 2 columns'
+    index.attrs['columns_guessed'] = True
+    finding = _most_read(graph, set())
+    assert finding is not None and finding.subjects == ['index.land']
+
+
 GAP_SCHEMA = """\
 version: 2
 models:

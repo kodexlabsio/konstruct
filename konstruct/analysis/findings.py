@@ -26,7 +26,8 @@ more, in this order:
   reaches counted as ``konstruct impact`` counts it;
 * ``read``: the column read most directly, by the columns derived from it and the relations that
   join or filter on it, as REPORT.md's Most used columns counts it, when it is not the column the
-  reach names;
+  reach names; never a column with no name, nor one only inferred from what reads it on a
+  relation whose columns are all known;
 * ``gap``: the columns of models and built tables the lineage could not follow, as the SQL that
   builds them could not be analysed or selects * from relations whose columns are unknown; none
   for a literal, a constant, ``COUNT(*)`` or a column only dbt's YAML documents.
@@ -850,13 +851,24 @@ def _reach(graph: Graph) -> Finding | None:
 def _most_read(graph: Graph, named: set[str]) -> Finding | None:
     """The column read most directly, as REPORT.md's Most used columns counts it: the columns
     derived from it and the relations that join or filter on it. None when another finding already
-    names it, as the reach does a column it starts from."""
+    names it, as the reach does a column it starts from. A column with no name is never it, nor
+    one only inferred from what reads it on a relation whose columns are all known, such as a
+    segment of a path read as a column: when one of those is read more, the finding names the
+    column read most of the rest and compares it with none. A column inferred on a relation whose
+    columns are only guessed, such as a raw table that only queries name, is one the lineage
+    found."""
     from konstruct.outputs.report import hubs
 
-    ranked = hubs(graph, 2)
+    def real(column: Node) -> bool:
+        owner = graph.parent_of(column)
+        known = owner is not None and not owner.attrs.get('columns_guessed')
+        return bool(column.name) and not (column.attrs.get('inferred') and known)
+
+    ranked = hubs(graph, 1, keep=real)
     if not ranked or graph.label(ranked[0][0]) in named:
         return None
     column, count = ranked[0]
+    other = next((n for c, n in hubs(graph, 2) if c.id != column.id), 0)
     label = graph.label(column)
     derived = len(graph.in_edges(column.id, 'derived_from'))
     joined = count - derived
@@ -864,11 +876,14 @@ def _most_read(graph: Graph, named: set[str]) -> Finding | None:
     if joined:
         verb = 'joins or filters' if joined == 1 else 'join or filter'
         readers.append(f'{"by " if derived else ""}{_phrase(joined, "relation")} that {verb} on it')
-    alone = len(ranked) == 1 or ranked[1][1] < count
-    text = (
-        f'{label} is read directly by {" and ".join(readers)}, '
-        f'{"more than" if alone else "as much as"} any other column'
+    compared = (
+        ', more than any other column'
+        if other < count
+        else ', as much as any other column'
+        if other == count
+        else ''
     )
+    text = f'{label} is read directly by {" and ".join(readers)}{compared}'
     return Finding('read', text, 'see what reads it', f'konstruct impact {label} --depth 1', [label])
 
 

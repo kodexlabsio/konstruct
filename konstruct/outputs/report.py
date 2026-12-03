@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -120,12 +120,13 @@ def analyse(graph: Graph) -> Findings:
     )
 
 
-def hubs(graph: Graph, limit: int) -> list[tuple[Node, int]]:
+def hubs(graph: Graph, limit: int, keep: Callable[[Node], bool] | None = None) -> list[tuple[Node, int]]:
     """The ``limit`` columns read most directly, each with how many read it: the columns derived
-    from it and the relations that join or filter on it."""
+    from it and the relations that join or filter on it. ``keep``, when given, picks the columns
+    counted."""
     counts = []
     for node in graph.nodes.values():
-        if node.kind != 'column':
+        if node.kind != 'column' or (keep is not None and not keep(node)):
             continue
         count = len(graph.in_edges(node.id, 'derived_from')) + len(
             [e for e in graph.out_edges(node.id, 'feeds') if e.attrs.get('role') == 'reference']
