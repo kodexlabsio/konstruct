@@ -2124,38 +2124,45 @@ def test_a_count_under_a_condition_of_its_own_is_held_only_to_the_metrics_conjun
 
 
 @pytest.mark.parametrize(
-    ('sql', 'other'),
+    ('sql', 'other', 'verb'),
     [
         (
             "select count(case when status = 'cancelled' then order_id end) as completed_orders from main.orders",
             "orders.status = 'cancelled'",
+            'Count',
         ),
         (
             "select sum(case when status = 'cancelled' then 1 else 0 end) as completed_orders from main.orders",
             "orders.status = 'cancelled'",
+            'Count',
         ),
         (
             "select count(case when status in ('completed', 'returned') then order_id end) as completed_orders "
             'from main.orders',
             "orders.status IN ('completed', 'returned')",
+            'Count',
         ),
         (
             "select sum(case when status <> 'returned' then 1 else 0 end) as completed_orders from main.orders",
             "orders.status <> 'returned'",
+            'Count',
         ),
         (
             "select sum(case when status <> 'completed' then amount else 0 end) as completed_amount "
             'from main.orders',
             "orders.status <> 'completed'",
+            'Sum',
         ),
     ],
 )
 def test_a_count_under_a_condition_on_the_metrics_column_is_held_to_the_metrics(
-    tmp_path: Path, sql: str, other: str
+    tmp_path: Path, sql: str, other: str, verb: str
 ) -> None:
     """A query that counts under a condition of its own on a column the metric's condition reads
-    keeps other rows than the metric's unless the conditions are the same."""
+    keeps other rows than the metric's unless the conditions are the same, and is fixed by the
+    metric's condition in place of its own: added beside it, the two may keep no row at all."""
     project = _completed(tmp_path)
     [finding] = [f for f in project.check_sql(sql).findings if f.rule == 'missing-filter']
     assert "requires orders.status = 'completed', which the query does not apply" in finding.message
     assert finding.message.endswith(f'it filters the same column with {other}')
+    assert finding.fix == f"{verb} under orders.status = 'completed' in place of {other}."
