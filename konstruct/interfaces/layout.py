@@ -253,9 +253,11 @@ class Style:
         return f'\x1b[{codes}m{value}\x1b[0m'
 
     def line(self, line: Text) -> str:
+        # Names, paths and warnings in a line are the repository's text, so a control character
+        # in one reaches the terminal as a space (see printable).
         if not self.colour:
-            return line.plain.rstrip()
-        return ''.join(self.paint(value, role) for value, role in line.parts).rstrip()
+            return printable(line.plain).rstrip()
+        return ''.join(self.paint(printable(value), role) for value, role in line.parts).rstrip()
 
     def render(self, lines: Iterable[Text]) -> str:
         """The lines as one string. On a terminal, a line still wider than the window is cut, so
