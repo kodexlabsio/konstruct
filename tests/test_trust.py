@@ -242,9 +242,23 @@ def test_dbt_vars_are_part_of_what_is_trusted(tmp_path: Path) -> None:
     assert trust.check(root).state == 'trusted'
     toml.write_text('[dbt]\nrun = false\nvars = { claims_enabled = false, home = "${HOME}" }\n')
     assert trust.check(root).state == 'changed'
-    # A var is given to dbt as written, so it reads no environment variable.
+    # Konstruct does not expand ${HOME} in a var.
     assert trust.check(root).variables == []
     assert load_config(root).dbt_vars['home'] == '${HOME}'
+
+
+def test_trust_lists_the_environment_variables_dbt_vars_read(tmp_path: Path) -> None:
+    """dbt renders the text of a var as Jinja, so an ``env_var()`` in ``[dbt] vars``, however
+    deep, reads the environment when dbt runs, and `konstruct trust` lists it."""
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'konstruct.toml').write_text(
+        '[dbt]\nrun = false\n'
+        """vars = { h = "{{ env_var('SECRET_HOST') }}", """
+        """deep = { list = ['{{ env_var("SECRET_USER", "x") }}'] } }\n"""
+    )
+    assert trust.check(root).variables == ['SECRET_HOST', 'SECRET_USER']
+    assert Project(root).trust().variables == ['SECRET_HOST', 'SECRET_USER']
 
 
 def test_a_changed_profile_withdraws_trust(tmp_path: Path, listener: Listener, secret: str) -> None:
