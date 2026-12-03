@@ -1186,6 +1186,22 @@ SET_RETURNING_NAMES = frozenset(
 """The functions sqlglot does not know that do so too, by name."""
 
 
+def set_returning(expression: exp.Expr) -> Iterator[exp.Expr]:
+    """The calls of a set-returning function (:data:`SET_RETURNING`, :data:`SET_RETURNING_NAMES`) in
+    ``expression`` outside a subquery, each outermost one once."""
+    for node in expression.walk(
+        prune=lambda n: (isinstance(n, (exp.Subquery, exp.Select)) and n is not expression) or _returns_set(n)
+    ):
+        if _returns_set(node):
+            yield node
+
+
+def _returns_set(node: exp.Expr) -> bool:
+    return isinstance(node, SET_RETURNING) or (
+        isinstance(node, exp.Anonymous) and str(node.this).lower() in SET_RETURNING_NAMES
+    )
+
+
 def calls(expression: exp.Expr, classes: tuple[type[exp.Expr], ...], names: frozenset[str]) -> bool:
     """Whether ``expression`` calls one of ``classes``, or a function sqlglot does not know by one of
     ``names``, outside a subquery."""
@@ -2257,6 +2273,12 @@ def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -
     for made in [*(j.this for j in joined if j is not None), *(args.get('laterals') or [])]:
         if isinstance(made, (exp.Unnest, exp.Lateral, exp.TableFromRows)):
             yield _Clause('ROWS FROM', [made], [])
+    # A set-returning function the query selects makes several rows of each row it reads, as an
+    # UNNEST joined does, and what they are follows the columns it reads.
+    if isinstance(query, exp.Select):
+        for item in query.selects:
+            for made in set_returning(item):
+                yield _Clause('ROWS FROM', [made], [made])
 
 
 # What a query reads rows from: a relation or table function, VALUES, or rows another source makes.

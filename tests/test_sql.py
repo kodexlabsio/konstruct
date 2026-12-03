@@ -2300,6 +2300,22 @@ def test_rows_from_unnest_and_lateral_are_a_condition() -> None:
     assert [c for c in exploded.conditions if c.startswith('ROWS FROM: LATERAL VIEW')]
 
 
+def test_a_set_returning_function_selected_is_a_condition() -> None:
+    """A set-returning function a SELECT selects makes rows of each row it reads, as one joined
+    does, in a CTE as in the outer query; one inside a subquery is that subquery's, and a function
+    nested in another is one condition."""
+    selected = one('select o.id, unnest(o.status) as item from db.main.orders o')
+    assert selected.conditions == ['ROWS FROM: UNNEST(db.main.orders.status)']
+    assert selected.row_conditions == {'id': [0], 'item': [0]}
+    made = one('with t as (select id, unnest(range(amount)) as k from db.main.orders) select id from t')
+    assert made.conditions == ['ROWS FROM: UNNEST(RANGE(0, db.main.orders.amount))']
+    exploded = one('select explode(o.status) as item from db.main.orders o', dialect='spark')
+    assert exploded.conditions == ['ROWS FROM: EXPLODE(db.main.orders.status)']
+    assert one('select (select max(x) from unnest([1, 2]) t(x)) as m from db.main.orders').conditions == [
+        'ROWS FROM: UNNEST([1, 2])'
+    ]
+
+
 def test_a_join_whose_on_names_no_column_of_what_it_joins_names_the_relation() -> None:
     """``JOIN c ON TRUE`` joins every row of c, and ``JOIN c ON a.amount > 10`` every row of c to
     some rows of a: which relation it joins is which rows it adds, so a relation that no ON of the

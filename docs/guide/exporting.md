@@ -34,7 +34,7 @@ The `owl`, `semantic-view` and `metric-view` files open with comments that list 
 - a join keeps them only when the joined side's column is known to be unique (a `unique` test, a primary key or an identifier field), so that it matches at most one row;
 - an inner join, or an outer join that reads the measure's table only on its nullable side (or joins it through such a table), also drops rows unless a `not_null` test and a `relationships` test on the foreign key, targeting the joined column, show that every row matches (a test with a `where` config, `severity: warn` or an `error_if` threshold that lets rows fail shows nothing);
 - a self join keeps them only when both its columns are unique, a join between two tables the measure reads is checked both ways, and a table read with no such join condition, as a cross join reads it, changes them;
-- a source that makes rows of its own anywhere in the relation's query, a table function (`generate_series`, `range`, a Snowflake `TABLE(FLATTEN(...))`), `VALUES`, `UNNEST`, `LATERAL`, `LATERAL VIEW`, a `PIVOT` or `UNPIVOT`, or a CTE or subquery that reads no relation, changes them.
+- a source that makes rows of its own anywhere in the relation's query, a table function (`generate_series`, `range`, a Snowflake `TABLE(FLATTEN(...))`), `VALUES`, `UNNEST`, `LATERAL`, `LATERAL VIEW`, a `PIVOT` or `UNPIVOT`, a CTE or subquery that reads no relation, or a set-returning function a `SELECT` selects (`unnest(items)`), changes them.
 
 Konstruct does not record the rows a recursive CTE adds, so a measure composed through one is not left out for them; a query whose SQL Konstruct could not analyse records nothing to check: its formula does not reach source columns, so its measure is left out for that reason.
 
