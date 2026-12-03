@@ -235,7 +235,9 @@ def test_free_text_is_only_an_approved_or_agreed_terms(tmp_path: Path) -> None:
 
 
 def test_a_term_with_no_visible_name_has_a_placeholder_heading(tmp_path: Path) -> None:
-    unnamed = '  - name: "\\u200b\\u2066"\n    status: {status}\n    definition: hidden\n    columns: [{column}]\n'
+    unnamed = (
+        '  - name: "\\u200b\\u2066"\n    status: {status}\n    definition: hidden\n    columns: [{column}]\n'
+    )
     approved = unnamed.format(status='approved', column='orders.amount')
     retired = unnamed.format(status='retired', column='finance.revenue')
     brief = render(make_project(tmp_path / 'approved', {}, DEFINITIONS.format(terms=approved)).graph)
