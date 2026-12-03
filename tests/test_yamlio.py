@@ -233,7 +233,10 @@ def test_a_problem_does_not_quote_the_file(
     assert any(
         w.startswith('definitions: definitions.yml:3: not valid YAML: the value is not') for w in warnings
     )
-    assert 'sql models/a.sql: could not parse the SQL at line 3 (dialect not set)' in warnings
+    assert (
+        'sql models/a.sql: could not parse the SQL at line 3, column 18 (dialect not set): could not tokenise '
+        "it, as the ' there is never closed"
+    ) in warnings
     assert any(w.startswith('terraform: main.tf:2: cannot read Terraform: ') for w in warnings), warnings
     report = (tmp_path / 'konstruct-out' / 'REPORT.md').read_text()
     graph = (tmp_path / 'konstruct-out' / 'graph.json').read_text()
