@@ -2874,6 +2874,54 @@ def test_a_model_read_from_its_uncompiled_sql_shows_no_key_of_its_source(tmp_pat
     con.close()
 
 
+RUN_HOOK_MODELS = {
+    'sources.yml': (
+        'version: 2\nsources:\n  - name: raw\n    schema: raw\n    tables:\n'
+        '      - {name: ended}\n      - {name: viewed}\n'
+    ),
+    'stg_ended.sql': "{{ config(materialized='table') }}\nselect id as ended_id from {{ source('raw', 'ended') }}",
+    'stg_viewed.sql': "select id as viewed_id from {{ source('raw', 'viewed') }}",
+    'schema.yml': (
+        'version: 2\nmodels:\n'
+        '  - name: stg_ended\n    columns:\n      - name: ended_id\n        tests: [unique]\n'
+        '  - name: stg_viewed\n    columns:\n      - name: viewed_id\n        tests: [unique]\n'
+    ),
+}
+RUN_HOOK_ROWS = """
+create schema raw;
+create table raw.ended as select * from (values (1), (1), (2)) v(id);
+create table raw.viewed as select * from (values (1), (2)) v(id);
+create table raw.orders as select * from (values (1, 800), (2, 500)) v(id, order_total);
+"""
+
+
+def test_a_table_of_a_project_with_run_hooks_shows_no_key_of_its_source(tmp_path: Path) -> None:
+    """An ``on-run-start`` or ``on-run-end`` hook runs SQL around the whole build, after a table
+    model's query wrote it: this one deletes stg_ended's repeated rows, so its unique test passes
+    while raw.ended repeats the key, and the join to raw.ended repeats an order, as DuckDB shows.
+    A view, whose rows are its query's whenever it is read, still shows its source's key."""
+    hook = (
+        'on-run-end:\n  - "delete from {{ target.schema }}.stg_ended where rowid not in '
+        '(select min(rowid) from {{ target.schema }}.stg_ended group by ended_id)"\n'
+    )
+    checker = dbt_shop(tmp_path, hook, RUN_HOOK_MODELS, RUN_HOOK_ROWS)
+    assert checker.graph.meta.get('dbt_run_hooks') == {
+        'shop': [
+            'delete from {{ target.schema }}.stg_ended where rowid not in '
+            '(select min(rowid) from {{ target.schema }}.stg_ended group by ended_id)'
+        ]
+    }
+    keys = {r.name: checker.relation_keys(r) for r in checker.graph.relations()}
+    assert keys['ended'] == []
+    assert keys['viewed'] == [frozenset({'id'})]
+    sql = 'select sum(o.order_total) from raw.orders o join raw.ended t on t.id = o.id'
+    assert rules(checker.check(sql)) == ['unknown-join']
+    con = duckdb.connect()
+    con.execute(RUN_HOOK_ROWS)
+    assert con.execute(sql).fetchall() == [(2100,)]
+    con.close()
+
+
 def test_a_raw_value_the_project_adds_up_at_the_grain_of_the_rows_it_is_joined_to_is_not_a_fan_out(
     raw_shop: Checker,
 ) -> None:
