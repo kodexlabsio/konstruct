@@ -92,6 +92,8 @@ it joins, ``LEFT JOIN db.main."orders#2" ON``, before any later step (``BEFORE L
 _AGGREGATE = re.compile(
     r'\b(?:SUM|COUNT|AVG|MIN|MAX|ANY_VALUE|ARRAY_AGG|STRING_AGG|LISTAGG|MEDIAN)\s*\(|\bOVER\s*\(', re.I
 )
+_TEMPLATE = re.compile(r'\{[{%#]')
+"""The start of a Jinja expression, statement or comment: a filter dbt has not rendered."""
 _TYPE_ERRORS: tuple[type[Exception], ...] = (*PARSE_ERRORS, ValueError)
 _WEEK = {'bigquery': 'ISOWEEK', 'tsql': 'ISO_WEEK'}
 """Week units that start on Monday, as DuckDB's, Postgres's and Snowflake's (by default) do."""
@@ -961,6 +963,14 @@ class _Compiler:
         relations, else as applied by the SQL of the metric's column; refused otherwise."""
         where = f'required by {metric.name}' + (f' ({metric.path})' if metric.path else '')
         for text in metric.filters:
+            if _TEMPLATE.search(text):
+                # SQL would read the template's braces as something else (a struct in DuckDB).
+                self.refuse(
+                    f'filter {text}',
+                    'it is a dbt template Konstruct could not render to SQL; query the metric through '
+                    "dbt's semantic layer",
+                )
+                continue
             mark = self.mark()
             made = self.condition(
                 text, f'filter {text}', lambda c, item: self.required(c, metric, item), self.read
