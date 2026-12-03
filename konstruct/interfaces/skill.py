@@ -24,7 +24,8 @@ install that stops on an edited file changes nothing.
 
 An install in a project writes only inside it: it refuses, writing nothing, a path that a symbolic
 link in the project would lead elsewhere, or where something other than a file or directory is in
-the way. A file it cannot read, or a JSON configuration that is not UTF-8, is left as it is, with a
+the way. An install in the home directory follows the user's own links (dotfiles kept elsewhere),
+but refuses a link that leads to nothing before writing anything. A file it cannot read, or a JSON configuration that is not UTF-8, is left as it is, with a
 note naming it; the managed section of an instructions file in another encoding is found in its
 bytes, and the rest of the file is kept as it was.
 """
@@ -139,14 +140,16 @@ class _Change:
     note: str | None = None
     """Why the file is left as it is, when it could not be read."""
 
-    def write(self) -> None:
+    def write(self, project: Path | None = None) -> None:
         """Write the text in the file's own line endings, so a CRLF file stays CRLF, and any bytes
-        of another encoding kept from it as they were; never through a symbolic link."""
+        of another encoding kept from it as they were. In ``project``, never through a symbolic
+        link; a home install follows the user's own links, as their dotfiles may be kept elsewhere."""
         if self.text is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         data = self.text.replace('\n', self.newline).encode('utf-8', 'surrogateescape')
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+        nofollow = getattr(os, 'O_NOFOLLOW', 0) if project is not None else 0
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
         try:
             descriptor = os.open(self.path, flags, 0o644)
         except OSError as error:
@@ -208,8 +211,9 @@ class _Planner:
 
 def _checked(path: Path, base: Path, project: bool) -> None:
     """Refuse ``path`` before anything is written: in a project, when it is outside it or a symbolic
-    link in it leads elsewhere; anywhere, when something other than a directory is where a
-    directory must be, or other than a file where the file is.
+    link in it leads elsewhere; anywhere, when a link leads to nothing that could be written, or
+    something other than a directory is where a directory must be, or other than a file where the
+    file is.
 
     Raises:
         InstallError: The path is refused.
@@ -227,6 +231,8 @@ def _checked(path: Path, base: Path, project: bool) -> None:
                 f'{current} is a symbolic link, and an install writes nothing through one; nothing was '
                 'written. Remove the link, or add the file by hand'
             )
+        if current.is_symlink() and not current.exists() and not current.resolve().parent.is_dir():
+            raise InstallError(f'{current} is a symbolic link that leads to nothing; nothing was written')
         if not current.exists():
             continue
         if not last and not current.is_dir():
@@ -564,7 +570,7 @@ def install(
 
     changes = [c for _, cs in groups for c in cs]
     for change in changes:
-        change.write()
+        change.write(project)
     notes = [c.note for c in changes if c.note] + notes
     return [
         f'{_STATES.get(_summary(changes), _summary(changes))} {label}' for label, changes in groups
