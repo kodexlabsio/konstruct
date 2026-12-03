@@ -617,11 +617,19 @@ impl Parser {
             "if" => self.if_statement(),
             "for" => self.for_statement(),
             "set" => self.set_statement(),
-            "macro" => {
+            // dbt's generic test (`{% test not_null(model, column_name) %}`) is the macro
+            // `test_not_null`, which dbt keeps beside the other macros.
+            "macro" | "test" => {
                 let name = self.name()?;
+                let name = if tag == "test" {
+                    format!("test_{name}")
+                } else {
+                    name
+                };
                 let params = self.params()?;
                 self.block_end()?;
-                let (body, _) = self.statements(&["endmacro"])?;
+                let end = if tag == "test" { "endtest" } else { "endmacro" };
+                let (body, _) = self.statements(&[end])?;
                 self.skip_name_then_end()?;
                 Ok(Stmt::Macro(std::rc::Rc::new(MacroDef {
                     escape: self.escape,

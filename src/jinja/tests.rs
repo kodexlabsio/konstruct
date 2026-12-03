@@ -21,6 +21,16 @@ fn renderer(own: &str, packages: &[(&str, &str)]) -> Renderer {
 }
 
 fn renderer_for(own: &str, packages: &[(&str, &str)], target: &str) -> Renderer {
+    dispatching(own, packages, target, "duckdb", &[])
+}
+
+fn dispatching(
+    own: &str,
+    packages: &[(&str, &str)],
+    target: &str,
+    adapter: &str,
+    dispatch: &[(&str, &[&str])],
+) -> Renderer {
     let macros = Macros {
         packages: packages
             .iter()
@@ -30,8 +40,17 @@ fn renderer_for(own: &str, packages: &[(&str, &str)], target: &str) -> Renderer 
         project_name: Some("shop".into()),
         variables: vec![("region".into(), "eu".into())],
         target_name: target.into(),
+        dispatch: dispatch
+            .iter()
+            .map(|(namespace, order)| {
+                (
+                    (*namespace).into(),
+                    order.iter().map(|p| (*p).into()).collect(),
+                )
+            })
+            .collect(),
     };
-    Renderer::new(tables(), "duckdb", macros)
+    Renderer::new(tables(), adapter, macros)
 }
 
 fn render(sql: &str) -> String {
@@ -267,6 +286,100 @@ fn dispatch_prefers_the_adapter_then_default_then_the_plain_name() {
         renderer(own, &[]).render("{{ go() }}").unwrap(),
         "konstruct_macro(1, 2)"
     );
+}
+
+#[test]
+fn dispatch_with_a_namespace_searches_the_project_then_that_package() {
+    // As dbt does: `adapter.dispatch('f', 'pkg')` looks in the project, then in `pkg`, never in
+    // another package that happens to define a macro of the same name.
+    let other = ("aaa", "{% macro default__f() %}A{% endmacro %}");
+    let pkg = (
+        "pkg",
+        "{% macro go() %}{{ adapter.dispatch('f', 'pkg')() }}{% endmacro %}{% macro default__f() %}P{% endmacro %}",
+    );
+    assert_eq!(
+        renderer("", &[other, pkg])
+            .render("{{ pkg.go() }}")
+            .unwrap(),
+        "P"
+    );
+    let own = "{% macro default__f() %}O{% endmacro %}";
+    assert_eq!(
+        renderer(own, &[other, pkg])
+            .render("{{ pkg.go() }}")
+            .unwrap(),
+        "O"
+    );
+    // By keyword too.
+    let pkg = (
+        "pkg",
+        "{% macro go() %}{{ adapter.dispatch('f', macro_namespace='pkg')() }}{% endmacro %}{% macro default__f() %}P{% endmacro %}",
+    );
+    assert_eq!(
+        renderer("", &[other, pkg])
+            .render("{{ pkg.go() }}")
+            .unwrap(),
+        "P"
+    );
+}
+
+#[test]
+fn dispatch_follows_the_search_order_dbt_project_yml_gives() {
+    // `dispatch: [{macro_namespace: pkg, search_order: [aaa, pkg]}]`: each package in turn, and in
+    // each the adapter's macro before the default.
+    let other = ("aaa", "{% macro default__f() %}A{% endmacro %}");
+    let pkg = (
+        "pkg",
+        "{% macro go() %}{{ adapter.dispatch('f', 'pkg')() }}{% endmacro %}{% macro duckdb__f() %}P{% endmacro %}",
+    );
+    let ordered = dispatching(
+        "",
+        &[other, pkg],
+        "prod",
+        "duckdb",
+        &[("pkg", &["aaa", "pkg"])],
+    );
+    assert_eq!(ordered.render("{{ pkg.go() }}").unwrap(), "A");
+    let own = "{% macro default__f() %}O{% endmacro %}";
+    let ordered = dispatching(
+        own,
+        &[other, pkg],
+        "prod",
+        "duckdb",
+        &[("pkg", &["shop", "pkg"])],
+    );
+    assert_eq!(ordered.render("{{ pkg.go() }}").unwrap(), "O");
+    let unordered = dispatching(own, &[other, pkg], "prod", "duckdb", &[("pkg", &["pkg"])]);
+    assert_eq!(unordered.render("{{ pkg.go() }}").unwrap(), "P");
+}
+
+#[test]
+fn a_generic_test_block_is_a_macro_named_for_the_test() {
+    // dbt_utils keeps its generic tests (`{% test name(model) %}`) beside its macros; dbt reads
+    // each as the macro `test_<name>`, and a file holding one must not stop the others loading.
+    let pkg = (
+        "pkg",
+        "{% test not_empty(model, column_name) %}select {{ column_name }} from {{ model }}{% endtest %}\n{% macro m() %}M{% endmacro %}",
+    );
+    let renderer = renderer("", &[pkg]);
+    assert_eq!(renderer.render("{{ pkg.m() }}").unwrap(), "M");
+    assert_eq!(
+        renderer
+            .render("{{ pkg.test_not_empty('t', 'c') }}")
+            .unwrap(),
+        "select c from t"
+    );
+}
+
+#[test]
+fn dispatch_tries_the_adapter_an_adapter_is_built_on() {
+    // dbt-databricks is built on dbt-spark and dbt-redshift on dbt-postgres, so a package's
+    // `spark__` or `postgres__` macro is theirs where they have none of their own.
+    let own = "{% macro go() %}{{ adapter.dispatch('f')() }}{% endmacro %}{% macro default__f() %}D{% endmacro %}{% macro spark__f() %}S{% endmacro %}{% macro postgres__f() %}P{% endmacro %}";
+    for (adapter, expected) in [("databricks", "S"), ("redshift", "P"), ("snowflake", "D")] {
+        let found = dispatching(own, &[], "prod", adapter, &[]);
+        assert_eq!(found.render("{{ go() }}").unwrap(), expected, "{adapter}");
+    }
 }
 
 #[test]
