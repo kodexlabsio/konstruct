@@ -276,7 +276,11 @@ def _held_at_base(
     """The conflicting definitions the base has among the columns the change alters, each as
     :func:`_conflict_key` keys it, with the name of each column of them the head no longer has;
     None when the base cannot be built from its files."""
-    previous = sensitivity.base_graph(root, diff.base_commit or diff.base, sensitivity.base_cache())
+    from konstruct.inputs.dbt import built_vars
+
+    previous = sensitivity.base_graph(
+        root, diff.base_commit or diff.base, sensitivity.base_cache(), vars=built_vars(graph)
+    )
     if previous is None:
         return None
     # The columns of the same names as those the change alters, so that a column of a model the

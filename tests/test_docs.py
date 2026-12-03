@@ -305,7 +305,8 @@ def test_every_documented_setting_is_one_konstruct_reads() -> None:
     def keys(table: dict[str, Any], prefix: str = '') -> Iterator[str]:
         for key, value in table.items():
             yield f'{prefix}{key}'
-            if isinstance(value, dict):
+            # [dbt] vars names the project's own vars, which are not Konstruct's settings.
+            if isinstance(value, dict) and f'{prefix}{key}' != 'dbt.vars':
                 yield from keys(value, f'{prefix}{key}.')
 
     documented = {

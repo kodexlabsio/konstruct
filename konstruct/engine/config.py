@@ -16,6 +16,8 @@ Example ``konstruct.toml``::
     run = true                            # run `dbt docs generate` when stale, once trusted
     target = "prod"                       # target.name for models Konstruct renders; default:
                                           # DBT_TARGET, else the profile's target, else prod
+    vars = { claims_enabled = true }      # what var() gives, over dbt_project.yml, as
+                                          # `dbt build --vars` does; --vars goes over these
 
     [airflow]
     dags = ["orchestration/dags"]         # files or directories; default: discovered
@@ -63,7 +65,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePath
@@ -272,6 +274,10 @@ class Config:
     dbt_target: str | None = None
     """``[dbt] target``: the target a model Konstruct renders itself is read for, over
     ``DBT_TARGET`` and the profile's (:func:`konstruct.inputs.dbt.target_name`)."""
+    dbt_vars: dict[str, Any] = field(default_factory=dict)
+    """``[dbt] vars`` with ``--vars`` over them: what ``var()`` gives in the models Konstruct
+    renders, over the vars in dbt_project.yml and the call's default, as ``dbt build --vars``
+    gives them (:func:`parse_vars`). They are data: nothing in them runs."""
     fetch_packages: bool = False
     """``[dbt] fetch_packages``: fetch the dbt packages a project without a manifest or
     ``dbt_packages/`` names, so its models render with their macros
@@ -357,11 +363,17 @@ class Config:
         dialect: str | None = None,
         plugins: bool = True,
         packages: bool | None = None,
+        vars: Mapping[str, Any] | None = None,
     ) -> None:
         """Apply build options over the configuration files: ``run_dbt=False`` never runs dbt,
         ``warehouses=False`` connects to no warehouse, ``dialect`` replaces the detected one,
-        ``plugins=False`` runs no plugins and ``packages`` fetches dbt packages or not
-        (:attr:`fetch_packages`)."""
+        ``plugins=False`` runs no plugins, ``packages`` fetches dbt packages or not
+        (:attr:`fetch_packages`) and ``vars`` go over ``[dbt] vars``, name by name
+        (:attr:`dbt_vars`)."""
+        if vars:
+            given = bounded_vars(vars, 'vars')
+            self.dbt_vars = {**self.dbt_vars, **given}
+            self.options['vars'] = given
         if packages is not None:
             self.fetch_packages = packages
             self.options['packages'] = packages
@@ -759,6 +771,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         run_dbt=bool(dbt.get('run', True)),
         dbt_projects=_listed(data, root, 'dbt', 'projects'),
         dbt_target=_target(dbt.get('target')),
+        dbt_vars=bounded_vars(dbt.get('vars', {}), '[dbt] vars'),
         fetch_packages=_flag(dbt, 'fetch_packages', '[dbt] fetch_packages', False),
         package_hosts=_hosts(dbt.get('package_hosts')),
         dag_paths=_listed(data, root, 'airflow', 'dags'),
@@ -801,6 +814,73 @@ def _hosts(value: Any) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(v, str) and host.fullmatch(v) for v in value):
         raise ConfigError('[dbt] package_hosts is a list of host names: package_hosts = ["git.example.com"]')
     return list(value)
+
+
+MAX_VARS_BYTES = 64 * 1024
+"""The most text ``--vars`` may be: far more than any project's vars, and little enough that
+reading it costs nothing."""
+MAX_VARS_VALUES = 10_000
+"""The most values the vars may hold, aliases expanded: each is handed to every renderer."""
+MAX_VARS_DEPTH = 32
+"""The deepest the vars may nest."""
+
+
+def parse_vars(text: str) -> dict[str, Any]:
+    """The vars of the text given to ``--vars``: a YAML or JSON mapping of names to values, as ``dbt build --vars``
+    takes them (``'{"key": "value"}'`` or ``'{key: value}'``), with each value as YAML reads it.
+    Only read, as data.
+
+    Raises:
+        ConfigError: The text is longer than :data:`MAX_VARS_BYTES`, is not YAML, is not a mapping,
+            or holds more than :data:`MAX_VARS_VALUES` values or nests deeper than
+            :data:`MAX_VARS_DEPTH`.
+    """
+    size = len(text.encode('utf-8', errors='replace'))
+    if size > MAX_VARS_BYTES:
+        raise ConfigError(f'the value is {size} bytes; it may be at most {MAX_VARS_BYTES}')
+    try:
+        value = yamlio.load(text)
+    except yaml.YAMLError as error:
+        mark = getattr(error, 'problem_mark', None)
+        where = f' (line {mark.line + 1}, column {mark.column + 1})' if mark is not None else ''
+        problem = getattr(error, 'problem', None) or str(error).splitlines()[0]
+        raise ConfigError(f'the value is not YAML or JSON: {problem}{where}') from None
+    return bounded_vars({} if value is None else value, 'the value')
+
+
+def bounded_vars(value: Any, where: str) -> dict[str, Any]:
+    """``value`` as vars: a mapping of names to values that JSON can hold, a value YAML or TOML
+    reads as a date given as its text, within :data:`MAX_VARS_VALUES` values and
+    :data:`MAX_VARS_DEPTH` levels.
+
+    Raises:
+        ConfigError: ``value`` is not such a mapping, or is larger or deeper.
+    """
+    if not isinstance(value, Mapping):
+        raise ConfigError(f'{where} is a mapping of names to values, such as {{"start_date": "2024-01-01"}}')
+    count = 0
+
+    def copy(item: Any, depth: int) -> Any:
+        nonlocal count
+        count += 1
+        if count > MAX_VARS_VALUES:
+            raise ConfigError(f'{where} holds more than {MAX_VARS_VALUES} values')
+        if depth > MAX_VARS_DEPTH:
+            raise ConfigError(f'{where} nests deeper than {MAX_VARS_DEPTH} levels')
+        if isinstance(item, Mapping):
+            return {str(k): copy(v, depth + 1) for k, v in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [copy(v, depth + 1) for v in item]
+        if item is None or isinstance(item, (bool, int, float, str)):
+            return item
+        return str(item)
+
+    found = {}
+    for name, item in value.items():
+        if not isinstance(name, str) or not name:
+            raise ConfigError(f'{where}: a var is named by text, not {name!r}')
+        found[name] = copy(item, 1)
+    return found
 
 
 def _target(value: Any) -> str | None:

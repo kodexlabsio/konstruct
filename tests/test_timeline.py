@@ -1924,3 +1924,33 @@ def test_the_world_cache_is_keyed_by_the_rust_core_as_well_as_the_python() -> No
     files = _hashed()
     assert Path(_core.__file__).resolve() in files
     assert any(p.name == 'timeline.py' for p in files)
+
+
+def test_what_is_kept_of_a_commit_is_kept_apart_by_the_vars_it_was_read_with(tmp_path: Path) -> None:
+    """A commit's world, and the gate's graph of the base, are read with the vars the graph was
+    built with, so what is kept of a reading with some vars is not used for another."""
+    from konstruct.analysis.sensitivity import _located, base_graph
+    from konstruct.analysis.timeline import _Worlds
+
+    git(tmp_path, 'init', '-q', '-b', 'main')
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'claims.sql').write_text(
+        "{{ config(enabled=var('claims_enabled', false)) }}\nselect id from {{ ref('orders') }}"
+    )
+    commit(tmp_path, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    given = Graph()
+    given.meta['dbt_vars'] = {'claims_enabled': True}
+    worlds = [_Worlds(tmp_path, tmp_path, Path(), g, False, []) for g in (Graph(), given)]
+    try:
+        assert [w.vars for w in worlds] == [{}, {'claims_enabled': True}]
+        assert worlds[0].extra != worlds[1].extra
+    finally:
+        for world in worlds:
+            shutil.rmtree(world.scratch, ignore_errors=True)
+    assert _located(tmp_path, 'HEAD', {}) != _located(tmp_path, 'HEAD', {'claims_enabled': True})
+    assert 'model.shop.claims' not in (base_graph(tmp_path, 'HEAD') or Graph()).nodes
+    assert (
+        'model.shop.claims' in (base_graph(tmp_path, 'HEAD', vars={'claims_enabled': True}) or Graph()).nodes
+    )

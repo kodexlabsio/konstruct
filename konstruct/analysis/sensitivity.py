@@ -1606,6 +1606,7 @@ def _vanished(
     either is the base built, from its files alone (and kept in :func:`base_cache`); when
     it cannot be, each sign is a finding, and so is a term the change leaves alone that the base
     does not have, as a base whose files Konstruct did not read in full would not."""
+    from konstruct.inputs.dbt import built_vars
     from konstruct.plugins.api import Finding
 
     graph = analysis.graph
@@ -1613,7 +1614,7 @@ def _vanished(
     blind = analysis.blind_reads(touched)
     if not unbound and not blind:
         return []
-    previous = base_graph(root, ref, base_cache())
+    previous = base_graph(root, ref, base_cache(), vars=built_vars(graph))
     # A data file the base holds as a pointer, or that a filter stores as other text, is not read
     # there though the head reads the real file: what the base's columns were is not known.
     unread = [str(n) for n in (previous.meta.get('unread_files') or [])] if previous is not None else []
@@ -1700,7 +1701,9 @@ def base_cache() -> Path | None:
     return snapshot.user_cache('base')
 
 
-def base_graph(root: Path, ref: str, cache: Path | None = None) -> Graph | None:
+def base_graph(
+    root: Path, ref: str, cache: Path | None = None, *, vars: Mapping[str, Any] | None = None
+) -> Graph | None:
     """The project's graph as it is at ``ref``, built from its files alone in a temporary
     directory, or None when the commit or its configuration cannot be read or the build fails.
 
@@ -1709,9 +1712,9 @@ def base_graph(root: Path, ref: str, cache: Path | None = None) -> Graph | None:
     would change. A symbolic link whose target, followed within the commit, is a regular file of
     the project is written as that file; any other link, and a submodule, is left out. With
     ``cache``, the graph is kept there, by repository, work tree, commit, the project's directory
-    in it and the versions :func:`konstruct.engine.snapshot.cache_name` covers, and read back
-    instead of built again; where the files do not name the repository as git does, it is built
-    every time."""
+    in it, the versions :func:`konstruct.engine.snapshot.cache_name` covers and the ``vars`` its
+    dbt projects are read with (:func:`konstruct.inputs.dbt.built_vars`), and read back instead of
+    built again; where the files do not name the repository as git does, it is built every time."""
     import tempfile
 
     from konstruct.analysis.diff import DiffError
@@ -1719,7 +1722,7 @@ def base_graph(root: Path, ref: str, cache: Path | None = None) -> Graph | None:
     from konstruct.engine.build import build
     from konstruct.engine.config import ConfigError, load_config
 
-    located = _located(root, ref)
+    located = _located(root, ref, vars)
     if located is None:
         return None
     top, commit, prefix, name = located
@@ -1736,7 +1739,7 @@ def base_graph(root: Path, ref: str, cache: Path | None = None) -> Graph | None:
             config = load_config(tree / prefix, Path(scratch) / 'out', trusted=False)
             config.tracked = held
             config.unread = held.unread
-            config.override(run_dbt=False, warehouses=False)
+            config.override(run_dbt=False, warehouses=False, vars=vars)
             config.html = config.report = False
             graph = build(config).graph
         except (DiffError, ConfigError, OSError, ValueError):
@@ -1755,11 +1758,16 @@ def base_graph(root: Path, ref: str, cache: Path | None = None) -> Graph | None:
     return graph
 
 
-def _located(root: Path, ref: str) -> tuple[Path, str, Path, str | None] | None:
+def _located(
+    root: Path, ref: str, vars: Mapping[str, Any] | None = None
+) -> tuple[Path, str, Path, str | None] | None:
     """The repository's top, the commit ``ref`` names, the project's directory in the repository
     and the file of the commit's graph in the cache (:func:`konstruct.engine.snapshot.cache_name`),
     None where it is not cached, or None when git cannot tell."""
-    found = snapshot.cache_name(root, ref)
+    # The vars only where there are any, so a base built without them keeps its name.
+    from konstruct.core import jsonio
+
+    found = snapshot.cache_name(root, ref, *([jsonio.dumps(vars, sort_keys=True)] if vars else []))
     if found is None:
         return None
     return (*found[:3], f'{found[3]}.json' if found[3] is not None else None)

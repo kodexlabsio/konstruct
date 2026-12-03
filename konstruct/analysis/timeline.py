@@ -673,6 +673,8 @@ class _Worlds:
                 'what konstruct verify found of keys and relationships in the data now holds at every commit'
             )
         self.manifests = self._manifests(graph)
+        self.vars = dbt.built_vars(graph)
+        """The vars every commit's dbt projects are read with: those the graph was built with."""
         from konstruct import __version__
 
         # The version that built a world, too: a release may read the same files into another one.
@@ -686,6 +688,8 @@ class _Worlds:
             _digest(self.integrity),
             # The target a model is read for may come from outside the repository.
             _digest(dbt.target_environment(root)),
+            # And the vars it is read with, from the command line.
+            _digest(self.vars),
         ]
         self.directory = snapshot.user_cache('timeline') if cache else None
         if self.directory is not None and not snapshot.private_directory(self.directory):
@@ -892,7 +896,7 @@ class _Worlds:
         from konstruct.inputs.dbt_commit import manifest_at
 
         config = load_config(root, out_dir=self.scratch / 'out', trusted=False)
-        config.override(run_dbt=False, warehouses=False, plugins=False)
+        config.override(run_dbt=False, warehouses=False, plugins=False, vars=self.vars)
         config.discover_warehouses = False
         config.tracked = self.held
         config.unread = self.held.unread
@@ -936,6 +940,7 @@ class _Worlds:
                 compiled_from=None if self.rendered else inputs,
                 packages=packages,
                 target=dbt.target_name(project, config.dbt_target),
+                vars=config.dbt_vars,
             )
             written.append(project.manifest_path)
             jsonio.write_text(project.manifest_path, jsonio.dumps(at.manifest))

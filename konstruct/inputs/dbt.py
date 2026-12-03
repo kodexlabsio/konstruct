@@ -8,7 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePath
@@ -213,6 +213,14 @@ def target_name(project: DbtProject, configured: str | None = None) -> str:
                 return named.strip()
             return DEFAULT_TARGET
     return DEFAULT_TARGET
+
+
+def built_vars(graph: Graph | None) -> dict[str, Any]:
+    """The vars a graph's dbt projects were built with (``meta.dbt_vars``: ``[dbt] vars`` with
+    ``--vars`` over them), which a reading of the project at another commit renders with too, so
+    that both sides of a change read alike."""
+    found = graph.meta.get('dbt_vars') if graph is not None else None
+    return dict(found) if isinstance(found, dict) else {}
 
 
 def target_environment(root: Path | None = None) -> dict[str, Any]:
@@ -427,7 +435,12 @@ def artefacts_stale(project: DbtProject) -> bool:
 
 
 def ensure_artefacts(
-    project: DbtProject, *, run_dbt: bool, graph: Graph, why_not: str = 'running dbt is disabled'
+    project: DbtProject,
+    *,
+    run_dbt: bool,
+    graph: Graph,
+    why_not: str = 'running dbt is disabled',
+    vars: Mapping[str, Any] | None = None,
 ) -> str:
     """Run ``dbt docs generate`` (or ``dbt parse``) when the artefacts are missing or stale.
     Returns what happened, for the build summary.
@@ -437,6 +450,7 @@ def ensure_artefacts(
         run_dbt: Whether dbt may run.
         graph: The graph that receives the warnings.
         why_not: Why dbt is not run when ``run_dbt`` is false, for the warning and the summary.
+        vars: The vars dbt is given, as its ``--vars``.
     """
     if not artefacts_stale(project):
         return 'artefacts up to date'
@@ -468,8 +482,9 @@ def ensure_artefacts(
     for command in (['docs', 'generate'], ['parse']):
         log.info('running dbt %s in %s', ' '.join(command), project.root)
         # Konstruct only parses and compiles, so a require-dbt-version pin need not block it.
+        given = ['--vars', jsonio.dumps(dict(vars))] if vars else []
         result = subprocess.run(
-            [dbt, *command, '--quiet', '--no-version-check'],
+            [dbt, *command, '--quiet', '--no-version-check', *given],
             cwd=project.root,
             env=env,
             capture_output=True,
@@ -577,7 +592,12 @@ def unsure_enabled(models: list[str]) -> str:
 
 
 def _from_files(
-    project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None, target: str, graph: Graph
+    project: DbtProject,
+    keep: Callable[[Iterable[Path]], list[Path]] | None,
+    target: str,
+    graph: Graph,
+    packages: Sequence[Package] | None,
+    vars: Mapping[str, Any] | None,
 ) -> Any:
     """The manifest of a project dbt has not parsed, made from its files alone
     (:func:`konstruct.inputs.dbt_commit.files_manifest`), as dbt's own artefacts are read."""
@@ -586,7 +606,7 @@ def _from_files(
     from konstruct.inputs.dbt_commit import files_manifest
 
     unsure: list[str] = []
-    made = files_manifest(project, keep or list, target=target, unsure=unsure)
+    made = files_manifest(project, keep or list, target=target, unsure=unsure, packages=packages, vars=vars)
     if unsure:
         graph.warn(f'dbt: {project.name}: {unsure_enabled(unsure)}')
     with tempfile.TemporaryDirectory(prefix='konstruct-manifest-') as directory:
@@ -603,12 +623,15 @@ def load(
     keep: Callable[[Iterable[Path]], list[Path]] | None = None,
     target: str | None = None,
     packages: Sequence[Package] | None = None,
+    vars: Mapping[str, Any] | None = None,
 ) -> DbtLoad | None:
     """Add a dbt project's nodes, columns, tests and exposures to ``graph``. ``keep`` chooses
     which macro files may be read to render uncompiled models (by default, all); ``target`` is the
     target konstruct.toml names them to be read for (:func:`target_name`); ``packages`` are the
     packages Konstruct fetched for a project without ``dbt_packages/``
-    (:mod:`konstruct.inputs.packages`), whose macros the models are rendered with."""
+    (:mod:`konstruct.inputs.packages`), whose macros the models are rendered with; ``vars`` go
+    over the project's own wherever a model, a macro or the project's YAML reads one
+    (:func:`konstruct.inputs.jinja.project_vars`)."""
     # The SQL parser, which finding a project and reading its configuration do not need.
     from konstruct.core.sql import dialect_for
 
@@ -616,7 +639,7 @@ def load(
     manifest = (
         read_artefact(project.manifest_path)
         if project.manifest_path.is_file()
-        else _from_files(project, keep, named, graph)
+        else _from_files(project, keep, named, graph, packages, vars)
     )
     if manifest is None:
         graph.warn(f'dbt: {project.name}: no readable manifest at {project.manifest_path}')
@@ -630,7 +653,7 @@ def load(
     if overview:
         graph.meta.setdefault('overviews', {})[project.name] = overview
     known = known_packages(root, manifest.macro_packages()) | {p.name for p in packages or ()}
-    variables = project_vars(root, manifest.project_name(), known)
+    variables = project_vars(root, manifest.project_name(), known, vars)
     found = manifest.load(
         graph,
         catalog,

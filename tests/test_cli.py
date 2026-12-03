@@ -155,6 +155,107 @@ def test_build_options_and_errors(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert code == 1 and 'cannot read' in err
 
 
+def test_build_takes_dbt_vars(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``--vars`` as dbt takes it: a model a var enables is read, and text that is not a mapping
+    of vars is a usage error that says what is wrong."""
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'claims.sql').write_text(
+        "{{ config(enabled=var('claims_enabled', false)) }}\nselect id from {{ ref('orders') }}"
+    )
+    code, out, _ = run(capsys, 'build', str(tmp_path), '--json')
+    assert code == 0 and json.loads(out)['nodes']['model'] == 1
+    code, out, _ = run(capsys, 'build', str(tmp_path), '--json', '--vars', '{"claims_enabled": true}')
+    assert code == 0 and json.loads(out)['nodes']['model'] == 2
+    graph = json.loads((tmp_path / 'konstruct-out' / 'graph.json').read_text())
+    assert graph['meta']['dbt_vars'] == {'claims_enabled': True}
+    for given, error in (
+        ('{claims_enabled: [', 'argument --vars: the value is not YAML or JSON: '),
+        ('claims_enabled', 'argument --vars: the value is a mapping of names to values'),
+    ):
+        with pytest.raises(SystemExit) as exited:
+            run(capsys, 'build', str(tmp_path), '--vars', given)
+        assert exited.value.code == 2 and error in capsys.readouterr().err
+
+
+_TUVA_BOOLEAN_VAR = """{% macro tuva_boolean_var(name, default=false) %}
+    {%- set value = var(name, default) -%}
+    {%- if value is string -%}{% do return(value | lower in ('true', 'yes', '1')) %}{%- endif -%}
+    {% do return(var(name, default)) %}
+{% endmacro %}
+"""
+
+
+@pytest.mark.parametrize(
+    ('given', 'claims'),
+    [
+        ((), False),
+        (('--vars', '{claims_enabled: true}'), True),
+        # The macro's default is another var, as a mart's switch falls back on the project's.
+        (('--vars', '{tuva_marts_enabled: true}'), True),
+        (('--vars', '{tuva_marts_enabled: true, claims_enabled: false}'), False),
+        (('--vars', '{claims_enabled: "True"}'), True),
+        (('--vars', '{claims_enabled: "false"}'), False),
+    ],
+)
+def test_build_switches_a_model_by_a_macro_that_returns_a_var(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], given: tuple[str, ...], claims: bool
+) -> None:
+    """A model enabled by a macro that returns a var (``{% do return(var(name, default)) %}``), as
+    the Tuva Project's ``tuva_boolean_var`` does: the macro's call is the value it returns, read
+    with the vars ``--vars`` gives, so the model is in the graph exactly when they enable it, and
+    Konstruct knows it, so nothing is kept for want of a value."""
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'tuva_boolean_var.sql').write_text(_TUVA_BOOLEAN_VAR)
+    (tmp_path / 'dbt_project.yml').write_text(
+        'name: shop\nprofile: shop\nvars:\n  tuva_marts_enabled: false\n'
+    )
+    (tmp_path / 'models' / 'eligibility.sql').write_text('select 1 as person_id, 2 as plan_id')
+    (tmp_path / 'models' / 'claims.sql').write_text(
+        "{{ config(enabled=tuva_boolean_var('claims_enabled', var('tuva_marts_enabled', false))) }}\n"
+        "select person_id, plan_id as plan from {{ ref('eligibility') }}"
+    )
+    code, out, _ = run(capsys, 'build', str(tmp_path), '--json', *given)
+    assert code == 0
+    assert json.loads(out)['nodes']['model'] == (2 if claims else 1)
+    graph = json.loads((tmp_path / 'konstruct-out' / 'graph.json').read_text())
+    assert ('model.shop.claims' in {n['id'] for n in graph['nodes']}) is claims
+    assert [w for w in graph['warnings'] if 'whether dbt enables' in w] == []
+    if claims:
+        plan = [
+            e['target']
+            for e in graph['edges']
+            if e['source'] == 'model.shop.claims#plan' and e['kind'] == 'derived_from'
+        ]
+        assert plan == ['model.shop.eligibility#plan_id']
+
+
+def test_review_reads_both_sides_with_the_dbt_vars(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A change to a model only a var enables is reviewed once the var is given: the graph is
+    built with it, and the base is read with it too."""
+    from tests.test_history import commit, git
+
+    git(tmp_path, 'init', '-q', '-b', 'main')
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id, 2 as amount')
+    gate = "{{ config(enabled=var('claims_enabled', false)) }}\n"
+    (tmp_path / 'models' / 'claims.sql').write_text(
+        gate + "select id, amount as total from {{ ref('orders') }}"
+    )
+    commit(tmp_path, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    (tmp_path / 'models' / 'claims.sql').write_text(gate + "select id from {{ ref('orders') }}")
+    reviewed = ['-q', '-C', str(tmp_path), 'review', '--base', 'HEAD', '--json']
+    code, out, _ = run(capsys, *reviewed)
+    assert code == 0 and json.loads(out)['diff']['counts']['removed'] == 0
+    code, out, _ = run(capsys, *reviewed, '--vars', '{claims_enabled: true}')
+    assert code == 0 and json.loads(out)['diff']['counts']['removed'] == 1
+
+
 def test_empty_project(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, out, _ = run(capsys, 'build', str(tmp_path))
     assert code == 0
