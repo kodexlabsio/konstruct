@@ -740,3 +740,26 @@ def test_vars_a_committed_graph_records_are_read_only_within_their_bounds(
     result = Project(root).diff(base='HEAD')
     assert [r.label for r in result.relations] == ['orders']
     assert 'meta.dbt_vars in graph.json cannot be read as dbt vars' in caplog.text
+
+
+def test_both_sides_of_a_diff_read_the_projects_dbt_vars(tmp_path: Path) -> None:
+    """graph.json records only the vars given with --vars, so the diff reads the project's own
+    [dbt] vars itself: a change to a default the vars override changes no column."""
+    root = tmp_path / 'repo'
+    (root / 'models').mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text('name: shop\n')
+    (root / 'konstruct.toml').write_text('[dbt]\nvars = { measure = 5 }\n')
+    (root / 'models' / 'orders.sql').write_text("select {{ var('measure', 1) }} as id\n")
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    graph = Project(root).build(run_dbt=False, warehouses=False).graph
+    assert 'dbt_vars' not in graph.meta
+    (root / 'models' / 'orders.sql').write_text("select {{ var('measure', 2) }} as id\n")
+    [change] = Project(root).diff(base='HEAD').relations
+    assert change.columns == []
+    (root / 'konstruct.toml').write_text('[dbt]\nrun = false\n')
+    Project(root).build(run_dbt=False, warehouses=False)
+    [change] = Project(root).diff(base='HEAD').relations
+    assert [c.column for c in change.columns] == ['id']
