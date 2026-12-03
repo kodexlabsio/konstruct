@@ -862,7 +862,16 @@ def bounded_vars(value: Any, where: str) -> dict[str, Any]:
     """
     if not isinstance(value, Mapping):
         raise ConfigError(f'{where} is a mapping of names to values, such as {{"start_date": "2024-01-01"}}')
-    count = 0
+    count = size = 0
+
+    def text(found: str) -> str:
+        # Counted as it is copied: YAML's aliases can name one long text thousands of times, so
+        # what they come to written out is bounded before it is ever written.
+        nonlocal size
+        size += len(found.encode('utf-8', errors='replace'))
+        if size > MAX_VARS_BYTES:
+            raise ConfigError(f'{where} is more than {MAX_VARS_BYTES} bytes as JSON')
+        return found
 
     def copy(item: Any, depth: int, name: str) -> Any:
         nonlocal count
@@ -872,7 +881,7 @@ def bounded_vars(value: Any, where: str) -> dict[str, Any]:
         if depth > MAX_VARS_DEPTH:
             raise ConfigError(f'{where} nests deeper than {MAX_VARS_DEPTH} levels')
         if isinstance(item, Mapping):
-            return {str(k): copy(v, depth + 1, name) for k, v in item.items()}
+            return {text(str(k)): copy(v, depth + 1, name) for k, v in item.items()}
         if isinstance(item, (list, tuple)):
             return [copy(v, depth + 1, name) for v in item]
         if isinstance(item, int) and not isinstance(item, bool) and not -(2**63) <= item < 2**63:
@@ -881,18 +890,20 @@ def bounded_vars(value: Any, where: str) -> dict[str, Any]:
             )
         if isinstance(item, float) and not math.isfinite(item):
             raise ConfigError(f'{where}: {name} holds {item}, which JSON cannot hold')
-        if item is None or isinstance(item, (bool, int, float, str)):
+        if isinstance(item, str):
+            return text(item)
+        if item is None or isinstance(item, (bool, int, float)):
             return item
-        return str(item)
+        return text(str(item))
 
     found = {}
     for name, item in value.items():
         if not isinstance(name, str) or not name:
             raise ConfigError(f'{where}: a var is named by text, not {name!r}')
-        found[name] = copy(item, 1, name)
-    size = len(jsonio.dumps(found).encode('utf-8'))
-    if size > MAX_VARS_BYTES:
-        raise ConfigError(f'{where} is {size} bytes as JSON; it may be at most {MAX_VARS_BYTES}')
+        found[text(name)] = copy(item, 1, name)
+    written = len(jsonio.dumps(found).encode('utf-8'))
+    if written > MAX_VARS_BYTES:
+        raise ConfigError(f'{where} is {written} bytes as JSON; it may be at most {MAX_VARS_BYTES}')
     return found
 
 

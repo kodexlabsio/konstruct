@@ -827,8 +827,12 @@ def test_vars_that_are_not_a_mapping_or_too_large_are_refused(text: str, error: 
         ('a: .inf', r'the value: a holds inf, which JSON cannot hold'),
         ('a: -1.0e+400', r'the value: a holds -inf, which JSON cannot hold'),
         # Within 64 KiB as text, but larger once its aliases are written out.
+        ('a: &a ' + 'x' * 20_000 + '\nb: [*a, *a, *a, *a]', r'the value is more than 65536 bytes as JSON'),
+        # 60 KB that its aliases would make 200 MB: refused as it is read, before it is written.
+        ('a: &a ' + 'x' * 40_000 + '\nb: [' + ', '.join(['*a'] * 5_000) + ']', r'is more than 65536 bytes'),
+        # Numbers, not text, that take it past the bound once written out.
         (
-            'a: &a ' + 'x' * 20_000 + '\nb: [*a, *a, *a, *a]',
+            'a: &a [' + ', '.join(['123456789'] * 1_000) + ']\nb: [' + ', '.join(['*a'] * 7) + ']',
             r'the value is \d+ bytes as JSON; it may be at most 65536',
         ),
     ],
@@ -853,7 +857,7 @@ def test_vars_json_cannot_hold_are_refused(text: str, error: str) -> None:
         ('vars = { rate = { top = -inf } }', r'\[dbt\] vars: rate holds -inf, which JSON cannot hold'),
         (
             f'vars = {{ text = "{"x" * 70_000}" }}',
-            r'\[dbt\] vars is \d+ bytes as JSON; it may be at most 65536',
+            r'\[dbt\] vars is more than 65536 bytes as JSON',
         ),
     ],
 )
