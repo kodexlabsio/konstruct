@@ -2380,7 +2380,7 @@ def _without_kept_joins(
             if (
                 not first
                 and not _grouped_by(graph, relation, pairs)
-                and not all(any(_column_id(graph, side) in unique for side in pair) for pair in pairs)
+                and not _unique_on(graph, relation, pairs, unique)
             ):
                 continue
             grouped = first
@@ -2794,23 +2794,86 @@ def _bodies(conditions: list[str]) -> set[str]:
 
 def _unique_sources(graph: Graph) -> set[str]:
     """The ids of the columns known unique (:func:`konstruct.semantics.ontology.unique_columns`)
-    and of each column one of those passes on unchanged, through models that only pass it on."""
+    and of each column that passes one of those on unchanged, alone, in a model that keeps each of
+    the rows it reads at most once (:func:`_keeps_rows_once`). Uniqueness flows only downstream: a
+    unique column computed from another, by a grouping, a filter, a DISTINCT or an inner join, says
+    nothing of the column it reads."""
     from konstruct.semantics.ontology import unique_columns
 
     found = set(unique_columns(graph))
     pending = list(found)
+    kept: dict[str, bool] = {}
     while pending:
-        node = graph.nodes.get(pending.pop())
-        if node is None:
-            continue
-        edges = graph.out_edges(node.id, 'derived_from')
-        expression = node.attrs.get('expression')
-        if len(edges) == 1 and (expression is None or _BARE.match(str(expression))):
-            target = edges[0].target
-            if target not in found:
-                found.add(target)
-                pending.append(target)
+        for edge in graph.in_edges(pending.pop(), 'derived_from'):
+            node = graph.nodes.get(edge.source)
+            relation = graph.parent_of(node) if node is not None and node.kind == 'column' else None
+            if node is None or relation is None or node.id in found:
+                continue
+            expression = node.attrs.get('expression')
+            if expression is None or not _BARE.match(str(expression)):
+                continue
+            if len(graph.out_edges(node.id, 'derived_from')) != 1:
+                continue
+            if relation.id not in kept:
+                kept[relation.id] = _keeps_rows_once(relation)
+            if kept[relation.id]:
+                found.add(node.id)
+                pending.append(node.id)
     return found
+
+
+_ONCE = frozenset(
+    (
+        'WHERE',
+        'HAVING',
+        'QUALIFY',
+        'DISTINCT',
+        'DISTINCT ON',
+        'GROUP BY',
+        'LIMIT',
+        'OFFSET',
+        'ORDER BY',
+        'SAMPLE',
+    )
+)
+"""The conditions that keep some of a query's rows, or merge them, and never repeat one."""
+
+
+def _keeps_rows_once(relation: Node) -> bool:
+    """Whether the model ``relation`` returns each row it reads at most once, as far as its
+    conditions tell: it joins nothing, makes no rows of its own (``makes_rows``, ``ROWS FROM``), and
+    only filters, groups (by plain keys, not by ROLLUP, CUBE or GROUPING SETS, which return a row
+    in each grouping), makes distinct or limits. A set operation that keeps every row records no
+    condition, but its columns are no single column passed on."""
+    if relation.attrs.get('makes_rows'):
+        return False
+    for text in relation.attrs.get('conditions') or []:
+        label, _, body = str(text).partition(': ')
+        if label.partition(' BEFORE ')[0] not in _ONCE:
+            return False
+        if label.startswith('GROUP BY') and re.search(
+            r'\b(ROLLUP|CUBE|GROUPING SETS)\b', body, re.IGNORECASE
+        ):
+            return False
+    return True
+
+
+def _unique_on(graph: Graph, relation: str, pairs: list[list[str]], unique: set[str]) -> bool:
+    """Whether a join by ``pairs`` matches at most one row of ``relation`` to each row: every pair
+    sets equal a column of ``relation`` known unique (:func:`_unique_sources`). A side of a pair
+    names that column, or, composed down to source, the column it passes on unchanged; uniqueness
+    of the other side says nothing of how many rows of ``relation`` match."""
+    node = graph.node_for_relation(relation.replace('"', '').partition('#')[0])
+
+    def theirs(side: str) -> set[str]:
+        found = _column_id(graph, side)
+        if _reads(side, relation):
+            return {found} if found else set()
+        if node is None or node.kind == 'column' or found is None:
+            return set()
+        return {c.id for c in graph.columns_of(node.id) if _origin(graph, c) == found}
+
+    return bool(pairs) and all(any(theirs(side) & unique for side in pair) for pair in pairs)
 
 
 def _condition_keys(rows: Any, renumbered: Collection[str] = frozenset()) -> list[str]:
