@@ -1,3 +1,19 @@
+## v0.13.41 (2026-12-03)
+
+### Fix
+
+- **dbt**: Keep a model whose enabled config Konstruct cannot evaluate, and say so
+- **dbt**: End the macro that called caller() at a return in a call block
+- **cli**: Keep the API's base of a pull request from reaching git as an option
+- **cli**: Refuse a pull request whose base git cannot tell
+- **dbt**: Read a model's enabled config as Jinja, beside arguments Python cannot parse
+- **dbt**: Make a macro's call the value its return gives
+- **cli**: Review a pull request that changes only a macro or dbt_project.yml
+- **cli**: Compare a pull request merged through another branch with its base
+- **dbt**: Support Jinja's boolean test in the dbt renderer
+- **dbt**: Read generic tests and materializations in macro files as macros
+- **dbt**: Leave out the models dbt disables when a project has no manifest
+
 ## v0.13.40 (2026-12-03)
 
 ### Feat
