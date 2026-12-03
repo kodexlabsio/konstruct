@@ -7,6 +7,8 @@ tool to run read-only SQL on the warehouse in all of them:
 
 * ``schema``: the warehouse's tables and columns only;
 * ``definitions``: the same, with every ``definitions.yml`` of the project as text;
+* ``brief``: the schema, with the ``BRIEF.md`` that ``konstruct build`` wrote for the project, as
+  ``konstruct install`` gives it to a coding agent;
 * ``guard``: the definitions arm, with every query first checked by Konstruct's ``check_sql`` and
   its errors and warnings returned with the rows;
 * ``project``: the same, with the dbt project's SQL and YAML as text too;
@@ -15,7 +17,8 @@ tool to run read-only SQL on the warehouse in all of them:
 The ``konstruct`` arm also reaches the dbt SQL, descriptions and lineage through Konstruct, so the
 ``project`` arm is the one to compare it with; the definitions the benchmark adds to each project
 (``answer_questions/definitions/``) were written for it. The ``guard`` arm differs from the
-``definitions`` arm only by the check, so the two measure what the check adds.
+``definitions`` arm only by the check, so the two measure what the check adds. The ``brief`` arm
+differs from the ``schema`` arm only by the brief, so the two measure what the brief adds.
 
 The agent answers through a ``submit_answer`` tool: a number, or null to abstain, whether it is
 sure, and any doubt. The rubric is committed and deterministic: a number within the tolerance the
@@ -73,7 +76,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 QUESTIONS = HERE / 'answer_questions' / 'questions.yml'
 DEFINITIONS = HERE / 'answer_questions' / 'definitions'
-ARMS = ('schema', 'definitions', 'guard', 'project', 'konstruct')
+ARMS = ('schema', 'definitions', 'brief', 'guard', 'project', 'konstruct')
 # A conversation's outcome: unanswered is a conversation that ended with no submission, apart from
 # a deliberate null, which is abstained.
 OUTCOMES = ('correct', 'wrong', 'abstained', 'unanswered')
@@ -575,6 +578,14 @@ def definitions_text(root: Path) -> str:
     return '\n\n'.join(_file_block(root, path) for path in sorted(files))
 
 
+def brief_text(root: Path) -> str:
+    """The brief the project's build wrote, as the brief arm is given it."""
+    from konstruct.engine.config import load_config
+    from konstruct.outputs.brief import FILE
+
+    return (load_config(root, trusted=True).out_dir / FILE).read_text(encoding='utf-8')
+
+
 def project_text(root: Path) -> str:
     """The dbt project's own files (``PROJECT_FILES``), as the project arm is given them."""
     files: list[Path] = []
@@ -612,6 +623,9 @@ DEFINITIONS_CONTEXT = """
 The business's definitions, as its data team wrote them:
 {definitions}
 """
+
+BRIEF_CONTEXT = """
+{brief}"""
 
 PROJECT_CONTEXT = """
 The dbt project that builds the warehouse:
@@ -807,6 +821,10 @@ async def settings(
         elif arm == 'definitions':
             system = base + DEFINITIONS_CONTEXT.format(definitions=definitions_text(root))
             made[arm] = Setting(arm, corpus, system, tools, run_sql)
+        elif arm == 'brief':
+            made[arm] = Setting(
+                arm, corpus, base + BRIEF_CONTEXT.format(brief=brief_text(root)), tools, run_sql
+            )
         elif arm == 'guard':
             system = base + DEFINITIONS_CONTEXT.format(definitions=definitions_text(root)) + GUARD_CONTEXT
             made[arm] = Setting(arm, corpus, system, tools, guard_caller(run_sql, root))
