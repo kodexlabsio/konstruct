@@ -221,6 +221,43 @@ def test_a_removed_column_still_read_downstream_is_breaking(
     assert Project(repo).diff(base='HEAD').breaking == []
 
 
+@pytest.mark.dbt
+def test_a_removed_column_read_through_ctes_downstream_is_breaking(tmp_path: Path) -> None:
+    """A model that selects a column in a CTE, and passes it through another, fails without it
+    whether or not its output or its filters use it: dropping the column upstream breaks it."""
+    from .conftest import dbt_executable
+
+    if dbt_executable() is None:
+        pytest.skip('dbt is not installed')
+    root = tmp_path / 'shop'
+    (root / 'models').mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text(
+        "name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: [models]\n"
+    )
+    (root / 'profiles.yml').write_text(
+        'shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: shop.duckdb\n'
+    )
+    upstream = 'select 1 as id, 2 as amount, 3 as tax'
+    (root / 'models' / 'orders.sql').write_text(upstream)
+    (root / 'models' / 'report.sql').write_text(
+        "with a as (select id, amount from {{ ref('orders') }}), b as (select id, amount from a) select id from b"
+    )
+    (root / '.gitignore').write_text('target/\nlogs/\nkonstruct-out/\n*.duckdb\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    from .conftest import run_dbt
+
+    run_dbt(root, 'build')
+    Project(root).build(run_dbt=False)
+    (root / 'models' / 'orders.sql').write_text(upstream.replace(', 2 as amount', ''))
+    result = Project(root).diff(base='HEAD')
+    assert [(label, c.column, c.breaks) for label, c in result.breaking] == [('orders', 'amount', ['report'])]
+    # A column nothing reads is no break.
+    (root / 'models' / 'orders.sql').write_text(upstream.replace(', 3 as tax', ''))
+    assert Project(root).diff(base='HEAD').breaking == []
+
+
 def test_changed_conditions_are_row_changes(repo: Path) -> None:
     (repo / 'sql' / 'ltv.sql').write_text(
         BASE_LTV.replace("status <> 'void'", "status not in ('void', 'test')")

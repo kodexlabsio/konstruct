@@ -2214,6 +2214,21 @@ def test_a_join_whose_on_names_no_column_of_what_it_joins_names_the_relation() -
     )
 
 
+def test_every_column_the_sql_names_is_read_even_where_nothing_uses_it() -> None:
+    """A column a CTE selects and passes on, which neither the output nor a filter reads, is still
+    read: without it the statement fails. A correlated subquery's columns are of the relation they
+    name, a table function's are of none, and a star names none: it selects what the relation has."""
+    assert one(
+        f'with a as (select id, amount from {ORDERS}), b as (select id, amount from a) select id from b'
+    ).columns_read == [(ORDERS, 'amount'), (ORDERS, 'id')]
+    assert one(
+        f'select o.id from {ORDERS} o where exists (select 1 from {PAYMENTS} p where p.order_id = o.id) '
+        'order by o.amount'
+    ).columns_read == [(ORDERS, 'amount'), (ORDERS, 'id'), (PAYMENTS, 'order_id')]
+    assert one(f'select o.id, x.n from {ORDERS} o, range(3) x(n)').columns_read == [(ORDERS, 'id')]
+    assert one(f'with p as (select * from {PAYMENTS}) select order_id from p').columns_read == []
+
+
 def test_rows_a_pivot_or_unpivot_makes_are_a_condition() -> None:
     """A PIVOT groups the rows it reads, one row per value of the columns it does not pivot, and an
     UNPIVOT makes several rows of each: the rows either keeps are those of its SQL, whatever the
