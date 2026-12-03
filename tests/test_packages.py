@@ -756,3 +756,214 @@ def test_a_pull_request_is_reviewed_with_its_packages(
     # And nothing is left behind once it is done.
     assert list((tmp_path / 'tmp').iterdir()) == []
 
+
+@pytest.mark.parametrize(
+    ('entry', 'named'),
+    [
+        ('  - git: "https://gitlab.com/a\\0b"\n', 'https://gitlab.com/a b: its git'),
+        (
+            '  - git: https://github.com/acme/x\n    subdirectory: "a\\0b"\n',
+            'https://github.com/acme/x: its sub',
+        ),
+        ('  - git: https://github.com/acme/x\n    revision: "a\\0b"\n', 'https://github.com/acme/x: its rev'),
+        (
+            '  - git: https://github.com/acme/x\n    revision: "\\e[2Jx\\nfake"\n',
+            'https://github.com/acme/x: its rev',
+        ),
+        ('  - local: "a\\0b"\n', 'a b: its local'),
+        ('  - package: "\\e[31mred\\e[0m/x"\n', ' [31mred [0m/x: its package'),
+    ],
+)
+def test_a_control_character_in_a_packages_file_is_named_and_the_build_carries_on(
+    tmp_path: Path, github: Path, hub: Path, entry: str, named: str
+) -> None:
+    """A NUL in a URL, revision or folder would stop git, or the build itself, with an error, and
+    a newline or an escape in a warning would reach the terminal and REPORT.md: the package is
+    named as not fetched, on one line, without them."""
+    root = _project(tmp_path / 'shop', 'packages:\n' + entry)
+    with packages.fetch(root, boundary=root) as found:
+        assert found.packages == []
+        [problem] = found.problems
+    assert problem.startswith(named) and problem.endswith('holds a control character')
+    assert problem.isprintable()
+
+
+def test_a_version_of_countless_digits_is_not_a_version(tmp_path: Path, github: Path, hub: Path) -> None:
+    nines = '9' * 5000
+    assert packages.choose([nines, '1.0.0'], []) == '1.0.0'
+    assert packages.choose(['1.0.0'], [f'>={nines}']) is None
+    _package(tmp_path, github)
+    _listed(hub, 'acme/fake_utils', 'acme/fake-utils', ('1.0.0',))
+    root = _project(tmp_path / 'shop', f'packages:\n  - package: acme/fake_utils\n    version: ">={nines}"\n')
+    with packages.fetch(root, boundary=root) as found:
+        assert found.packages == []
+        [problem] = found.problems
+    assert problem.startswith('acme/fake_utils: no version of it matches >=999')
+    assert len(problem) < 1000
+
+
+def test_a_package_a_package_names_badly_does_not_stop_the_build(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The packages file of a package the project names is a third party's: what it names is
+    named in a warning, as the project's own would be, and the build succeeds."""
+    _named(
+        tmp_path,
+        github,
+        'acme/helper',
+        'helper',
+        '{% macro m() %}M{% endmacro %}',
+        needs='packages:\n  - git: "https://gitlab.com/a\\0b"\n  - local: "a\\0b"\n',
+    )
+    root = _project(tmp_path / 'shop', 'packages:\n  - git: https://github.com/acme/helper\n')
+    (root / 'konstruct.toml').write_text('[dbt]\nfetch_packages = true\n')
+    monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    out = tmp_path / 'out'
+    assert main(['-q', 'build', str(root), '--no-dbt', '--no-warehouse', '--out', str(out)]) == 0
+    report = (out / 'REPORT.md').read_text()
+    assert 'helper: https://gitlab.com/a b: its git holds a control character' in report
+
+
+def test_one_build_fetches_within_one_bound(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound on what a build fetches, and its deadline, are the build's, whatever number of
+    dbt projects it has: each project's fetch takes from the same."""
+    root = tmp_path / 'repo'
+    for at in range(3):
+        _named(tmp_path, github, f'acme/p{at}', f'p{at}', '{% macro m() %}M{% endmacro %}')
+        _project(root / f'shop{at}', f'packages:\n  - git: https://github.com/acme/p{at}\n')
+        (root / f'shop{at}' / 'dbt_project.yml').write_text(f'name: shop{at}\n')
+    # Each fetch takes the whole bound.
+    sized = packages._size
+    monkeypatch.setattr(
+        packages,
+        '_size',
+        lambda path: packages.MAX_TOTAL * 1_000_000 if path.name.startswith('.fetch-') else sized(path),
+    )
+    result = Project(root, out_dir=tmp_path / 'out').build(run_dbt=False, warehouses=False, packages=True)
+    limited = [w for w in result.graph.warnings if 'reached their limit of 500 MB' in w]
+    fetched = [s['note'] for s in result.graph.meta['sources'] if 'dbt packages fetched' in s.get('note', '')]
+    assert len(limited) == 2 and len(fetched) == 1
+
+
+def test_fetching_stops_at_the_deadline(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the deadline no package more is asked for, and git is not started."""
+    import subprocess
+    import time
+
+    from konstruct.interfaces import github as site
+
+    many = ''.join(f'  - git: https://github.com/acme/r{at}\n' for at in range(200))
+    root = _project(tmp_path / 'shop', 'packages:\n' + many)
+    started = time.monotonic()
+    with packages.fetch(root, boundary=root, timeout=0) as found:
+        assert found.packages == []
+        assert len(found.problems) == 200
+        assert all(p.endswith(': fetching the packages took too long') for p in found.problems)
+    assert time.monotonic() - started < 5
+    # A package fetched before the deadline is not named when it is asked for again after it.
+    _package(tmp_path, github)
+    (root / 'packages.yml').write_text(
+        'packages:\n  - git: https://github.com/acme/fake-utils\n'
+        '  - git: https://github.com/acme/fake-utils\n  - git: https://github.com/acme/r0\n'
+    )
+    take = packages._Resolver.take
+
+    def expiring(self: Any, want: Any) -> Any:
+        taken = take(self, want)
+        self.budget.deadline = 0
+        return taken
+
+    monkeypatch.setattr(packages._Resolver, 'take', expiring)
+    with packages.fetch(root, boundary=root) as found:
+        assert [p.name for p in found.packages] == ['fake_utils']
+        assert found.problems == ['https://github.com/acme/r0: fetching the packages took too long']
+    monkeypatch.setattr(packages._Resolver, 'take', take)
+
+    def never(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError('git was started')
+
+    monkeypatch.setattr(subprocess, 'Popen', never)
+    with pytest.raises(site.FetchError, match='took too long'):
+        site.Git(tmp_path, 1_000_000, time.monotonic() - 1, 'x')('version')
+
+
+def test_git_follows_no_redirect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host packages may be fetched from could redirect a fetch to one they may not be."""
+    import subprocess
+    import time
+
+    from konstruct.interfaces import github as site
+
+    commands: list[list[str]] = []
+    real = subprocess.Popen
+
+    def popen(command: list[str], **options: Any) -> Any:
+        commands.append(command)
+        return real(command, **options)
+
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    site.Git(tmp_path, 1_000_000, time.monotonic() + 60, 'x')('version')
+    [command] = commands
+    assert command[command.index('http.followRedirects=false') - 1] == '-c'
+
+
+def test_the_size_of_a_fetch_counts_its_files(tmp_path: Path) -> None:
+    """Countless empty files take room on disk, and in the directory, though they hold nothing."""
+    for at in range(1000):
+        (tmp_path / f'{at}.sql').touch()
+    assert packages._size(tmp_path) >= 1000 * 4096
+
+
+@pytest.mark.parametrize(
+    ('url', 'shown'),
+    [
+        ('https://user:token@example.com/a/b.git', 'https://example.com/a/b.git'),
+        ('https://gitlab.com/a/b.git?private_token=secret', 'https://gitlab.com/a/b.git'),
+        ('https://gitlab.com/a/b.git#secret', 'https://gitlab.com/a/b.git'),
+        ('user:secret@gitlab.com/a/b.git', 'gitlab.com/a/b.git'),
+        ('secret@gitlab.com:a/b.git', 'gitlab.com:a/b.git'),
+        ('https://github.com/a/b', 'https://github.com/a/b'),
+    ],
+)
+def test_a_message_shows_no_credential_of_a_url(url: str, shown: str) -> None:
+    assert packages._shown(url) == shown
+
+
+def test_what_git_says_is_shown_on_one_line() -> None:
+    assert packages._said('fatal: no\nsuch \x1b[31mthing\r') == 'no'
+    assert packages._said('remote: a\x1b[2J\x07b') == 'remote: a [2J b'
+
+
+def test_an_entry_in_use_is_not_evicted_and_the_cache_is_kept_within_its_size(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry used within the hour is not removed, as a review may still be reading it; and the
+    cache is brought within its size after a build's fetches as well as before them."""
+    import os
+    import time
+
+    _package(tmp_path, github)
+    _package(tmp_path, github, repo='acme/fake-date', name='fake_date', tags=('0.1.0',))
+    utils = _project(tmp_path / 'utils', 'packages:\n  - git: https://github.com/acme/fake-utils\n')
+    dates = _project(tmp_path / 'dates', 'packages:\n  - git: https://github.com/acme/fake-date\n')
+    with packages.held():
+        with packages.fetch(utils, boundary=utils) as found:
+            [used] = found.packages
+        monkeypatch.setattr(packages, 'CACHE_SIZE', 0)
+        with packages.fetch(dates, boundary=dates) as found:
+            [date] = found.packages
+        assert used.root.exists() and date.root.exists()
+    # Two hours on, what the next build fetches is kept and the older entry goes, after the fetch.
+    earlier = time.time() - 7200
+    os.utime(used.root, (earlier, earlier))
+    os.utime(date.root, (earlier, earlier))
+    monkeypatch.setattr(packages, 'CACHE_SIZE', packages._size(used.root) / 1_000_000)
+    _package(tmp_path, github, repo='acme/third', name='third', tags=('0.1.0',))
+    third = _project(tmp_path / 'third', 'packages:\n  - git: https://github.com/acme/third\n')
+    with packages.fetch(third, boundary=third) as found:
+        [fresh] = found.packages
+    assert fresh.root.exists() and not used.root.exists() and not date.root.exists()
