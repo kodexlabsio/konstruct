@@ -921,6 +921,13 @@ class _Worlds:
                     'so its models are not read'
                 )
                 continue
+            if project.outside:
+                # Resource paths leaving the project were dropped when it was read, so the rest of
+                # the project is read; the commit is still named for trying.
+                notes.append(
+                    f'the dbt project in {where} names paths outside the project '
+                    f'({", ".join(sorted(project.outside))}), so those paths are not read'
+                )
             at = manifest_at(
                 manifest,
                 catalog,
