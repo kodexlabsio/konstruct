@@ -13,7 +13,7 @@ from konstruct.core.graph import RELATION_KINDS, Graph, Node
 from konstruct.outputs.brief import one_line
 
 if TYPE_CHECKING:
-    from konstruct.analysis.findings import TopFindings
+    from konstruct.analysis.findings import Finding, TopFindings
 
 LIST_LIMIT = 50
 LISTED_WARNINGS = 10
@@ -137,6 +137,37 @@ def hubs(graph: Graph, limit: int, keep: Callable[[Node], bool] | None = None) -
     return counts[:limit]
 
 
+# The characters that can start Markdown or HTML of their own in a line of text.
+_MARKUP = re.compile(r'([\\`*_\[\]<>&|~#!])')
+
+
+def code(text: str) -> str:
+    """``text`` as a Markdown code span, fenced by more backticks than any run it holds, so that
+    nothing in it ends the span."""
+    fence = '`' * (max((len(run) for run in re.findall('`+', text)), default=0) + 1)
+    # A span drops one space at each end when both have one; padding keeps an edge backtick apart.
+    pad = ' ' if text[:1] in ('`', ' ') or text[-1:] in ('`', ' ') else ''
+    return f'{fence}{pad}{text}{pad}{fence}'
+
+
+def _finding(finding: Finding) -> str:
+    """A finding as a line of Markdown: what it is about and its command in code spans, and the
+    rest of the line with its Markdown and HTML escaped, as it can hold names from the project
+    and values from the data. A name from the project cannot start a line of its own, as in the
+    terminal."""
+    from konstruct.interfaces.layout import printable
+
+    text = printable(finding.text)
+    subjects = sorted({printable(s) for s in finding.subjects if s}, key=len, reverse=True)
+    parts = re.split(f'({"|".join(map(re.escape, subjects))})', text) if subjects else [text]
+    # re.split puts each subject at an odd position.
+    shown = ''.join(
+        code(part) if index % 2 else _MARKUP.sub(r'\\\1', part) for index, part in enumerate(parts)
+    )
+    action = _MARKUP.sub(r'\\\1', printable(finding.action))
+    return f'- **{finding.kind}**: {shown}; {action}: {code(printable(finding.command))}'
+
+
 def _bullets(graph: Graph, nodes: Iterable[Node], detail: bool = True) -> list[str]:
     items = list(nodes)
     lines = []
@@ -247,7 +278,6 @@ def render(graph: Graph, leads: TopFindings | None = None) -> str:
     """REPORT.md for ``graph``. It opens with ``leads``, the findings the build ends with; without
     them, with those the graph alone gives."""
     from konstruct.analysis.findings import top_findings
-    from konstruct.interfaces.layout import printable
 
     findings = analyse(graph)
     leads = leads if leads is not None else top_findings(graph)
@@ -268,10 +298,9 @@ def render(graph: Graph, leads: TopFindings | None = None) -> str:
         '',
         'The findings `konstruct build` ends with: what to look at first, each with the command that shows more.',
         '',
-        # As in the terminal, a name from the project cannot start a line of its own.
-        *(f'- **{f.kind}**: {printable(f.line())}' for f in leads.findings),
+        *(_finding(f) for f in leads.findings),
         *([] if leads.findings else [leads.summary()]),
-        *(f'- **{f.kind}**: {printable(f.line())}' for f in [leads.next] if f is not None),
+        *(_finding(f) for f in [leads.next] if f is not None),
         '',
         '## Summary',
         '',
