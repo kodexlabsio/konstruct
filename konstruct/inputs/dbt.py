@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -440,13 +441,13 @@ def macro_file(project_root: Path, item: dict[str, Any], macro: dict[str, Any]) 
 
 
 def artefacts_stale(
-    project: DbtProject, vars: Mapping[str, Any] | None = None, made_with: Mapping[str, Any] | None = None
+    project: DbtProject, vars: Mapping[str, Any] | None = None, recorded: Mapping[str, Any] | None = None
 ) -> bool:
     """Whether dbt's artefacts need dbt to run again: the manifest is missing, older than the
-    project's files or names one that is gone, or was ``made_with`` other vars than the ``vars``
-    a build reads the project with (:class:`VarsRecord`), since dbt decides which models a var
-    enables, and compiles their SQL, when it writes the manifest."""
-    return not project.manifest_path.is_file() or not same_vars(vars, made_with) or _older(project)
+    project's files or names one that is gone, or was made with vars (``recorded``,
+    :func:`made_with`) other than the ``vars`` a build reads the project with, since dbt decides
+    which models a var enables, and compiles their SQL, when it writes the manifest."""
+    return not project.manifest_path.is_file() or not same_vars(vars, recorded) or _older(project)
 
 
 def _older(project: DbtProject) -> bool:
@@ -461,89 +462,97 @@ def same_vars(one: Mapping[str, Any] | None, other: Mapping[str, Any] | None) ->
     return jsonio.dumps(dict(one or {}), sort_keys=True) == jsonio.dumps(dict(other or {}), sort_keys=True)
 
 
-VARS_RECORD = 'dbt_vars.json'
-"""The file in the output directory that records the vars Konstruct last ran dbt with in each
-dbt project (:class:`VarsRecord`)."""
+VARS_CACHE = 'dbt-vars'
+"""The directory in the user's cache (:func:`konstruct.engine.snapshot.user_cache`) that records
+the vars Konstruct last ran dbt with, one file for each manifest (:func:`made_with`)."""
 _MAX_RECORD_BYTES = 1024 * 1024
+_MANIFEST_HEAD = 64 * 1024
+"""How much of a manifest's start is read for its ``invocation_id``: dbt writes ``metadata``
+first, with the id among its first keys, before the environment it records."""
+_INVOCATION = re.compile(rb'"invocation_id"\s*:\s*"([0-9A-Za-z-]{1,64})"')
 
 
-@dataclass
-class VarsRecord:
-    """The vars Konstruct last gave dbt in each dbt project, and the manifest dbt wrote with them,
-    kept in the output directory (:data:`VARS_RECORD`), so that a manifest made with other vars
-    than a build's is stale (:func:`artefacts_stale`). A manifest written since (by dbt run by
-    hand, or by a checkout) was made with vars Konstruct does not know, and is read as made with
-    none, as a manifest Konstruct never made is."""
+def invocation(manifest_path: Path) -> str | None:
+    """The ``invocation_id`` dbt wrote at the start of a manifest, which is new for every run of
+    dbt; None when the file cannot be read or has none."""
+    try:
+        with manifest_path.open('rb') as file:
+            head = file.read(_MANIFEST_HEAD)
+    except OSError:
+        return None
+    found = _INVOCATION.search(head)
+    return found.group(1).decode('ascii') if found is not None else None
 
-    path: Path
-    root: Path
-    """The project whose build keeps the record, which its dbt projects are named relative to."""
-    projects: dict[str, Any] = field(default_factory=dict)
-    changed: bool = False
 
-    @classmethod
-    def read(cls, out_dir: Path, root: Path) -> VarsRecord:
-        """The record in ``out_dir`` of the build of ``root``; an empty one where there is none,
-        or it cannot be read. A symbolic link in its place is not followed."""
-        path = out_dir / VARS_RECORD
-        found: Any = None
-        try:
-            if path.is_file() and not path.is_symlink() and path.stat().st_size <= _MAX_RECORD_BYTES:
-                found = jsonio.loads(path.read_bytes())
-        except (OSError, ValueError):
-            found = None
-        projects = found.get('projects') if isinstance(found, dict) else None
-        return cls(path, root, dict(projects) if isinstance(projects, dict) else {})
+def _vars_record(project: DbtProject) -> tuple[Path, str] | None:
+    """Where the vars of the project's manifest are recorded, and the manifest's resolved path,
+    which names the record; None where the user has no cache (in CI)."""
+    import hashlib
 
-    @staticmethod
-    def carry(out_dir: Path, scratch: Path) -> None:
-        """Give a build into ``scratch``, which never runs dbt, the record of the project's own
-        output directory, so it reads the manifests as made with the vars they were."""
-        found = out_dir / VARS_RECORD
-        if found.is_file() and not found.is_symlink():
-            jsonio.write_text(scratch / VARS_RECORD, found.read_text(encoding='utf-8'))
-        else:
-            (scratch / VARS_RECORD).unlink(missing_ok=True)
+    from konstruct.engine import snapshot
 
-    def _key(self, project: DbtProject) -> str:
-        # Relative to the project, so the record names no path of the machine.
-        return os.path.relpath(project.root.resolve(), self.root.resolve())
+    directory = snapshot.user_cache(VARS_CACHE)
+    if directory is None:
+        return None
+    manifest = str(project.manifest_path.resolve())
+    return (
+        directory / f'{hashlib.sha256(manifest.encode("utf-8", "surrogateescape")).hexdigest()}.json',
+        manifest,
+    )
 
-    @staticmethod
-    def _manifest(project: DbtProject) -> list[int] | None:
-        try:
-            found = project.manifest_path.stat()
-        except OSError:
-            return None
-        return [found.st_mtime_ns, found.st_size]
 
-    def made_with(self, project: DbtProject) -> dict[str, Any]:
-        """The vars the project's manifest was made with: those Konstruct gave dbt when it wrote
-        it, else none."""
-        entry = self.projects.get(self._key(project))
-        if not isinstance(entry, dict) or entry.get('manifest') != self._manifest(project):
+def made_with(project: DbtProject) -> dict[str, Any]:
+    """The vars the project's manifest was made with: those Konstruct gave dbt in the run that
+    wrote it (:func:`record_vars`), else none. The record is the manifest's, whatever output
+    directory a build writes to, and holds the ``invocation_id`` of that run, so a manifest dbt
+    wrote since, run by hand or by another tool, is read as made with no vars. It is read only from
+    a file and directory that are the user's own, as Konstruct's other caches are."""
+    from konstruct.engine import snapshot
+    from konstruct.engine.config import ConfigError, bounded_vars
+
+    located = _vars_record(project)
+    current = invocation(project.manifest_path)
+    if located is None or current is None:
+        return {}
+    path, manifest = located
+    try:
+        if not (snapshot.private(path.parent) and snapshot.private(path)):
             return {}
-        given = entry.get('vars')
-        return dict(given) if isinstance(given, dict) else {}
+        if path.stat().st_size > _MAX_RECORD_BYTES:
+            return {}
+        found = jsonio.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    if (
+        not isinstance(found, dict)
+        or found.get('manifest') != manifest
+        or found.get('invocation_id') != current
+    ):
+        return {}
+    try:
+        return bounded_vars(found.get('vars'), 'the record of dbt vars')
+    except ConfigError:
+        return {}
 
-    def ran(self, project: DbtProject, vars: Mapping[str, Any] | None) -> None:
-        """Record that dbt wrote the project's manifest with ``vars``."""
-        key, manifest = self._key(project), self._manifest(project)
-        if vars and manifest is not None:
-            self.projects[key] = {'manifest': manifest, 'vars': dict(vars)}
-        else:
-            self.projects.pop(key, None)
-        self.changed = True
 
-    def save(self) -> None:
-        """Write the record, if it changed, whole; with nothing to record, remove it."""
-        if not self.changed:
-            return
-        if not self.projects:
-            self.path.unlink(missing_ok=True)
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        jsonio.write_text(self.path, jsonio.dumps({'version': 1, 'projects': self.projects}, indent=True))
+def record_vars(project: DbtProject, vars: Mapping[str, Any] | None) -> None:
+    """Record that dbt has just written the project's manifest with ``vars``, in the user's cache
+    (:func:`made_with`). Without vars there is nothing to record, as a manifest without a record is
+    read as made with none. A record that cannot be written is left unwritten: a later build with
+    the same vars then runs dbt again."""
+    from konstruct.engine import snapshot
+
+    located = _vars_record(project)
+    if located is None:
+        return
+    path, manifest = located
+    current = invocation(project.manifest_path)
+    with contextlib.suppress(OSError):
+        if not vars or current is None:
+            path.unlink(missing_ok=True)
+        elif snapshot.private_directory(path.parent):
+            record = {'version': 1, 'manifest': manifest, 'invocation_id': current, 'vars': dict(vars)}
+            jsonio.write_text(path, jsonio.dumps(record))
 
 
 def ensure_artefacts(
@@ -553,7 +562,6 @@ def ensure_artefacts(
     graph: Graph,
     why_not: str = 'running dbt is disabled',
     vars: Mapping[str, Any] | None = None,
-    record: VarsRecord | None = None,
 ) -> str:
     """Run ``dbt docs generate`` (or ``dbt parse``) when the artefacts are missing or stale.
     Returns what happened, for the build summary.
@@ -563,20 +571,19 @@ def ensure_artefacts(
         run_dbt: Whether dbt may run.
         graph: The graph that receives the warnings.
         why_not: Why dbt is not run when ``run_dbt`` is false, for the warning and the summary.
-        vars: The vars dbt is given, as its ``--vars``.
-        record: The vars Konstruct last ran dbt with (:class:`VarsRecord`): a manifest made with
-            others is stale, and a run of dbt is recorded in it. Without one, a manifest is read
-            as made with no vars.
+        vars: The vars dbt is given, as its ``--vars``. A manifest :func:`made_with` others is
+            stale, and the vars of a run of dbt are recorded as soon as it succeeds
+            (:func:`record_vars`).
     """
-    made_with = record.made_with(project) if record is not None else {}
-    if not artefacts_stale(project, vars, made_with):
+    made = made_with(project)
+    if not artefacts_stale(project, vars, made):
         return 'artefacts up to date'
     missing = not project.manifest_path.is_file()
     older = not missing and _older(project)
     state = 'missing' if missing else 'older than the project files' if older else 'made with other vars'
 
     def other_vars(why: str) -> None:
-        if not missing and not same_vars(vars, made_with):
+        if not missing and not same_vars(vars, made):
             graph.warn(
                 f'dbt: {project.name}: target/manifest.json was not made with the vars this build is '
                 f'given ([dbt] vars and --vars), and {why}; the models it enables, and their compiled '
@@ -623,8 +630,7 @@ def ensure_artefacts(
             check=False,
         )
         if result.returncode == 0:
-            if record is not None:
-                record.ran(project, vars)
+            record_vars(project, vars)
             if command == ['parse']:
                 graph.warn(
                     f'dbt: {project.name}: `dbt docs generate` failed, so models are read from '

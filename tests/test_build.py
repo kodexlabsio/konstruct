@@ -951,7 +951,7 @@ def _vars_dbt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake = bin_dir / 'dbt'
     fake.write_text(
         f'#!{sys.executable}\n'
-        'import json, pathlib, sys\n'
+        'import json, pathlib, sys, uuid\n'
         'args = sys.argv[1:]\n'
         f'with open({str(log)!r}, "a") as f:\n'
         '    f.write(json.dumps(args) + "\\n")\n'
@@ -965,11 +965,15 @@ def _vars_dbt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         '    "columns": {}} for n in names}\n'
         'pathlib.Path("target").mkdir(exist_ok=True)\n'
         'pathlib.Path("target/manifest.json").write_text(json.dumps(\n'
-        '    {"metadata": {"adapter_type": "duckdb", "project_name": "shop"}, "nodes": nodes}))\n'
+        '    {"metadata": {"invocation_id": str(uuid.uuid4()), "adapter_type": "duckdb",\n'
+        '        "project_name": "shop"}, "nodes": nodes}))\n'
     )
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
     monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    # The vars dbt was run with are recorded in the user's cache, which CI does not keep.
+    for variable in ('CI', 'GITHUB_ACTIONS'):
+        monkeypatch.delenv(variable, raising=False)
     return log
 
 
@@ -1003,9 +1007,101 @@ def test_a_manifest_made_with_other_vars_is_made_again(
     log.unlink()
     project.build(warehouses=False, vars={'claims_enabled': True})
     assert len(runs()) == 1
-    (root / 'target' / 'manifest.json').write_text((root / 'target' / 'manifest.json').read_text() + ' ')
+    manifest = root / 'target' / 'manifest.json'
+    manifest.write_text(manifest.read_text().replace('"invocation_id": "', '"invocation_id": "0'))
     project.build(warehouses=False)
     assert len(runs()) == 1
+
+
+def _dbt_runs(log: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+
+
+def test_the_vars_a_manifest_was_made_with_follow_it_into_any_output_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record of the vars dbt was run with is the manifest's, not an output directory's: a
+    build into another directory, without the vars, finds the manifest made with them and runs
+    dbt again, so the model they enabled is gone."""
+    from konstruct.interfaces.cli import main
+
+    log = _vars_dbt(tmp_path, monkeypatch)
+    root = tmp_path / 'repo'
+    _gated_project(root)
+    assert main(['build', str(root), '-q', '--no-warehouse', '--vars', '{claims_enabled: true}']) == 0
+    assert len(_dbt_runs(log)) == 1
+    graph = json.loads((root / 'konstruct-out' / 'graph.json').read_text())
+    assert 'model.shop.claims' in {n['id'] for n in graph['nodes']}
+    other = tmp_path / 'o3'
+    assert main(['build', str(root), '-q', '--no-warehouse', '--out', str(other)]) == 0
+    assert len(_dbt_runs(log)) == 2 and '--vars' not in _dbt_runs(log)[-1]
+    graph = json.loads((other / 'graph.json').read_text())
+    assert 'model.shop.claims' not in {n['id'] for n in graph['nodes']}
+    assert 'dbt_vars' not in graph['meta']
+    assert not (root / 'konstruct-out' / 'dbt_vars.json').exists()
+
+
+def test_the_vars_are_recorded_as_soon_as_dbt_writes_the_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that stops after dbt ran, before it finishes, has already recorded the vars dbt
+    wrote the manifest with, so the next build without them runs dbt again."""
+    from konstruct import Project
+    from konstruct.inputs import dbt
+
+    log = _vars_dbt(tmp_path, monkeypatch)
+    root = tmp_path / 'repo'
+    _gated_project(root)
+
+    def stop(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError('stopped')
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dbt, 'load', stop)
+        with pytest.raises(RuntimeError, match='stopped'):
+            Project(root).build(warehouses=False, vars={'claims_enabled': True})
+    assert len(_dbt_runs(log)) == 1
+    graph = Project(root).build(warehouses=False).graph
+    assert len(_dbt_runs(log)) == 2 and 'model.shop.claims' not in graph.nodes
+
+
+def test_a_listed_repository_built_on_its_own_runs_dbt_again_without_the_vars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vars a build gives the dbt projects of a repository it lists are recorded with their
+    manifests, so building that repository on its own, without them, runs dbt again."""
+    from konstruct import Project
+
+    log = _vars_dbt(tmp_path, monkeypatch)
+    root = tmp_path / 'repo'
+    _gated_project(root / 'inner')
+    (root / 'konstruct.toml').write_text('repositories = ["inner"]\n')
+    graph = Project(root).build(warehouses=False, vars={'claims_enabled': True}).graph
+    assert len(_dbt_runs(log)) == 1 and 'model.shop.claims' in graph.nodes
+    graph = Project(root / 'inner').build(warehouses=False).graph
+    assert len(_dbt_runs(log)) == 2 and 'model.shop.claims' not in graph.nodes
+    graph = Project(root / 'inner').build(warehouses=False).graph
+    assert len(_dbt_runs(log)) == 2
+
+
+def test_a_crafted_vars_file_in_the_output_directory_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Earlier builds kept the vars in konstruct-out/dbt_vars.json, which a repository can commit;
+    the file is no longer read or written, so one nested past what JSON can write breaks nothing."""
+    from konstruct import Project
+
+    log = _vars_dbt(tmp_path, monkeypatch)
+    root = tmp_path / 'repo'
+    _gated_project(root)
+    crafted = '{"version": 1, "projects": {"other": {"manifest": [0, 0], "vars": {"a": %s}}}}' % (
+        '[' * 600 + ']' * 600
+    )
+    (root / 'konstruct-out').mkdir()
+    (root / 'konstruct-out' / 'dbt_vars.json').write_text(crafted)
+    graph = Project(root).build(warehouses=False, vars={'claims_enabled': True}).graph
+    assert len(_dbt_runs(log)) == 1 and 'model.shop.claims' in graph.nodes
+    assert (root / 'konstruct-out' / 'dbt_vars.json').read_text() == crafted
 
 
 def test_a_manifest_made_with_other_vars_is_a_warning_when_dbt_cannot_run(
