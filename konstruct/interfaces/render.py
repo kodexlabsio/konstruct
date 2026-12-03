@@ -255,10 +255,15 @@ def walk_lines(walk: Walk, style: Style) -> Lines:
     if lineage:
         lines += [blank(), section('Lineage'), *lineage]
     column = target.kind == 'column'
-    implied = [r for r in walk.relations if r.depth is None]
-    if column and implied:
-        lines += [blank(), section('Relations', len(implied))]
-        lines += table(style, [[r.label, _kind(r), _place(r)] for r in implied], flex=2)
+    # Every relation the summary counts, those the tree shows too: its count is the summary's.
+    reached = walk.reached_relations
+    if column and reached:
+        joined = {r.id for r in walk.joins_and_filters}
+        rows: list[list[Cell]] = [[r.label, _kind(r), _place(r)] for r in reached]
+        if joined:
+            for row, relation in zip(rows, reached, strict=True):
+                row.insert(2, ('joins or filters' if relation.id in joined else '', 'dim'))
+        lines += [blank(), section('Relations', len(reached)), *table(style, rows, flex=len(rows[0]) - 1)]
     if not column and walk.columns:
         lines += [blank(), section('Columns', len(walk.columns))]
         rows = [[(str(c.depth), 'dim'), c.label, *_facts(c, style)] for c in walk.columns]

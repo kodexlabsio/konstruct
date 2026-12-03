@@ -22,7 +22,8 @@ more, in this order:
   influence the lineage does not record, a key that repeats, a relationship with orphans), or,
   where there is data to check it against and verify has not run, that the lineage is unchecked;
 * ``reach``: the project's own column (not a package's, such as elementary's) whose change
-  reaches the most exposures, and then the most of the project's own columns.
+  reaches the most exposures, and then the most of the project's own columns, with what it
+  reaches counted as ``konstruct impact`` counts it.
 
 Each kind but ``conflict`` gives at most one finding. A finding that cannot be made (a file an
 earlier run wrote that this Konstruct cannot read) is left out with a note, never raised.
@@ -44,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from konstruct.core.graph import RELATION_KINDS, Graph, Node
+from konstruct.core.graph import RELATION_KINDS, Graph, Node, Step
 
 if TYPE_CHECKING:
     from konstruct.analysis.conflict_data import PairOnData
@@ -772,7 +773,11 @@ def _reach(graph: Graph) -> Finding | None:
     project's own columns. A column's change reaches everything a change to a column it reads
     reaches, so the most is reached from a column that reads none of the project's own: only those
     are walked, the ones upstream of the most exposures and read the most first, so that of two that
-    reach as much the first is named."""
+    reach as much the first is named. What it reaches is counted as ``konstruct impact`` counts it,
+    the command the finding names: a package's columns too, and the relations that only join or
+    filter on it."""
+    from konstruct.analysis.query import _walk
+
     own = _own(graph)
 
     def owned(node: Node | None) -> bool:
@@ -793,25 +798,27 @@ def _reach(graph: Graph) -> Finding | None:
         ),
         key=lambda item: (-item[0], -item[1], item[2]),
     )
-    best: tuple[list[str], list[Node], Node] | None = None
+    best: tuple[int, int, Node, list[Step]] | None = None
     for _, _, column_id in roots:
         column = graph.nodes[column_id]
-        walk = graph.impact(column)
-        exposures = sorted({s.node.name for s in walk if s.node.kind == 'exposure'})
-        downstream = [
-            s.node for s in walk if s.node.kind == 'column' and s.node.id != column_id and owned(s.node)
-        ]
-        if best is None or (len(exposures), len(downstream)) > (len(best[0]), len(best[1])):
-            best = (exposures, downstream, column)
-    if best is None or len(best[1]) < 2:
+        steps = graph.impact(column)
+        exposures = len({s.node.id for s in steps if s.node.kind == 'exposure'})
+        downstream = sum(
+            1 for s in steps if s.node.kind == 'column' and s.node.id != column_id and owned(s.node)
+        )
+        if best is None or (exposures, downstream) > best[:2]:
+            best = (exposures, downstream, column, steps)
+    if best is None or best[1] < 2:
         return None
-    exposures, downstream, column = best
+    _, _, column, steps = best
+    walk = _walk(graph, column, steps, 'downstream')
     label = graph.label(column)
     parts = []
-    if exposures:
-        shown = ', '.join(exposures[:3]) + (f' and {len(exposures) - 3} more' if len(exposures) > 3 else '')
-        parts.append(f'{_phrase(len(exposures), "exposure")} ({shown})')
-    relations = {c.parent for c in downstream}
-    parts.append(f'{_phrase(len(downstream), "column")} in {_phrase(len(relations), "relation")}')
-    text = f'a change to {label} reaches {" and ".join(parts)}'
+    if walk.exposures:
+        names = sorted(e.name for e in walk.exposures)
+        shown = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
+        parts.append(f'{_phrase(len(names), "exposure")} ({shown})')
+    parts += [_phrase(len(walk.columns), 'column'), _phrase(len(walk.reached_relations), 'relation')]
+    reached = ', '.join(parts[:-1]) + f' and {parts[-1]}'
+    text = f'a change to {label} reaches {reached}'
     return Finding('reach', text, 'see everything downstream', f'konstruct impact {label}', [label])
