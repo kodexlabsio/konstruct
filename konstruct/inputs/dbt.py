@@ -232,7 +232,7 @@ def built_vars(graph: Graph | None) -> dict[str, Any]:
     except ConfigError:
         # The reason would quote the graph's text, which the repository chose, on the terminal.
         log.warning(
-            'konstruct: meta.dbt_vars in graph.json cannot be read as dbt vars; each commit is read without them'
+            'meta.dbt_vars in graph.json cannot be read as dbt vars; each commit is read without them'
         )
         return {}
 
