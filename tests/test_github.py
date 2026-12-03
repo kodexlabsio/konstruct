@@ -94,6 +94,19 @@ def test_a_repository_is_built_from_its_default_branch(
         'commit': main_commit,
         'project': 'analytics',
     }
+    # meta.root is the directory the build read, as for any build: the temporary clone's project.
+    # What is shown names the repository instead, and the warnings give no advice that needs a
+    # clone, such as running dbt.
+    root = Path(meta['root'])
+    assert root.is_absolute() and root.name == 'analytics' and root.is_relative_to(tmp_path / 'tmp')
+    report = (out / 'REPORT.md').read_text()
+    assert f'from `https://github.com/acme/shop/tree/{main_commit}/analytics`' in report
+    assert str(tmp_path / 'tmp') not in report
+    warnings = json.loads((out / 'graph.json').read_text())['warnings']
+    assert not [w for w in warnings if 'dbt docs generate' in w or 'running dbt is disabled' in w]
+    assert any(
+        'built from files, without a catalog or a warehouse, so the column types' in w for w in warnings
+    )
     # The clone is gone, and the graph is not out of date for it.
     assert list((tmp_path / 'tmp').iterdir()) == []
     project = Project(here, out_dir=out)
