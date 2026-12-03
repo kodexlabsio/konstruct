@@ -89,12 +89,14 @@ class _Return(Exception):
 
 class _Environment(SandboxedEnvironment):
     """The sandbox, with dbt's ``return``: a macro's call evaluates to the value ``return`` gives,
-    as dbt's macro calls do, and outside a macro ``return`` is its value."""
+    as dbt's macro calls do, and outside a macro ``return`` is its value. The body of a call block
+    is Jinja's own unnamed ``caller``, which dbt does not wrap, so a return in it ends the macro
+    that called it."""
 
     calls = 0
 
     def call(self, __context: Context, __obj: Any, *args: Any, **kwargs: Any) -> Any:
-        if not isinstance(__obj, Macro):
+        if not isinstance(__obj, Macro) or __obj.name is None:
             return super().call(__context, __obj, *args, **kwargs)
         self.calls += 1
         try:

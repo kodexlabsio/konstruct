@@ -678,3 +678,35 @@ fn return_gives_the_macros_value_and_stops_it() {
     // Outside a macro there is no call to return from: the value is written.
     assert_eq!(render("{{ return(3) }}|{{ return(none) }}"), "3|None");
 }
+
+#[test]
+fn return_in_a_call_block_ends_the_macro_that_called_caller() {
+    // dbt's macros catch the return; the body of a call block is Jinja's own `caller`, which does
+    // not, so a return in it ends the macro that called `caller()`, however deep, as in dbt.
+    let own = "{% macro wrap() %}[{{ caller() }}]{% endmacro %}\
+               {% macro twice() %}{% for i in [1, 2] %}<{{ caller() }}>{% endfor %}tail{% endmacro %}\
+               {% macro inner(c) %}<{{ c() }}>{% endmacro %}\
+               {% macro handed() %}[{{ inner(caller) }}]{% endmacro %}\
+               {% macro outer() %}({{ caller() }}){% endmacro %}\
+               {% macro r() %}{{ return(5) }}{% endmacro %}\
+               {% macro one() %}{% call wrap() %}{{ return('R') }}{% endcall %}after{% endmacro %}\
+               {% macro looped() %}{% call twice() %}{{ return('R') }}{% endcall %}after{% endmacro %}\
+               {% macro deep() %}{% call handed() %}{{ return('R') }}{% endcall %}u{% endmacro %}\
+               {% macro nested() %}{% call outer() %}o{% call wrap() %}{{ return('R') }}{% endcall %}p{% endcall %}u{% endmacro %}\
+               {% macro called() %}{% call wrap() %}{{ r() }}{% endcall %}u{% endmacro %}\
+               {% macro rec(n) %}{% call wrap() %}{{ return(rec(n + 1)) }}{% endcall %}{% endmacro %}";
+    let shop = renderer(own, &[]);
+    let render = |sql: &str| shop.render(sql).unwrap();
+    assert_eq!(render("{{ one() }}"), "Rafter");
+    assert_eq!(render("{{ looped() }}"), "Rafter");
+    assert_eq!(render("{{ deep() }}"), "[R]u");
+    assert_eq!(render("{{ nested() }}"), "(oRp)u");
+    assert_eq!(render("{{ called() }}"), "[5]u");
+    assert_eq!(
+        render("{% call wrap() %}{{ return('R') }}{% endcall %}"),
+        "R"
+    );
+    // A return through call blocks without end still meets the bound on how deep calls nest.
+    let error = shop.render("{{ rec(0) }}").unwrap_err();
+    assert!(error.to_string().contains("nest too deeply"), "{error}");
+}

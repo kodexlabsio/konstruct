@@ -413,6 +413,87 @@ CASES: dict[str, tuple[str, dict[str, str]]] = {
         "{% macro m() %}a{{ return('b') }}c{% endmacro %}{{ m() }}|{{ m() | length }}",
         {},
     ),
+    'macro_return_in_call_block': (
+        "{{ user() }}|{% call wrap() %}{{ return('T') }}{% endcall %}",
+        {
+            'macros/m.sql': '{% macro wrap() %}[{{ caller() }}]{% endmacro %}'
+            "{% macro user() %}{% call wrap() %}{{ return('R') }}{% endcall %}after{% endmacro %}"
+        },
+    ),
+    'macro_return_in_call_block_in_a_loop': (
+        '{{ user() }}',
+        {
+            'macros/m.sql': '{% macro twice() %}{% for i in [1, 2] %}<{{ caller() }}>{% endfor %}tail{% endmacro %}'
+            "{% macro user() %}{% call twice() %}{{ return('R') }}{% endcall %}after{% endmacro %}"
+        },
+    ),
+    'macro_return_in_nested_call_blocks': (
+        '{{ user() }}',
+        {
+            'macros/m.sql': '{% macro wrap() %}[{{ caller() }}]{% endmacro %}'
+            '{% macro outer() %}({{ caller() }}){% endmacro %}'
+            "{% macro user() %}{% call outer() %}o{% call wrap() %}{{ return('R') }}{% endcall %}p"
+            '{% endcall %}u{% endmacro %}'
+        },
+    ),
+    'macro_return_in_caller_handed_down': (
+        '{{ user() }}',
+        {
+            'macros/m.sql': '{% macro inner(c) %}<{{ c() }}>{% endmacro %}'
+            '{% macro wrap() %}[{{ inner(caller) }}]{% endmacro %}'
+            "{% macro user() %}{% call wrap() %}{{ return('R') }}{% endcall %}u{% endmacro %}"
+        },
+    ),
+    'macro_returning_called_in_call_block': (
+        '{{ user() }}',
+        {
+            'macros/m.sql': '{% macro wrap() %}[{{ caller() }}]{% endmacro %}'
+            '{% macro r() %}{{ return(5) }}{% endmacro %}'
+            '{% macro user() %}{% call wrap() %}{{ r() }}{% endcall %}u{% endmacro %}'
+        },
+    ),
+    'macro_return_in_if_elif_else': (
+        '{{ m(1) }}{{ m(2) }}{{ m(3) }}',
+        {
+            'macros/m.sql': "{% macro m(x) %}{% if x == 1 %}{{ return('one') }}{% elif x == 2 %}"
+            "{{ return('two') }}{% else %}{{ return('many') }}{% endif %}never{% endmacro %}"
+        },
+    ),
+    'macro_return_in_loop_else_and_set_block': (
+        '{{ m() }}|{{ s() }}|{{ f() }}',
+        {
+            'macros/m.sql': "{% macro m() %}{% for x in [] %}{{ x }}{% else %}{{ return('empty') }}"
+            '{% endfor %}{% endmacro %}'
+            '{% macro s() %}{% set t %}{{ return(5) }}{% endset %}nope{% endmacro %}'
+            "{% macro f() %}{% filter upper %}x{{ return('low') }}{% endfilter %}{% endmacro %}"
+        },
+    ),
+    'macro_returns_none_dict_and_float': (
+        '{% set x = n() %}{{ x is none }}|{{ d() }}|{% for k, v in d().items() %}{{ k }}={{ v }};{% endfor %}'
+        '|{{ f() }}',
+        {
+            'macros/m.sql': '{% macro n() %}x{{ return(none) }}{% endmacro %}'
+            "{% macro d() %}{{ return({'k': 'v', 'n': 1}) }}{% endmacro %}"
+            '{% macro f() %}{{ return(1.50) }}{% endmacro %}'
+        },
+    ),
+    'macro_return_through_dispatch': (
+        '{{ d() }}|{{ t() }}|{{ t() | length }}',
+        {
+            'macros/m.sql': "{% macro d() %}{{ return(adapter.dispatch('d')()) }}{% endmacro %}"
+            "{% macro default__d() %}{{ return('default') }}{% endmacro %}"
+            "{% macro duckdb__d() %}{{ return('duck') }}{% endmacro %}"
+            "{% macro t() %}{{ adapter.dispatch('t')() }}{% endmacro %}"
+            '{% macro default__t() %}{{ return([1]) }}{% endmacro %}'
+        },
+    ),
+    'macro_return_inside_a_loop_of_calls': (
+        '{{ m() }}',
+        {
+            'macros/m.sql': '{% macro one(x) %}{{ return(x * 2) }}{% endmacro %}'
+            '{% macro m() %}{% for x in [1, 2, 3] %}{{ one(x) }},{% endfor %}{% endmacro %}'
+        },
+    ),
     'macro_docs_block': ('{% docs foo %}text{% enddocs %}select 1', {}),
     'macro_test_block': ('{% test t(model) %}select 1{% endtest %}select 2', {}),
     'macro_materialization_block': ('{% materialization m, default %}select 1{% endmaterialization %}x', {}),

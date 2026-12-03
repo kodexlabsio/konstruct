@@ -766,12 +766,17 @@ impl Interp {
         self.call_value(&function, args, kwargs)
     }
 
+    /// The call of a macro. One that `catches` is a macro dbt calls, which a `return` in it ends;
+    /// the body of a call block is Jinja's own `caller`, which dbt does not wrap, so a `return` in
+    /// it goes on to end the macro that called `caller()`.
+    #[allow(clippy::too_many_arguments)]
     fn call_macro(
         &mut self,
         def: &Rc<MacroDef>,
         defined_in: &Rc<Scope>,
         host: &Rc<Host>,
         (varargs, uses_kwargs): (bool, bool),
+        catches: bool,
         args: &[Value],
         kwargs: &Kwargs,
     ) -> Result<Value, Error> {
@@ -822,7 +827,7 @@ impl Interp {
         let escaping = self.escape;
         let saved = std::mem::replace(&mut self.host, Rc::clone(host));
         self.depth += 1;
-        self.macros += 1;
+        self.macros += usize::from(catches);
         let result = (|| {
             for (at, param) in def.params.iter().enumerate() {
                 let given = args.get(at).cloned().or_else(|| {
@@ -842,10 +847,13 @@ impl Interp {
         })();
         self.host = saved;
         self.depth -= 1;
-        self.macros -= 1;
+        self.macros -= usize::from(catches);
         // A `return` unwinds to here as an error that carries nothing: its value is set aside, and
         // it is what the call evaluates to, whatever the macro wrote before it.
-        if let (Err(_), Some(value)) = (&result, self.returned.take()) {
+        if catches
+            && result.is_err()
+            && let Some(value) = self.returned.take()
+        {
             return Ok(value);
         }
         result.map(|text| {
@@ -883,7 +891,16 @@ impl Callable for Interp {
                     kwargs: uses_kwargs,
                 } => {
                     let (def, scope, host) = (Rc::clone(def), upgrade(scope)?, upgrade_host(host)?);
-                    self.call_macro(&def, &scope, &host, (*varargs, *uses_kwargs), args, kwargs)
+                    let catches = function.name.is_some();
+                    self.call_macro(
+                        &def,
+                        &scope,
+                        &host,
+                        (*varargs, *uses_kwargs),
+                        catches,
+                        args,
+                        kwargs,
+                    )
                 }
                 Kind::Native(call) => {
                     let call = Rc::clone(call);
