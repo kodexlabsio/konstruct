@@ -126,7 +126,7 @@ def test_a_term_that_shadows_a_dbt_metric_gets_none_of_its_filters(tmp_path: Pat
         # to a column it is not computed in, it is no metric to compile; bound to one it is, its SQL
         # has no template in it.
         if column == 'orders.amount':
-            with pytest.raises(QueryError, match="no metric called 'revenue'"):
+            with pytest.raises(QueryError, match="takes the place of dbt's metric 'revenue'"):
                 project.compile_metric('revenue')
         else:
             compiled = project.compile_metric('revenue')

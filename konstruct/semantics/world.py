@@ -392,7 +392,9 @@ def metrics(
     ontology = ontology or derive(graph)
     found = all_metrics(graph, ontology, name=name)
     if name is not None and not found:
-        raise _unknown('metric', name, [m.name for m in all_metrics(graph, ontology, named=True)])
+        raise _shadowed(graph, name) or _unknown(
+            'metric', name, [m.name for m in all_metrics(graph, ontology, named=True)]
+        )
     shown = found if limit is None else found[: max(limit, 0)]
     return Metrics(name, shown, total=len(found))
 
@@ -985,11 +987,8 @@ def _semantic_layer(
         if not keep(title, [str(item.get('name'))], labels, grain):
             continue
         term = terms.get((str(item.get('name')), item.get('path')))
-        own = graph.nodes.get(f'term.{definitions.slug(title)}')
-        if term is None and own is not None and own.kind == 'term' and not own.attrs.get('dbt_metric'):
-            # A term of definitions.yml, a vocabulary or Ossie of its name is the project's own
-            # definition, which the build kept in its place: that term is the metric, with its own
-            # filters, and none of dbt's.
+        if term is None and _shadowing(graph, item) is not None:
+            # That term is the metric, with its own filters, and none of dbt's.
             continue
         filters = [str(f) for f in item.get('filters') or []]
         if term is not None:
@@ -1479,6 +1478,35 @@ def _joins(graph: Graph, ontology: Ontology, path: list[tuple[Relationship, bool
         at = joins.follow(at, relationship, walked_forward) if at is not None else None
     dialect = graph.meta.get('dialect')
     return joins.text(dialect if isinstance(dialect, str) else None) if at is not None else None
+
+
+def _shadowing(graph: Graph, item: dict[str, Any]) -> Node | None:
+    """The term of definitions.yml, a vocabulary or Ossie with the name of the dbt metric ``item``:
+    the project's own definition, which the build kept in the metric's place."""
+    own = graph.nodes.get(f'term.{definitions.slug(str(item.get("label") or item.get("name")))}')
+    return own if own is not None and own.kind == 'term' and not own.attrs.get('dbt_metric') else None
+
+
+def _shadowed(graph: Graph, name: str) -> QueryError | None:
+    """Why ``name`` finds no metric when it names a dbt metric whose place a term of the project
+    took that is no measure: neither is a metric, and a near name would not be the one meant."""
+    from konstruct.analysis.query import QueryError
+
+    named_as = matcher(name.strip().lower())
+    for item in graph.meta.get('dbt_metrics') or []:
+        if not isinstance(item, dict) or not any(named_as(str(item.get(k) or '')) for k in ('name', 'label')):
+            continue
+        own = _shadowing(graph, item)
+        if own is None:
+            continue
+        where = f' ({own.path})' if own.path else ''
+        return QueryError(
+            f"{name!r} is the project's own term {own.name!r}{where}, which takes the place of dbt's metric "
+            f"{item.get('name')!r} ({item.get('path')}) and is no measure, so neither is a metric: give the "
+            'term `kind: measure` and the column that holds it, or rename the term to use the dbt metric',
+            hint='`konstruct define`',
+        )
+    return None
 
 
 def _unknown(kind: str, name: str, names: list[str]) -> QueryError:
