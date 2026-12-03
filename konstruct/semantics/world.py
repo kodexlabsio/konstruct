@@ -31,6 +31,7 @@ import copy
 import functools
 import heapq
 import re
+import shlex
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -1504,7 +1505,7 @@ def _shadowed(graph: Graph, name: str) -> QueryError | None:
             f"{name!r} is the project's own term {own.name!r}{where}, which takes the place of dbt's metric "
             f'{item.get("name")!r} ({item.get("path")}) and is no measure, so neither is a metric: give the '
             'term `kind: measure` and the column that holds it, or rename the term to use the dbt metric',
-            hint='`konstruct define`',
+            hint=f'`konstruct define {shlex.quote(own.name)}`',
         )
     return None
 
