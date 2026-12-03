@@ -92,7 +92,6 @@ _ARITHMETIC: dict[type[exp.Expr], tuple[str, str | None]] = {
     exp.Add: ('plus', 'add'),
     exp.Sub: ('minus', 'add'),
     exp.Mul: ('times', 'times'),
-    exp.Mod: ('modulo', None),
     exp.DPipe: ('followed by', 'text'),
 }
 _AGGREGATES: dict[type[exp.Expr], str] = {
@@ -264,16 +263,18 @@ class Wording:
         first = left.text if continues else self.term(left)
         return Phrase(f'{first} {word} {self.term(self.phrase(node.expression))}', ARITHMETIC, chain)
 
-    def _divide(self, node: exp.Div | exp.SafeDivide) -> Phrase | None:
-        if isinstance(node, exp.Div) and _extra(node, ('this', 'expression', 'typed', 'safe')):
+    def _divide(self, node: exp.Div | exp.SafeDivide | exp.Mod) -> Phrase | None:
+        if not isinstance(node, exp.SafeDivide) and _extra(node, ('this', 'expression', 'typed', 'safe')):
             return None
         divisor = self.term(self.phrase(node.expression))
-        text = f'{self.term(self.phrase(node.this))} divided by {divisor}'
+        word = 'modulo' if isinstance(node, exp.Mod) else 'divided by'
+        text = f'{self.term(self.phrase(node.this))} {word} {divisor}'
         notes = []
         if node.args.get('typed'):
             # The dialect divides whole numbers as whole numbers (Postgres, T-SQL): 7 / 2 is 3.
             notes.append('rounded towards zero when both are whole numbers')
         if isinstance(node, exp.SafeDivide) or node.args.get('safe'):
+            # The dialect gives no value for a zero divisor (MySQL, SQLite, Spark), for % as for /.
             notes.append(f'with {NO_VALUE} where {divisor} is 0')
         if notes:
             return Phrase(f'{text}, ' + ' and '.join(notes), CLAUSE)
@@ -658,6 +659,7 @@ _HANDLERS: dict[type[exp.Expr], Callable[[Wording, Any], Phrase | None]] = {
     exp.Neg: Wording._negative,
     exp.Div: Wording._divide,
     exp.SafeDivide: Wording._divide,
+    exp.Mod: Wording._divide,
     exp.Is: Wording._is,
     exp.In: Wording._in,
     exp.Between: Wording._between,
