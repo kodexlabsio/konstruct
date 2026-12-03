@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from konstruct.core.graph import Graph
+from konstruct.core.sql import dialect_for
 from konstruct.engine.build import build
 from konstruct.engine.config import load_config
 from konstruct.inputs import dbt
@@ -130,17 +131,98 @@ def test_a_type_written_as_a_template_is_not_read(tmp_path: Path) -> None:
     assert built(tmp_path).meta['dialect_source'] == 'default'
 
 
+# dbt's cross-database macros, and a macro of the project dispatched by adapter whose default is
+# BigQuery's type, which Snowflake and Redshift do not parse.
+CROSS_DATABASE = """select
+    cast(id as {{ dbt.type_string() }}) as id_text,
+    {{ dbt.concat(['id', "'-'", 'amount']) }} as label,
+    {{ dbt.safe_cast('amount', dbt.type_float()) }} as amount_float,
+    {{ dbt.cast('amount', dbt.type_numeric()) }} as amount_numeric,
+    cast(amount as {{ type_amount() }}) as amount_value,
+    {{ dbt.datediff('created_at', 'updated_at', 'day') }} as gap
+from {{ source('raw', 'orders') }}
+"""
+
+DISPATCHED = """{% macro type_amount() %}{{ return(adapter.dispatch('type_amount', 'transit')()) }}{% endmacro %}
+{% macro default__type_amount() %}float64{% endmacro %}
+{% macro snowflake__type_amount() %}float{% endmacro %}
+{% macro postgres__type_amount() %}float{% endmacro %}
+"""
+
+
+def cross_database(root: Path, model: str) -> None:
+    transit(root, model)
+    (root / 'models' / 'sources.yml').write_text(
+        'version: 2\nsources:\n  - name: raw\n    tables:\n      - name: orders\n        columns:\n'
+        '          - name: id\n          - name: created_at\n          - name: updated_at\n'
+        '          - name: amount\n'
+    )
+    (root / 'macros').mkdir()
+    (root / 'macros' / 'types.sql').write_text(DISPATCHED)
+
+
+def typed(root: Path, kind: str) -> None:
+    """The project's profile, whose one target is of the adapter type ``kind``."""
+    (root / 'profiles.yml').write_text(f'transit:\n  target: dev\n  outputs:\n    dev: {{type: {kind}}}\n')
+
+
+def traced(graph: Graph, model: str) -> tuple[int, int]:
+    """How many of the model's columns have lineage, and how many it has."""
+    columns = graph.columns_of(model)
+    return sum(1 for c in columns if graph.out_edges(c.id, 'derived_from')), len(columns)
+
+
+@pytest.mark.parametrize('kind', ['snowflake', 'bigquery', 'redshift'])
+def test_models_are_rendered_for_the_profiles_adapter(tmp_path: Path, kind: str) -> None:
+    """A model dbt has not compiled is rendered for the adapter the profile names, as dbt renders
+    it, so ``adapter.dispatch`` chooses that adapter's macros (Postgres's for Redshift, which is
+    built on it), and its SQL then parses in that adapter's dialect: its lineage is at least what
+    it is read with no profile."""
+    cross_database(tmp_path, CROSS_DATABASE)
+    without = traced(built(tmp_path), 'model.transit.checks')
+    assert without == (6, 6)
+    typed(tmp_path, kind)
+    graph = built(tmp_path)
+    assert meta(graph)[:2] == (dialect_for(kind), 'profile')
+    assert traced(graph, 'model.transit.checks') == without
+    assert not [w for w in graph.warnings if 'checks' in w]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "the renderer writes dbt's cross-database macros in one form whatever the adapter, which "
+        "BigQuery (date_trunc's arguments) and Redshift (dateadd) read otherwise, and leaves "
+        'api.Column.translate_type unknown, which Snowflake does not parse as a type'
+    ),
+)
+@pytest.mark.parametrize(
+    ('kind', 'expression'),
+    [
+        ('bigquery', "{{ dbt.date_trunc('month', 'created_at') }}"),
+        ('redshift', "{{ dbt.dateadd('day', 1, 'created_at') }}"),
+        ('snowflake', "{{ dbt.cast('amount', api.Column.translate_type('string')) }}"),
+    ],
+)
+def test_cross_database_macros_are_written_for_the_adapter(
+    tmp_path: Path, kind: str, expression: str
+) -> None:
+    cross_database(tmp_path, f"select {expression} as moment from {{{{ source('raw', 'orders') }}}}\n")
+    typed(tmp_path, kind)
+    assert traced(built(tmp_path), 'model.transit.checks') == (1, 1)
+
+
 @pytest.mark.parametrize('kind', ['glue', 'vertica', 'firebolt', 'impala', 'no_such_engine'])
 def test_a_profile_type_konstruct_cannot_read_keeps_the_default(tmp_path: Path, kind: str) -> None:
     transit(tmp_path, QUOTED)
-    (tmp_path / 'profiles.yml').write_text(
-        f'transit:\n  target: dev\n  outputs:\n    dev: {{type: {kind}}}\n'
-    )
+    typed(tmp_path, kind)
     graph = built(tmp_path)
     assert meta(graph) == (None, 'default', [])
-    assert f'dbt: transit: profile type {kind} is not a dialect Konstruct reads; using the default' in (
-        graph.warnings
+    unread = (
+        f'dbt: transit: adapter type {kind} is not a dialect Konstruct reads; '
+        'the dialect is chosen as if no adapter were named'
     )
+    assert graph.warnings.count(unread) == 1
     assert graph.columns_of(node(graph, 'model', 'checks'))
 
 
@@ -156,9 +238,11 @@ def test_a_manifest_adapter_konstruct_cannot_read_keeps_the_default(tmp_path: Pa
     assert loaded is not None and loaded.dialect is None
     graph = built(tmp_path)
     assert meta(graph) == (None, 'default', [])
-    assert 'dbt: shop: adapter type glue is not a dialect Konstruct reads; using the default' in (
-        graph.warnings
-    )
+    unread = [w for w in graph.warnings if 'is not a dialect Konstruct reads' in w]
+    assert unread == [
+        'dbt: shop: adapter type glue is not a dialect Konstruct reads; '
+        'the dialect is chosen as if no adapter were named'
+    ]
     assert graph.columns_of('model.shop.daily')
 
 
@@ -289,3 +373,158 @@ def test_each_profiles_file_is_parsed_once(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(yamlio, 'read', counted)
     assert built(tmp_path).meta['dialect'] == 'bigquery'
     assert parsed == [tmp_path / 'profiles.yml']
+
+
+def test_a_manifest_and_a_profile_konstruct_cannot_read_are_warned_of_once(tmp_path: Path) -> None:
+    from tests.test_dbt import _manifest
+
+    manifest = _manifest()
+    manifest['metadata']['adapter_type'] = 'glue'
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'profiles.yml').write_text('shop:\n  target: dev\n  outputs:\n    dev: {type: glue}\n')
+    (tmp_path / 'target').mkdir()
+    (tmp_path / 'target' / 'manifest.json').write_text(json.dumps(manifest))
+    graph = built(tmp_path)
+    assert [w for w in graph.warnings if 'is not a dialect Konstruct reads' in w] == [
+        'dbt: shop: adapter type glue is not a dialect Konstruct reads; '
+        'the dialect is chosen as if no adapter were named'
+    ]
+
+
+@pytest.mark.parametrize('kind', ['"glue\\e[31m"', '"glue\\nwarning: forged"', '"big\\tquery"'])
+def test_a_type_that_is_not_plain_text_names_nothing(tmp_path: Path, kind: str) -> None:
+    """No control character or line break of a repository's profile reaches a warning."""
+    transit(tmp_path, QUOTED)
+    typed(tmp_path, kind)
+    graph = built(tmp_path)
+    assert meta(graph) == (None, 'default', [])
+    assert not [w for w in graph.warnings if 'adapter type' in w]
+    assert all(w.isprintable() for w in graph.warnings)
+
+
+def test_each_projects_models_are_compared_in_its_own_dialect(tmp_path: Path) -> None:
+    """One project's profile names the build's dialect, but a model of a project with none is
+    compared, by diff and review, in the dialect the build read it in."""
+    from konstruct.interfaces.project import Project
+    from tests.test_diff import git
+
+    root = tmp_path / 'repo'
+    model = "select id, status from {{ source('raw', 'orders') }}\n"
+    for name in ('shop_a', 'shop_b'):
+        transit(root / name, model, name=name)
+        (root / name / 'models' / 'sources.yml').write_text(
+            'version: 2\nsources:\n  - name: raw\n    tables:\n      - name: orders\n        columns:\n'
+            '          - name: id\n          - name: status\n'
+        )
+    (root / 'shop_a' / 'profiles.yml').write_text(
+        'shop_a:\n  target: dev\n  outputs:\n    dev: {type: bigquery}\n'
+    )
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    project = Project(root)
+    graph = project.build(run_dbt=False, warehouses=False).graph
+    assert meta(graph) == ('bigquery', 'profile', ['shop_a'])
+    # Only the model whose dialect is not the build's records its own.
+    assert 'dialect' not in graph.nodes['model.shop_a.checks'].attrs
+    assert graph.nodes['model.shop_b.checks'].attrs['dialect'] is None
+    from konstruct.inputs.dialect import dialect_of
+
+    assert dialect_of(graph, 'model.shop_a.checks') == 'bigquery'
+    assert dialect_of(graph, 'model.shop_b.checks') is None
+    for name in ('shop_a', 'shop_b'):
+        (root / name / 'models' / 'checks.sql').write_text(
+            "select id, status, \"status\" as st2 from {{ source('raw', 'orders') }}\n"
+        )
+    changes = {
+        relation['path'].partition('/')[0]: column['after']
+        for relation in project.diff(base='main').to_dict()['relations']
+        for column in relation['columns']
+        if column['column'] == 'st2'
+    }
+    # In BigQuery a double-quoted name is a string; in shop_b, read in the default, a column.
+    assert changes == {'shop_a': "'status'", 'shop_b': 'shop_b.raw.orders.status'}
+
+
+def test_a_profile_changed_between_builds_is_read_again(tmp_path: Path) -> None:
+    """A profiles.yml rewritten in place, its size, inode and time of change kept, is read again
+    by the next build: what a build parses lasts only as long as the build."""
+    import os
+
+    transit(tmp_path, QUOTED)
+    profile = tmp_path / 'profiles.yml'
+    profile.write_text('transit:\n  target: dev\n  outputs:\n    dev: {type: duckdb}\n')
+    assert built(tmp_path).meta['dialect'] == 'duckdb'
+    stamp = profile.stat()
+    with profile.open('r+') as file:
+        file.write(profile.read_text().replace('duckdb', 'presto'))
+    os.utime(profile, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert (profile.stat().st_size, profile.stat().st_ino, profile.stat().st_mtime_ns) == (
+        stamp.st_size,
+        stamp.st_ino,
+        stamp.st_mtime_ns,
+    )
+    assert built(tmp_path).meta['dialect'] == 'presto'
+
+
+def test_a_linked_profiles_dir_is_the_repositorys_where_it_leads_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``DBT_PROFILES_DIR`` naming a folder outside the repository that links to one of the
+    repository's folders reads the repository's file as its own: a link in it to elsewhere on the
+    machine is not followed."""
+    root = tmp_path / 'repo'
+    transit(root / 'shop', QUOTED, name='shop')
+    outside = tmp_path / 'outside' / 'profiles.yml'
+    outside.parent.mkdir()
+    outside.write_text('shop:\n  target: dev\n  outputs:\n    dev: {type: bigquery}\n')
+    (root / 'ci').mkdir()
+    (root / 'ci' / 'profiles.yml').symlink_to(outside)
+    (tmp_path / 'linked').symlink_to(root / 'ci', target_is_directory=True)
+    monkeypatch.setenv('DBT_PROFILES_DIR', str(tmp_path / 'linked'))
+    project = dbt.read_project(root / 'shop', repository=root)
+    assert project is not None
+    assert tmp_path / 'linked' / 'profiles.yml' not in dbt.profile_paths(project)
+    assert built(root).meta['dialect_source'] == 'default'
+    # A regular file there is the repository's, read as data.
+    (root / 'ci' / 'profiles.yml').unlink()
+    (root / 'ci' / 'profiles.yml').write_text(outside.read_text())
+    assert built(root).meta['dialect'] == 'bigquery'
+
+
+def test_a_repository_from_github_is_read_without_the_users_dbt_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``konstruct build OWNER/REPO`` reads the repository's own profile alone: the user's
+    ``DBT_PROFILES_DIR``, ``DBT_TARGET`` and ``~/.dbt/profiles.yml`` choose neither the dialect
+    nor ``target.name``."""
+    root = tmp_path / 'repo'
+    transit(root, "select '{{ target.name }}' as target_name, id from {{ source('raw', 'feeds') }}\n")
+    users = tmp_path / 'users'
+    users.mkdir()
+    (users / 'profiles.yml').write_text('transit:\n  target: mine\n  outputs:\n    mine: {type: bigquery}\n')
+    (tmp_path / 'home' / '.dbt').mkdir(parents=True)
+    (tmp_path / 'home' / '.dbt' / 'profiles.yml').write_text(
+        'transit:\n  target: mine\n  outputs:\n    mine: {type: bigquery}\n'
+    )
+    monkeypatch.setenv('DBT_PROFILES_DIR', str(users))
+    monkeypatch.setenv('DBT_TARGET', 'mine')
+
+    def remote() -> Graph:
+        config = load_config(root, trusted=False)
+        config.override(run_dbt=False, warehouses=False, plugins=False)
+        config.repository = {'url': 'https://github.com/o/r/tree/0', 'name': 'o/r', 'ref': None}
+        return build(config).graph
+
+    def target_of(graph: Graph) -> object:
+        column = next(c for c in graph.columns_of('model.transit.checks') if c.name == 'target_name')
+        return column.attrs.get('expression')
+
+    graph = built(root)  # the user's own build reads the user's settings
+    assert (graph.meta['dialect'], target_of(graph)) == ('bigquery', "'mine'")
+    graph = remote()
+    assert (meta(graph), target_of(graph)) == ((None, 'default', []), "'prod'")
+    (root / 'profiles.yml').write_text('transit:\n  target: ci\n  outputs:\n    ci: {type: snowflake}\n')
+    graph = remote()
+    assert meta(graph) == ('snowflake', 'profile', ['transit'])

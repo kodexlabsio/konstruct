@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import logging
 import os
 import re
@@ -64,6 +63,15 @@ class DbtProject:
     repository: Path | None = None
     """The root of the repository the project is in, whose profiles.yml files are read only as
     its own (:func:`profile_paths`); None for the project's own root."""
+    user_settings: bool = True
+    """Whether the user's own dbt settings are read with the project's: ``DBT_PROFILES_DIR``,
+    ``DBT_TARGET`` and ``~/.dbt/profiles.yml``. Not for a repository built from GitHub, whose build
+    depends on the repository alone."""
+    profiles: dict[Path, Any] = field(default_factory=dict, repr=False, compare=False)
+    """Each profiles.yml read for the project, by its path, parsed once however many readers ask
+    for it (the dialect, the warehouse connected to and the target models are rendered for). It
+    lasts as long as the project, which each build reads afresh, so a file changed between two
+    builds is read again."""
 
     @property
     def macro_paths(self) -> list[Path] | None:
@@ -113,6 +121,9 @@ class DbtLoad:
     declares one."""
     packages: frozenset[str] = frozenset()
     """The packages whose macros the sandbox renders: those installed, fetched or in the manifest."""
+    adapter: str | None = None
+    """The adapter type dbt's manifest names, whether or not Konstruct reads its dialect; None for
+    a manifest made from the project's files, which no adapter made."""
 
 
 # The names of dbt's context a template calls a method of, which are not packages.
@@ -239,20 +250,35 @@ built by production, so a model is read as a production target builds it, not as
 def profile_paths(project: DbtProject) -> list[Path]:
     """The profiles.yml files dbt reads the project's profile from, in dbt's order: the one in
     ``DBT_PROFILES_DIR`` (relative to the project, where dbt runs), the project's own, and
-    ``~/.dbt/profiles.yml``. A file of the repository (the project's own, or one in a folder of the
-    repository ``DBT_PROFILES_DIR`` names) is left out when it is not a regular file of the
-    repository (a symbolic link, or one that leads outside it), so a repository cannot have its
-    profile read from elsewhere on the machine; only the user chooses a file outside it."""
-    repository = project.repository or project.root
-    found = []
-    if os.environ.get('DBT_PROFILES_DIR'):
-        named = project.root / os.environ['DBT_PROFILES_DIR'] / 'profiles.yml'
-        # Where it is named, not where a link there leads: a folder of the repository is its own.
-        where = Path(os.path.normpath(named.absolute()))
-        if not where.is_relative_to(repository.absolute()) or _own_file(named, repository):
-            found.append(named)
+    ``~/.dbt/profiles.yml``; only the project's own where the user's settings are not read
+    (:attr:`DbtProject.user_settings`). A file of the repository (the project's own, or one in a
+    folder ``DBT_PROFILES_DIR`` names that is in the repository, as named or once its links are
+    followed) is left out when it is not a regular file of the repository (a symbolic link, or one
+    that leads outside it), so a repository cannot have its profile read from elsewhere on the
+    machine; only the user chooses a file outside it."""
     own = project.root / 'profiles.yml'
-    return [*found, *([own] if _own_file(own, project.root) else []), Path.home() / '.dbt' / 'profiles.yml']
+    found = [own] if _own_file(own, project.root) else []
+    if not project.user_settings:
+        return found
+    repository = project.repository or project.root
+    folder = os.environ.get('DBT_PROFILES_DIR')
+    if folder:
+        named = project.root / folder / 'profiles.yml'
+        if not _in_repository(named.parent, repository) or _own_file(named, repository):
+            found.insert(0, named)
+    return [*found, Path.home() / '.dbt' / 'profiles.yml']
+
+
+def _in_repository(folder: Path, repository: Path) -> bool:
+    """Whether ``folder`` is in the repository, where it is named (a link there to elsewhere is
+    the repository's) or where its links lead (a link elsewhere to the repository's folder)."""
+    named = Path(os.path.normpath(folder.absolute()))
+    if named.is_relative_to(Path(os.path.normpath(repository.absolute()))):
+        return True
+    try:
+        return folder.resolve().is_relative_to(repository.resolve())
+    except (OSError, RuntimeError):
+        return True  # a folder that cannot be resolved is read only as the repository's own
 
 
 def _own_file(path: Path, root: Path) -> bool:
@@ -277,21 +303,19 @@ def render_profile_value(value: Any, expand: bool) -> Any:
     return value
 
 
-@functools.lru_cache(maxsize=64)
-def _parsed(path: str, stamp: tuple[int, int, int]) -> Any:
-    return yamlio.read(Path(path))
-
-
 def _profiles(path: Path) -> Any:
-    """What a profiles.yml holds, parsed once while the file is unchanged, however many readers
-    ask for it: the dialect, the warehouse connected to and the target models are rendered for."""
+    """What a profiles.yml holds; None where it is not a regular file or cannot be read."""
     try:
-        found = path.stat()
-        if not stat.S_ISREG(found.st_mode):
+        if not stat.S_ISREG(path.stat().st_mode):
             return None
-        return _parsed(str(path), (found.st_mtime_ns, found.st_size, found.st_ino))
+        return yamlio.read(path)
     except (OSError, yaml.YAMLError):
         return None
+
+
+def _environment_target(project: DbtProject) -> str | None:
+    """``DBT_TARGET``, where the user's settings are read (:attr:`DbtProject.user_settings`)."""
+    return (os.environ.get('DBT_TARGET') or None) if project.user_settings else None
 
 
 DBT_DEFAULT_TARGET = 'dev'
@@ -330,12 +354,14 @@ def profile_target(
         return None
     first = None
     for path in profile_paths(project):
-        profiles = _profiles(path)
+        if path not in project.profiles:
+            project.profiles[path] = _profiles(path)
+        profiles = project.profiles[path]
         profile = profiles.get(project.profile) if isinstance(profiles, dict) else None
         if not isinstance(profile, dict):
             continue
         expanded = expand(path) if expand else False
-        given = configured or os.environ.get('DBT_TARGET') or profile.get('target')
+        given = configured or _environment_target(project) or profile.get('target')
         named = render_profile_value(given, expanded)
         name = named.strip() if isinstance(named, str) and named.strip() and not _templated(named) else None
         outputs = profile.get('outputs')
@@ -367,7 +393,7 @@ def target_name(project: DbtProject, configured: str | None = None) -> str:
     ``DBT_TARGET``, else :data:`DEFAULT_TARGET` when there is no profile, it names no target, or
     its target is written as a template, which rendering would read the environment for."""
     chosen = profile_target(project, configured)
-    return (chosen.name if chosen else None) or configured or os.environ.get('DBT_TARGET') or DEFAULT_TARGET
+    return (chosen.name if chosen else None) or configured or _environment_target(project) or DEFAULT_TARGET
 
 
 def built_vars(graph: Graph | None) -> dict[str, Any]:
@@ -899,15 +925,19 @@ def _from_files(
     graph: Graph,
     packages: Sequence[Package] | None,
     vars: Mapping[str, Any] | None,
+    adapter: str | None,
 ) -> Any:
     """The manifest of a project dbt has not parsed, made from its files alone
-    (:func:`konstruct.inputs.dbt_commit.files_manifest`), as dbt's own artefacts are read."""
+    (:func:`konstruct.inputs.dbt_commit.files_manifest`) for ``adapter``, as dbt's own artefacts
+    are read."""
     import tempfile
 
     from konstruct.inputs.dbt_commit import files_manifest
 
     unsure: list[str] = []
-    made = files_manifest(project, keep or list, target=target, unsure=unsure, packages=packages, vars=vars)
+    made = files_manifest(
+        project, keep or list, target=target, unsure=unsure, packages=packages, vars=vars, adapter=adapter
+    )
     if unsure:
         graph.warn(f'dbt: {project.name}: {unsure_enabled(unsure)}')
     with tempfile.TemporaryDirectory(prefix='konstruct-manifest-') as directory:
@@ -925,6 +955,7 @@ def load(
     target: str | None = None,
     packages: Sequence[Package] | None = None,
     vars: Mapping[str, Any] | None = None,
+    adapter: str | None = None,
 ) -> DbtLoad | None:
     """Add a dbt project's nodes, columns, tests and exposures to ``graph``, its SQL read in
     ``dialect``, else that of the manifest's adapter, when sqlglot has one. ``keep`` chooses
@@ -933,26 +964,27 @@ def load(
     packages Konstruct fetched for a project without ``dbt_packages/``
     (:mod:`konstruct.inputs.packages`), whose macros the models are rendered with; ``vars`` go
     over the project's own wherever a model, a macro or the project's YAML reads one
-    (:func:`konstruct.inputs.jinja.project_vars`)."""
+    (:func:`konstruct.inputs.jinja.project_vars`); ``adapter`` is the adapter type the models of
+    a project without a manifest are rendered for, as dbt would render them for its profile's
+    (:func:`konstruct.inputs.dialect.render_adapter`), so ``adapter.dispatch`` chooses that
+    adapter's macros: it names no dialect itself."""
     # The SQL parser, which finding a project and reading its configuration do not need.
     from konstruct.core.sql import dialect_for
+    from konstruct.inputs.dialect import plain_type
 
     named = target_name(project, target)
+    made = not project.manifest_path.is_file()
     manifest = (
-        read_artefact(project.manifest_path)
-        if project.manifest_path.is_file()
-        else _from_files(project, keep, named, graph, packages, vars)
+        _from_files(project, keep, named, graph, packages, vars, adapter)
+        if made
+        else read_artefact(project.manifest_path)
     )
     if manifest is None:
         graph.warn(f'dbt: {project.name}: no readable manifest at {project.manifest_path}')
         return None
     catalog = read_artefact(project.catalog_path)
-    adapter = manifest.adapter_type()
-    if not dialect and adapter and not dialect_for(adapter):
-        graph.warn(
-            f'dbt: {project.name}: adapter type {adapter} is not a dialect Konstruct reads; using the default'
-        )
-    dialect = dialect or dialect_for(adapter)
+    named_adapter = None if made else plain_type(manifest.adapter_type())
+    dialect = dialect or dialect_for(named_adapter)
     root = project.root
     graph_root = Path(str(graph.meta.get('root', root)))
     # The project's {% docs __overview__ %} block, which dbt's documentation site opens on.
@@ -1017,6 +1049,7 @@ def load(
         counts=found['counts'],
         semantic=layer if layer['models'] or layer['metrics'] else None,
         packages=frozenset(known),
+        adapter=named_adapter,
     )
 
 

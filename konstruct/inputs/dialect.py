@@ -1,18 +1,20 @@
-"""The SQL dialect a build reads SQL in, where it came from, and the dialect a dbt project's
-profile names.
+"""The SQL dialect a build reads SQL in, where it came from, the adapter type a dbt project's
+profile names, and the dialect each model's SQL was read in.
 
 A build reads its SQL in the dialect ``--dialect`` or ``konstruct.toml`` names, else the adapter of
 a dbt manifest, else that of a warehouse it connects to, else the type of a dbt profile's target,
 else sqlglot's default, which reads standard SQL. A wrong dialect reads strings as columns, or
-columns as strings, so nothing else is taken to name one."""
+columns as strings, so nothing else is taken to name one. Each dbt project's SQL is read in its
+own, which a model records where it is not the build's (:func:`dialect_of`)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from konstruct.core.graph import Graph, Node
     from konstruct.inputs.dbt import DbtProject
 
 SOURCES = ('option', 'configuration', 'manifest', 'warehouse', 'profile', 'default')
@@ -54,13 +56,13 @@ def describe(dialect: str | None, source: str | None) -> str:
     return f'{name} ({why})' if why else name
 
 
-def from_profile(project: DbtProject, target: str | None, warn: Callable[[str], None]) -> str | None:
-    """The dialect the type of the project's dbt profile's target names, read as data, without
-    trust (:func:`konstruct.inputs.dbt.profile_target`; ``target`` is ``[dbt] target``), or, where
-    the profile has no such target or names it with a template, the type every target shares. A
-    type written as a template is not read, as rendering it would read the environment, and a
-    type sqlglot has no dialect for is named to ``warn`` and names none."""
-    from konstruct.core.sql import dialect_for
+def profile_type(project: DbtProject, target: str | None) -> str | None:
+    """The adapter type of the project's dbt profile's target, as dbt names it (``snowflake``,
+    ``bigquery``), read as data, without trust (:func:`konstruct.inputs.dbt.profile_target`;
+    ``target`` is ``[dbt] target``), or, where the profile has no such target or names it with a
+    template, the type every target shares. A type written as a template is not read, as
+    rendering it would read the environment, nor is one that is not plain text
+    (:func:`plain_type`)."""
     from konstruct.inputs.dbt import profile_target
 
     chosen = profile_target(project, target)
@@ -69,17 +71,44 @@ def from_profile(project: DbtProject, target: str | None, warn: Callable[[str], 
     # Whichever target is meant, where the profile has none of its name or the name is a
     # template, every target agreeing names the type.
     outputs = [chosen.output] if chosen.output is not None else chosen.outputs.values()
-    kinds = {_plain(output.get('type')) for output in outputs}
-    kind = kinds.pop() if len(kinds) == 1 else None
-    if kind is None:
-        return None
-    dialect = dialect_for(kind)
-    if dialect is None:
-        warn(f'dbt: {project.name}: profile type {kind} is not a dialect Konstruct reads; using the default')
-    return dialect
+    kinds = {plain_type(output.get('type')) for output in outputs}
+    return kinds.pop() if len(kinds) == 1 else None
 
 
-def _plain(value: Any) -> str | None:
+def render_adapter(kind: str | None) -> str | None:
+    """The adapter type ``kind`` (a profile's, :func:`profile_type`) for models dbt has not
+    compiled to be rendered for, as dbt would render them: only one whose SQL Konstruct reads, as
+    their SQL is then read in its dialect."""
+    from konstruct.core.sql import dialect_for
+
+    return kind if dialect_for(kind) else None
+
+
+def unread_adapter(project: str, kind: str) -> str:
+    """The warning for a dbt adapter type, a manifest's or a profile's, whose dialect Konstruct
+    does not read."""
+    return (
+        f'dbt: {project}: adapter type {kind} is not a dialect Konstruct reads; '
+        'the dialect is chosen as if no adapter were named'
+    )
+
+
+def plain_type(value: Any) -> str | None:
+    """An adapter type as written, in lower case; None for one that is not text, is blank, is a
+    template, or holds a character that is not printable (a control character or a line break),
+    which no adapter is named with and which would reach a warning."""
     if not isinstance(value, str) or '{{' in value or '{%' in value or not value.strip():
         return None
-    return value.strip().lower()
+    value = value.strip()
+    return value.lower() if value.isprintable() else None
+
+
+def dialect_of(graph: Graph, node: Node | str | None) -> str | None:
+    """The SQL dialect the SQL of ``node``, a dbt model, was read in: its project's, which
+    ``attrs.dialect`` records where it differs from the build's (``meta.dialect``), else the
+    build's. Every analysis that parses a model's SQL again reads it in this dialect, so one
+    project's profile is never applied to another project's SQL."""
+    found = graph.nodes.get(node) if isinstance(node, str) else node
+    attrs = found.attrs if found is not None else {}
+    dialect = attrs['dialect'] if 'dialect' in attrs else graph.meta.get('dialect')
+    return dialect if isinstance(dialect, str) else None
