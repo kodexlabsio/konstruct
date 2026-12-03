@@ -1,3 +1,17 @@
+## v0.13.39 (2026-12-03)
+
+### Feat
+
+- **cli**: Build a public repository on GitHub by its URL
+
+### Fix
+
+- **dbt**: Name a commit whose dbt project names resource paths outside it
+- **cli**: Bound fetching and building a repository on GitHub in time together
+- **cli**: Write control characters in the repository's text to the terminal as spaces
+- **cli**: Fetch a repository on GitHub with none of the user's git configuration
+- **dbt**: Read a dbt project's resource paths only inside the project
+
 ## v0.13.38 (2026-12-03)
 
 ### Fix
