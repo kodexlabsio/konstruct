@@ -2637,7 +2637,9 @@ def test_an_aggregate_the_project_adds_up_at_the_grain_of_the_rows_it_is_joined_
     assert only(items.check(subtotal), 'fan-out').severity == 'warning'
 
 
-COPIED_SOME = ('sampled', 'sampled_after', 'wanted', 'unmatched', 'second', 'hooked', 'pruned', 'cased')
+COPIED_SOME = (
+    'sampled', 'sampled_after', 'wanted', 'unmatched', 'second', 'hooked', 'pruned', 'cased', 'contracted',
+)  # fmt: skip
 RAW_SHOP_MODELS = {
     'staging/sources.yml': (
         'version: 2\nsources:\n  - name: raw\n    schema: raw\n    tables:\n'
@@ -2702,12 +2704,18 @@ RAW_SHOP_MODELS = {
         "select id as cased_id from {{ source('raw', 'cased') }} union all select null::varchar collate c"
     ),
     'staging/stg_cased_orders.sql': "select ref as cased_order_ref, amount from {{ source('raw', 'cased_orders') }}",
+    'staging/stg_contracted.sql': (
+        "{{ config(materialized='table') }}\nselect id as contracted_id from {{ source('raw', 'contracted') }}"
+    ),
     'staging/copied_some.yml': (
         'version: 2\nmodels:\n'
         + ''.join(
             f'  - name: stg_{name}\n    columns:\n      - name: {name}_id\n        tests: [unique]\n'
             for name in COPIED_SOME
+            if name != 'contracted'
         )
+        + '  - name: stg_contracted\n    config:\n      contract: {enforced: true}\n    columns:\n'
+        '      - name: contracted_id\n        data_type: varchar\n        tests: [unique]\n'
         + '  - name: stg_cased_orders\n    columns:\n      - name: cased_order_ref\n        tests: [unique]\n'
     ),
     'marts/order_items.sql': (
@@ -2738,6 +2746,8 @@ create table raw.pruned as from raw.sampled;
 create table raw.cased (id varchar collate nocase);
 insert into raw.cased values ('A'), ('a');
 create table raw.cased_orders as select * from (values ('a', 10)) v(ref, amount);
+create table raw.contracted (id varchar collate nocase);
+insert into raw.contracted values ('A'), ('a');
 """
 
 
@@ -2816,7 +2826,8 @@ def test_a_view_that_keeps_some_rows_or_a_table_a_hook_changes_shows_no_key_of_i
     """Each model of COPIED_SOME passes its unique test, yet its source repeats the key: a sample
     keeps one of the repeated rows, a join to rows of no relation or on no pair of columns keeps
     some, a hook deletes the repeated ones after the query wrote them (in the model's config or
-    the project's), and a UNION ALL with a NULL of another collation tells apart 'A' and 'a',
+    the project's), and a UNION ALL with a NULL of another collation, or an enforced contract,
+    which dbt builds by inserting into the column types it declares, tells apart 'A' and 'a',
     which the source's collation compares equal. None shows the source's key, so a join to the
     source on it is a fan-out, and DuckDB shows that it is."""
     keys = {r.name: raw_shop.relation_keys(r) for r in raw_shop.graph.relations()}
@@ -2825,8 +2836,8 @@ def test_a_view_that_keeps_some_rows_or_a_table_a_hook_changes_shows_no_key_of_i
     for name in COPIED_SOME:
         assert keys[name] == [], name
         sql, alone = (
-            ('select sum(o.amount) from raw.cased_orders o join raw.cased t on t.id = o.ref', 'select 10')
-            if name == 'cased'
+            (f'select sum(o.amount) from raw.cased_orders o join raw.{name} t on t.id = o.ref', 'select 10')
+            if name in ('cased', 'contracted')
             else (
                 f'select sum(o.order_total) from raw.orders o join raw.{name} t on t.id = o.id',
                 'select sum(order_total) from raw.orders',

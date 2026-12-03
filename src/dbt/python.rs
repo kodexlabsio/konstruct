@@ -632,6 +632,15 @@ fn relation_attrs<'py>(
     if !hooks.is_empty() {
         attrs.set_item("hooks", PyList::new(py, hooks)?)?;
     }
+    // Under an enforced contract dbt builds the model into the column types it declares, which
+    // can tell apart values its query's types compare equal (a collation the cast drops).
+    let enforced = setting("contract")
+        .filter(|contract| truthy(doc, *contract))
+        .and_then(|contract| get(doc, contract, "enforced"))
+        .is_some_and(|flag| truthy(doc, flag));
+    if enforced {
+        attrs.set_item("contract_enforced", true)?;
+    }
     let checksum = present(doc, item, "checksum").and_then(|c| get(doc, c, "checksum"));
     attrs.set_item("checksum", checksum.map(|v| to_py(py, doc, v)).transpose()?)?;
     // An incremental model's key and strategy, which decide what a run keeps of earlier rows.
