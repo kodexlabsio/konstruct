@@ -363,6 +363,13 @@ def test_a_modulo_with_no_value_for_a_zero_divisor_says_so() -> None:
     assert Wording('duckdb', names).sentence(exp.Mod(this=a, expression=b)) == '[a] modulo [b]'
     nested = exp.Add(this=safe, expression=exp.Literal.number(1))
     assert Wording('mysql', names).sentence(nested) == '([a] modulo [b], with no value where [b] is 0) plus 1'
+    # As each dialect reads it (sqlglot 30.31 and later).
+    assert (
+        worded('a % b', 'mysql')
+        == worded('MOD(a, b)', 'spark')
+        == '[a] modulo [b], with no value where [b] is 0'
+    )
+    assert worded('a % b', 'duckdb') == worded('MOD(a, b)', 'postgres') == '[a] modulo [b]'
 
 
 def test_postgres_and_duckdb_division_read_differently() -> None:
