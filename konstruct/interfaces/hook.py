@@ -379,9 +379,6 @@ def _gate(root: Path, out_dir: Path, path: Path, shown: str) -> dict[str, Any]:
 
             if (out_dir / 'cache.json').is_file() and not (scratch / 'cache.json').is_file():
                 shutil.copy2(out_dir / 'cache.json', scratch / 'cache.json')
-            from konstruct.inputs.dbt import VarsRecord
-
-            VarsRecord.carry(out_dir, scratch)
             config.override(run_dbt=False, warehouses=False)
             config.html = config.report = False
             # The copy reads no warehouse: it keeps the tags and masking policies the project's

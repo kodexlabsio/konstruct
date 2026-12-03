@@ -846,9 +846,6 @@ def gate_copy(project: Project, base: str | None) -> Gate:
         cache = project.out_dir / 'cache.json'
         if cache.is_file() and not (scratch / 'cache.json').is_file():
             shutil.copy2(cache, scratch / 'cache.json')
-        from konstruct.inputs.dbt import VarsRecord
-
-        VarsRecord.carry(project.out_dir, scratch)
         checker = _GateCopy(
             project.path, out_dir=scratch, plugins=project.use_plugins, laws_dir=project.out_dir
         )
