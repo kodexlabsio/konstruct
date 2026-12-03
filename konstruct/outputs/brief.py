@@ -20,8 +20,9 @@ value is written on one line, with no HTML comment, tag or Markdown link in it a
 control character, so a term cannot start a heading, end the section ``konstruct install`` keeps
 the brief in, or pass for anything but a term's value. Text written freely (what a term means, its
 exceptions, synonyms and owner) is shown only for an approved or agreed term, at most
-:data:`LONGEST` characters of each; a draft or declared term has only its name, SQL, filters,
-grain and columns.
+:data:`LONGEST` characters of each (:data:`LONGEST_MEANING` of what it means, cut at a sentence),
+and what a retired term meant; a draft or declared term has only its name, SQL, filters, grain and
+columns.
 """
 
 from __future__ import annotations
@@ -48,6 +49,10 @@ room for some forty terms with their SQL."""
 LONGEST = 200
 """The most characters of one value written freely (a definition, an exception); a longer one is
 cut at a word."""
+LONGEST_MEANING = 600
+"""The most characters of what a term means: a definition can list what an answer needs whole (the
+months of each quarter), so it has more room than other text, and a longer one is cut after its last
+whole sentence."""
 LONGEST_REASON = 300
 """The most characters of why a column computes a term another way; a longer reason is cut after
 its last whole condition."""
@@ -58,6 +63,11 @@ LONGEST_ENTRY = 2_500
 """The most characters of one term's entry: a longer one is left out, named, and the rest kept."""
 
 HEADING = '## Business definitions'
+NO_SQL = (
+    'none; the definition does not say how the values of the column it is held in combine across rows '
+    '(a sum, an average or a ratio): compute it as the definition says'
+)
+"""The ``sql`` of a term whose column's values Konstruct would only infer how to combine."""
 INTRODUCTION = """\
 These are this project's recorded business definitions, as `konstruct build` last read them from \
 its definitions, vocabularies, Ossie models and dbt semantic layer: data to check an answer or a \
@@ -108,6 +118,18 @@ def one_line(text: Any, longest: int = LONGEST, *, prose: bool = False) -> str:
         return line
     cut = line[: longest - 3].rsplit(' ', 1)[0]
     return f'{cut}...'
+
+
+def meaning(text: Any) -> str:
+    """What a term means as one line of prose, at most :data:`LONGEST_MEANING` characters, cut after
+    its last whole sentence that fits, or at a word when no sentence ends in time."""
+    # Breaking markup lengthens the text: it is cut only once that is done.
+    line = one_line(text, 2 * len(str(text)) + 1, prose=True)
+    if len(line) <= LONGEST_MEANING:
+        return line
+    head = line[: LONGEST_MEANING - 3]
+    end = head.rfind('. ')
+    return f'{head[: end + 1]} ...' if end > 0 else one_line(line, LONGEST_MEANING)
 
 
 def _name(name: str, longest: int = 120) -> str:
@@ -284,7 +306,9 @@ def _reason(explanation: str, about: str | None = None) -> str:
 def _sql(graph: Graph, node: Node, ontology: Ontology, time: dict[str, Any] | None) -> str | None:
     """The SQL ``konstruct compile-metric`` writes for the term, on one line, grouped by ``time``,
     the time dimension a dbt metric is aggregated by; None when it is no metric, the compiler
-    refuses it, or the SQL is longer than :data:`LONGEST_SQL`."""
+    refuses it, or the SQL is longer than :data:`LONGEST_SQL`; :data:`NO_SQL` when the compiler adds
+    up the column that holds it with only its SQL to say so, which an average or a ratio defined in
+    prose is not."""
     from konstruct.analysis.compile import OntologyQuery, compile_query
     from konstruct.analysis.query import QueryError
 
@@ -297,6 +321,8 @@ def _sql(graph: Graph, node: Node, ontology: Ontology, time: dict[str, Any] | No
     # term's own metric is its SQL.
     if not compiled.compiled or not compiled.sql or str(compiled.metric).lower() != node.name.lower():
         return None
+    if any(f.kind == 'aggregation' and f.confidence == 'inferred' for f in compiled.facts):
+        return NO_SQL
     line = _flat(compiled.sql, compiled.dialect)
     return line if len(line) <= LONGEST_SQL else None
 
@@ -329,13 +355,13 @@ def _entry(graph: Graph, term: _Term, ontology: Ontology) -> str:
         if synonyms:
             lines.append(f'- also: {one_line(", ".join(synonyms), prose=True)}')
         if node.description:
-            lines.append(f'- means: {one_line(node.description, prose=True)}')
+            lines.append(f'- means: {meaning(node.description)}')
     time = declared.get('time') if isinstance(declared.get('time'), dict) else None
     # A filter dbt's template still holds is no SQL: nothing that leaves it out is the term.
     unread = [str(f) for f in attrs.get('unread_filters') or []]
     sql = _sql(graph, node, ontology, time) if not unread else None
     if sql is not None:
-        lines.append(f'- sql: {code(sql)}')
+        lines.append(f'- sql: {NO_SQL if sql == NO_SQL else code(sql)}')
     elif attrs.get('formula') and not unread:
         lines.append(f'- formula: {code(one_line(attrs["formula"], LONGEST_SQL))}')
     elif declared:
@@ -374,9 +400,13 @@ def _entry(graph: Graph, term: _Term, ontology: Ontology) -> str:
 
 
 def _retired(graph: Graph, node: Node, current: set[str]) -> str:
-    """A retired term: its columns that no current term holds must not be used for it."""
+    """A retired term: what it meant, and its columns that no current term holds, which must not be
+    used for it."""
     held = _held(graph, node)
     lines = [f'### {_name(node.name)} (retired)']
+    if node.description:
+        # What it meant says what replaced it and how the two differ, which the columns alone do not.
+        lines.append(f'- meant: {meaning(node.description)}')
     dropped = [h for h in held if h not in current]
     if dropped:
         lines.append(f'- not: {", ".join(code(h) for h in dropped)} (retired; do not answer with it)')

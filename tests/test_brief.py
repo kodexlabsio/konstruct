@@ -11,7 +11,16 @@ import pytest
 from konstruct import Project, QueryError
 from konstruct.interfaces.skill import BRIEF, NO_BRIEF, InstallError, install, render_brief
 from konstruct.interfaces.untrusted import UNTRUSTED_CONTENT
-from konstruct.outputs.brief import FILE, LIMIT, LONGEST, LONGEST_ENTRY, code, one_line, render
+from konstruct.outputs.brief import (
+    FILE,
+    LIMIT,
+    LONGEST_ENTRY,
+    LONGEST_MEANING,
+    NO_SQL,
+    code,
+    one_line,
+    render,
+)
 
 from .test_metricflow import METRICS, make_project, write_project
 
@@ -43,7 +52,7 @@ def test_the_jaffle_shop_brief(jaffle_built_graph: Path) -> None:
         '- approved; Priya Shah (Head of Finance); 2026-10-30',
         '- also: order value, order total',
         '- means: Total of all payments recorded against an order, in Australian dollars.',
-        '- sql: `SELECT SUM(orders.amount) AS order_amount FROM jaffle_shop.main.orders AS orders`',
+        f'- sql: {NO_SQL}',
         '- grain: one row per order; unit: currency AUD',
         '- held in: `orders.amount`',
         '- not: `finance_orders.order_value` (finance_orders.order_value counts only the rows where '
@@ -211,7 +220,7 @@ def test_repository_text_cannot_leave_its_line(tmp_path: Path) -> None:
 
 
 def test_free_text_is_only_an_approved_or_agreed_terms(tmp_path: Path) -> None:
-    long = 'word ' * 100
+    long = 'word ' * 200
     given = (
         '  - name: {name}\n    status: {status}\n    columns: [orders.amount]\n'
         '    definition: "{long}"\n    synonyms: [takings]\n    owner: {{name: Finance}}\n'
@@ -223,8 +232,12 @@ def test_free_text_is_only_an_approved_or_agreed_terms(tmp_path: Path) -> None:
     )
     brief = render(make_project(tmp_path, {}, DEFINITIONS.format(terms=both)).graph)
     agreed = entry(brief, 'Agreed sales')
-    assert agreed[:3] == ['- agreed; Finance', '- also: takings', f'- means: {one_line(long)}']
-    assert len(agreed[2]) <= len('- means: ') + LONGEST and agreed[2].endswith('word...')
+    assert agreed[:3] == [
+        '- agreed; Finance',
+        '- also: takings',
+        f'- means: {one_line(long, LONGEST_MEANING)}',
+    ]
+    assert len(agreed[2]) <= len('- means: ') + LONGEST_MEANING and agreed[2].endswith('word...')
     assert '- exceptions: Refunds count.' in agreed and '- grain: one row per order; unit: currency' in agreed
     # A draft term has its name, status, grain and columns, and none of its free text.
     assert entry(brief, 'Draft sales') == [
@@ -254,6 +267,52 @@ def test_a_term_with_no_visible_name_has_a_placeholder_heading(tmp_path: Path) -
     graph = make_project(tmp_path / 'room', {}, DEFINITIONS.format(terms=many + draft)).graph
     left = render(graph, limit=1_700).split('left out for room: ', 1)[1]
     assert '(unnamed term)' in left and ', ,' not in left and ', and' not in left
+
+
+def test_a_sum_the_definition_does_not_declare_is_no_sql(tmp_path: Path) -> None:
+    # An average defined in prose, held in a column whose values add up (a sum for each customer):
+    # summing that column is not the term, so the brief gives no SQL and says how to read it.
+    average = (
+        '  - name: Average customer revenue\n    status: approved\n    owner: {name: Finance}\n'
+        '    approved: 2026-11-11\n    definition: The revenue divided by the number of customers.\n'
+        '    grain: one row per customer\n    columns: [agreed.revenue]\n'
+    )
+    lines = entry(
+        render(make_project(tmp_path, {}, DEFINITIONS.format(terms=average)).graph),
+        'Average customer revenue',
+    )
+    assert f'- sql: {NO_SQL}' in lines
+    assert not any('SUM(' in line for line in lines), lines
+    assert '- held in: `agreed.revenue`' in lines
+
+
+def test_a_retired_term_keeps_what_it_meant(tmp_path: Path) -> None:
+    brief = render(make_project(tmp_path, {}, DEFINITIONS.format(terms='')).graph)
+    assert entry(brief, 'Gross sales (retired)')[0] == '- meant: Retired; sales are now Revenue.'
+
+
+def test_a_long_meaning_is_cut_after_a_whole_sentence(tmp_path: Path) -> None:
+    year = (
+        'The financial year runs from 1 September to 31 August and is named for the calendar year it '
+        'ends in: FY2025 runs from 1 September 2024 to 31 August 2025. Quarters and halves are of the '
+        'financial year: Q1 is September to November, Q2 December to February, Q3 March to May and Q4 '
+        'June to August; the first half is September to February.'
+    )
+    given = (
+        '  - name: Financial year\n    status: approved\n    owner: {{name: Finance}}\n'
+        '    approved: 2026-11-11\n    definition: "{text}"\n    columns: [orders.amount]\n'
+    )
+    brief = render(
+        make_project(tmp_path / 'year', {}, DEFINITIONS.format(terms=given.format(text=year))).graph
+    )
+    assert f'- means: {year}' in entry(brief, 'Financial year')
+    longer = f'{year} {"More words follow here. " * 30}'
+    brief = render(
+        make_project(tmp_path / 'long', {}, DEFINITIONS.format(terms=given.format(text=longer))).graph
+    )
+    [means] = [line for line in entry(brief, 'Financial year') if line.startswith('- means: ')]
+    assert means.startswith(f'- means: {year} More words') and means.endswith('follow here. ...')
+    assert len(means) <= len('- means: ') + LONGEST_MEANING
 
 
 def test_one_entry_too_long_leaves_the_others(tmp_path: Path) -> None:
