@@ -1069,3 +1069,18 @@ def test_an_entry_in_use_is_not_evicted_and_the_cache_is_kept_within_its_size(
     with packages.fetch(third, boundary=third) as found:
         [fresh] = found.packages
     assert fresh.root.exists() and not used.root.exists() and not date.root.exists()
+
+
+def test_a_packages_file_that_is_not_yaml_is_named_on_one_line(tmp_path: Path, hub: Path) -> None:
+    """What YAML found wrong is named with its line and column, on one line, as each other warning
+    about a package is, rather than PyYAML's lines that name the text as a byte string."""
+    root = _project(tmp_path / 'shop', 'packages:\n  - git: "a\\@"\n')
+    with packages.fetch(root, boundary=root) as found:
+        assert found.problems == [
+            "packages.yml could not be read: found unknown escape character '@' (line 2, column 13)"
+        ]
+    (root / 'dbt_project.yml').write_text('name: [shop\n')
+    with pytest.raises(packages._Problem) as raised:
+        packages._macro_folders(root)
+    assert str(raised.value).startswith('its dbt_project.yml could not be read: ')
+    assert str(raised.value).isprintable() and 'byte string' not in str(raised.value)
