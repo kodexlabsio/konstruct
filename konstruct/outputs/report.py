@@ -6,10 +6,14 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from konstruct.core import jsonio
 from konstruct.core.graph import RELATION_KINDS, Graph, Node
 from konstruct.outputs.brief import one_line
+
+if TYPE_CHECKING:
+    from konstruct.analysis.findings import TopFindings
 
 LIST_LIMIT = 50
 LISTED_WARNINGS = 10
@@ -105,7 +109,21 @@ def analyse(graph: Graph) -> Findings:
         if column.attrs.get('documented_only')
     ]
 
-    downstream_counts = []
+    return Findings(
+        orphans=orphans,
+        untested=untested,
+        no_lineage=no_lineage,
+        documented_missing=documented_missing,
+        hubs=hubs(graph, 10),
+        lineage_covered=covered,
+        lineage_total=total,
+    )
+
+
+def hubs(graph: Graph, limit: int) -> list[tuple[Node, int]]:
+    """The ``limit`` columns read most directly, each with how many read it: the columns derived
+    from it and the relations that join or filter on it."""
+    counts = []
     for node in graph.nodes.values():
         if node.kind != 'column':
             continue
@@ -113,17 +131,9 @@ def analyse(graph: Graph) -> Findings:
             [e for e in graph.out_edges(node.id, 'feeds') if e.attrs.get('role') == 'reference']
         )
         if count:
-            downstream_counts.append((node, count))
-    downstream_counts.sort(key=lambda item: (-item[1], item[0].id))
-    return Findings(
-        orphans=orphans,
-        untested=untested,
-        no_lineage=no_lineage,
-        documented_missing=documented_missing,
-        hubs=downstream_counts[:10],
-        lineage_covered=covered,
-        lineage_total=total,
-    )
+            counts.append((node, count))
+    counts.sort(key=lambda item: (-item[1], item[0].id))
+    return counts[:limit]
 
 
 def _bullets(graph: Graph, nodes: Iterable[Node], detail: bool = True) -> list[str]:
@@ -232,11 +242,18 @@ def _escaped_start(match: re.Match[str]) -> str:
     return f'{text}\\' if text[0].isdigit() else f'\\{text}'
 
 
-def render(graph: Graph) -> str:
+def render(graph: Graph, leads: TopFindings | None = None) -> str:
+    """REPORT.md for ``graph``. It opens with ``leads``, the findings the build ends with; without
+    them, with those the graph alone gives."""
+    from konstruct.analysis.findings import top_findings
+    from konstruct.interfaces.layout import printable
+
     findings = analyse(graph)
+    leads = leads if leads is not None else top_findings(graph)
     stats = graph.stats()
     meta = graph.meta
-    inputs = meta.get('inputs', {})
+    # An input the build found none of says nothing about the project.
+    inputs = {name: count for name, count in meta.get('inputs', {}).items() if count}
     repository = meta.get('repository')
     origin = repository.get('url') if isinstance(repository, dict) else None
     lines = [
@@ -246,12 +263,26 @@ def render(graph: Graph) -> str:
         f'{meta.get("konstruct_version", "")} in {meta.get("build_seconds", "?")}s. SQL dialect: '
         f'{meta.get("dialect") or "sqlglot default"}.',
         '',
+        '## Findings',
+        '',
+        'The findings `konstruct build` ends with: what to look at first, each with the command that shows more.',
+        '',
+        # As in the terminal, a name from the project cannot start a line of its own.
+        *(f'- **{f.kind}**: {printable(f.line())}' for f in leads.findings),
+        *([] if leads.findings else [leads.summary()]),
+        *(f'- **{f.kind}**: {printable(f.line())}' for f in [leads.next] if f is not None),
+        '',
         '## Summary',
         '',
-        '| Input | Count |',
-        '|-------|-------|',
-        *(f'| {name.replace("_", " ")} | {count} |' for name, count in inputs.items()),
-        '',
+    ]
+    if inputs:
+        lines += [
+            '| Input | Count |',
+            '|-------|-------|',
+            *(f'| {name.replace("_", " ")} | {count} |' for name, count in inputs.items()),
+            '',
+        ]
+    lines += [
         '| Node kind | Count |',
         '|-----------|-------|',
         *(f'| {kind} | {count} |' for kind, count in sorted(stats.items()) if not kind.startswith('edge:')),
@@ -370,12 +401,18 @@ def render(graph: Graph) -> str:
         '',
         *_bullets(graph, findings.no_lineage),
         '',
-        '## Documented columns missing from the warehouse',
-        '',
-        'Columns described in dbt YAML that the warehouse does not have.',
-        '',
-        *_bullets(graph, findings.documented_missing),
-        '',
+    ]
+    # Without a warehouse there is nothing to miss from it.
+    if any(n.attrs.get('in_warehouse') for n in graph.relations()):
+        lines += [
+            '## Documented columns missing from the warehouse',
+            '',
+            'Columns described in dbt YAML that the warehouse does not have.',
+            '',
+            *_bullets(graph, findings.documented_missing),
+            '',
+        ]
+    lines += [
         '## Warnings',
         '',
     ]
@@ -383,6 +420,6 @@ def render(graph: Graph) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def write_report(graph: Graph, path: Path) -> Path:
-    jsonio.write_text(path, render(graph))
+def write_report(graph: Graph, path: Path, leads: TopFindings | None = None) -> Path:
+    jsonio.write_text(path, render(graph, leads))
     return path

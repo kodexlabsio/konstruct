@@ -185,6 +185,9 @@ No configuration is needed: Konstruct finds dbt projects, Airflow and Dagster fi
 Findings
   conflict  orders.amount is 'Order amount' in definitions.yml, and finance_orders.order_value, named like it, computes it another way: finance_orders.order_value counts only the rows where stg_orders.status NOT IN ('returned', 'return_pending'); compare them on the data: `konstruct verify --conflicts`
   reach     a change to raw_payments.amount reaches 1 exposure (customer_dashboard), 9 columns and 5 relations; see everything downstream: `konstruct impact raw_payments.amount`
+  read      stg_payments.amount is read directly by 7 columns, more than any other column; see what reads it: `konstruct impact stg_payments.amount --depth 1`
+  gap       customers.total_order_amount, a column of a model, has no upstream column; see what is known of it: `konstruct explain customers.total_order_amount`
+  next      graph.html draws the graph and its column lineage; open it: `konstruct open`
 
 $ konstruct verify --conflicts
 Order amount

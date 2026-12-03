@@ -66,6 +66,7 @@ from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
 from konstruct.semantics import definitions
 
 if TYPE_CHECKING:
+    from konstruct.analysis.findings import TopFindings
     from konstruct.inputs.packages import Budget, Fetched
     from konstruct.plugins.api import Endpoint, Fragment, PluginEdge
 
@@ -170,6 +171,9 @@ class BuildResult:
     """Analyses computed afresh."""
     inputs: dict[str, int] = field(default_factory=dict)
     """Counts of what was read, such as dbt projects, warehouses, DAGs and terms."""
+    findings: TopFindings | None = None
+    """The findings REPORT.md opens with and ``konstruct build`` ends with; None when the build
+    writes no REPORT.md."""
 
 
 class RelationIndex:
@@ -3524,10 +3528,16 @@ def build(config: Config, *, update: bool = False) -> BuildResult:
     log.info('writing graph.json, REPORT.md, graph.html, ontology.yml, BRIEF.md and explain.json')
     graph.write(graph_path)
     outputs = [graph_path]
+    # graph.html first: the findings end by opening it, once it is there.
+    page = write_html(graph, config.out_dir / 'graph.html', data=data) if data is not None else None
+    leads = None
     if config.report:
-        outputs.append(write_report(graph, config.out_dir / 'REPORT.md'))
-    if data is not None:
-        outputs.append(write_html(graph, config.out_dir / 'graph.html', data=data))
+        from konstruct.analysis.findings import top_findings
+
+        leads = top_findings(graph, config.out_dir, config.root)
+        outputs.append(write_report(graph, config.out_dir / 'REPORT.md', leads))
+    if page is not None:
+        outputs.append(page)
     if config.report:
         outputs.append(ontology.write(config.out_dir / 'ontology.yml'))
     if brief is not None:
@@ -3555,6 +3565,7 @@ def build(config: Config, *, update: bool = False) -> BuildResult:
         cache_hits=builder.cache.hits + sum(o.cache.hits for o in others),
         cache_misses=builder.cache.misses + sum(o.cache.misses for o in others),
         inputs=_total_inputs([builder, *others]),
+        findings=leads,
     )
 
 
