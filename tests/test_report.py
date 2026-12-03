@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from konstruct.core.graph import Graph, Node
-from konstruct.outputs.report import analyse, render, write_report
+from konstruct.outputs.report import LISTED_WARNINGS, analyse, render, write_report
 
 
 def graph() -> Graph:
@@ -123,3 +123,64 @@ def test_a_few_warnings_are_listed_whole_those_about_a_project_first() -> None:
         '- dbt model x: column lineage failed',
         '- dbt model y: SELECT * over relations with unknown columns: db.raw.a',
     ]
+
+
+def test_a_kind_is_named_only_by_an_input_konstruct_knows(tmp_path: Path) -> None:
+    """A warning about a directory of the repository is counted under Other: the kind is never
+    the repository's text, which could end the table or start a heading, and the warning listed
+    under it is one line."""
+    from konstruct.engine.build import build
+    from konstruct.engine.config import load_config
+
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret.sql').write_text('create table leaked as select 1 as secret')
+    root = tmp_path / 'repo'
+    hostile = root / 'x | y\n## Owned *z* <img src=q> \x1b[31m'
+    hostile.mkdir(parents=True)
+    (hostile / 'leak.sql').symlink_to(outside / 'secret.sql')
+    for i in range(LISTED_WARNINGS + 1):
+        (root / f'broken{i}.sql').write_text('select (1 as x')
+    config = load_config(root)
+    config.override(run_dbt=False)
+    graph = build(config).graph
+    section = render(graph).split('## Warnings\n', 1)[1]
+    rows = [line for line in section.splitlines() if line.startswith('| ') and not line.startswith('| Kind')]
+    assert rows == ['| SQL that could not be parsed | 11 |', '| Other | 1 |']
+    assert [line for line in section.splitlines() if line.startswith('#')] == [
+        '### SQL that could not be parsed (11)',
+        '### Other (1)',
+    ]
+    assert '\x1b' not in section
+    [listed] = [line for line in section.splitlines() if 'outside the project' in line]
+    assert listed.startswith('- x | y ## Owned *z* < img src=q> [31m: did not read leak.sql')
+
+
+def test_the_kinds_are_the_inputs_and_the_plugins_that_ran_escaped_and_capped() -> None:
+    """A warning's kind is the input it came from where Konstruct knows that input, or a plugin
+    that ran, its name escaped for Markdown; anything else is Other, and past a dozen kinds the
+    fewest are counted together under Other."""
+    from konstruct.outputs.report import KINDS, input_names, warning_kind
+
+    g = graph()
+    g.meta['sources'] = [{'input': 'my_input', 'path': 'a.mine'}, {'input': 'Bad | name', 'path': 'b'}]
+    known = input_names(g)
+    assert warning_kind('airflow task d.t: cannot read the DAG', known) == 'Warnings about airflow'
+    assert (
+        warning_kind('kafka_connect: a connector names no topic', known) == r'Warnings about kafka\_connect'
+    )
+    assert warning_kind('my_input: a file is empty', known) == r'Warnings about my\_input'
+    assert warning_kind('their_input: a file is empty', known) == 'Other'
+    assert warning_kind('sql/x | y: did not read a.sql', known) == 'Other'
+    names = sorted(known - {'my_input'})[: KINDS + 3]
+    for i, name in enumerate(names):
+        for _ in range(i + 1):
+            g.warn(f'{name}: something')
+    g.warn('my_input: a file is empty')
+    g.warn('Bad | name: a file is empty')
+    section = render(g).split('## Warnings\n', 1)[1]
+    rows = [line for line in section.splitlines() if line.startswith('| ') and not line.startswith('| Kind')]
+    assert len(rows) == KINDS
+    assert rows[-1].startswith('| Other | ')
+    assert sum(int(row.rsplit('|', 2)[1]) for row in rows) == len(g.warnings)
+    assert not [row for row in rows if 'Bad' in row]
