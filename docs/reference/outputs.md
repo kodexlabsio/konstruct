@@ -11,7 +11,6 @@
 | `vectors.bin` | The index of search by meaning and every node's blocks, written by the first search by meaning and brought up to date by the first after each build (see [Searching by Meaning](../guide/search.md)) |
 | `receipts/` | The answer receipts `konstruct receipts issue` and the MCP `receipt` tool record, as JSON lines, one file for each day of issue (see [Answer Receipts](../guide/receipts.md)) |
 | `graph.html` | A single offline file (open it with `konstruct open`): tables, models and tasks in dependency order; cards that expand to their columns; column lineage drawn between columns, isolated and fitted to the screen; each column's formula in terms of its sources; the conditions that shape each model; verification results; search, deep links to any table or column, dark and light themes |
-| `dbt_vars.json` | The vars Konstruct last gave dbt in each dbt project it ran dbt in, with the manifest dbt wrote then, so a later build with other vars runs dbt again (see [dbt Vars](configuration.md#dbt-vars)); there only while such a manifest was made with vars |
 | `explain.json` | What `graph.html` holds beside the graph (formulas, SQL, the ontology and conflicts), written with it, for the viewer when `konstruct serve` serves it |
 
 | Edge | Direction | Meaning |
