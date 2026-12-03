@@ -2004,7 +2004,7 @@ def _meaning(
         cast_only=before is not None and after is not None and _without_casts(before, dialect, after),
         part=_part(before, after, dialect) if before is not None and after is not None else None,
     )
-    _measure(graph, result, altered)
+    _measure(graph, result, altered, head.pinner if head is not None else None)
     return result
 
 
@@ -2927,10 +2927,13 @@ def _definition(graph: Graph, change: WorldChange) -> Definition | None:
     )
 
 
-def _measure(graph: Graph, result: MeaningChange, altered: dict[str, Node]) -> None:
+def _measure(
+    graph: Graph, result: MeaningChange, altered: dict[str, Node], pinner: Pinner | None = None
+) -> None:
     """The models the change alters on ``result``'s way, reached through the columns it is
-    computed from and through the filters and joins of their rows; where its data effect is
-    measured; and the exposures reading what the change alters that read it."""
+    computed from and through the filters and joins of their rows, all the way to source as
+    ``pinner`` composes its rows; where its data effect is measured; and the exposures reading what
+    the change alters that read it."""
     from konstruct.analysis.history import Commit
     from konstruct.analysis.query import QueryError, impact, resolve_one, trace
     from konstruct.analysis.release_notes import Change
@@ -2952,6 +2955,13 @@ def _measure(graph: Graph, result: MeaningChange, altered: dict[str, Node]) -> N
             owner = graph.parent_of(node) if node is not None and node.kind == 'column' else node
             if owner is not None:
                 reached.setdefault(owner.id, owner)
+        if pinner is not None:
+            # A trace stops at the columns that filter or group a relation, so a count of rows
+            # (``count(*)``), computed from no column, reaches none of the models its rows come
+            # from beyond the one it reads; the pin walks on through each one's rows to source.
+            for relation in _reached(graph, pinner, [label])[1]:
+                if (node := graph.nodes.get(relation)) is not None:
+                    reached.setdefault(node.id, node)
         touched = [n for n in reached.values() if n.id in altered]
         if not touched:
             continue
