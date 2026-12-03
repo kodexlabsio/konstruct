@@ -676,6 +676,9 @@ def test_round_trip_to_dict() -> None:
         ('postgres', 'postgres'),
         ('sqlserver', 'tsql'),
         ('Snowflake', 'snowflake'),
+        ('presto', 'presto'),
+        ('glue', None),
+        ('vertica', None),
         (None, None),
     ],
 )

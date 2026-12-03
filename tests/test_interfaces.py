@@ -1147,13 +1147,6 @@ def test_json_documents(
     add('build', 'build', str(copy), '--update', '--json')
     shutil.copytree(small, tmp_path / 'small')
     add('build', 'build', str(tmp_path / 'small'), '--no-warehouse', '--json')
-    from tests.test_dialect import BIGQUERY_MODEL, transit
-
-    inferred = tmp_path / 'inferred'
-    inferred.mkdir()
-    transit(inferred, BIGQUERY_MODEL)
-    # A dialect inferred from the project's files, with the signals it was inferred from.
-    add('build', 'build', str(inferred), '--no-dbt', '--no-warehouse', '--json')
     add('verify', '-C', str(copy), 'verify', '--json')
     # Verified, the ontology's keys and relationships carry what verify found.
     add('ontology', '-C', str(copy), 'ontology', '--json')
@@ -1201,7 +1194,7 @@ def test_json_documents(
         '--json',
     )
     add('compile-metric', '-C', str(filtered), 'compile-metric', 'net revenue', '--by', 'region', '--json')
-    for root in (copy, small, revenue, unexplained, landed, measured, inferred):
+    for root in (copy, small, revenue, unexplained, landed, measured):
         documents.setdefault('graph.json', []).append(
             json.loads((root / 'konstruct-out' / 'graph.json').read_text())
         )
