@@ -271,6 +271,14 @@ def load(
         if item.get('resource_type') == 'test':
             _add_test(graph, item, rel_path(item))
 
+    hooks = [
+        str(item['raw_code'])
+        for item in manifest.get('nodes', {}).values()
+        if item.get('resource_type') == 'operation' and item.get('raw_code')
+    ]
+    if hooks:
+        graph.meta.setdefault('dbt_run_hooks', {})[project.name] = hooks
+
     semantic = semantic_metrics(manifest, rel_path)
     layer = semantic_layer(manifest, rel_path)
     if semantic:

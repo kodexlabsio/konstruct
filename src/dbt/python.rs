@@ -874,12 +874,21 @@ impl Artefact {
             let mut schemas: Vec<(SchemaKey, usize)> = Vec::new();
             let mut unrendered: Vec<usize> = Vec::new();
             let mut raws: Vec<(usize, String)> = Vec::new();
+            // The project's on-run-start and on-run-end hooks, which dbt lists as operations: SQL
+            // run around the whole build, which can change the rows of any model it built.
+            let mut run_hooks: Vec<String> = Vec::new();
             for &item in &members {
                 let resource = text(doc, item, "resource_type").unwrap_or_default();
                 let kind = match resource.as_ref() {
                     "model" => "model",
                     "seed" => "seed",
                     "snapshot" => "snapshot",
+                    "operation" => {
+                        if let Some(sql) = nonempty(doc, item, "raw_code") {
+                            run_hooks.push(sql.into_owned());
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 let relation = ctx.relation(doc, item);
@@ -1059,6 +1068,7 @@ impl Artefact {
                 failed.set_item(at, raw)?;
             }
             result.set_item("unrendered", failed)?;
+            result.set_item("run_hooks", PyList::new(py, run_hooks)?)?;
             if !unrendered.is_empty() {
                 result.set_item("tables", self.tables(py, doc)?)?;
             }
