@@ -679,7 +679,14 @@ def semantic_layer(
                 if isinstance(defaults, dict)
                 else None,
                 'entities': _elements(model.get('entities'), ('type',)),
-                'dimensions': _elements(model.get('dimensions'), ('type',)),
+                'dimensions': [
+                    {**item, 'granularity': _granularity(raw)}
+                    for raw, item in zip(
+                        [d for d in model.get('dimensions') or [] if isinstance(d, dict) and d.get('name')],
+                        _elements(model.get('dimensions'), ('type',)),
+                        strict=True,
+                    )
+                ],
                 'measures': [
                     {
                         **item,
@@ -711,6 +718,8 @@ def semantic_layer(
             'description': _description(metric.get('description')),
             'type': str(metric.get('type') or 'metric'),
             'path': rel_path(metric),
+            # The dbt package that declares it: an installed package's metrics are in the manifest too.
+            'package': _text(metric.get('package_name')),
             'filters': _where_filters(metric.get('filter')),
             'measure': _input(params.get('measure')),
             'expr': _text(params.get('expr')),
@@ -754,6 +763,12 @@ def _elements(items: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
                 }
             )
     return found
+
+
+def _granularity(dimension: dict[str, Any]) -> str | None:
+    """The time granularity of a time dimension (``day``), as dbt declares it."""
+    params = dimension.get('type_params')
+    return _text(params.get('time_granularity')) if isinstance(params, dict) else None
 
 
 def _named(value: Any) -> str | None:

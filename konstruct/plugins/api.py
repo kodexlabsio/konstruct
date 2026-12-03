@@ -83,7 +83,7 @@ _KONSTRUCT_ATTRS = frozenset(
         'row_reading', 'same_relation', 'schedule', 'semantic_key', 'sensitivity', 'sensors', 'severity',
         'shaped_by', 'source_name', 'sql_path',
         'star_reads', 'status', 'synonyms', 'table_type', 'tags', 'test', 'transform', 'type', 'unique_key',
-        'unit', 'url', 'usage', 'verified', 'via', 'view_sql', 'warehouse_tags', 'where',
+        'unit', 'unread_filters', 'url', 'usage', 'verified', 'via', 'view_sql', 'warehouse_tags', 'where',
     }
 )  # fmt: skip
 

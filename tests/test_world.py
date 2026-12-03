@@ -466,8 +466,12 @@ def test_dbt_semantic_layer_metrics_are_read_and_shown() -> None:
     assert [m['name'] for m in found] == ['ratio', 'revenue', 'typical', 'unique_orders']
     g = _shop()
     g.meta['dbt_metrics'] = found
+    # The project's own term of the metric's name is the metric, with none of dbt's filters.
+    own = [m for m in metrics(g).metrics if m.name == 'Revenue']
+    assert [m.source for m in own] == ['definitions'] and not any('{{' in f for f in own[0].filters)
+    g.meta['dbt_metrics'] = [{**m, 'label': 'Gross revenue'} if m['name'] == 'revenue' else m for m in found]
     every = {m.name: m for m in metrics(g).metrics}
-    revenue = every['Revenue']
+    revenue = every['Gross revenue']
     assert (revenue.source, revenue.confidence, revenue.status, revenue.proposed) == (
         'dbt semantic layer',
         'declared',

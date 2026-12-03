@@ -958,8 +958,19 @@ def _semantic_layer(
     named: bool,
     column_of: Callable[[Node], MeasureColumn],
 ) -> list[Metric]:
-    """The metrics dbt's semantic layer defines, each over the model its semantic model reads."""
+    """The metrics dbt's semantic layer defines, each over the model its semantic model reads, but
+    those whose name a term of the project's own declares.
+
+    Where the build made the metric a business term, the term's formula and filters are the
+    metric's: composed to the model's columns, with each filter template rendered to the column it
+    names, a filter it could not render kept as dbt writes it, and no formula where SQL cannot state
+    one from the model alone (a cumulative metric, a ratio of an input offset in time)."""
     entities = set(holders.values())
+    terms: dict[tuple[str, str | None], Node] = {}
+    for node in graph.nodes.values():
+        declared = node.attrs.get('dbt_metric') if node.kind == 'term' else None
+        if isinstance(declared, dict):
+            terms.setdefault((str(declared.get('name')), node.path), node)
     result = []
     for item in graph.meta.get('dbt_metrics') or []:
         if not isinstance(item, dict):
@@ -973,7 +984,20 @@ def _semantic_layer(
         labels = [graph.label(column)] if column is not None else []
         if not keep(title, [str(item.get('name'))], labels, grain):
             continue
-        if agg:
+        term = terms.get((str(item.get('name')), item.get('path')))
+        own = graph.nodes.get(f'term.{definitions.slug(title)}')
+        if term is None and own is not None and own.kind == 'term' and not own.attrs.get('dbt_metric'):
+            # A term of definitions.yml, a vocabulary or Ossie of its name is the project's own
+            # definition, which the build kept in its place: that term is the metric, with its own
+            # filters, and none of dbt's.
+            continue
+        filters = [str(f) for f in item.get('filters') or []]
+        if term is not None:
+            formula = term.attrs.get('formula') or None
+            filters = [
+                str(f) for f in [*term.attrs.get('filters', []), *term.attrs.get('unread_filters', [])]
+            ]
+        elif agg:
             formula = aggregate_sql(agg, graph.label(column) if column is not None else expr)
         else:
             formula = expr or None  # a derived or ratio metric, as dbt writes its expression
@@ -994,7 +1018,7 @@ def _semantic_layer(
                 entity=grain,
                 grain=f'one row per {grain}' if grain else None,
                 grain_confidence='inferred' if grain else None,
-                filters=[str(f) for f in item.get('filters') or []],
+                filters=filters,
                 formula=formula,
                 aggregation=aggregation,
                 additive=additive,
