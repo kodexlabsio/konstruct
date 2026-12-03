@@ -70,6 +70,10 @@ class ManifestAt:
     moved: list[str] = field(default_factory=list)
     """The models the commit holds in another folder than today, which keep today's configuration:
     what dbt_project.yml configures for the commit's folder is not applied to them."""
+    unsure_enabled: list[str] = field(default_factory=list)
+    """The models kept although whether dbt enables them depends on what Konstruct does not know:
+    their ``enabled`` config calls a macro or reads a name nothing defines, a var or env_var
+    without a default, or the adapter's type, or is given inside a block."""
     notes: list[str] = field(default_factory=list)
 
 
@@ -184,6 +188,7 @@ def manifest_at(
         return enabled.model(path, raw, declared.get(Path(path).stem), render)
 
     _new_nodes(nodes, sources, project, files, covered, own, like, built)
+    result.unsure_enabled = sorted(enabled.unsure)
     for node_id in gone.keys() & nodes.keys():
         # The same model in another folder: still the model dbt configured today.
         old, item = gone[node_id], nodes[node_id]
@@ -306,12 +311,37 @@ def _snapshot_body(text: str, name: str) -> str | None:
     return None
 
 
+def _config_calls(raw: str) -> list[tuple[str, bool]]:
+    """The text of each ``config(...)`` call of a model that dbt runs, with whether a block (an
+    ``if``, a ``for``, a macro) holds it, so that it may not run. A Jinja comment or a raw block is
+    not run, but a SQL comment is: dbt renders the Jinja inside it."""
+    text = _RAW_BLOCK.sub('', _JINJA_COMMENT.sub('', raw))
+    tags = []
+    for tag in _TAG.finditer(text):
+        word, rest = tag[1], tag[2]
+        opens = word in _BLOCKS or (word == 'set' and '=' not in rest)
+        closes = word.startswith('end') and (word[3:] in _BLOCKS or word == 'endset')
+        tags.append((tag.start(), 1 if opens else -1 if closes else 0))
+    return [
+        (match[1], sum(delta for at, delta in tags if at < match.start()) > 0)
+        for match in _CONFIG.finditer(text)
+    ]
+
+
+_JINJA_COMMENT = re.compile(r'{#.*?#}', re.DOTALL)
+_RAW_BLOCK = re.compile(r'{%-?\s*raw\s*-?%}.*?{%-?\s*endraw\s*-?%}', re.DOTALL)
+_TAG = re.compile(r'{%-?\s*(\w+)(.*?)-?%}', re.DOTALL)
+_BLOCKS = frozenset({'if', 'for', 'macro', 'call', 'filter', 'with'})
+_GIVES_ENABLED = re.compile(r'\benabled\s*=|\*\*')
+_VAR_READ = re.compile(r'\bvar\(\s*([\'"])(.+?)\1')
+
+
 def _config_call(raw: str) -> dict[str, Any]:
     """The literal arguments of a model's ``{{ config(...) }}``, read as Python syntax and never run."""
     found: dict[str, Any] = {}
-    for match in _CONFIG.finditer(raw):
+    for text, _ in _config_calls(raw):
         try:
-            call = ast.parse(match[1], mode='eval').body
+            call = ast.parse(text, mode='eval').body
         except (SyntaxError, ValueError, RecursionError):
             continue
         if not isinstance(call, ast.Call):
@@ -328,9 +358,10 @@ def _config_call(raw: str) -> dict[str, Any]:
 
 def _config_enabled(raw: str) -> str | None:
     """A template that renders the ``enabled`` argument of a model's ``{{ config(...) }}``, or
-    ``none`` when the call gives none; None when the model has no ``config()`` call. The call is
-    read as Jinja, not as Python: its other arguments may use what only Jinja has, such as ``~``."""
-    calls = [match[1] for match in _CONFIG.finditer(raw)]
+    ``none`` when the call gives none; None when the model has no ``config()`` call outside a
+    block. The call is read as Jinja, not as Python: its other arguments may use what only Jinja
+    has, such as ``~``."""
+    calls = [text for text, nested in _config_calls(raw) if not nested]
     if not calls:
         return None
     # The last call that gives enabled wins, as each call of dbt's config() updates the one before.
@@ -422,17 +453,23 @@ def files_manifest(
     keep: Callable[[Iterable[Path]], list[Path]] = list,
     *,
     target: str = dbt.DEFAULT_TARGET,
+    unsure: list[str] | None = None,
 ) -> dict[str, Any]:
     """A manifest for ``project`` made from its files alone, for a project dbt has not parsed:
     each model and seed from its file, its dependencies from its refs and sources, the sources and
     tests its YAML declares, in a database named after the project. Rendered by Konstruct's own
-    sandbox, as each commit's files are (:func:`manifest_at`), so two commits read alike."""
+    sandbox, as each commit's files are (:func:`manifest_at`), so two commits read alike. The
+    models kept although whether dbt enables them cannot be told
+    (:attr:`ManifestAt.unsure_enabled`) are added to ``unsure``."""
     empty = {
         'metadata': {'generated_by': FILES_ONLY, 'project_name': project.name},
         'nodes': {},
         'sources': {},
     }
-    return manifest_at(empty, None, project, keep, target=target).manifest
+    made = manifest_at(empty, None, project, keep, target=target)
+    if unsure is not None:
+        unsure.extend(made.unsure_enabled)
+    return made.manifest
 
 
 def _relation_name(
@@ -537,26 +574,44 @@ def _yaml(text: str) -> Any:
         return None
 
 
-def _template_renderer(
-    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]], target: str
-) -> Callable[[str], str]:
+class _TemplateRenderer:
     """A renderer of the short templates a source's YAML may hold (``{{ env_var('RAW', 'raw')
-    }}``, ``{{ target.schema }}``), by the sandbox with its defaults, made once it is needed."""
-    made: list[Any] = []
+    }}``, ``{{ target.schema }}``) and a model's ``enabled``, by the sandbox with its defaults,
+    made once it is needed."""
 
-    def render(text: str) -> str:
+    def __init__(
+        self, project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]], target: str
+    ) -> None:
+        self.project, self.keep, self.target = project, keep, target
+        self.made: Any = None
+
+    def _renderer(self) -> Any:
         from konstruct.inputs.jinja import Renderer
 
-        if not made:
-            made.append(
-                Renderer(
-                    project.root, {'metadata': {'project_name': project.name}}, keep=keep, target_name=target
-                )
+        if self.made is None:
+            self.made = Renderer(
+                self.project.root,
+                {'metadata': {'project_name': self.project.name}},
+                keep=self.keep,
+                target_name=self.target,
             )
-        found: str = made[0].render(text)
+        return self.made
+
+    def __call__(self, text: str) -> str:
+        found: str = self._renderer().render(text)
         return found
 
-    return render
+    def known(self, text: str) -> tuple[str, bool]:
+        """``text`` rendered, and whether the render knew every value it used."""
+        found: tuple[str, bool] = self._renderer().render_known(text)
+        return found
+
+
+def _template_renderer(
+    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]], target: str
+) -> _TemplateRenderer:
+    """The renderer of a project's short templates (:class:`_TemplateRenderer`)."""
+    return _TemplateRenderer(project, keep, target)
 
 
 def _rendered(value: Any, render: Callable[[str], str], default: Any) -> Any:
@@ -783,10 +838,14 @@ class _Enabled:
     own: str
     variables: dict[str, Any]
     resource_paths: list[str]
+    templated: set[str] = field(default_factory=set)
+    """The vars dbt_project.yml sets to a template, whose value only dbt can render."""
+    unsure: list[str] = field(default_factory=list)
+    """The models kept because whether dbt enables them depends on what Konstruct does not know."""
 
     @classmethod
     def of(cls, project: dbt.DbtProject, own: str) -> _Enabled:
-        from konstruct.inputs.jinja import known_packages, project_vars
+        from konstruct.inputs.jinja import known_packages, project_vars, templated_vars
 
         try:
             config = yamlio.read(project.root / 'dbt_project.yml')
@@ -798,8 +857,10 @@ class _Enabled:
             for p in project.paths.get('model', [])
             if p.resolve().is_relative_to(root)
         ]
-        variables = project_vars(project.root, own, known_packages(project.root, ()))
-        return cls(config if isinstance(config, dict) else {}, own, variables, paths)
+        packages = known_packages(project.root, ())
+        variables = project_vars(project.root, own, packages)
+        templated = templated_vars(project.root, own, packages)
+        return cls(config if isinstance(config, dict) else {}, own, variables, paths, templated)
 
     def __call__(self, section: str, path: str, entry: dict[str, Any]) -> bool:
         given = entry.get('config')
@@ -822,17 +883,30 @@ class _Enabled:
                         break
         return self.truth(value)
 
-    def model(self, path: str, raw: str, declared: Any, render: Callable[[str], str]) -> bool:
+    def model(self, path: str, raw: str, declared: Any, render: _TemplateRenderer) -> bool:
         """Whether dbt enables the model whose file is ``path`` and SQL ``raw``: by the ``enabled``
         its ``config()`` call gives, rendered by the sandbox with the project's vars (a Fivetran
         package enables one of two versions of a model by a var), else by ``declared``, its YAML
-        entry's ``config``, else by dbt_project.yml. A value the sandbox cannot render, such as a
-        call of a package's macro that is not installed, leaves the model enabled."""
+        entry's ``config``, else by dbt_project.yml. A value the sandbox cannot render, or renders
+        only by standing in for what it does not know (a call of a package's macro that is not
+        installed, a var with no default or set to a template, the adapter's type), and a
+        ``config()`` in a block that gives ``enabled``, leave the model enabled, and add its name to
+        :attr:`unsure`."""
+        giving = [(text, nested) for text, nested in _config_calls(raw) if _GIVES_ENABLED.search(text)]
+        reads = {m[2] for text, _ in giving for m in _VAR_READ.finditer(text)}
+        # A config() in a block may give enabled or not, by what the block's condition says, and a
+        # var the project sets to a template is what dbt renders it to, not its default.
+        if reads & self.templated or any(nested for _, nested in giving):
+            self.unsure.append(Path(path).stem)
+            return True
         template = _config_enabled(raw)
         if template is not None:
             try:
-                given = render(template)
+                given, known = render.known(template)
             except ValueError:
+                known = False
+            if not known:
+                self.unsure.append(Path(path).stem)
                 return True
             if given != 'None':
                 return self.truth(given)

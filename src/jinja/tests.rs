@@ -710,3 +710,47 @@ fn return_in_a_call_block_ends_the_macro_that_called_caller() {
     let error = shop.render("{{ rec(0) }}").unwrap_err();
     assert!(error.to_string().contains("nest too deeply"), "{error}");
 }
+
+#[test]
+fn a_render_says_when_it_stood_in_for_what_it_does_not_know() {
+    // A model's enabled config is only as good as what it was rendered from: a render that stood
+    // in for a name nothing defines, a var or env_var with no default, or the adapter's type when
+    // none was named, says so, and one that used only what it knows does not.
+    let own = "{% macro flag(n) %}{{ return(var(n, false)) }}{% endmacro %}";
+    let guesses = |shop: &Renderer, sql: &str| shop.render_guessed(sql).unwrap().1;
+    let duckdb = renderer(own, &[]);
+    for known in [
+        "{{ var('region') }}",
+        "{{ var('missing', 1) }}",
+        "{{ env_var('MISSING', 'a') }}",
+        "{{ target.name }}|{{ target.type }}|{{ adapter.type() }}",
+        "{{ flag('missing') }}|{{ shop.flag('region') }}",
+        "{{ missing is defined }}",
+        "{% set d = {'a': 1} %}{{ d.a }}",
+    ] {
+        assert_eq!(guesses(&duckdb, known), 0, "{known}");
+    }
+    for unknown in [
+        "{{ missing }}",
+        "{{ missing_pkg.is_on() == true }}",
+        "{{ var('missing') == 'x' }}",
+        "{{ env_var('MISSING') }}",
+        "{{ 'x'.nothing() }}",
+        "{{ dbt_utils.nothing() }}",
+        "{% set d = {'a': 1} %}{{ d.b }}",
+    ] {
+        assert!(guesses(&duckdb, unknown) > 0, "{unknown}");
+    }
+    let macros = Macros {
+        packages: Vec::new(),
+        own: own.into(),
+        project_name: Some("shop".into()),
+        variables: Vec::new(),
+        target_name: "prod".into(),
+        dispatch: Vec::new(),
+    };
+    let unnamed = Renderer::new(tables(), "default", macros);
+    assert!(guesses(&unnamed, "{{ target.type == 'duckdb' }}") > 0);
+    assert!(guesses(&unnamed, "{{ adapter.type() == 'duckdb' }}") > 0);
+    assert_eq!(guesses(&unnamed, "{{ target.name }}"), 0);
+}

@@ -47,6 +47,10 @@ pub trait Callable {
     /// dbt's `return(value)`: inside a macro, it ends the macro's call, which evaluates to
     /// `value`; outside one there is no call to end, and it is `value`.
     fn give_back(&mut self, value: Value) -> Result<Value, Error>;
+
+    /// Notes that the render stood in for what it does not know, as a `var` with no value and no
+    /// default, so that a caller can tell a value it rendered from one it guessed.
+    fn guess(&mut self);
 }
 
 enum Kind {
@@ -193,6 +197,9 @@ pub struct Interp {
     macros: usize,
     /// The value a `return` gave, carried by the error that unwinds to the macro's call.
     returned: Option<Value>,
+    /// How many times the render stood in for what it does not know: an undefined name,
+    /// attribute or call, or one of dbt's values that only a warehouse or the environment gives.
+    pub(crate) guesses: usize,
 }
 
 /// Whether `name` is used anywhere in these statements: a macro takes `caller`, `varargs` and
@@ -279,6 +286,7 @@ impl Interp {
             hole: None,
             macros: 0,
             returned: None,
+            guesses: 0,
         }
     }
 
@@ -577,6 +585,10 @@ impl Interp {
                 Value::Undefined if self.host.strict => {
                     return Err(Error::new(format!("'{name}' is undefined")));
                 }
+                Value::Undefined => {
+                    self.guesses += 1;
+                    Value::Undefined
+                }
                 found => found,
             },
             Expr::Tuple(items) => Value::tuple(self.eval_all(items, scope)?),
@@ -674,7 +686,16 @@ impl Interp {
             }
             Expr::Attr(object, name) => {
                 let object = self.eval(object, scope)?;
-                builtins::get_attr(&object, name)
+                let found = builtins::get_attr(&object, name);
+                let unknown = match &object {
+                    Value::Undefined => false,
+                    Value::Object(handle) => {
+                        handle.unknown(name) || matches!(found, Value::Undefined)
+                    }
+                    _ => matches!(found, Value::Undefined),
+                };
+                self.guesses += usize::from(unknown);
+                found
             }
             Expr::Item(object, key) => {
                 let object = self.eval(object, scope)?;
@@ -867,6 +888,10 @@ impl Interp {
 }
 
 impl Callable for Interp {
+    fn guess(&mut self) {
+        self.guesses += 1;
+    }
+
     fn give_back(&mut self, value: Value) -> Result<Value, Error> {
         if self.macros == 0 {
             return Ok(value);
@@ -945,7 +970,10 @@ impl Callable for Interp {
                 }
             }
             Value::Undefined if self.host.strict => Err(Error::new("an undefined value is called")),
-            Value::Undefined => Ok(builtins::lenient_call(args, kwargs)),
+            Value::Undefined => {
+                self.guesses += 1;
+                Ok(builtins::lenient_call(args, kwargs))
+            }
             other => Err(Error::new(format!(
                 "'{}' object is not callable",
                 other.type_name()

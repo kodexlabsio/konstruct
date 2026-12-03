@@ -563,14 +563,32 @@ def _render_refs_in(
     return strip_templating(_SOURCE.sub(source, _REF.sub(ref, raw)))
 
 
-def _from_files(project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None, target: str) -> Any:
+def unsure_enabled(models: list[str]) -> str:
+    """What to say of the models kept although whether dbt enables them cannot be told
+    (:attr:`konstruct.inputs.dbt_commit.ManifestAt.unsure_enabled`), naming the first ten: a
+    package whose every model asks one of its macros, not installed, would fill a screen."""
+    count = f'{len(models)} model' + ('' if len(models) == 1 else 's')
+    named = ', '.join(models[:10]) + (f' and {len(models) - 10} more' if len(models) > 10 else '')
+    return (
+        f'whether dbt enables {count} depends on what Konstruct does not know (a macro or name '
+        'nothing defines, a var or env_var without a default, the adapter, or a block around '
+        f'config()), so {"it is" if len(models) == 1 else "they are"} kept: {named}'
+    )
+
+
+def _from_files(
+    project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None, target: str, graph: Graph
+) -> Any:
     """The manifest of a project dbt has not parsed, made from its files alone
     (:func:`konstruct.inputs.dbt_commit.files_manifest`), as dbt's own artefacts are read."""
     import tempfile
 
     from konstruct.inputs.dbt_commit import files_manifest
 
-    made = files_manifest(project, keep or list, target=target)
+    unsure: list[str] = []
+    made = files_manifest(project, keep or list, target=target, unsure=unsure)
+    if unsure:
+        graph.warn(f'dbt: {project.name}: {unsure_enabled(unsure)}')
     with tempfile.TemporaryDirectory(prefix='konstruct-manifest-') as directory:
         path = Path(directory) / 'manifest.json'
         path.write_text(jsonio.dumps(made), encoding='utf-8')
@@ -598,7 +616,7 @@ def load(
     manifest = (
         read_artefact(project.manifest_path)
         if project.manifest_path.is_file()
-        else _from_files(project, keep, named)
+        else _from_files(project, keep, named, graph)
     )
     if manifest is None:
         graph.warn(f'dbt: {project.name}: no readable manifest at {project.manifest_path}')

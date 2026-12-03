@@ -600,6 +600,11 @@ class Renderer:
     def render(self, sql: str) -> str:
         """The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that does
         not parse or fails as it runs."""
+    def render_known(self, sql: str) -> tuple[str, bool]:
+        """The SQL rendered, and whether the render knew every value it used: False when it stood in
+        for a name, attribute or macro nothing defines, a ``var`` with no value and no default, an
+        ``env_var`` with no default, or the type of an adapter no one named. Raises ``ValueError``
+        as :meth:`render` does."""
 
 @final
 class Tree:

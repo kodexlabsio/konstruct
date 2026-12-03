@@ -947,6 +947,8 @@ class _Worlds:
                     'the macros of installed dbt packages (dbt_packages) are not in git, so these models, '
                     f"rendered from the commit's files, are rendered without them: {', '.join(at.package_macros)}"
                 )
+            if at.unsure_enabled:
+                notes.append(f'the dbt project in {where}: {dbt.unsure_enabled(at.unsure_enabled)}')
             if at.uncatalogued:
                 notes.append(
                     "the columns of models whose files differ from today's are read from their SQL, "
