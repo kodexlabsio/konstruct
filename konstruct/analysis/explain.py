@@ -455,19 +455,25 @@ def reading_note(reading: str) -> str:
 
 
 _PART = r'(?:[A-Za-z_][\w$]*|"[^"]*"|`[^`]*`)'
-_LABELLED = re.compile(
-    rf'((?:{_PART}\.)*)(["`]?)([A-Za-z_][\w$]*)#((?:\d+(?:/\d+)*)?(?:\([^()"`]*\))?)\2((?:\.{_PART})?)'
-)
-"""A name, with what qualifies it and the column after it, whose relation is labelled with a reading
-(``ecom."raw_orders#(stg_orders)".order_total``, ``"base#1".id``)."""
+_LABEL = r'(["`])([A-Za-z_][\w$]*)#((?:\d+(?:/\d+)*)?(?:\([^()"`]*\))?)\{quote}'
+_LABELLED = re.compile(rf'((?:{_PART}\.)*){_LABEL.format(quote=2)}(\.{_PART})')
+"""A column, with what qualifies it, whose relation is labelled with a reading
+(``ecom."raw_orders#(stg_orders)".order_total``, ``"base#1".id``): the label is always quoted, as
+``#`` is in no plain name, and always qualifies a column, so a column whose quoted name holds ``#``
+(``orders."ADDR#2"``) is none."""
+_RELATION_LABELLED = re.compile(rf'((?:{_PART}\.)*){_LABEL.format(quote=2)}()')
+"""A relation alone labelled with a reading (``raw."orders#1"``), as a join's clause names it."""
+_STRING = re.compile(r"('(?:[^']|'')*')")
 _ESCAPED = re.compile(r'(?<=[\w"])%(?:2e|22)(?=[\w"])', re.IGNORECASE)
 
 
-def readable(text: str) -> str:
+def readable(text: str, *, relation: bool = False) -> str:
     """``text``, SQL that Konstruct wrote, with each relation labelled with a reading named in words
     after the column it qualifies: ``ecom."raw_orders#(stg_orders)".order_total`` is
     ``ecom.raw_orders.order_total (read through stg_orders)``. The label tells readings apart in a
-    formula, which locks, identities and graph.json keep; this is how text shows one to a reader."""
+    formula, which locks, identities and graph.json keep; this is how text shows one to a reader.
+    A string literal is left as it is. With ``relation``, ``text`` is a relation's name alone
+    (``raw."orders#1"``)."""
     if '#' not in text:
         return text
 
@@ -478,7 +484,10 @@ def readable(text: str) -> str:
         note = _ESCAPED.sub(lambda m: '.' if m[0].lower() == '%2e' else '"', reading_note(reading))
         return f'{prefix}{name}{column} ({note})'
 
-    return _LABELLED.sub(worded, text)
+    if relation:
+        return _RELATION_LABELLED.sub(worded, text) if _RELATION_LABELLED.fullmatch(text) else text
+    pieces = _STRING.split(text)
+    return ''.join(piece if index % 2 else _LABELLED.sub(worded, piece) for index, piece in enumerate(pieces))
 
 
 _CLAUSE_WORDS = {
@@ -508,7 +517,7 @@ def clause_words(label: str) -> tuple[str, str]:
         join, _, kind = base.rpartition(' ')
         words = join.lower().removesuffix('join') + 'joined'
         if reading is not None:
-            words += f' to {readable(reading)}'
+            words += f' to {readable(reading, relation=True)}'
         words += ' on' if kind == 'ON' else ' where'
     else:
         words = base.lower()
