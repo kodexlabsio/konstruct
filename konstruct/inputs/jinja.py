@@ -147,8 +147,8 @@ class Renderer:
     @property
     def clashes(self) -> list[str]:
         """The packages whose macros are not used because each is named like a name of dbt's
-        context (``ref``, ``source``) or like the project, which it would replace for every
-        model."""
+        context (``ref``, ``source``, ``schema``), like the project or like one of the project's
+        macros, which it would replace for every model."""
         return list(self._core.clashes)
 
     def render(self, sql: str) -> str:

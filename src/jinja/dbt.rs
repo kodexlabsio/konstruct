@@ -417,6 +417,89 @@ impl Object for DbtBuiltins {
     }
 }
 
+/// The names dbt's context gives every model and macro (its documented Jinja functions and
+/// variables), with those Jinja binds itself in a macro or a loop, whether Konstruct gives them a
+/// stand-in or leaves them undefined: a package of one of these names would give the name a value
+/// dbt never does, so it is not used.
+const DBT_CONTEXT: &[&str] = &[
+    "adapter",
+    "api",
+    "as_bool",
+    "as_native",
+    "as_number",
+    "as_text",
+    "builtins",
+    "caller",
+    "column",
+    "compiled_code",
+    "config",
+    "context",
+    "database",
+    "database_schemas",
+    "dbt",
+    "dbt_metadata_envs",
+    "dbt_version",
+    "debug",
+    "defer_relation",
+    "diff_of_two_dicts",
+    "dispatch",
+    "doc",
+    "env_var",
+    "exceptions",
+    "execute",
+    "flags",
+    "fromjson",
+    "fromyaml",
+    "graph",
+    "invocation_args_dict",
+    "invocation_id",
+    "is_incremental",
+    "kwargs",
+    "load_agate_table",
+    "load_result",
+    "local_md5",
+    "log",
+    "loop",
+    "metric",
+    "model",
+    "modules",
+    "post_hooks",
+    "pre_hooks",
+    "print",
+    "project_name",
+    "ref",
+    "render",
+    "results",
+    "return",
+    "run_query",
+    "run_started_at",
+    "schema",
+    "schemas",
+    "selected_resources",
+    "self",
+    "set",
+    "set_strict",
+    "should_full_refresh",
+    "source",
+    "sql",
+    "sql_now",
+    "statement",
+    "store_raw_result",
+    "store_result",
+    "submission_method",
+    "target",
+    "this",
+    "thread_id",
+    "tojson",
+    "toyaml",
+    "try_or_compiler_error",
+    "var",
+    "varargs",
+    "write",
+    "zip",
+    "zip_strict",
+];
+
 /// The names of the macros a text defines, run once with dbt's inert context, or none when it does
 /// not parse or fails as it runs.
 fn load(
@@ -566,15 +649,19 @@ impl Renderer {
 
         // Each package's macros under its name alone, as dbt gives them: only the project's own
         // macros are seen by their plain names, so no package redefines `ref`, `source` or one
-        // of the project's macros for every model. A package named like a name of the context,
-        // or like the project, would replace that name, so it is not used; dbt_utils, whose
-        // stand-in only keeps `dbt_utils.x()` rendering without the package, gives way to it.
+        // of the project's macros for every model. A package named like a name of the context
+        // (one Konstruct defines, or one of dbt's it leaves undefined), like the project or like
+        // one of the project's macros would replace that name, so it is not used; dbt_utils,
+        // whose stand-in only keeps `dbt_utils.x()` rendering without the package, gives way.
+        let own = load(&macros.own, &base, &budget, &mut modules);
         let mut context = names;
         let mut packages: HashMap<String, Value> = HashMap::new();
         let mut clashes = Vec::new();
         for (name, text) in &macros.packages {
             let placeholder = name == "dbt_utils";
             if (context.contains_key(name) && !placeholder)
+                || DBT_CONTEXT.contains(&name.as_str())
+                || own.contains_key(name)
                 || macros.project_name.as_deref() == Some(name.as_str())
             {
                 clashes.push(name.clone());
@@ -589,7 +676,6 @@ impl Renderer {
                 .insert(name.clone(), defined.clone());
             packages.insert(name.clone(), Value::Object(Rc::new(Package(defined))));
         }
-        let own = load(&macros.own, &base, &budget, &mut modules);
         let macro_names = own.clone();
         if let Some(project) = &macros.project_name {
             by_package.borrow_mut().insert(project.clone(), own.clone());
@@ -625,7 +711,8 @@ impl Renderer {
     }
 
     /// The packages not used because each is named like a name of dbt's context (`ref`,
-    /// `source`, Jinja's own globals) or like the project, which it would replace.
+    /// `source`, `schema`, Jinja's own globals), like the project or like one of the project's
+    /// macros, which it would replace.
     pub fn clashes(&self) -> &[String] {
         &self.clashes
     }
