@@ -1601,13 +1601,16 @@ def _statements(context: Context, consumer: Node) -> list[StatementLineage]:
 
 
 def _uses(statements: list[StatementLineage]) -> set[tuple[str, str]]:
-    """The relations and columns (the part before a nested field) that the statements read."""
+    """The relations and columns (the part before a nested field) that the statements read: those
+    their outputs come from, those that decide their rows, and any other their SQL names, as a
+    column a CTE selects and nothing after it reads."""
     uses: set[tuple[str, str]] = set()
     for statement in statements:
         uses |= {
             (s.relation, s.column.split('.')[0]) for sources in statement.columns.values() for s in sources
         }
-        uses |= {(relation, name.split('.')[0]) for relation, name in statement.references}
+        for relation, name in [*statement.references, *statement.columns_read]:
+            uses.add((relation, name.split('.')[0]))
     return uses
 
 
