@@ -897,7 +897,7 @@ def test_a_join_named_for_its_reading_has_a_wording(
     ],
 )
 def test_a_reading_of_a_relation_is_named_in_words(name: str, wording: str) -> None:
-    from konstruct.analysis.english import reading_words
+    from konstruct.analysis.explain import reading_words
 
     assert reading_words(name) == wording
 
