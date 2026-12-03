@@ -704,3 +704,39 @@ def test_a_table_cell_holds_what_a_repository_wrote_as_text() -> None:
     assert code_cell('fct.rev</details>|@here') == '`fct.rev</details>\\|@here`'
     assert code_cell('a `b`\nc') == '`` a `b` c ``'
     assert text_cell('x <details> | @here\ny') == 'x &lt;details&gt; \\| &#64;here y'
+
+
+def _nested(levels: int) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for _ in range(levels):
+        value = {'a': value}
+    return value
+
+
+@pytest.mark.parametrize(
+    'recorded',
+    [{'deep': _nested(400)}, ['claims_enabled'], {'big': 2**63}, {'': 1}],
+    ids=['too deep', 'not a mapping', 'beyond 64 bits', 'unnamed'],
+)
+def test_vars_a_committed_graph_records_are_read_only_within_their_bounds(
+    tmp_path: Path, recorded: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A graph.json in the repository is the repository's to write: vars it records that --vars
+    would refuse are left out, with a warning, and the diff reads each commit without them."""
+    root = tmp_path / 'repo'
+    (root / 'models').mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text('name: shop\n')
+    (root / 'models' / 'orders.sql').write_text("select {{ var('measure', 1) }} as id\n")
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    Project(root).build(run_dbt=False, warehouses=False)
+    path = root / 'konstruct-out' / 'graph.json'
+    written = json.loads(path.read_text())
+    written['meta']['dbt_vars'] = recorded
+    path.write_text(json.dumps(written))
+    (root / 'models' / 'orders.sql').write_text("select {{ var('measure', 2) }} as id\n")
+    result = Project(root).diff(base='HEAD')
+    assert [r.label for r in result.relations] == ['orders']
+    assert 'meta.dbt_vars in graph.json cannot be read as dbt vars' in caplog.text
