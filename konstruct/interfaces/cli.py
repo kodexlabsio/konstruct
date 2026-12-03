@@ -829,6 +829,16 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
     if (args.gate or args.summary_url) and not args.comment:
         console.error('--gate and --summary-url say what goes in the pull request comment; add --comment')
         return 2
+    if args.pull_request:
+        return _review_pull_request(args, console)
+    for given, option in (
+        (args.project_dir, '--project-dir'),
+        (args.max_size is not None, '--max-size'),
+        (args.timeout is not None, '--timeout'),
+    ):
+        if given:
+            console.error(f'{option} is for a pull request on GitHub; give its URL')
+            return 2
     # Each side's meaning is built from its own files, so changed inputs since the build do not matter.
     project = _ready(_project(args), args, console, warn_stale=False)
     try:
@@ -838,6 +848,68 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
         console.error(str(error))
         return 1
     _reviewed(console, result, args)
+    return 0
+
+
+def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
+    """`review URL`: the pull request fetched into a temporary clone and reviewed there, untrusted."""
+    from konstruct.analysis.diff import DiffError
+    from konstruct.analysis.review import review
+    from konstruct.engine.config import load_config
+    from konstruct.interfaces import pull_request
+
+    pull = pull_request.parse(args.pull_request)
+    if pull is None:
+        console.error(
+            f'{args.pull_request} is not a pull request; give https://github.com/OWNER/REPO/pull/N or OWNER/REPO#N'
+        )
+        return 2
+    given = [
+        option
+        for value, option in (
+            (args.base, '--base'),
+            (args.head, '--head'),
+            (args.project != '.', '-C'),
+            (args.trust_config, '--trust-config'),
+        )
+        if value
+    ]
+    if given:
+        console.error(
+            f'{pull.name} names its own repository, base and head, and is never trusted; '
+            f'drop {" and ".join(given)}'
+        )
+        return 2
+    for value, option in ((args.max_size, '--max-size'), (args.timeout, '--timeout')):
+        if value is not None and value <= 0:
+            console.error(f'{option} must be more than 0')
+            return 2
+    try:
+        with (
+            console.progress(f'Fetching {pull.name}'),
+            pull_request.fetch(
+                pull,
+                project=args.project_dir,
+                max_size=args.max_size or pull_request.MAX_SIZE,
+                timeout=args.timeout or pull_request.TIMEOUT,
+            ) as fetched,
+        ):
+            for other in fetched.others:
+                console.info(f'{pull.name} also changes SQL in {other}; review it with --project-dir {other}')
+            # The repository's own connections, paths and plugins are never used, and dbt never runs.
+            project = Project(fetched.root, plugins=False)
+            with console.progress(f'Building {fetched.project} at {fetched.head[:7]}'):
+                project.build(
+                    run_dbt=False, warehouses=False, config=load_config(fetched.root, trusted=False)
+                )
+            with console.progress(f'Comparing the meaning with {fetched.base[:7]}'):
+                result = review(
+                    project.graph, project.root, base=fetched.base, head=fetched.head, cache=False
+                )
+            _reviewed(console, result, args)
+    except (pull_request.PullRequestError, DiffError) as error:
+        console.error(str(error))
+        return 1
     return 0
 
 
@@ -1186,6 +1258,10 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     'review': (
         ('konstruct review --base origin/main', 'which business numbers this branch gives a new meaning'),
         ('konstruct review --base origin/main --format markdown', 'for a pull request comment'),
+        (
+            'konstruct review https://github.com/OWNER/REPO/pull/N',
+            'a public pull request, with no clone of your own',
+        ),
         (
             'konstruct verify --effect --base origin/main --seeds --format markdown',
             "the same, with what each change does on the project's seeds",
@@ -1891,6 +1967,13 @@ def parser() -> argparse.ArgumentParser:
         'review', "what a change does to the meaning of the business's numbers, for a pull request (git)"
     )
     reviewing.add_argument(
+        'pull_request',
+        nargs='?',
+        metavar='PULL_REQUEST',
+        help='a public pull request on GitHub to fetch and review, as https://github.com/OWNER/REPO/pull/N '
+        'or OWNER/REPO#N, instead of the project in git',
+    )
+    reviewing.add_argument(
         '--base', metavar='REF', help='commit or date to compare with (default: the merge base with main)'
     )
     reviewing.add_argument(
@@ -1908,6 +1991,24 @@ def parser() -> argparse.ArgumentParser:
         '--json-file', metavar='FILE', help='also write the result as JSON to FILE (for CI)'
     )
     _comment_options(reviewing)
+    reviewing.add_argument(
+        '--project-dir',
+        metavar='DIR',
+        help="with a pull request: the dbt project's directory in the repository (default: the one "
+        'whose SQL the pull request changes most)',
+    )
+    reviewing.add_argument(
+        '--max-size',
+        type=int,
+        metavar='MB',
+        help='with a pull request: the most the temporary clone may take on disk (default: 500)',
+    )
+    reviewing.add_argument(
+        '--timeout',
+        type=int,
+        metavar='SECONDS',
+        help='with a pull request: the most time fetching it may take (default: 600)',
+    )
     reviewing.set_defaults(func=cmd_review, refresh=False, no_build=False)
 
     noting = add(
