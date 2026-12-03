@@ -170,7 +170,20 @@ def manifest_at(
             if any(str(m).split('.')[1:2] and str(m).split('.')[1] in packages for m in macros):
                 result.package_macros.append(str(item.get('name')))
     like = _typical(nodes, own) or _default(project, own)
-    _new_nodes(nodes, sources, project, files, covered, own, like)
+    documents = _documents(project, files)
+    render = _template_renderer(project, keep, target)
+    declared = {
+        str(entry['name']): entry.get('config')
+        for _, data in documents
+        for entry in data.get('models') or []
+        if isinstance(entry, dict) and entry.get('name')
+    }
+    enabled = _Enabled.of(project, own)
+
+    def built(path: str, raw: str) -> bool:
+        return enabled.model(path, raw, declared.get(Path(path).stem), render)
+
+    _new_nodes(nodes, sources, project, files, covered, own, like, built)
     for node_id in gone.keys() & nodes.keys():
         # The same model in another folder: still the model dbt configured today.
         old, item = gone[node_id], nodes[node_id]
@@ -178,8 +191,7 @@ def manifest_at(
         item['config'] = {**(old.get('config') or {}), **_config_call(str(item.get('raw_code') or ''))}
         result.moved.append(str(item.get('name')))
     result.moved.sort()
-    documents = _documents(project, files)
-    _sources(sources, documents, own, like, _template_renderer(project, keep, target))
+    _sources(sources, documents, own, like, render)
     by_name = {
         (str(i.get('resource_type')), str(i.get('name'))): node_id
         for node_id, i in nodes.items()
@@ -200,7 +212,7 @@ def manifest_at(
                 attached = by_name.get((test.resource, test.owner))
             if attached is not None:
                 _test(nodes, own, path, attached, test, by_name, by_source)
-    _semantic_layer(written, documents, own, files, nodes, sources, _Enabled.of(project, own))
+    _semantic_layer(written, documents, own, files, nodes, sources, enabled)
     for node_id, header in headers.items():
         if node_id in nodes:
             nodes[node_id]['columns'] = {**header, **nodes[node_id].get('columns', {})}
@@ -314,6 +326,22 @@ def _config_call(raw: str) -> dict[str, Any]:
     return found
 
 
+def _config_enabled(raw: str) -> str | None:
+    """The text of the ``enabled`` argument of a model's ``{{ config(...) }}``, a Jinja expression
+    that is only read here; None when no call gives one."""
+    found = None
+    for match in _CONFIG.finditer(raw):
+        try:
+            call = ast.parse(match[1], mode='eval').body
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        if isinstance(call, ast.Call):
+            for keyword in call.keywords:
+                if keyword.arg == 'enabled':
+                    found = ast.get_source_segment(match[1], keyword.value) or found
+    return found
+
+
 def _depends_on(
     raw: str,
     nodes: dict[str, Any],
@@ -423,8 +451,10 @@ def _new_nodes(
     covered: set[str],
     own: str,
     like: dict[str, Any],
+    built: Callable[[str, str], bool] = lambda path, raw: True,
 ) -> None:
-    """A node for each model SQL file and seed CSV file the manifest has no node for."""
+    """A node for each model SQL file and seed CSV file the manifest has no node for, but the models
+    ``built`` (given a model's path and SQL) says dbt disables, which dbt's manifest leaves out."""
     root = project.root.resolve()
     added: list[str] = []
     for kind, suffix in (('model', '.sql'), ('seed', '.csv')):
@@ -452,6 +482,8 @@ def _new_nodes(
                 'config': {'materialized': 'seed' if kind == 'seed' else 'view'},
                 'columns': {},
             }
+            if kind == 'model' and not built(relative, text):
+                continue
             if kind == 'model':
                 item.update(
                     raw_code=text, language='sql', config={'materialized': 'view', **_config_call(text)}
@@ -719,6 +751,7 @@ def _semantic_layer(
 
 
 _PROJECT_KEYS = {
+    'models': ('models',),
     'semantic_models': ('semantic-models', 'semantic_models'),
     'metrics': ('metrics',),
     'exposures': ('exposures',),
@@ -776,6 +809,23 @@ class _Enabled:
                         value = node[name]
                         break
         return self.truth(value)
+
+    def model(self, path: str, raw: str, declared: Any, render: Callable[[str], str]) -> bool:
+        """Whether dbt enables the model whose file is ``path`` and SQL ``raw``: by the ``enabled``
+        its ``config()`` call gives, rendered by the sandbox with the project's vars (a Fivetran
+        package enables one of two versions of a model by a var), else by ``declared``, its YAML
+        entry's ``config``, else by dbt_project.yml. A value the sandbox cannot render, such as a
+        call of a package's macro that is not installed, leaves the model enabled."""
+        given = _config_enabled(raw)
+        if given is not None:
+            try:
+                return self.truth(render('{{ ' + given + ' }}'))
+            except ValueError:
+                return True
+        entry: dict[str, Any] = {'name': Path(path).stem}
+        if isinstance(declared, dict):
+            entry['config'] = declared
+        return self('models', path, entry)
 
     def truth(self, value: Any) -> bool:
         if isinstance(value, bool):
