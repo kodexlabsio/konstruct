@@ -16,10 +16,10 @@
 
 <h1 align="center">Konstruct</h1>
 
-<h3 align="center">The open context layer AI agents can trust.</h3>
+<h3 align="center">Know what every change does to your business numbers.</h3>
 
 <p align="center">
-A self-building ontology of your business, read from the code you already have, with its SQL lineage proven against your data.<br />
+Konstruct reviews each dbt pull request for what it means, gives your coding agents the approved definitions, and checks its own lineage against your data.<br />
 Open source, local first, one command.
 </p>
 
@@ -39,136 +39,52 @@ Open source, local first, one command.
 <a href="MANIFESTO.md">Manifesto</a>
 </p>
 
+**A team's business numbers are defined in many places, and they change where nobody reads for meaning.** Revenue can be a metric in dbt's semantic layer, a column in a finance mart and a filter in a staging model at once, and a pull request that moves one of them is reviewed as SQL: the reviewer sees a constant go from 5.0 to 8.0, not that a fee and a net sale price change with it. Coding agents see less still. They answer from the schema, which names the columns but not the definitions behind them: 57% of the enterprises surveyed had traced a confident but wrong answer from an AI agent to missing or inconsistent business context in the previous six months ([VentureBeat, 2026](https://venturebeat.com/data/57-of-enterprises-have-watched-ai-agents-be-confidently-wrong-the-fix-is-an-agentic-context-layer-but-who-has-one), a VB Pulse survey of 101 enterprises in June 2026).
+
+**Konstruct reads those definitions from the code and says what each change does to them.** It takes the team's business terms from dbt's semantic layer (MetricFlow), `definitions.yml`, vocabularies and Apache Ossie models, and composes each number through every model down to its source columns. [`konstruct review`](https://kodexlabsio.github.io/konstruct/guide/github-action.html) says on its first line which business numbers a dbt pull request changes, and how. `konstruct build` leads its findings with a business number the project defines that a model likely computes another way, stated as the difference in their SQL, and writes `BRIEF.md`: the project's business definitions, approved ones first, each with its SQL, required filters and grain, which `konstruct install` gives to Claude Code, Cursor, Windsurf, Codex, Gemini CLI and GitHub Copilot. [`konstruct check-sql`](https://kodexlabsio.github.io/konstruct/guide/agents.html#checking-the-sql-an-agent-writes) and its MCP tool check the SQL an agent or a person writes against those definitions before it runs, and the Claude Code hook runs the gate after each edit an agent makes to SQL or dbt YAML.
+
+**It is open, local and checked against the data.** Konstruct is MIT licensed and runs on your machine, with no server, no account and no telemetry. It reads the team's own repository and its warehouse (DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino or Iceberg), and it tests what it claims: [`konstruct verify`](https://kodexlabsio.github.io/konstruct/guide/verify.html) reruns each model with one input column changed at a time and confirms the lineage it recorded, and `konstruct verify --conflicts` runs two definitions of one number on the same rows to show whether they disagree.
+
+## In One Command
+
+Review any public dbt pull request on GitHub by its URL, with no clone of your own, no configuration and no warehouse:
+
+```text
+$ konstruct review https://github.com/KacperChojnacki1337/cs2-market-data-platform/pull/85
+Konstruct: Fee amount pln and net sell price pln: its formula has 8.0 where it had 5.0
+```
+
+[KacperChojnacki1337/cs2-market-data-platform#85](https://github.com/KacperChojnacki1337/cs2-market-data-platform/pull/85) raises the Skinport sale fee from 5% to 8% in `fct_realized_pnl`. The review fetches only the dbt project's files from git and runs nothing from the repository. [Reviews of Public Pull Requests](https://kodexlabsio.github.io/konstruct/guide/review-gallery.html) shows what it says on other merged dbt pull requests, each beside what it changes. On your own repository, `konstruct review --base origin/main` reviews a branch, and the [GitHub Action](https://kodexlabsio.github.io/konstruct/guide/github-action.html) posts the review on each pull request.
+
+In a repository of your own, build the graph and give every coding agent its business definitions:
+
+```bash
+konstruct build                            # reads the project and ends with the findings worth a look
+konstruct install --target . --agent all   # puts konstruct-out/BRIEF.md where each agent reads it
+```
+
+Each agent then reads the project's definitions in every conversation ([the brief](https://kodexlabsio.github.io/konstruct/guide/agents.html#the-business-definitions-brief)). One entry of the bundled jaffle_shop example's `BRIEF.md`, with the SQL that computes the term and the column that computes it another way:
+
+```markdown
+### Order amount
+- approved; Priya Shah (Head of Finance); 2026-10-30
+- also: order value, order total
+- means: Total of all payments recorded against an order, in Australian dollars.
+- sql: `SELECT SUM(orders.amount) AS order_amount FROM jaffle_shop.main.orders AS orders`
+- grain: one row per order; unit: currency AUD
+- held in: `orders.amount`
+- not: `finance_orders.order_value` (finance_orders.order_value counts only the rows where stg_orders.status NOT IN ('returned', 'return_pending'))
+```
+
+Each build also writes `graph.html`, an offline site with a page for every model, column and business term, its formula and its lineage:
+
 <p align="center">
 <img src="docs/images/graph-html.png" alt="The page for customer_ltv.lifetime_value in the Konstruct viewer: its formula, with the column's lineage drawn across a seed, two dbt models and an Airflow SQL table beneath it" width="100%" />
 </p>
 
-**AI agents are confidently wrong about your business.** 57% of the enterprises surveyed had traced a confident but wrong answer from an AI agent to missing or inconsistent business context in the previous six months ([VentureBeat, 2026](https://venturebeat.com/data/57-of-enterprises-have-watched-ai-agents-be-confidently-wrong-the-fix-is-an-agentic-context-layer-but-who-has-one), a VB Pulse survey of 101 enterprises in June 2026). An agent sees tables and columns. It does not see that `revenue` has an approved definition with a required filter, that finance and marketing compute it two different ways, or which dashboards its change is about to break.
-
-The answer taking shape is a context layer: a model of the business that agents read before they act. Microsoft ([Fabric IQ ontology over MCP](https://learn.microsoft.com/en-us/microsoft-copilot-studio/mcp-fabric-iq-ontology)), Snowflake ([Horizon Context](https://docs.snowflake.com/en/user-guide/snowflake-horizon/horizon-context)) and Databricks ([Unity Catalog semantics](https://docs.databricks.com/aws/en/business-semantics)) are each building one, each as part of its own platform, and [Palantir's Ontology](https://www.palantir.com/docs/foundry/ontology/overview/) models a business as objects, properties and links inside Palantir's proprietary platform.
-
-**Konstruct is an open context layer that proves itself.** It reads your repository and your warehouse and builds the ontology of your business on every build: the entities and their keys, the metrics with their formulas composed down to source columns, the business definitions with their owners, and the relationships between them. The entities, keys and relationships are derived from the code and its tests; the metrics and definitions come from `definitions.yml`, Apache Ossie models and the ontology packs. Then Konstruct checks its SQL lineage and formulas against the data, guards the model on every change, and serves it to any agent that speaks MCP. It runs locally, with no server and no account, over DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino and Iceberg alike.
-
-## What a Review Says
-
-`konstruct review` reads a pull request and says on its first line which business numbers it changes, and exactly how. Two public dbt pull requests on GitHub, each reviewed with one command:
-
-```text
-$ konstruct review https://github.com/derekschultz/nhl-data-pipeline/pull/3
-Konstruct: Is home win: rows now need game.game_state IN ('FINAL', 'OFF') (was game.game_state = 'FINAL'); away losses: the rows it joins now need game.game_state IN ('FINAL', 'OFF') (was game.game_state = 'FINAL'); 9 more numbers computed in the SQL may change meaning (check each)
-```
-
-[derekschultz/nhl-data-pipeline#3](https://github.com/derekschultz/nhl-data-pipeline/pull/3) keeps games whose state is `OFF` as well as `FINAL` in `stg_games`, so every standing computed from it counts more games.
-
-```text
-$ konstruct review https://github.com/admmpy/fpl-dbt-sf/pull/3
-Konstruct: Current value: is now [now cost] divided by 10.0, not [now cost]; 2 more numbers computed in the SQL may change meaning (check each); 1 more proposed number was not compared
-```
-
-[admmpy/fpl-dbt-sf#3](https://github.com/admmpy/fpl-dbt-sf/pull/3) divides each player's `now_cost` by 10 in staging, a change of unit that reaches the current value in `dim_players`.
-
-A review of a public pull request fetches only the dbt project's files from git and runs nothing from the repository. [Reviews of Public Pull Requests](https://kodexlabsio.github.io/konstruct/guide/review-gallery.html) shows the reviews of these and other merged dbt pull requests, each beside what it changes. On your own repository, `konstruct review --base origin/main` reviews a branch, and the [GitHub Action](https://kodexlabsio.github.io/konstruct/guide/github-action.html) posts the review on each pull request.
-
-## A Self-Building Ontology
-
-One command derives it from what you already have: dbt, SQL, Airflow, Dagster, Spark, Looker, Power BI and the warehouse itself.
-
-- **Entities** from the keys your tests and constraints guarantee: a `unique` test on `customer_id` makes *customer* an entity.
-- **Relationships** from `relationships` tests and joins, many-to-one or one-to-one where a key is tested.
-- **Metrics** named in `definitions.yml`, an Ossie model or a pack, each with its formula composed through every model down to source columns.
-- **Definitions** with their owner, approval status, grain and required filters, from `definitions.yml`, SKOS and OWL vocabularies and Apache Ossie models.
-- **274 ontology packs** for the systems teams land, from Stripe and Salesforce to Zendesk and Google Ads, bound automatically when their tables are in the warehouse, so their entities, metrics and relationships arrive with no configuration.
-
-On the bundled jaffle_shop example, after `konstruct verify`:
-
-```text
-$ konstruct ontology
-Ontology: 3 entities, 2 measures, 2 relationships and no rule violations.
-
-Entities (3)
-  customer  key customer_id  customers, stg_customers  term 'Customer'
-  order     key order_id     orders, stg_orders
-  payment   key payment_id   stg_payments
-
-Measures (2)
-  Customer lifetime value  approved  Priya Shah (Head of Finance), one row per customer
-    customer_ltv.lifetime_value        = SUM(raw_payments.amount / 100)  verified 3/3
-    customers.customer_lifetime_value  = SUM(raw_payments.amount / 100)  verified 2/2
-  Order amount  approved  Priya Shah (Head of Finance), one row per order
-    orders.amount  = SUM(raw_payments.amount / 100)  verified 2/2
-
-Relationships (2)
-  order -> customer  many-to-one  orders.customer_id = customers.customer_id   tested
-  payment -> order   many-to-one  stg_payments.order_id = stg_orders.order_id
-```
-
-Every build writes it to `ontology.yml`, `konstruct export` writes it as an Apache Ossie model, OWL, a Snowflake semantic view, Databricks metric views or ODCS data contracts, and `konstruct search --meaning` finds a column by what it means, so a search for "revenue" finds `net_sales_amt`.
-
-## Proven, Not Just Retrieved
-
-Having a context layer is not the same as having a right one. Of the enterprises able to say, those running or building a governed context layer report confident wrong answers recurring at 50%, against 21% without one; VentureBeat reads this as the layer making failures visible, and warns that "a clean record is not evidence of a healthy context layer" ([VentureBeat, 2026](https://venturebeat.com/data/enterprises-with-ai-context-layers-report-agent-failures-at-more-than-twice-the-rate-of-those-without-one), a VB Pulse survey of 101 enterprises in July 2026). Konstruct checks its own context against the data:
-
-- **Lineage, on the data.** `konstruct verify` perturbs each input column, reruns each model and records what moves. On dbt Labs' jaffle-shop all 87 claimed column edges are confirmed, and nothing moved that the graph did not predict.
-- **Formula identity.** Two columns that claim the same metric are compared by what they compute, not how they are written: `SUM(price * quantity)` and `SUM(quantity * price)` are one formula, and `konstruct conflicts` shows where two that differ give different results.
-- **Data laws.** Totals a model's SQL must conserve, such as `SUM(daily_revenue.revenue) = SUM(raw_payments.amount)`, are proposed from the SQL and confirmed on the warehouse with `konstruct verify --laws`, and the gate fails a change that breaks one.
-- **Mutation testing.** `konstruct verify --mutate` runs small wrong versions of each model and shows which ones your tests would let through, and suggests a test that would catch each.
-- **The rows behind a number.** `konstruct verify --why` lists the source rows behind one value, each with its share, and the rows a filter or join left out.
-
-## Governed on Every Change
-
-- `konstruct gate` fails a change that removes a column something still reads, changes the meaning of an approved definition, or computes a business idea differently from an existing column. The GitHub Action runs it on pull requests (`gate: true`) and comments with what the change does to each column.
-- `konstruct history` shows when a metric's formula changed, in which commit, and whether its definition was approved after the change.
-- `konstruct trust` keeps a build of an unreviewed checkout from running its code or using its connections: its own warehouse connections are used, and its dbt project run, only after you review and trust it.
-
-## Served to Your Agents
-
-- **An MCP server** that gives agents the ontology, the approved definition of a term, a column's formula and what a change would break. Every tool declares what it does through MCP's annotations, and marks text from the repository as data to report, not instructions to follow.
-- **Workflow skills** for Claude Code, Cursor, Codex, GitHub Copilot, Gemini CLI and Windsurf: a safe change, reviewing a data change, reconciling two numbers, writing a correct query, defining terms, onboarding and exporting to a semantic layer.
-- **A Claude Code plugin** with the skills, slash commands, a data-reviewer subagent and the MCP server.
-- **A Claude Code hook** that runs the gate after each edit to SQL or dbt YAML, so the agent sees what it broke as soon as it breaks it.
-
-## The Engine Underneath
-
-Under the ontology is column-level lineage. It is read from the code itself (SQL, LookML, DAX) rather than guessed from names, composed through every model upstream, so `customer_ltv.lifetime_value` reads as `SUM(raw_payments.amount / 100)`, and, for SQL, checked against the data. One chain runs from the table Fivetran landed, through dbt, Airflow and Dagster, to the Looker field and the Power BI measure on the dashboard, and across repositories that share a warehouse.
-
 ## On the Shoulders of Giants
 
 Konstruct builds on the best open-source work in data: [sqlglot](https://github.com/tobymao/sqlglot) parses and transpiles every major SQL dialect, [dbt](https://www.getdbt.com/) defines how modern transformation is written, [DuckDB](https://duckdb.org/) runs verification on your laptop, [OpenLineage](https://openlineage.io/) is the open standard it writes, and [Apache Ossie](https://ossie.apache.org/) (incubating) the one it reads and writes. What none of them has, and Konstruct adds, is one ontology across all of them, from the table Fivetran landed to the Power BI measure on the dashboard, with the lineage beneath it verified on the data.
-
-## Built For
-
-| | |
-|---|---|
-| **AI and agent teams** | Agents that reason over the business, not over tables: the ontology, approved definitions and their required filters over MCP, workflow skills for six coding agents, and a gate that checks each Claude Code edit |
-| **Analytics engineering** | Refactor with a safety net: `impact` before a change, a column-by-column review on every pull request, and `gate` failing the pull request check when a removed column is still read downstream |
-| **Data governance** | Provenance you can prove: column lineage verified on the data, owners and approval status on business terms, and exports to OpenLineage and Apache Ossie |
-| **Finance and metric owners** | One number, one definition: `conflicts` finds the same measure computed two ways, and `history` shows when a formula changed and whether anyone approved it |
-
-## The Cost of Not Knowing
-
-Poor data quality is expensive, by the industry's own surveys, most of them by vendors who sell a remedy. Each figure is the source's own; the sentence after it says what Konstruct does in that area.
-
-**USD 12.9 million a year.** That is what poor data quality costs the average organisation, at least ([Gartner, 2020](https://www.gartner.com/en/data-analytics/topics/data-quality)). Konstruct shows the source columns a number is computed from, and every column it reaches.
-
-**Two days in every five.** Data professionals spend 40% of their time checking data quality ([Monte Carlo and Wakefield, 2022](https://tdwi.org/articles/2022/08/09/data-engineers-and-bad-data-survey.aspx)). Konstruct answers "what breaks if I change this?" in one command, before the change ships.
-
-**67 incidents a month, 15 hours each.** And 74% of the data professionals surveyed say the business finds issues first, all or most of the time ([Monte Carlo and Wakefield, 2023](https://tdwi.org/articles/2023/05/04/data-downtime-nearly-doubled-survey.aspx)). Konstruct's gate fails the pull request when a removed column is still read downstream.
-
-**6% of annual revenue.** That is what large firms report losing to AI models trained on low-quality data ([Fivetran and Vanson Bourne, 2024](https://www.fivetran.com/blog/new-ai-survey-poor-data-quality-leads-to-406-million-in-losses)). Konstruct checks its SQL lineage against the data itself, by perturbation.
-
-**60% of AI projects without AI-ready data.** Gartner predicts organisations will abandon them through 2026 ([Gartner, 2025](https://www.gartner.com/en/newsroom/press-releases/2025-02-26-lack-of-ai-ready-data-puts-ai-projects-at-risk)). Konstruct hands agents the entities, measures, definitions and required filters of your data over MCP.
-
-**EUR 15 million or 3% of turnover.** That is the maximum fine for breaching the EU AI Act's high-risk obligations, which include data governance; for smaller firms, the lower of the two ([EU AI Act, Article 99](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-99)). Konstruct shows where each column comes from, who owns the business term bound to it, and, from git history, when its formula changed.
-
-## What Changes With Konstruct
-
-**Agents get context instead of guessing.** In data.world's benchmark of 43 insurance questions, GPT-4 answered 16.7% correctly over the raw SQL schema and 54.2% over a knowledge graph of the business ([data.world, 2023](https://arxiv.org/abs/2311.07509)). In dbt Labs' 2026 benchmark, text-to-SQL scored 64.5% on the raw schema and 84.1% to 90.0% on the modelled project, and queries through the dbt Semantic Layer 98.2% to 100% ([dbt Labs, 2026](https://docs.getdbt.com/blog/semantic-layer-vs-text-to-sql-2026)). Konstruct gives agents the same kind of context, derived from the code you already have: the entities, keys, measures, relationships and approved definitions, served over MCP.
-
-**Reading every model downstream becomes a query.** "What breaks if I change this column?" takes about 9 ms on a generated 2,000-model project once the graph is loaded, as the MCP server and the Python API keep it, and about half a second of CPU time from the command line. With the GitHub Action it is asked again on every pull request, before anything ships.
-
-**Claims become evidence.** On the bundled example, every one of its 40 claimed column edges is confirmed against the data, and 300 generated queries on generated data leave nothing unexplained. A lineage graph you can prove is one an auditor, a regulator or an agent can rely on.
-
-**An illustration, not a measurement.** At the UK median advertised data engineer salary of GBP 70,000 ([IT Jobs Watch, six months to November 2026](https://www.itjobswatch.co.uk/jobs/uk/data%20engineer.do), salary only), the 40% of time that Monte Carlo's 2022 survey reports for checking data quality would be GBP 280,000 a year for a ten-person team.
 
 ## Why Konstruct
 
