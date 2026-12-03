@@ -543,6 +543,7 @@ class Project:
         warehouses: bool = True,
         dialect: str | None = None,
         config: Config | None = None,
+        packages: bool | None = None,
     ) -> BuildResult:
         """Build the graph and write ``graph.json``, ``REPORT.md`` and ``graph.html``.
 
@@ -557,6 +558,9 @@ class Project:
             warehouses: Read warehouse metadata. ``False`` builds from files alone.
             dialect: The SQL dialect, overriding the one taken from dbt or the warehouse.
             config: A configuration to build with instead of reading ``konstruct.toml``.
+            packages: Fetch the dbt packages a project without a manifest or ``dbt_packages/``
+                names, so its models render with their macros. ``None`` follows the configuration
+                (``[dbt] fetch_packages``, off by default).
 
         Returns:
             The graph, the files written, the time taken, cache use and counts of what was read.
@@ -569,7 +573,13 @@ class Project:
         from konstruct.engine.build import build
 
         config = config or self.config()
-        config.override(run_dbt=run_dbt, warehouses=warehouses, dialect=dialect, plugins=self.use_plugins)
+        config.override(
+            run_dbt=run_dbt,
+            warehouses=warehouses,
+            dialect=dialect,
+            plugins=self.use_plugins,
+            packages=packages,
+        )
         result = build(config, update=update)
         self.out_dir = config.out_dir
         self._graph = result.graph

@@ -10,11 +10,14 @@ an empty result. It is part of the native core (``konstruct._core``, the Rust cr
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from konstruct import _core
+
+if TYPE_CHECKING:
+    from konstruct.inputs.packages import Package
 
 
 def project_vars(
@@ -96,8 +99,10 @@ def known_packages(project_root: Path, macro_packages: Iterable[str]) -> set[str
 
 
 class Renderer:
-    """Renders models of one dbt project, with its macros and its installed packages' macros, for
-    the target ``target_name`` (``prod`` by default: :func:`konstruct.inputs.dbt.target_name`)."""
+    """Renders models of one dbt project, with its macros and its packages' macros, for the target
+    ``target_name`` (``prod`` by default: :func:`konstruct.inputs.dbt.target_name`): the packages
+    installed in ``dbt_packages/``, or those Konstruct fetched (``packages``,
+    :mod:`konstruct.inputs.packages`)."""
 
     def __init__(
         self,
@@ -108,11 +113,12 @@ class Renderer:
         macro_paths: list[Path] | None = None,
         keep: Callable[[Iterable[Path]], list[Path]] | None = None,
         target_name: str | None = None,
+        packages: Sequence[Package] | None = None,
     ) -> None:
         macros = manifest.get('macros') or {}
         known = known_packages(
             project_root, (str(m.get('package_name')) for m in macros.values() if isinstance(m, dict))
-        )
+        ) | {p.name for p in packages or ()}
         project_name = manifest.get('metadata', {}).get('project_name')
         self._core = _core.Renderer(
             project_root,
@@ -122,6 +128,7 @@ class Renderer:
             keep=keep,
             variables=project_vars(project_root, project_name, known),
             target_name=target_name,
+            packages=None if packages is None else [p.spec() for p in packages],
             dispatch=dispatch_order(project_root),
         )
         self.adapter_type: str = self._core.adapter_type

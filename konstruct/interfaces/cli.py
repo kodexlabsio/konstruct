@@ -139,6 +139,7 @@ def cmd_build(args: argparse.Namespace, console: Console) -> int:
         warehouses=not args.no_warehouse,
         dialect=args.dialect,
         plugins=not args.no_plugins,
+        packages=False if args.no_packages else None,
     )
     progress = console.progress(f'Building {config.root}')
     if not args.json and not progress.enabled:
@@ -207,7 +208,13 @@ def _build_repository(repository: github.Repository, args: argparse.Namespace, c
             shown_root = f'{name}{inside} at {checkout.commit[:7]}'
             # The repository's own connections, paths and plugins are never used, and dbt never runs.
             config = load_config(checkout.root, out, trusted=False)
-            config.override(run_dbt=False, warehouses=False, dialect=args.dialect, plugins=False)
+            config.override(
+                run_dbt=False,
+                warehouses=False,
+                dialect=args.dialect,
+                plugins=False,
+                packages=not args.no_packages,
+            )
             config.repository = {
                 'url': f'{repository.url}/tree/{checkout.commit}{inside}',
                 'name': name,
@@ -965,6 +972,7 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
         (args.project_dir, '--project-dir'),
         (args.max_size is not None, '--max-size'),
         (args.timeout is not None, '--timeout'),
+        (args.no_packages, '--no-packages'),
     ):
         if given:
             console.error(f'{option} is for a pull request on GitHub; give its URL')
@@ -1033,7 +1041,10 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
             project = Project(fetched.root, plugins=False)
             with console.progress(f'Building {fetched.project} at {fetched.head[:7]}'):
                 project.build(
-                    run_dbt=False, warehouses=False, config=load_config(fetched.root, trusted=False)
+                    run_dbt=False,
+                    warehouses=False,
+                    packages=not args.no_packages,
+                    config=load_config(fetched.root, trusted=False),
                 )
             with console.progress(f'Comparing the meaning with {fetched.base[:7]}'):
                 result = review(
@@ -1771,6 +1782,12 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument('--no-dbt', action='store_true', help='never run dbt; use the artefacts in target/')
     build.add_argument('--no-warehouse', action='store_true', help='do not connect to any warehouse')
     build.add_argument(
+        '--no-packages',
+        action='store_true',
+        help='do not fetch the dbt packages a project without dbt_packages/ names (fetched for a '
+        'repository, and where [dbt] fetch_packages asks)',
+    )
+    build.add_argument(
         '--dialect', help='SQL dialect for sqlglot (default: from the dbt adapter or warehouse)'
     )
     build.add_argument('--strict', action='store_true', help='exit with status 1 if there are warnings')
@@ -2171,6 +2188,11 @@ def parser() -> argparse.ArgumentParser:
         type=int,
         metavar='SECONDS',
         help='with a pull request: the most time fetching and reviewing it may take (default: 600)',
+    )
+    reviewing.add_argument(
+        '--no-packages',
+        action='store_true',
+        help='with a pull request: do not fetch the dbt packages its project names',
     )
     reviewing.set_defaults(func=cmd_review, refresh=False, no_build=False)
 

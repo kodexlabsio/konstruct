@@ -6,7 +6,8 @@ of the user's own, and ``konstruct review`` a pull request (see
 without its file contents (a blobless partial clone, ``--filter=blob:none --no-checkout``) and
 check out only the dbt project's directory, so git fetches the contents of that directory alone. A
 build needs one commit, so its clone is also shallow. Nothing from the repository is run: no dbt,
-no package installation, no hook (a clone carries none), and Git LFS files stay pointers. The
+no ``dbt deps`` (:mod:`konstruct.inputs.packages` fetches the macros of the project's packages
+itself), no hook (a clone carries none), and Git LFS files stay pointers. The
 clone is bounded in size and time and removed afterwards.
 """
 
@@ -143,13 +144,22 @@ def protocols() -> list[str]:
 
 
 class Git:
-    """git in a clone, bounded by a deadline and by the size of the clone's directory."""
+    """git in a clone, bounded by a deadline and by the size of the clone's directory. ``options``
+    says how to allow more of each, for the messages, when a limit is reached."""
 
-    def __init__(self, directory: Path, max_bytes: int, deadline: float, label: str) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        max_bytes: int,
+        deadline: float,
+        label: str,
+        options: tuple[str, str] = ('--timeout', '--max-size'),
+    ) -> None:
         self.directory = directory
         self.max_bytes = max_bytes
         self.deadline = deadline
         self.label = label
+        self.options = options
         # None of the user's git configuration is read (the system's, the global one, or one the
         # environment gives), so a URL rewrite or credential helper there cannot change what is
         # fetched or send a credential with it. No prompt for a password (a private repository
@@ -204,13 +214,15 @@ class Git:
         return result
 
     def _over(self) -> str | None:
+        timeout, max_size = self.options
         if time.monotonic() > self.deadline:
-            return f'fetching {self.label} took too long; allow more time with --timeout'
+            return f'fetching {self.label} took too long' + (
+                f'; allow more time with {timeout}' if timeout else ''
+            )
         size = _size(self.directory)
         if size > self.max_bytes:
-            return (
-                f'{self.label} needs more than {self.max_bytes // 1_000_000} MB to fetch; '
-                'allow more with --max-size'
+            return f'{self.label} needs more than {self.max_bytes // 1_000_000} MB to fetch' + (
+                f'; allow more with {max_size}' if max_size else ''
             )
         return None
 
