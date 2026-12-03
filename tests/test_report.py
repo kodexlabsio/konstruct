@@ -69,3 +69,43 @@ def test_long_lists_are_cut() -> None:
     text = render(g)
     assert '- and 10 more' in text
     assert 'None.' in text
+
+
+def test_many_warnings_are_counted_by_kind_with_a_few_of_each() -> None:
+    """Hundreds of warnings are summarised: a count of each kind, then a few of each."""
+    from konstruct.interfaces.layout import Style
+    from konstruct.interfaces.render import build_lines
+
+    g = Graph()
+    g.warn('dbt: shop: built from files, without a catalog or a warehouse, so the column types are unknown')
+    for i in range(300):
+        g.warn(f'dbt model m{i:03}: SELECT * over relations with unknown columns: db.raw.r{i:03}')
+    for i in range(40):
+        g.warn(f'dbt model p{i:02}: could not parse models/p{i:02}.sql at line 3 (dialect bigquery)')
+    for i in range(7):
+        g.warn(f'dbt model f{i}: column lineage failed: not a query')
+    text = render(g)
+    section = text.split('## Warnings\n', 1)[1]
+    assert '348 warnings.' in section
+    assert '| SELECT * over relations with unknown columns | 300 |' in section
+    assert '| SQL that could not be parsed | 40 |' in section
+    assert '| Column lineage failed | 7 |' in section
+    assert '| dbt projects | 1 |' in section
+    assert '- dbt model m000: SELECT * over relations with unknown columns: db.raw.r000' in section
+    assert '- dbt model m005:' not in section
+    assert '- and 295 more (see graph.json)' in section
+    assert len(section.splitlines()) < 60
+    # The build's summary counts what REPORT.md does.
+    lines = build_lines(Style(), 'shop', [], {}, 0, 0, None, g.warnings, 'x', 'REPORT.md')
+    shown = '\n'.join(str(line) for line in lines)
+    assert 'and 343 more, counted by kind in REPORT.md and listed in graph.json' in shown
+
+
+def test_a_few_warnings_are_listed_whole() -> None:
+    g = graph()
+    g.warn('dbt model y: SELECT * over relations with unknown columns: db.raw.a')
+    section = render(g).split('## Warnings\n', 1)[1]
+    assert section.strip().splitlines() == [
+        '- dbt model x: column lineage failed',
+        '- dbt model y: SELECT * over relations with unknown columns: db.raw.a',
+    ]

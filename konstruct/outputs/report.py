@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,20 @@ from konstruct.core import jsonio
 from konstruct.core.graph import RELATION_KINDS, Graph, Node
 
 LIST_LIMIT = 50
+LISTED_WARNINGS = 10
+"""The most warnings REPORT.md lists whole; more are counted by kind, with a few of each."""
+EXAMPLES = 5
+"""The warnings of each kind REPORT.md shows when it counts them by kind."""
+
+# The kinds of warning, matched in order against the text after the input and the name it is about.
+WARNING_KINDS = (
+    (
+        'SELECT * over relations with unknown columns',
+        re.compile(r'SELECT \* over relations with unknown columns'),
+    ),
+    ('SQL that could not be parsed', re.compile(r'could not parse ')),
+    ('Column lineage failed', re.compile(r'column lineage failed', re.IGNORECASE)),
+)
 
 # Relations that are expected to have no upstream: data enters the stack here.
 ROOT_KINDS = frozenset({'source', 'seed'})
@@ -114,6 +129,45 @@ def _bullets(graph: Graph, nodes: Iterable[Node], detail: bool = True) -> list[s
     if len(items) > LIST_LIMIT:
         lines.append(f'- and {len(items) - LIST_LIMIT} more')
     return lines or ['None.']
+
+
+def warning_kind(warning: str) -> str:
+    """The kind of a build warning, as REPORT.md counts it: one of :data:`WARNING_KINDS`, else the
+    input it is about (``dbt projects`` for ``dbt: shop: ...``, ``ontology``), else ``Other``."""
+    for name, pattern in WARNING_KINDS:
+        if pattern.search(warning):
+            return name
+    head, colon, _ = warning.partition(': ')
+    if not colon:
+        return 'Other'
+    if head == 'dbt':
+        return 'dbt projects'
+    return head.split(' ')[0] if ' ' in head else head
+
+
+def warning_lines(warnings: list[str]) -> list[str]:
+    """The Warnings section's lines: each warning, or past :data:`LISTED_WARNINGS`, a count of
+    each kind (:func:`warning_kind`), most first, then the first few of each."""
+    if not warnings:
+        return ['None.']
+    if len(warnings) <= LISTED_WARNINGS:
+        return [f'- {w}' for w in warnings]
+    kinds: dict[str, list[str]] = {}
+    for warning in warnings:
+        kinds.setdefault(warning_kind(warning), []).append(warning)
+    ordered = sorted(kinds.items(), key=lambda item: (-len(item[1]), item[0]))
+    lines = [
+        f'{len(warnings)} warnings. graph.json lists them all.',
+        '',
+        '| Kind | Count |',
+        '|------|-------|',
+        *(f'| {name} | {len(found)} |' for name, found in ordered),
+    ]
+    for name, found in ordered:
+        lines += ['', f'### {name} ({len(found)})', '', *(f'- {w}' for w in found[:EXAMPLES])]
+        if len(found) > EXAMPLES:
+            lines.append(f'- and {len(found) - EXAMPLES} more (see graph.json)')
+    return lines
 
 
 def render(graph: Graph) -> str:
@@ -263,12 +317,7 @@ def render(graph: Graph) -> str:
         '## Warnings',
         '',
     ]
-    if graph.warnings:
-        lines += [f'- {w}' for w in graph.warnings[:200]]
-        if len(graph.warnings) > 200:
-            lines.append(f'- and {len(graph.warnings) - 200} more (see graph.json)')
-    else:
-        lines.append('None.')
+    lines += warning_lines(graph.warnings)
     return '\n'.join(lines) + '\n'
 
 

@@ -1861,7 +1861,14 @@ def build_lines(
             hanging=width + 6,
         )
     if len(warnings) > 5:
-        lines.append(Text(' ' * (width + 4), (f'and {len(warnings) - 5} more in {report}', 'dim')))
+        from konstruct.outputs.report import LISTED_WARNINGS
+
+        where = (
+            f' in {report}'
+            if len(warnings) <= LISTED_WARNINGS
+            else f', counted by kind in {report} and listed in graph.json'
+        )
+        lines.append(Text(' ' * (width + 4), (f'and {len(warnings) - 5} more{where}', 'dim')))
     lines += pairs(style, [('wrote', wrote)], width=width)
     if findings is not None and (findings.findings or findings.notes):
         lines += [blank(), *findings_lines(findings, style)]
