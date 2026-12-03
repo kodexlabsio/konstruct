@@ -1,3 +1,23 @@
+## v0.13.40 (2026-12-03)
+
+### Feat
+
+- **dbt**: Fetch the dbt packages of a project built without them
+
+### Fix
+
+- **dbt**: Name a packages file that is not YAML on one line
+- **dbt**: Fetch only a package's macros, whatever its folders of macros are named
+- **dbt**: Fetch no package whose URL could carry a credential, and show none git quotes
+- **dbt**: Fetch a build's dbt packages within one bound, and name what cannot be read
+- **dbt**: Leave out a package named like a macro of the project or a name dbt gives
+- **dbt**: Read one dbt package named twice as one, not as two of one name
+- **cli**: Render a pull request's changed models with the packages its build fetched
+- **dbt**: Fetch dbt packages from known hosts within bounds, and keep one of each name
+- **dbt**: Reach a package's macros by its name alone, as dbt does
+- **cli**: Fetch with an empty home so git sends no credential from the user's netrc
+- **dbt**: Dispatch a package's macros as dbt does and read its generic tests
+
 ## v0.13.39 (2026-12-03)
 
 ### Feat
