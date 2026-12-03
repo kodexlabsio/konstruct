@@ -2,7 +2,7 @@
 
 | File | Contents |
 |------|----------|
-| `graph.json` | Nodes (`source`, `table`, `column`, `model`, `seed`, `snapshot`, `file`, `dag`, `task`, `test`, `exposure`, `term`) and edges (below), with descriptions, types, file paths and the inputs each came from |
+| `graph.json` | Nodes (`source`, `table`, `column`, `model`, `seed`, `snapshot`, `file`, `dag`, `task`, `test`, `exposure`, `term`) and edges (below), with descriptions, types, file paths and the inputs each came from; for a build of a repository on GitHub, `meta.repository` names it (`url`, its tree at the commit, `name`, `ref`, `commit` and `project`, the dbt project's directory) |
 | `REPORT.md` | Summary and coverage, the most queried columns (with usage on), business terms, the most used columns, orphans, untested models, columns with no lineage, columns documented in dbt but missing from the warehouse, and warnings |
 | `BRIEF.md` | The project's business terms for coding agents, each with the SQL that computes it where the definition says how, its required filters, grain and unit, the columns that hold it and those that must not be used for it (see [The Business Definitions Brief](../guide/agents.md#the-business-definitions-brief)) |
 | `ontology.yml` | The entities, measures, relationships and rules derived from the graph, each with its confidence (see [The Ontology](../guide/ontology.md)); `konstruct verify` refreshes its verified counts and checks its keys and relationships |

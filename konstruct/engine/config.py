@@ -317,6 +317,11 @@ class Config:
     governance_from: Path | None = None
     """The graph.json whose warehouse tags and masking policies a build from files alone keeps:
     by default the one it replaces; for a copy of the graph, such as the gate's, the project's."""
+    repository: dict[str, Any] | None = None
+    """The repository on GitHub a temporary clone of the project was fetched from (its ``url``,
+    ``name``, ``ref``, ``commit`` and ``project``), for ``konstruct build OWNER/REPO``: recorded
+    in graph.json as ``meta.repository``, and the inputs of such a graph are not watched, as the
+    clone is removed once it is built."""
     options: dict[str, Any] = field(default_factory=dict)
     """Build options given on the command line or to :meth:`konstruct.Project.build`, which apply
     to every repository built into the graph, not only this one."""

@@ -16,7 +16,8 @@ import pytest
 
 from konstruct.interfaces import pull_request
 from konstruct.interfaces.cli import main
-from konstruct.interfaces.pull_request import PullRequest, PullRequestError, choose, fetch, parse
+from konstruct.interfaces.github import FetchError
+from konstruct.interfaces.pull_request import PullRequest, choose, fetch, parse
 from tests.test_history import commit, git
 
 PROJECT = """name: shop
@@ -50,7 +51,7 @@ def github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     of its own, so what a review leaves behind can be seen."""
     served = tmp_path / 'github'
     served.mkdir()
-    monkeypatch.setattr(pull_request, 'SITE', served.as_uri())
+    monkeypatch.setattr('konstruct.interfaces.github.SITE', served.as_uri())
     monkeypatch.setattr(pull_request, '_api', _offline)
     scratch = tmp_path / 'tmp'
     scratch.mkdir()
@@ -253,12 +254,12 @@ def test_the_clone_is_bounded_in_size_and_time(tmp_path: Path, github: Path) -> 
     _served(tmp_path, github)
     pull = PullRequest('acme', 'shop', 7)
     with (
-        pytest.raises(PullRequestError, match=r'needs more than 0 MB to fetch; allow more with --max-size'),
+        pytest.raises(FetchError, match=r'needs more than 0 MB to fetch; allow more with --max-size'),
         fetch(pull, max_size=0),
     ):
         pass
     with (
-        pytest.raises(PullRequestError, match=r'took too long; allow more time with --timeout'),
+        pytest.raises(FetchError, match=r'took too long; allow more time with --timeout'),
         fetch(pull, timeout=0),
     ):
         pass
@@ -304,11 +305,9 @@ def test_the_project_whose_sql_changes_most_is_reviewed() -> None:
     assert choose(projects, changed, 'c/', pull) == ('c', ['a/b'])
     assert choose(projects, ['top.sql'], None, pull) == ('.', [])
     assert choose(['a'], ['a/dbt_packages/p/models/x.sql', 'a/models/m.sql'], None, pull) == ('a', [])
-    with pytest.raises(PullRequestError, match='changes no SQL file of the dbt project in a'):
+    with pytest.raises(FetchError, match='changes no SQL file of the dbt project in a'):
         choose(projects, changed, 'a', pull)
-    with pytest.raises(
-        PullRequestError, match='changes no SQL file of a dbt project; its dbt projects are in a'
-    ):
+    with pytest.raises(FetchError, match='changes no SQL file of a dbt project; its dbt projects are in a'):
         choose(['a'], ['b/x.sql'], None, pull)
 
 
