@@ -629,9 +629,9 @@ impl Renderer {
         );
         add(
             "return",
-            native("return", |_, args, kwargs| {
+            native("return", |call, args, kwargs| {
                 let bound = bind("return", &["value"], 1, args, kwargs)?;
-                Ok(bound[0].cloned().unwrap_or(Value::None))
+                call.give_back(bound[0].cloned().unwrap_or(Value::None))
             }),
         );
         add("log", native("log", |_, _, _| Ok(Value::from(""))));

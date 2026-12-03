@@ -21,6 +21,7 @@ from jinja2 import Undefined, nodes
 from jinja2.exceptions import TemplateError
 from jinja2.ext import Extension
 from jinja2.parser import Parser
+from jinja2.runtime import Context, Macro
 from jinja2.sandbox import SandboxedEnvironment
 
 _SET = re.compile(r'^\s*\{%-?\s*(set|do)\b')
@@ -76,6 +77,37 @@ class _Lenient(Undefined):
 
     def __bool__(self) -> bool:
         return False
+
+
+class _Return(Exception):
+    """dbt's ``return(value)`` unwinding to the call of the macro it is in."""
+
+    def __init__(self, value: Any) -> None:
+        super().__init__()
+        self.value = value
+
+
+class _Environment(SandboxedEnvironment):
+    """The sandbox, with dbt's ``return``: a macro's call evaluates to the value ``return`` gives,
+    as dbt's macro calls do, and outside a macro ``return`` is its value."""
+
+    calls = 0
+
+    def call(self, __context: Context, __obj: Any, *args: Any, **kwargs: Any) -> Any:
+        if not isinstance(__obj, Macro):
+            return super().call(__context, __obj, *args, **kwargs)
+        self.calls += 1
+        try:
+            return super().call(__context, __obj, *args, **kwargs)
+        except _Return as returned:
+            return returned.value
+        finally:
+            self.calls -= 1
+
+    def give_back(self, value: Any) -> Any:
+        if self.calls:
+            raise _Return(value)
+        return value
 
 
 class _Namespace:
@@ -368,7 +400,7 @@ class Renderer:
     ) -> None:
         self.manifest = manifest
         self.adapter_type = adapter_type or manifest.get('metadata', {}).get('adapter_type') or 'default'
-        self.env = SandboxedEnvironment(undefined=_Lenient, extensions=['jinja2.ext.do', _Test])
+        self.env = _Environment(undefined=_Lenient, extensions=['jinja2.ext.do', _Test])
         self.relations: dict[str, str] = {}
         self.by_package: dict[tuple[str, str], str] = {}
         for node in manifest.get('nodes', {}).values():
@@ -448,7 +480,7 @@ class Renderer:
             'execute': False,
             'run_query': lambda *a, **k: empty,
             'load_result': lambda *a, **k: empty,
-            'return': lambda value: value,
+            'return': self.env.give_back,
             'log': lambda *a, **k: '',
             'exceptions': empty,
             'this': empty,
