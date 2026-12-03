@@ -344,6 +344,10 @@ class RelationChange:
     read: bool = False
     """Whether something downstream reads the relation (it feeds another relation or an exposure),
     so a column it removes can break something."""
+    before: StatementLineage | None = field(default=None, repr=False, compare=False)
+    """The statement that writes the relation at the base, as its file there reads, when it could
+    be read: how its joins and rows were made before, which the review compares the head's with.
+    Not part of :meth:`Diff.to_dict`."""
 
     @property
     def changed(self) -> bool:
@@ -1308,6 +1312,7 @@ def compare_model(
         )
         change.note = f'could not compare the {side} version: {reason}'
         change.unread['base' if side == 'before' else 'head'] = reason
+    change.before = statements.get('before')
     if change.unread:
         # A version that cannot be read has unknown columns, not none: nothing is removed or added.
         return change

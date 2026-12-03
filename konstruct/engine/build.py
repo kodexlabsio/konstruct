@@ -73,7 +73,7 @@ log = logging.getLogger(__name__)
 progress = logging.getLogger('konstruct.progress')
 """Counts within a stage (``12 of 40 models``), for the CLI's spinner; quieter than ``log``."""
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 BUILTIN_COUNTS = frozenset(
     {
@@ -220,6 +220,12 @@ class _Shape:
     nullable: dict[str, str] = field(default_factory=dict)
     read_before: dict[str, list[str]] = field(default_factory=dict)
     star_reads: dict[str, list[str]] = field(default_factory=dict)
+    keyed_joins: list[dict[str, Any]] = field(default_factory=list)
+    """The left joins that keep every row once (``StatementLineage.keyed_joins``), with the
+    conditions by text: those of a relation one statement writes alone, as another statement's
+    rows are not joined so."""
+    makes_rows: bool = False
+    """Whether a statement selects a set-returning function (``StatementLineage.makes_rows``)."""
 
     def read(self, statement: StatementLineage) -> None:
         for key, side in statement.nullable.items():
@@ -616,7 +622,16 @@ class Builder:
         shape = self.written.get(target.id)
         if shape is None:
             shape = self.written[target.id] = _Shape(set(statement.conditions), held, readings)
+            shape.keyed_joins = [
+                {
+                    'conditions': {statement.conditions[i] for i in join['conditions']},
+                    'keys': {statement.conditions[i] for i in join['keys']},
+                    'columns': list(join['columns']),
+                }
+                for join in statement.keyed_joins
+            ]
         else:
+            shape.keyed_joins = []
             shape.conditions |= set(statement.conditions)
             # A column one of the statements does not write holds nothing on the rows of that one.
             shape.held = {n: shape.held.get(n, set()) & held.get(n, set()) for n in {*shape.held, *held}}
@@ -625,6 +640,7 @@ class Builder:
                 for n in {*shape.readings, *readings}
             }
         shape.aggregates |= set(statement.aggregated)
+        shape.makes_rows |= statement.makes_rows
         for name, found in shaped.items():
             shape.shaped.setdefault(name, set()).update(found)
         shape.read(statement)
@@ -643,6 +659,22 @@ class Builder:
             target.attrs['conditions'] = conditions
         else:
             target.attrs.pop('conditions', None)
+        keyed = [
+            {
+                'conditions': [i for i, text in enumerate(conditions) if text in join['conditions']],
+                'keys': [i for i, text in enumerate(conditions) if text in join['keys']],
+                'columns': join['columns'],
+            }
+            for join in shape.keyed_joins
+        ]
+        if keyed:
+            target.attrs['keyed_joins'] = keyed
+        else:
+            target.attrs.pop('keyed_joins', None)
+        if shape.makes_rows:
+            target.attrs['makes_rows'] = True
+        else:
+            target.attrs.pop('makes_rows', None)
         for column in self.graph.columns_of(target.id):
             for attr in ('row_conditions', 'shaped_by', 'row_reading', 'aggregates_rows'):
                 column.attrs.pop(attr, None)

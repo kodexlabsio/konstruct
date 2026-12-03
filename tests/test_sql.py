@@ -3451,3 +3451,70 @@ def test_a_statement_that_reads_a_relation_past_the_limit_is_not_analysed() -> N
     ]
     assert not found.expressions
     assert not one(_diamond(11), schema=schema).errors  # 2,048 readings, which main analysed in 1 s
+
+
+_GROUPED = 'select customer_id, sum(amount) as total from db.main.orders WHERE group by customer_id'
+_TOTALS = f'with t as ({_GROUPED})\n'
+
+
+def _keyed(sql: str) -> list[list[str]]:
+    """The columns of each join ``sql`` records as keeping every row once."""
+    return [join['columns'] for join in one(sql.replace('WHERE ', '')).keyed_joins]
+
+
+def test_a_left_join_to_a_grouping_by_its_key_keeps_each_row_once() -> None:
+    """A left join to a query grouped by the columns its ON sets equal to a column of the other side,
+    as they are or both cast to text, keeps each row once, and is recorded with the columns read
+    from it. Nothing after it may merge or match rows by their values: a UNION that removes
+    duplicates, an EXCEPT or an INTERSECT, ALL or not, in the query, in a CTE that reads it or after a
+    subquery it is in. A UNION ALL keeps every row. A collation or a cast to a number can match two
+    keys to one row, and so can a key computed on the other side."""
+    joined = f'{_TOTALS}select c.id, t.total from db.main.customers c left join t on ON\n'
+    assert _keyed(joined.replace('ON', 't.customer_id = c.id')) == [['total']]
+    assert _keyed(joined.replace('ON', 'c.id = t.customer_id')) == [['total']]
+    assert _keyed(joined.replace('ON', 'cast(t.customer_id as varchar) = cast(c.id as varchar)')) == [
+        ['total']
+    ]
+    for on in (
+        't.customer_id = c.id collate nocase',
+        't.customer_id collate nocase = c.id',
+        'cast(t.customer_id as int) = c.id',
+        'cast(t.customer_id as varchar) = c.id',
+        't.customer_id = c.id + 1',
+        't.customer_id = 1',
+    ):
+        assert _keyed(joined.replace('ON', on)) == [], on
+    kept = joined.replace('ON', 't.customer_id = c.id').rstrip()
+    for grouping in ('rollup (customer_id)', 'cube (customer_id)', 'grouping sets ((customer_id), ())'):
+        assert _keyed(kept.replace('group by customer_id', f'group by {grouping}')) == [], grouping
+    for grouping, dialect in (('with rollup', 'mysql'), ('with totals', 'clickhouse')):
+        rolled = kept.replace('WHERE group by customer_id', f'group by customer_id {grouping}')
+        assert one(rolled.replace('::varchar', ''), dialect=dialect).keyed_joins == [], grouping
+        assert one(rolled.replace(f' {grouping}', ''), dialect=dialect).keyed_joins, grouping
+    assert _keyed(f'{kept} union all select 1, 2') == [['total']]
+    for tail in (
+        'union select 1, 2',
+        'except select 1, 2',
+        'except all select 1, 2',
+        'intersect select 1, 2',
+        'intersect all select 1, 2',
+    ):
+        assert _keyed(f'{kept} {tail}') == [], tail
+    inner = kept.removeprefix(_TOTALS).replace('left join t', f'left join ({_GROUPED}) t')
+    assert _keyed(inner) == [['total']]
+    assert _keyed(f'select * from ({inner}) j union select 1, 2') == []
+    assert (
+        _keyed(f'{_TOTALS[:-2]}, j as ({kept[len(_TOTALS) :]} union select 1, 2) select id, total from j')
+        == []
+    )
+    assert (
+        _keyed(f'{_TOTALS[:-2]}, j as ({kept[len(_TOTALS) :]}) select id, total from j union select 1, 2')
+        == []
+    )
+    assert (
+        _keyed(
+            f'{_TOTALS[:-2]}, j as ({kept[len(_TOTALS) :]}), k as (select id, total from j union select 1, 2)\n'
+            'select id, total from k'
+        )
+        == []
+    )
