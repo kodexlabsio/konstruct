@@ -3076,6 +3076,21 @@ def test_a_self_join_through_a_union_prints_which_reading_each_part_reads(ctes: 
     assert not any(re.search(r'(?<![\w"])[abqr]\.', text) for text in _printed(one_way, unknown)[1].values())
 
 
+@pytest.mark.parametrize('dialect', [None, 'duckdb', 'postgres', 'snowflake'])
+def test_a_quoted_name_with_no_characters_is_an_empty_string(dialect: str | None) -> None:
+    """BigQuery writes the empty string ``""``, which other dialects would read as a quoted name
+    with no characters, a name no dialect accepts: a dbt project read with no adapter known lost
+    the lineage of every column of a model that compares a column with ``""``."""
+    sql = (
+        'with e as (select * from raw.t), l as (select * from e qualify dense_rank() over (order by ts desc) = 1), '
+        's as (select nullif(trim(a), "") as a from l) select * from s'
+    )
+    result = one(sql, dialect=dialect, schema={'raw.t': {'a': 'UNKNOWN', 'ts': 'UNKNOWN'}}, guessed=['raw.t'])
+    assert result.errors == []
+    assert [s.column for s in result.columns['a']] == ['a']
+    assert "''" in result.expressions['a']
+
+
 @pytest.mark.xfail(
     strict=True,
     reason=(
