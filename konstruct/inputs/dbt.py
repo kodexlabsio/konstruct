@@ -628,6 +628,11 @@ def load(
         dispatch=dispatch_order(root),
     )
     models = [ModelSql(*row) for row in found['models']]
+    for name in found['package_clashes']:
+        graph.warn(
+            f'dbt: {project.name}: the dbt package {name} is named like a name every model sees '
+            '(a name of dbt or Jinja, or the project), so its macros are not used'
+        )
     if found['run_hooks']:
         # on-run-start and on-run-end: SQL dbt runs around the build, which can change any table.
         graph.meta.setdefault('dbt_run_hooks', {})[project.name] = found['run_hooks']

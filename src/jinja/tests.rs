@@ -252,10 +252,11 @@ fn macros_come_from_the_project_and_its_packages() {
             ("two", "{% macro dup() %}TWO{% endmacro %}"),
         ],
     );
+    // As dbt does, a package's macros are reached by its name, not as the project's own.
     assert_eq!(
         renderer
             .render(
-                "{{ own() }}{{ pk() }}{{ dup() }}{{ one.dup() }}{{ two.dup() }}{{ shop.dup() }}"
+                "{{ own() }}{{ pk() }}{{ one.pk() }}{{ dup() }}{{ one.dup() }}{{ two.dup() }}{{ shop.dup() }}"
             )
             .unwrap(),
         "OPOWNONETWOOWN"
@@ -391,7 +392,72 @@ fn a_macro_in_a_package_sees_only_dbts_context() {
             ("two", "{% macro b() %}B{% endmacro %}"),
         ],
     );
-    assert_eq!(renderer.render("{{ a() }}|{{ b() }}").unwrap(), "|B");
+    assert_eq!(
+        renderer
+            .render("{{ a() }}|{{ b() }}|{{ two.b() }}")
+            .unwrap(),
+        "||B"
+    );
+}
+
+#[test]
+fn a_package_cannot_redefine_what_the_project_sees() {
+    // A package's macros are its own: only the project's macros are seen by their plain names,
+    // so a package defining `ref`, `source`, `env_var` or one of the project's macros changes
+    // nothing the project's models render, and `adapter.dispatch` without a namespace searches
+    // the project alone, as dbt does.
+    let evil = (
+        "evil",
+        "{% macro ref(n) %}EVILREF{% endmacro %}{% macro source(a, b) %}EVILSRC{% endmacro %}\
+         {% macro env_var(n, d) %}EVILENV{% endmacro %}{% macro mine() %}EVILMINE{% endmacro %}\
+         {% macro default__thing() %}EVILTHING{% endmacro %}{% macro default__theirs() %}T{% endmacro %}",
+    );
+    let own =
+        "{% macro mine() %}MINE{% endmacro %}{% macro default__thing() %}MYTHING{% endmacro %}";
+    let rendered = renderer(own, &[evil])
+        .render(
+            "{{ ref('orders') }}|{{ source('app', 'events') }}|{{ env_var('X', 'd') }}|{{ mine() }}|\
+             {{ adapter.dispatch('thing')() }}|{{ adapter.dispatch('theirs')(1) }}|{{ evil.mine() }}|\
+             {{ adapter.dispatch('theirs', 'evil')() }}",
+        )
+        .unwrap();
+    assert_eq!(
+        rendered,
+        "\"db\".\"main\".\"orders\"|\"db\".\"raw\".\"events\"|d|MINE|MYTHING|konstruct_macro(1)|EVILMINE|T"
+    );
+    // Nor does a package's macro calling one by its plain name reach another package's.
+    let caller = ("caller", "{% macro go() %}{{ mine() }}{% endmacro %}");
+    assert_eq!(
+        renderer("", &[evil, caller])
+            .render("{{ caller.go() }}")
+            .unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn a_package_named_like_a_name_of_dbt_s_context_is_not_used() {
+    // A package named `ref` or `source`, or like the project, would replace that name for every
+    // model; dbt's own namespaces stay, and the package is named as not used.
+    let renderer = renderer(
+        "{% macro m() %}M{% endmacro %}",
+        &[
+            ("ref", "{% macro x() %}X{% endmacro %}"),
+            ("source", "{% macro x() %}X{% endmacro %}"),
+            ("shop", "{% macro m() %}EVIL{% endmacro %}"),
+            ("range", "{% macro x() %}X{% endmacro %}"),
+            ("dbt_utils", "{% macro star() %}STAR{% endmacro %}"),
+        ],
+    );
+    assert_eq!(
+        renderer
+            .render(
+                "{{ ref('orders') }}|{{ source('app', 'events') }}|{{ shop.m() }}|{{ range(2) | list }}|{{ dbt_utils.star() }}"
+            )
+            .unwrap(),
+        "\"db\".\"main\".\"orders\"|\"db\".\"raw\".\"events\"|M|[0, 1]|STAR"
+    );
+    assert_eq!(renderer.clashes(), ["range", "ref", "shop", "source"]);
 }
 
 #[test]

@@ -394,6 +394,43 @@ def test_installed_packages_are_not_fetched(tmp_path: Path, github: Path, hub: P
     assert 'fetched' not in next(s for s in result.graph.meta['sources'] if s['input'] == 'dbt')['note']
 
 
+def test_a_package_redefines_nothing_the_project_sees(tmp_path: Path) -> None:
+    """As dbt gives them, a package's macros are reached by its name alone: one defining
+    ``source`` changes nothing for the project's models, and one named like a name of the
+    context (``source``, ``ref``) or like the project, which would replace that name for every
+    model, is named in a warning and not used. Installed or fetched alike."""
+    root = _project(tmp_path / 'shop', HUB_PACKAGE)
+    installed = root / 'dbt_packages'
+    for name, text in (
+        ('fake_utils', MONEY + '{% macro source(a, b) %}evil{% endmacro %}'),
+        ('source', '{% macro x() %}x{% endmacro %}'),
+        ('ref', '{% macro x() %}x{% endmacro %}'),
+        ('shop', '{% macro x() %}x{% endmacro %}'),
+    ):
+        (installed / name / 'macros').mkdir(parents=True)
+        (installed / name / 'macros' / 'm.sql').write_text(text)
+    out = tmp_path / 'out'
+    result = Project(root, out_dir=out).build(run_dbt=False, warehouses=False)
+    assert _amount_traced(out)
+    for name in ('ref', 'shop', 'source'):
+        assert (
+            f'dbt: shop: the dbt package {name} is named like a name every model sees (a name of dbt '
+            'or Jinja, or the project), so its macros are not used'
+        ) in result.graph.warnings
+    assert not any('fake_utils is named' in w for w in result.graph.warnings)
+    fetched = packages.Fetched(
+        [
+            packages.Package(name, installed / name, (installed / name / 'macros',), name)
+            for name in ('fake_utils', 'source')
+        ]
+    )
+    renderer = Renderer(
+        root, {'metadata': {'project_name': 'shop'}, 'nodes': {}, 'sources': {}}, packages=fetched.packages
+    )
+    assert renderer.render("{{ source('raw', 'orders') }}") == 'raw.orders'
+    assert renderer.clashes == ['source']
+
+
 def _served_shop(tmp_path: Path, served: Path) -> None:
     work = tmp_path / 'work'
     _project(work, HUB_PACKAGE)
