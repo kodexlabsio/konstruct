@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from konstruct.core.graph import Graph, Node
 
@@ -45,8 +45,10 @@ if TYPE_CHECKING:
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
     from konstruct.analysis.gate import Gate
+    from konstruct.analysis.lock import Pinner
     from konstruct.analysis.release_notes import Change
     from konstruct.analysis.verify import Engine
+    from konstruct.core.sql import StatementLineage
     from konstruct.inputs.packages import Package
     from konstruct.semantics.ontology import Ontology
     from konstruct.semantics.world_facts import WorldChange
@@ -1533,6 +1535,19 @@ def review(
     # only because of how it was read, and is left out.
     reached = _indirect(changed, {_path(n) for n in altered.values()})
     renames = _renamed_models(root, graph, changed, base_ref, head or 'HEAD')
+    from konstruct.analysis.lock import Pinner
+
+    head_side = _Head(
+        Pinner(graph, Path(str(graph.meta.get('root') or root)), None),
+        frozenset(
+            column.id
+            for relation in changed.relations
+            if relation.node_id in graph.nodes
+            for change in relation.columns
+            if change.change == 'added' and (column := graph.column(str(relation.node_id), change.column))
+        ),
+        {str(relation.node_id): relation.before for relation in changed.relations if relation.node_id},
+    )
     for item in world:
         if item.kind == 'metric' and item.status == 'removed' and (item.before or {}).get('proposed'):
             # A number Konstruct no longer proposes whose column is still there was not compared.
@@ -1543,7 +1558,7 @@ def review(
                     'is still there, so it was not checked'
                 )
         meaning = _meaning(
-            graph, item, altered, dialect if isinstance(dialect, str) else None, changed, renames
+            graph, item, altered, dialect if isinstance(dialect, str) else None, changed, renames, head_side
         )
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
@@ -1839,10 +1854,12 @@ def _meaning(
     dialect: str | None,
     changed: Diff | None = None,
     renames: dict[str, str] | None = None,
+    head: _Head | None = None,
 ) -> MeaningChange | None:
     """``change`` as a change of meaning, or None when it is not one: not a metric, a metric
     added, or one whose changed facts say nothing of what it means. ``renames`` names each model
-    the change renames word for word by its new name (:func:`_renamed_models`)."""
+    the change renames word for word by its new name (:func:`_renamed_models`); ``head`` is
+    what the review composes conditions with at the head (:class:`_Head`)."""
     from konstruct.analysis.english import Plain
 
     facts = change.facts
@@ -1876,8 +1893,8 @@ def _meaning(
         held = [str(c) for c in facts.get('columns') or []]
         # A left join to one row per key, added or taken away, keeps the rows of the number.
         was, now = (
-            {**was, 'rows': _without_kept_joins(graph, now.get('rows'), was.get('rows'), held)},
-            {**now, 'rows': _without_kept_joins(graph, was.get('rows'), now.get('rows'), held)},
+            {**was, 'rows': _without_kept_joins(graph, now.get('rows'), was.get('rows'), held, head)},
+            {**now, 'rows': _without_kept_joins(graph, was.get('rows'), now.get('rows'), held, head)},
         )
     if change.status != 'removed':
         fields = [
@@ -2288,23 +2305,39 @@ def _condition_key(condition: str, renumbered: Collection[str] = frozenset()) ->
     return f'{label}{colon}{body}'
 
 
-def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None = None) -> list[str]:
+class _Head(NamedTuple):
+    """What the review composes a number's conditions with at the head, beyond the graph."""
+
+    pinner: Pinner
+    """Composes the graph's conditions down to source, as a number's pin does."""
+    added: frozenset[str]
+    """The ids of the columns the change adds to a relation."""
+    before: Mapping[str, StatementLineage | None]
+    """By the id of each relation whose file the change alters, the statement that wrote it at the
+    base, or None where there was none that could be read."""
+
+
+def _without_kept_joins(
+    graph: Graph, was: Any, now: Any, held: list[str] | None = None, head: _Head | None = None
+) -> list[str]:
     """The conditions ``now`` less those of a left join only ``now`` makes to a relation unique
     on the columns it is joined by, which keeps every row it is joined to and so changes no
     number's rows: its ON, the join itself, the grouping or the first-row QUALIFY that makes it
     unique, and the joined relation's own filters, which leave out rows of it, never of the left
-    side. ``held`` names the columns that hold the number, whose relation's conditions say whether
-    a CTE it joins keeps one row per key. Called with the sides the other way round, it gives the
-    base's conditions less a kept join only the base makes."""
+    side; and those only ``now`` makes inside a query a model left joins keeping each row once,
+    whose values the number does not read (:func:`_kept_inside`), which needs ``head``, the head's
+    as it is whichever side is ``now``. ``held`` names the columns that hold the number, whose
+    relation's conditions say whether a CTE it joins keeps one row per key. Called with the sides
+    the other way round, it gives the base's conditions less a kept join only the base makes."""
     rows = [str(r) for r in now or []]
     renumbered = _renumbered(was, now)
     old = set(_condition_keys(was, renumbered))
     # A join is new when it reads differently once readings are renumbered; which relation it
     # joins, and what of it is kept, is told by the conditions as each reading writes them.
     added = {_condition_key(r): r for r in rows if (k := _condition_key(r, renumbered)) and k not in old}
-    joined = [k.partition(': ')[2] for k in added if k.startswith('LEFT JOIN: ')]
-    if not joined:
+    if not added:
         return rows
+    joined = [k.partition(': ')[2] for k in added if k.startswith('LEFT JOIN: ')]
     keys = set(_condition_keys(rows))
     unique: set[str] | None = None
     dropped: set[str] = set()
@@ -2356,7 +2389,162 @@ def _without_kept_joins(graph: Graph, was: Any, now: Any, held: list[str] | None
         # The joined relation's own filters, composed down to source, leave out rows of it alone.
         bodies = _bodies(_joined_conditions(graph, relation, pairs))
         dropped |= {k for k in added if k.partition(': ')[2] in bodies}
+    if set(added) - dropped and held and head is not None:
+        dropped |= _kept_inside(graph, set(added) - dropped, set(_condition_keys(was)), held, head)
     return [r for r in rows if _condition_key(r) not in dropped]
+
+
+def _kept_inside(graph: Graph, added: set[str], old: set[str], held: list[str], head: _Head) -> set[str]:
+    """The conditions among ``added`` (as :func:`_condition_key` gives them, ``old`` being the
+    other side's) of a query a model left joins keeping each of its rows once (the model's
+    ``keyed_joins``), where the number the columns ``held`` name reads none of the columns the
+    model reads from that query: not in its value, nor through any condition on the way to it, such
+    as a filter on whether a row was found, a CASE over it or a later join on its value. The query's
+    conditions then decide only values the number never reads, as long as the join kept each row
+    once at the other side too: there its grouping and ON read as they do here and the base's SQL
+    of the model recorded the same join as kept (:func:`_keyed_before`), or the join is new, with an
+    ON the other side does not make, and every column read from it is new. Otherwise the join may
+    have repeated rows before (a query grouped only now). A condition another model on the number's
+    way, or the model outside the query, composes alike is that one's too."""
+    owners = [n for n in graph.relations() if n.attrs.get('keyed_joins')]
+    if not owners:
+        return set()
+    pinner = head.pinner
+    reached, relations = _reached(graph, pinner, held)
+    # A column with no formula (a Python model, or SQL that could not be read) may read anything of
+    # what its model reads.
+    opaque = {
+        parent.id
+        for i in reached
+        if (node := graph.nodes.get(i)) is not None
+        and pinner.opaque(node)
+        and (parent := graph.parent_of(node)) is not None
+    }
+
+    def composed(owner: Node, text: str) -> set[str]:
+        return {_condition_key(c) for c in pinner.condition(owner, text)[0]}
+
+    found: set[str] = set()
+    for owner in owners:
+        if owner.id not in relations:
+            continue
+        conditions = [str(c) for c in owner.attrs.get('conditions') or []]
+        for join in owner.attrs['keyed_joins']:
+            inside = set(join['conditions'])
+            mine = {k for i in inside for k in composed(owner, conditions[i])}
+            if not mine & added:
+                continue
+            keying = {i: composed(owner, conditions[i]) for i in join['keys']}
+            on = {k for i, keys in keying.items() if conditions[i].startswith('LEFT JOIN') for k in keys}
+            names = {str(c).lower() for c in join['columns']}
+            columns = {c.id for c in graph.columns_of(owner.id) if c.name.lower() in names}
+            alike = all(keys <= old for keys in keying.values()) and _keyed_before(owner, join, head)
+            new = (
+                bool(columns) and columns <= head.added and not on & old and _keyed_before(owner, None, head)
+            )
+            after = _downstream(graph, owner.id)
+            if (
+                not (alike or new)
+                or columns & reached
+                or opaque & after
+                or _rows_made(graph, relations & after, names)
+            ):
+                continue
+            others = {
+                k
+                for relation in relations
+                if relation in graph.nodes
+                for i, text in enumerate(graph.nodes[relation].attrs.get('conditions') or [])
+                if relation != owner.id or i not in inside
+                for k in composed(graph.nodes[relation], str(text))
+            }
+            found |= (mine & added) - others
+    return found
+
+
+def _keyed_before(owner: Node, join: Mapping[str, Any] | None, head: _Head) -> bool:
+    """Whether the base's SQL of ``owner`` made no rows with a set-returning function and, given a
+    join of its ``keyed_joins``, recorded a join alike that kept each row once: grouped and joined
+    by the same conditions. Its grouping and ON reading alike is not enough: the same text can be
+    of a query that repeats its rows (two branches of a UNION ALL, an UNNEST beside the grouping).
+    A relation whose file the change does not alter was written as it is."""
+    if owner.id not in head.before:
+        return True
+    statement = head.before[owner.id]
+    if statement is None or statement.makes_rows:
+        return False
+    if join is None:
+        return True
+    from konstruct.core.sql import canonical_condition
+
+    conditions = [str(c) for c in owner.attrs.get('conditions') or []]
+    keys = {canonical_condition(conditions[i]) for i in join['keys']}
+    return any(
+        {canonical_condition(statement.conditions[i]) for i in kept['keys']} == keys
+        for kept in statement.keyed_joins
+    )
+
+
+def _reached(graph: Graph, pinner: Pinner, held: list[str]) -> tuple[set[str], set[str]]:
+    """The ids of the columns a number held in the columns ``held`` names is computed from or its
+    rows are decided by, on the way to source, as its pin walks them, and of the relations those
+    are of (:meth:`konstruct.analysis.lock.Pinner.following`). A relation reached as a whole adds
+    the columns its conditions read, not its own."""
+    from konstruct.analysis.query import QueryError, resolve_one
+
+    pending: list[Node] = []
+    for label in held:
+        found = _column_id(graph, label) if label.count('.') >= 3 else None
+        if found is None:
+            try:
+                found = resolve_one(graph, label).id
+            except QueryError:
+                continue
+        pending.append(graph.nodes[found])
+    seen = {n.id for n in pending}
+    relations: set[str] = set()
+    while pending:
+        owner, following = pinner.following(pending.pop())
+        if owner is not None:
+            relations.add(owner)
+        for target, _, _ in following:
+            if target.id not in seen:
+                seen.add(target.id)
+                pending.append(target)
+    return {i for i in seen if (n := graph.nodes.get(i)) is not None and n.kind == 'column'}, relations
+
+
+def _downstream(graph: Graph, relation: str) -> set[str]:
+    """The ids of the relations built from ``relation``, directly or through others: only their
+    values and rows can follow its values."""
+    found: set[str] = set()
+    pending = [relation]
+    while pending:
+        for edge in graph.out_edges(pending.pop(), 'feeds'):
+            if edge.target not in found:
+                found.add(edge.target)
+                pending.append(edge.target)
+    return found
+
+
+def _rows_made(graph: Graph, relations: set[str], names: set[str]) -> bool:
+    """Whether one of ``relations`` makes rows from its rows' values, so how many there are may
+    follow a column named one of ``names``: with ``ROWS FROM`` naming one of them (an UNNEST
+    joined), which records no columns it reads, or by selecting a set-returning function
+    (``makes_rows``), which records no condition at all."""
+    words = re.compile(rf'\b({"|".join(map(re.escape, sorted(names)))})\b', re.IGNORECASE) if names else None
+    return any(
+        node.attrs.get('makes_rows')
+        or (
+            words is not None
+            and any(
+                str(text).startswith('ROWS FROM') and words.search(str(text))
+                for text in node.attrs.get('conditions') or []
+            )
+        )
+        for relation in relations
+        if (node := graph.nodes.get(relation)) is not None
+    )
 
 
 def _grouped_join(graph: Graph, relation: str, keys: set[str]) -> tuple[set[str], list[list[str]]] | None:

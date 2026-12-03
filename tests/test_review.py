@@ -2914,3 +2914,391 @@ def test_a_model_that_left_joins_a_grouped_cte_changes_no_number_read_through_it
     assert changed == ([] if same else ['order count by status (fct)', 'revenue by status (fct)']), [
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
+
+
+GROUPS = 'id,active,w\n1,yes,10\n2,yes,20\n3,no,30\n'
+ATTENDANCE = (
+    'parent_id,day,present\n1,2026-01-01,1\n1,2026-01-02,0\n1,2026-01-03,1\n2,2026-01-01,0\n2,2026-01-04,1\n'
+    '3,2026-01-05,0\n'
+)
+TAGS = 'day,tag\n2026-01-05,a\n2026-01-05,b\n2026-01-03,c\n'
+LAST_DAYS = "select parent_id, max(day) as last_day from {{ ref('raw_att') }} WHERE group by parent_id"
+GROUP_COUNTS = "select active, count(*) as group_count, sum(w) as total_w from {{ ref('base_groups') }} "
+COUNTED = ((1, 'group count by active (fct)'), (2, 'total w by active (fct)'))
+
+
+def _last_days(cte: str = LAST_DAYS, cols: str = 'g.id, g.active, g.w, l.last_day', **kw: str) -> str:
+    """A model of groups that left joins ``cte`` (``WHERE`` where its filter goes) as ``l``."""
+    return (
+        f'with last_days as ({cte}){kw.get("extra", "")}\n'
+        f"select {cols} from {{{{ ref('raw_groups') }}}} g {kw.get('join', 'left join')} "
+        f'{kw.get("joined", "last_days")} l on l.parent_id = g.id\n{kw.get("tail", "")}'
+    )
+
+
+_TWICE = ', twice as (select l.* from last_days l cross join (select 1 as n union all select 2 as n) v)'
+_FIRST_DAYS = (
+    "with first_days as (select parent_id, min(day) as first_day from {{ ref('raw_att') }} group by parent_id)"
+    'LAST\nselect g.id, g.active, g.w, f.first_day COLS\n'
+    "from {{ ref('raw_groups') }} g left join first_days f on f.parent_id = g.id JOIN\n"
+)
+_LAST_DAYS_TOO = (
+    _FIRST_DAYS.replace('LAST', f',\nlast_days as ({LAST_DAYS})')
+    .replace('COLS', ', l.last_day')
+    .replace('JOIN', 'left join last_days l on l.parent_id = g.id')
+)
+# Each case: the model as it was and as it is, the number model, the numbers by position in its
+# rows, and whether they move in DuckDB.
+FILTERED_JOINS: dict[str, tuple[str, str, str, tuple[tuple[int, str], ...], bool]] = {
+    'unread': (_last_days(), _last_days(), GROUP_COUNTS, COUNTED, False),
+    'other_cte_read': (
+        _FIRST_DAYS.replace('LAST', '').replace('COLS', '').replace('JOIN', ''),
+        _LAST_DAYS_TOO,
+        GROUP_COUNTS + 'where first_day is not null ',
+        COUNTED,
+        False,
+    ),
+    'null_checked': (_last_days(), _last_days(), GROUP_COUNTS + 'where last_day is null ', COUNTED, True),
+    'case_filtered': (
+        _last_days(cols='g.id, g.active, g.w, case when l.parent_id is null then 0 else 1 end as attended'),
+        _last_days(cols='g.id, g.active, g.w, case when l.parent_id is null then 0 else 1 end as attended'),
+        GROUP_COUNTS + 'where attended = 1 ',
+        COUNTED,
+        True,
+    ),
+    'cross_joined': (
+        _last_days(extra=_TWICE, joined='twice'),
+        _last_days(extra=_TWICE, joined='twice'),
+        GROUP_COUNTS,
+        COUNTED,
+        True,
+    ),
+    'joined_on': (
+        _last_days(
+            cols='g.id, g.active, g.w, x.tag', tail="left join {{ ref('raw_tags') }} x on x.day = l.last_day"
+        ),
+        _last_days(
+            cols='g.id, g.active, g.w, x.tag', tail="left join {{ ref('raw_tags') }} x on x.day = l.last_day"
+        ),
+        GROUP_COUNTS,
+        COUNTED,
+        True,
+    ),
+    'key_counted': (
+        _last_days(cols='g.id, g.active, g.w, l.parent_id as seen'),
+        _last_days(cols='g.id, g.active, g.w, l.parent_id as seen'),
+        "select active, count(seen) as matched from {{ ref('base_groups') }} ",
+        ((1, 'matched by active (fct)'),),
+        True,
+    ),
+    'case_summed': (
+        _last_days(cols='g.id, g.active, g.w, case when l.parent_id is null then 0 else 1 end as attended'),
+        _last_days(cols='g.id, g.active, g.w, case when l.parent_id is null then 0 else 1 end as attended'),
+        "select active, sum(attended) as attended_groups from {{ ref('base_groups') }} ",
+        ((1, 'attended groups by active (fct)'),),
+        True,
+    ),
+    'more_keys': (
+        _last_days(LAST_DAYS + ', present'),
+        _last_days(LAST_DAYS + ', present'),
+        GROUP_COUNTS,
+        COUNTED,
+        True,
+    ),
+    'key_computed': (
+        _last_days(
+            LAST_DAYS.replace('parent_id, max', 'parent_id % 2 as parent_id, max').replace(
+                'by ', 'by raw_att.'
+            )
+        ),
+        _last_days(
+            LAST_DAYS.replace('parent_id, max', 'parent_id % 2 as parent_id, max').replace(
+                'by ', 'by raw_att.'
+            )
+        ),
+        GROUP_COUNTS,
+        COUNTED,
+        True,
+    ),
+    'inner': (_last_days(join='join'), _last_days(join='join'), GROUP_COUNTS, COUNTED, True),
+    'first_row': (
+        _last_days(
+            "select parent_id, day as last_day from {{ ref('raw_att') }} WHERE"
+            'qualify row_number() over (partition by parent_id, present order by day desc) = 1'
+        ),
+        _last_days(
+            "select parent_id, day as last_day from {{ ref('raw_att') }} WHERE"
+            'qualify row_number() over (partition by parent_id, present order by day desc) = 1'
+        ),
+        GROUP_COUNTS,
+        COUNTED,
+        True,
+    ),
+    'grouped_anew': (
+        _last_days("select parent_id, day as last_day from {{ ref('raw_att') }}"),
+        _last_days(),
+        GROUP_COUNTS,
+        COUNTED,
+        True,
+    ),
+    'unnested_after': (
+        _last_days(
+            LAST_DAYS.replace('max(day) as last_day', 'array_agg(day) as days'),
+            cols='g.id, g.active, g.w, l.days',
+        ),
+        _last_days(
+            LAST_DAYS.replace('max(day) as last_day', 'array_agg(day) as days'),
+            cols='g.id, g.active, g.w, l.days',
+        ),
+        "with each_day as (select active, w, unnest(days) as day from {{ ref('base_groups') }})\n"
+        'select active, count(*) as group_count, sum(w) as total_w from each_day ',
+        COUNTED,
+        True,
+    ),
+    'grouped_anew_renamed': (
+        _last_days("select parent_id, day from {{ ref('raw_att') }}", cols='g.id, g.active, g.w, l.day'),
+        _last_days(),
+        GROUP_COUNTS,
+        COUNTED,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(FILTERED_JOINS))
+def test_a_filter_inside_a_left_joined_grouping_changes_only_the_numbers_that_read_it(
+    tmp_path: Path, case: str
+) -> None:
+    """A filter added in a query a model left joins, grouped by the columns the join reads of it,
+    leaves out rows of that query alone: the model keeps each of its rows once, so a number that
+    reads none of the query's columns, in its value, its filters, its grouping or a later join, keeps
+    its rows (``unread``, and ``other_cte_read`` with another such query over the same table). Every
+    other number moves: one that filters on whether a row was found, directly or through a CASE, or
+    joins on its value; the query's rows repeated after its grouping (``cross_joined``), or its
+    values unnested into rows by a model that reads it (``unnested_after``); grouped by
+    more than the key, by a key computed anew, inner joined, or kept one row per key by a QUALIFY
+    that partitions by more; or grouped only now, with its columns named anew or not."""
+    base, head, fct, numbers, moves = FILTERED_JOINS[case]
+    base, head = base.replace('WHERE', ''), head.replace('WHERE', 'where present = 1 ')
+    fct += 'group by active\n'
+    seeds = {'raw_groups': GROUPS, 'raw_att': ATTENDANCE, 'raw_tags': TAGS}
+    before = _duck(tmp_path, seeds, {'base_groups': base}, fct)
+    after = _duck(tmp_path, seeds, {'base_groups': head}, fct)
+    moved = {
+        name
+        for i, name in numbers
+        if sorted((r[0], r[i]) for r in before) != sorted((r[0], r[i]) for r in after)
+    }
+    assert moved == ({name for _, name in numbers} if moves else set())
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()}
+    files |= {'models/base_groups.sql': base, 'models/fct.sql': fct}
+    result = _shop(tmp_path / 'shop', files, {'models/base_groups.sql': head}).review('main')
+    assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
+
+
+GROUPS_ALIKE = 'id,active,w\n1,yes,10\n2,yes,10\n3,no,30\n'
+ABSENT = 'parent_id,day,present\n1,2026-01-01,0\n2,2026-01-02,0\n3,2026-01-05,1\n'
+TWICE_A_DAY = (
+    'parent_id,day,present\n1,2026-01-01,1\n1,2026-01-02,0\n2,2026-01-02,1\n2,2026-01-03,0\n3,2026-01-05,1\n'
+)
+CODED_GROUPS = 'id,code,active,w\n1,a,yes,10\n2,b,yes,20\n3,c,no,30\n'
+CODED_ATTENDANCE = 'code,day,present\na,2026-01-01,1\nA,2026-01-02,0\nb,2026-01-02,1\nc,2026-01-05,1\n'
+_JOINED = "from {{ ref('raw_groups') }} g left join last_days l on l.parent_id = g.id"
+_LAST = f'with last_days as ({LAST_DAYS})\n'
+_PLAIN_HEAD = f'{_LAST}select g.id, g.active, g.w, l.last_day {_JOINED}\n'
+_ALIKE = {'raw_groups': GROUPS_ALIKE, 'raw_att': ABSENT}
+_TWICE_DAILY = {'raw_groups': GROUPS, 'raw_att': TWICE_A_DAY}
+
+
+def _set(tail: str) -> str:
+    return f'{_LAST}select g.active, g.w, l.last_day {_JOINED}\n{tail}\n'
+
+
+# Each case: the seeds, the model as it was and as it is (``WHERE`` where the filter goes), and
+# whether the numbers over it move in DuckDB. The join keeps each row once only when nothing after
+# it merges or matches rows (a set operation other than UNION ALL, in the query, a CTE that reads
+# it or a query that reads it as a subquery), its ON compares the keys as they are, and it kept each
+# row once at the base too, as the base's SQL shows.
+UNKEYED_JOINS: dict[str, tuple[dict[str, str], str, str, bool]] = {
+    'union': (_ALIKE, _set("union select 'zz', 0, null"), _set("union select 'zz', 0, null"), True),
+    'union_all': (
+        _ALIKE,
+        _set("union all select 'zz', 0, null"),
+        _set("union all select 'zz', 0, null"),
+        False,
+    ),
+    'except': (_ALIKE, _set("except select 'yes', 10, null"), _set("except select 'yes', 10, null"), True),
+    'intersect': (
+        _ALIKE,
+        _set("intersect select active, w, null from {{ ref('raw_groups') }}"),
+        _set("intersect select active, w, null from {{ ref('raw_groups') }}"),
+        True,
+    ),
+    'intersect_all': (
+        _ALIKE,
+        _set("intersect all select active, w, null from {{ ref('raw_groups') }}"),
+        _set("intersect all select active, w, null from {{ ref('raw_groups') }}"),
+        True,
+    ),
+    'union_in_a_cte': (
+        _ALIKE,
+        f'{_LAST.rstrip()[:-1]}), u as (select g.active, g.w, l.last_day {_JOINED} '
+        "union select 'zz', 0, null)\nselect active, w, last_day from u\n",
+        f'{_LAST.rstrip()[:-1]}), u as (select g.active, g.w, l.last_day {_JOINED} '
+        "union select 'zz', 0, null)\nselect active, w, last_day from u\n",
+        True,
+    ),
+    'union_after_a_subquery': (
+        _ALIKE,
+        "select g.active, g.w, l.last_day from {{ ref('raw_groups') }} g left join "
+        f"({LAST_DAYS}) l on l.parent_id = g.id union select 'zz', 0, null\n",
+        "select g.active, g.w, l.last_day from {{ ref('raw_groups') }} g left join "
+        f"({LAST_DAYS}) l on l.parent_id = g.id union select 'zz', 0, null\n",
+        True,
+    ),
+    'collated': (
+        {'raw_groups': CODED_GROUPS, 'raw_att': CODED_ATTENDANCE},
+        "with last_days as (select code, max(day) as last_day from {{ ref('raw_att') }} WHERE group by code)\n"
+        "select g.id, g.active, g.w, l.last_day from {{ ref('raw_groups') }} g "
+        'left join last_days l on l.code = g.code collate nocase\n',
+        "with last_days as (select code, max(day) as last_day from {{ ref('raw_att') }} WHERE group by code)\n"
+        "select g.id, g.active, g.w, l.last_day from {{ ref('raw_groups') }} g "
+        'left join last_days l on l.code = g.code collate nocase\n',
+        True,
+    ),
+    'cast_alike_to_text': (
+        _ALIKE,
+        _PLAIN_HEAD.replace('l.parent_id = g.id', 'l.parent_id::varchar = g.id::varchar'),
+        _PLAIN_HEAD.replace('l.parent_id = g.id', 'l.parent_id::varchar = g.id::varchar'),
+        False,
+    ),
+    'base_union_all': (
+        _ALIKE,
+        f'with last_days as ({LAST_DAYS} union all {LAST_DAYS})\nselect g.id, g.active, g.w, l.last_day {_JOINED}\n',
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_union_all_of_a_row': (
+        _ALIKE,
+        _PLAIN_HEAD.replace('group by parent_id', "group by parent_id union all select 1, date '2026-01-09'"),
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_unnested': (
+        _ALIKE,
+        _PLAIN_HEAD.replace('max(day) as last_day', 'max(day) as last_day, unnest([1, 2]) as n'),
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_unnested_aggregate': (
+        _TWICE_DAILY,
+        _PLAIN_HEAD.replace('max(day) as last_day', 'max(day) as last_day, unnest(list(present)) as p'),
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_unnested_outside': (
+        _ALIKE,
+        _PLAIN_HEAD.replace('l.last_day from', 'l.last_day, unnest([1, 2]) as k from'),
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_more_keys': (
+        _TWICE_DAILY,
+        _PLAIN_HEAD.replace('group by parent_id', 'group by parent_id, present'),
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_rollup': (
+        _TWICE_DAILY,
+        _PLAIN_HEAD.replace('group by parent_id', 'group by rollup (parent_id, present)'),
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_first_rows': (
+        _TWICE_DAILY,
+        _PLAIN_HEAD.replace(
+            "select parent_id, max(day) as last_day from {{ ref('raw_att') }} WHERE group by parent_id",
+            "select distinct on (parent_id, present) parent_id, day as last_day from {{ ref('raw_att') }} "
+            'order by parent_id, present, day',
+        ),
+        _PLAIN_HEAD,
+        True,
+    ),
+    'base_joined_raw': (
+        _TWICE_DAILY,
+        _PLAIN_HEAD.replace(
+            _JOINED, f"{_JOINED} left join {{{{ ref('raw_att') }}}} a2 on a2.parent_id = g.id"
+        ),
+        _PLAIN_HEAD,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(UNKEYED_JOINS))
+def test_a_left_joined_grouping_keeps_the_rows_only_when_nothing_merges_them(
+    tmp_path: Path, case: str
+) -> None:
+    """A filter added in a query a model left joins, grouped by the columns the join reads of it,
+    changes the numbers that read none of its columns when the rows the join keeps are merged or
+    matched after it, by a UNION that removes duplicates (in the model, in a CTE that reads the
+    join or after a subquery it is in), an EXCEPT or an INTERSECT, ALL or not: the join's values
+    decide which rows are alike. A UNION ALL keeps each (``union_all``). So it does when the ON
+    compares the key under a collation, which can match two keys of the grouping; a cast to text on
+    both sides keeps each key apart (``cast_alike_to_text``). And so it does when the join may have
+    repeated rows at the base, whatever the text of its grouping and ON: a UNION ALL or an UNNEST in
+    the query, an UNNEST beside it, a grouping by more or by a ROLLUP, a first row kept by more, or
+    another join to the raw rows."""
+    seeds, base, head, moves = UNKEYED_JOINS[case]
+    base, head = base.replace('WHERE ', ''), head.replace('WHERE', 'where present = 1')
+    fct = GROUP_COUNTS + 'group by active\n'
+    before = _duck(tmp_path, seeds, {'base_groups': base}, fct)
+    after = _duck(tmp_path, seeds, {'base_groups': head}, fct)
+    moved = {
+        name
+        for i, name in COUNTED
+        if sorted((r[0], r[i]) for r in before) != sorted((r[0], r[i]) for r in after)
+    }
+    assert bool(moved) == moves, moved
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()}
+    files |= {'models/base_groups.sql': base, 'models/fct.sql': fct}
+    result = _shop(tmp_path / 'shop', files, {'models/base_groups.sql': head}).review('main')
+    assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
+
+
+def test_a_join_kept_once_at_the_base_is_one_the_base_sql_records() -> None:
+    """A left join that keeps each row once at the head kept them at the base only when the base's
+    SQL recorded the same join, grouped and joined by the same conditions, and selected no
+    set-returning function: a grouping and ON that read alike can be of a query that repeats its
+    keys. A model the change does not alter was written as it is."""
+    from konstruct.analysis.review import _Head, _keyed_before
+    from konstruct.core.graph import Node
+    from konstruct.core.sql import analyse
+
+    def statement(cte: str, tail: str = '') -> Any:
+        sql = f'with t as ({cte}) select c.id, t.total{tail} from c left join t on t.customer_id = c.id'
+        schema = {'o': {'customer_id': 'int', 'amount': 'int'}, 'c': {'id': 'int'}}
+        return analyse(sql, dialect='duckdb', schema=schema)[0]
+
+    grouped = 'select customer_id, sum(amount) as total from o group by customer_id'
+    now = statement(grouped.replace(' group', ' where amount > 0 group'))
+    [join] = now.keyed_joins
+    owner = Node('model.shop.m', 'model', 'm', attrs={'conditions': now.conditions})
+    pinner: Any = None
+
+    def kept(before: Any, changed: bool = True) -> bool:
+        return _keyed_before(owner, join, _Head(pinner, frozenset(), {owner.id: before} if changed else {}))
+
+    assert kept(statement(grouped))
+    assert kept(None, changed=False)
+    assert not kept(None)
+    assert not kept(statement(f'{grouped} union all {grouped}'))
+    assert not kept(statement(grouped.replace('by customer_id', 'by customer_id, amount')))
+    assert not kept(statement(grouped, ', unnest([1, 2]) as k'))
+    assert not _keyed_before(
+        owner, None, _Head(pinner, frozenset(), {owner.id: statement(grouped, ', unnest([1, 2]) as k')})
+    )
