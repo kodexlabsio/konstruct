@@ -270,6 +270,90 @@ def _templated(value: Any) -> bool:
     return False
 
 
+DBT_CONTEXT = frozenset(
+    (
+        'adapter',
+        'api',
+        'as_bool',
+        'as_native',
+        'as_number',
+        'as_text',
+        'builtins',
+        'caller',
+        'column',
+        'compiled_code',
+        'config',
+        'context',
+        'database',
+        'database_schemas',
+        'dbt',
+        'dbt_metadata_envs',
+        'dbt_version',
+        'debug',
+        'defer_relation',
+        'diff_of_two_dicts',
+        'dispatch',
+        'doc',
+        'env_var',
+        'exceptions',
+        'execute',
+        'flags',
+        'fromjson',
+        'fromyaml',
+        'graph',
+        'invocation_args_dict',
+        'invocation_id',
+        'is_incremental',
+        'kwargs',
+        'load_agate_table',
+        'load_result',
+        'local_md5',
+        'log',
+        'loop',
+        'metric',
+        'model',
+        'modules',
+        'post_hooks',
+        'pre_hooks',
+        'print',
+        'project_name',
+        'ref',
+        'render',
+        'results',
+        'return',
+        'run_query',
+        'run_started_at',
+        'schema',
+        'schemas',
+        'selected_resources',
+        'self',
+        'set',
+        'set_strict',
+        'should_full_refresh',
+        'source',
+        'sql',
+        'sql_now',
+        'statement',
+        'store_raw_result',
+        'store_result',
+        'submission_method',
+        'target',
+        'this',
+        'thread_id',
+        'tojson',
+        'toyaml',
+        'try_or_compiler_error',
+        'var',
+        'varargs',
+        'write',
+        'zip',
+        'zip_strict',
+    )
+)
+"""The names dbt's context gives every model and macro, with those Jinja binds in a macro or a loop:
+a package of one of these names is not used, as in the core's renderer."""
+
+
 class Renderer:
     """Renders models of one dbt project, with its macros and its installed packages' macros."""
 
@@ -306,20 +390,24 @@ class Renderer:
         self.macros: dict[str, Any] = {}
         self.packages: dict[str, _Namespace] = {}
         context = self._context()
+        own = self._load(
+            _macro_text(macro_paths if macro_paths is not None else [project_root / 'macros'], keep), context
+        )
         for package in installed:
             # As dbt gives them: a package's macros under its name alone, and a package named
-            # like a name of the context (dbt_utils' stand-in aside) or the project not used.
+            # like a name of the context (dbt_utils' stand-in aside), a name of dbt's context
+            # left undefined, the project or one of the project's macros not used.
             reserved = (
-                package.name in context and package.name != 'dbt_utils'
-            ) or package.name in self.env.globals
+                (package.name in context and package.name != 'dbt_utils')
+                or package.name in self.env.globals
+                or package.name in DBT_CONTEXT
+                or package.name in own
+            )
             if reserved or package.name == project_name:
                 continue
             self.packages[package.name] = _Namespace(
                 self._load(_macro_text([package / 'macros'], keep), context)
             )
-        own = self._load(
-            _macro_text(macro_paths if macro_paths is not None else [project_root / 'macros'], keep), context
-        )
         self.macros.update(own)
         if project_name:
             self.packages[project_name] = _Namespace(own)
