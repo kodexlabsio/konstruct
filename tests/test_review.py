@@ -3302,3 +3302,114 @@ def test_a_join_kept_once_at_the_base_is_one_the_base_sql_records() -> None:
     assert not _keyed_before(
         owner, None, _Head(pinner, frozenset(), {owner.id: statement(grouped, ', unnest([1, 2]) as k')})
     )
+
+
+CUSTOMERS = 'id,region\n1,north\n2,north\n3,south\n'
+CUSTOMER_ORDERS = 'id,customer_id,amount,latest\n1,1,10,0\n2,1,20,1\n3,2,30,1\n4,3,40,1\n'
+BY_REGION = (
+    "select c.region, count(*) as n_customers, sum(c.id) as id_sum from {{ ref('raw_customers') }} c "
+    'JOIN group by c.region\n'
+)
+ORDERS_JOINED = "left join {{ ref('raw_orders') }} o on o.customer_id = c.id "
+REGION_COUNTED = ((1, 'n customers by region (fct)'), (2, 'id sum by region (fct)'))
+
+
+def _tested(kind: str, name: str, column: str) -> str:
+    return f'version: 2\n{kind}:\n  - name: {name}\n    columns:\n      - name: {column}\n        data_tests: [unique]\n'
+
+
+# Each case: a model, its SQL and the unique test on it (or on a seed), and the relation the
+# head's left join reads: uniqueness of a column says nothing of the columns it was computed from,
+# nor of the other side of a join.
+UNIQUE_JOINS: dict[str, tuple[dict[str, str], str, bool]] = {
+    'untested': ({}, "{{ ref('raw_orders') }}", True),
+    'grouped_downstream': (
+        {
+            'models/cust_ltv.sql': "select customer_id, sum(amount) as ltv from {{ ref('raw_orders') }} group by 1",
+            'models/schema.yml': _tested('models', 'cust_ltv', 'customer_id'),
+        },
+        "{{ ref('raw_orders') }}",
+        True,
+    ),
+    'filtered_downstream': (
+        {
+            'models/latest.sql': "select customer_id, amount from {{ ref('raw_orders') }} where latest = 1",
+            'models/schema.yml': _tested('models', 'latest', 'customer_id'),
+        },
+        "{{ ref('raw_orders') }}",
+        True,
+    ),
+    'distinct_downstream': (
+        {
+            'models/buyers.sql': "select distinct customer_id from {{ ref('raw_orders') }}",
+            'models/schema.yml': _tested('models', 'buyers', 'customer_id'),
+        },
+        "{{ ref('raw_orders') }}",
+        True,
+    ),
+    'inner_joined_downstream': (
+        {
+            'models/joined.sql': "select o.customer_id, o.amount from {{ ref('raw_orders') }} o "
+            "join {{ ref('raw_customers') }} c on c.id = o.customer_id and o.latest = 1",
+            'models/schema.yml': _tested('models', 'joined', 'customer_id'),
+        },
+        "{{ ref('raw_orders') }}",
+        True,
+    ),
+    'other_side': (
+        {'seeds/schema.yml': _tested('seeds', 'raw_customers', 'id')},
+        "{{ ref('raw_orders') }}",
+        True,
+    ),
+    'joined_side': (
+        {
+            'models/cust_ltv.sql': "select customer_id, sum(amount) as ltv from {{ ref('raw_orders') }} group by 1",
+            'models/schema.yml': _tested('models', 'cust_ltv', 'customer_id'),
+        },
+        "{{ ref('cust_ltv') }}",
+        False,
+    ),
+    'joined_side_passed_on': (
+        {
+            'models/cust_ltv.sql': "select customer_id, sum(amount) as ltv from {{ ref('raw_orders') }} group by 1",
+            'models/stg_ltv.sql': "select customer_id, ltv as amount from {{ ref('cust_ltv') }} where ltv > 0",
+            'models/schema.yml': _tested('models', 'cust_ltv', 'customer_id'),
+        },
+        "{{ ref('stg_ltv') }}",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(UNIQUE_JOINS))
+def test_a_left_join_keeps_the_rows_only_when_the_joined_side_is_unique(tmp_path: Path, case: str) -> None:
+    """A left join the change adds keeps each row once only when each column the ON sets equal of
+    the joined relation is unique: tested so, or passed on unchanged from such a column through
+    models that keep each of their rows at most once (``joined_side_passed_on``). A unique test on
+    a model downstream of the joined relation, grouped, filtered, made distinct or inner joined,
+    says nothing of the relation it reads, and one on the other side of the ON says nothing of the
+    rows the join repeats: those numbers move."""
+    extra, joined, moves = UNIQUE_JOINS[case]
+    seeds = {'raw_customers': CUSTOMERS, 'raw_orders': CUSTOMER_ORDERS}
+    base, head = (
+        BY_REGION.replace('JOIN ', ''),
+        BY_REGION.replace('JOIN ', ORDERS_JOINED.replace("{{ ref('raw_orders') }}", joined)),
+    )
+    models = {
+        name.removeprefix('models/').removesuffix('.sql'): sql
+        for name, sql in extra.items()
+        if name.endswith('.sql')
+    }
+    before = _duck(tmp_path, seeds, models, base)
+    after = _duck(tmp_path, seeds, models, head)
+    moved = {
+        name
+        for i, name in REGION_COUNTED
+        if sorted((r[0], r[i]) for r in before) != sorted((r[0], r[i]) for r in after)
+    }
+    assert moved == ({name for _, name in REGION_COUNTED} if moves else set())
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()} | extra | {'models/fct.sql': base}
+    result = _shop(tmp_path / 'shop', files, {'models/fct.sql': head}).review('main')
+    assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
