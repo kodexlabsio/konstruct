@@ -1,12 +1,14 @@
 """The review gallery script (.kodex/scripts/review_gallery.py), with a stubbed review.
 
 It reads the list of pull requests, keeps what a review prints before the part for engineers, and
-writes the page with the reviews that name a change first and the all clears after them.
+writes the page with the reviews that name a change first and the all clears after them. The
+committed page shows every pull request the committed list names, in its order.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -129,3 +131,14 @@ def test_main_refuses_an_empty_review(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match='printed nothing'):
         gallery.main(['--pulls', str(pulls), '--out', str(tmp_path / 'page.md')], run=lambda url: '\n')
     assert not (tmp_path / 'page.md').exists()
+
+
+def test_the_committed_page_shows_the_committed_list() -> None:
+    pulls, reviewed = gallery.parse(gallery.PULLS.read_text(encoding='utf-8'))
+    page = gallery.PAGE.read_text(encoding='utf-8')
+    assert re.findall(r'^\$ konstruct review (\S+)$', page, re.MULTILINE) == sorted(
+        (p.url for p in pulls), key=lambda url: url in page.split('## All Clears')[-1]
+    )
+    assert f'chosen from {reviewed} reviewed' in page
+    for pull in pulls:
+        assert f'[{pull.name}]({pull.url}): {pull.change}' in page

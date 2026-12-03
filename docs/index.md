@@ -48,6 +48,7 @@ guide/explain
 guide/search
 guide/verify
 guide/reviewing-changes
+guide/review-gallery
 guide/release-notes
 guide/timeline
 guide/github-action

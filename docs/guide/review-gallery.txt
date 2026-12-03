@@ -1,0 +1,14 @@
+# The pull requests docs/guide/review-gallery.md shows, one to a line: the URL, then one sentence on
+# what the change does. .kodex/scripts/review_gallery.py reviews each and writes the page.
+reviewed: 175
+https://github.com/derekschultz/nhl-data-pipeline/pull/3 Keeps games whose state is `OFF` as well as `FINAL` in `stg_games`, so every standing computed from it counts more games.
+https://github.com/admmpy/fpl-dbt-sf/pull/3 Divides each player's `now_cost` by 10 in staging, a change of unit that reaches the current value in `dim_players`.
+https://github.com/KacperChojnacki1337/cs2-market-data-platform/pull/85 Raises the Skinport sale fee from 5% to 8% in `fct_realized_pnl`, so the fee and the net sale price of every item sold on Skinport change.
+https://github.com/vbalalian/estore-analytics/pull/151 Counts each user's sessions from the cleaned sessions model, which splits sessions at an hour of inactivity, instead of counting distinct session ids in the events, and gives 0 to a user with none.
+https://github.com/rlancaster243/Project-Ledger/pull/2 Adds the period start date to the key `fct_financial_facts` deduplicates on, so facts that end on the same date but cover different periods, such as a quarter and a year to date, are no longer collapsed into one.
+https://github.com/azhangd/nba-analytics-duckdb/pull/54 Stops counting a coach's challenge as a timeout, so each team season's after-timeout scoring and stop rates and its timeout counts change.
+https://github.com/iankressin/block-juice/pull/75 Keeps only the event logs of the Polymarket exchange source in its staging model, as the source now also holds the fills' transactions, so the price candles and each participant's fees and positions are computed over logs alone.
+https://github.com/jeremy6680/databird-local-bike/pull/9 Builds the order revenue once per order in a new model read from the orders, so the completed order count in `customer_summary` counts every completed order, not only those with order items.
+https://github.com/DiogoSoares3/desafio-analytics/pull/16 Removes the online-only filter from the sales order header staging model, so every amount and count computed over it covers all sales channels.
+https://github.com/ianbvaughn/Deep-Cuts/pull/16 Adds an average response time to the daily API log model; the count of calls per day and status it already had is unchanged.
+https://github.com/Jiahong-Que-9527/SoloLakehouse/pull/310 Moves the euro conversion and the incremental lookback of `fct_charging_sessions` into macros that render the same SQL, and adds a partition setting that applies on BigQuery only.
