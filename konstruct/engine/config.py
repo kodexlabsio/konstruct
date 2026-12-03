@@ -5,7 +5,7 @@ files, SQL files, DuckDB files and the warehouse each dbt profile points at.
 
 Example ``konstruct.toml``::
 
-    dialect = "postgres"                  # default: the dbt adapter, else sqlglot's default
+    dialect = "postgres"                  # default: the dbt adapter, profile or warehouse, else inferred
     default_catalog = "analytics"         # for unqualified tables in Airflow and SQL files
     default_schema = "public"
     exclude = ["scratch/**"]

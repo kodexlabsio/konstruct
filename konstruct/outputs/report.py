@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from konstruct.core import jsonio
 from konstruct.core.graph import RELATION_KINDS, Graph, Node
+from konstruct.inputs.dialect import described
 from konstruct.outputs.brief import one_line
 
 if TYPE_CHECKING:
@@ -292,7 +293,7 @@ def render(graph: Graph, leads: TopFindings | None = None) -> str:
         '',
         f'Built {meta.get("generated_at", "")} from `{origin or meta.get("root", "")}` by Konstruct '
         f'{meta.get("konstruct_version", "")} in {meta.get("build_seconds", "?")}s. SQL dialect: '
-        f'{meta.get("dialect") or "sqlglot default"}.',
+        f'{described(meta)}.',
         '',
         '## Findings',
         '',
