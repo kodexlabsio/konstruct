@@ -2189,6 +2189,22 @@ def test_rows_from_unnest_and_lateral_are_a_condition() -> None:
     assert [c for c in exploded.conditions if c.startswith('ROWS FROM: LATERAL VIEW')]
 
 
+def test_rows_a_pivot_or_unpivot_makes_are_a_condition() -> None:
+    """A PIVOT groups the rows it reads, one row per value of the columns it does not pivot, and an
+    UNPIVOT makes several rows of each: the rows either keeps are those of its SQL, whatever the
+    source is called."""
+    pivoted = "ROWS FROM: PIVOT(SUM(db.main.orders.amount) FOR db.main.orders.status IN ('a', 'b'))"
+    for sql in (
+        "select p.id, p.a from db.main.orders pivot (sum(amount) for status in ('a', 'b')) p",
+        "select q.id, q.a from db.main.orders pivot (sum(amount) for status in ('a', 'b')) q",
+        "select p.id from (select * from db.main.orders) s pivot (sum(amount) for status in ('a', 'b')) p",
+    ):
+        assert one(sql).conditions == [pivoted], sql
+    assert one(
+        'select u.id, u.k, u.v from db.main.orders unpivot (v for k in (amount, customer_id)) u'
+    ).conditions == ['ROWS FROM: UNPIVOT(v FOR k IN (db.main.orders.amount, db.main.orders.customer_id))']
+
+
 def test_conditions_do_not_depend_on_alias_names() -> None:
     """A Snowflake TABLE(...) source, a table function in FROM and a subquery in a filter name
     their columns by relation and drop their aliases, so renaming an alias changes no condition."""

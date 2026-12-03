@@ -1742,7 +1742,8 @@ class _Clause(NamedTuple):
 def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -> Iterator[_Clause]:
     """The joins, filters and grouping of ``query``, its DISTINCT and DISTINCT ON, LIMIT and OFFSET,
     the ORDER BY those pick rows by, the rows a set operation that removes duplicates compares, and
-    the rows it makes from a table function, VALUES, an UNNEST, a LATERAL or a Snowflake TABLE(...).
+    the rows it makes from a table function, VALUES, an UNNEST, a LATERAL, a Snowflake TABLE(...),
+    a PIVOT or an UNPIVOT.
     One walk gives both the conditions and the references; the WHERE of a scope in ``folded`` (by
     id) is part of a join's ON instead."""
     args = query.args
@@ -1804,7 +1805,12 @@ def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -
             yield _Clause(kind, ['DISTINCT' if query.args.get('distinct') else 'ALL'], items)
     # Rows the query makes itself, from a table function or VALUES, which no column of a relation
     # describes: what they are is in the SQL.
-    for _, source in scope.selected_sources.values():
+    for node, source in scope.selected_sources.values():
+        # A PIVOT groups the rows it reads and an UNPIVOT makes several rows of each.
+        for pivot in node.args.get('pivots') or []:
+            made = pivot.copy()
+            made.set('alias', None)  # what it is called is not what it holds
+            yield _Clause('ROWS FROM', [made], [])
         if isinstance(source, exp.Table) and not isinstance(source.this, exp.Identifier):
             yield _Clause('ROWS FROM', [source.this], [])
         elif isinstance(source, Scope) and isinstance(source.expression, exp.Values):

@@ -19,9 +19,9 @@ matches several rows, a cross join, a union). Each relation on the way down is c
   column reads is checked both ways;
 - a table read with no join condition that links it so (a cross join, a comma join) changes the
   rows, and so does a source that makes rows of its own (``ROWS FROM``: a table function, VALUES,
-  UNNEST, LATERAL or LATERAL VIEW).
+  UNNEST, LATERAL or LATERAL VIEW, a PIVOT or an UNPIVOT).
 
-The rows a PIVOT or UNPIVOT makes, or a recursive CTE adds, are not recorded, so are not checked.
+The rows a recursive CTE adds are not recorded, so are not checked.
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ from konstruct.semantics.ontology import join_columns, unique_columns
 # The conditions that decide which rows a relation keeps, by their label without what follows it.
 # UNION, INTERSECT and EXCEPT are recorded only when they remove rows (UNION DISTINCT, any INTERSECT
 # or EXCEPT); a UNION ALL is in each column's formula instead.
-# ROWS FROM is a source that makes rows: a table function, VALUES, an UNNEST or a LATERAL.
+# ROWS FROM is a source that makes rows: a table function, VALUES, an UNNEST, a LATERAL, a PIVOT
+# or an UNPIVOT.
 _KEEPS = (
     'WHERE', 'HAVING', 'QUALIFY', 'LIMIT', 'OFFSET', 'DISTINCT', 'UNION', 'INTERSECT', 'EXCEPT', 'ROWS FROM',
 )  # fmt: skip
