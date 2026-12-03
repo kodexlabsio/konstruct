@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 import textwrap
 from pathlib import Path
@@ -638,6 +639,36 @@ def test_constants_and_documented_columns_are_no_gap(tmp_path: Path) -> None:
     assert explained.to_dict()['documented_only'] is True
     assert "described in dbt's YAML, and the model does not build it" in str(explained)
     assert 'documented_only' not in project.explain('stg.amount').to_dict()
+
+
+@pytest.mark.parametrize('name', ['a$(touch x)', 'b > out.txt', "c'd"])
+def test_a_name_in_a_command_is_quoted_for_the_shell(name: str) -> None:
+    """A column's name is the project's to choose: in a command it is one word for the shell,
+    whatever it holds, so running the command cannot run anything else."""
+    from konstruct.analysis.findings import _gap, _most_read, _reach
+    from konstruct.core.graph import Graph, Node
+
+    graph = Graph()
+    source = graph.add_node(Node('model.p.src', 'model', 'src', relation='db.s.src'))
+    column = graph.add_column(source, name)
+    target = graph.add_node(Node('model.p.dst', 'model', 'dst', relation='db.s.dst'))
+    for reader in ('x', 'y', 'z'):
+        graph.add_edge(graph.add_column(target, reader).id, column.id, 'derived_from')
+    broken = graph.add_node(
+        Node('model.p.broken', 'model', 'broken', relation='db.s.broken', attrs={'partial_lineage': 'failed'})
+    )
+    graph.add_column(broken, name)
+    reach, read, gap = _reach(graph), _most_read(graph, set()), _gap(graph)
+    assert reach is not None and shlex.split(reach.command) == ['konstruct', 'impact', f'src.{name}']
+    assert read is not None and shlex.split(read.command) == [
+        'konstruct',
+        'impact',
+        f'src.{name}',
+        '--depth',
+        '1',
+    ]
+    assert gap is not None and shlex.split(gap.command) == ['konstruct', 'explain', f'broken.{name}']
+    assert reach.subjects == [f'src.{name}'] and gap.subjects == [f'broken.{name}']
 
 
 def test_an_empty_project_has_no_findings(tmp_path: Path) -> None:

@@ -863,7 +863,9 @@ def _reach(graph: Graph) -> Finding | None:
     parts += [_phrase(len(walk.columns), 'column'), _phrase(len(walk.reached_relations), 'relation')]
     reached = ', '.join(parts[:-1]) + f' and {parts[-1]}'
     text = f'a change to {label} reaches {reached}'
-    return Finding('reach', text, 'see everything downstream', f'konstruct impact {label}', [label])
+    return Finding(
+        'reach', text, 'see everything downstream', f'konstruct impact {shlex.quote(label)}', [label]
+    )
 
 
 # read
@@ -905,7 +907,9 @@ def _most_read(graph: Graph, named: set[str]) -> Finding | None:
         else ''
     )
     text = f'{label} is read directly by {" and ".join(readers)}{compared}'
-    return Finding('read', text, 'see what reads it', f'konstruct impact {label} --depth 1', [label])
+    return Finding(
+        'read', text, 'see what reads it', f'konstruct impact {shlex.quote(label)} --depth 1', [label]
+    )
 
 
 # gap
@@ -951,4 +955,4 @@ def _gap(graph: Graph) -> Finding | None:
             f'upstream column, as the SQL that builds them {why}: {listed}'
         )
         action = 'see what is known of the first'
-    return Finding('gap', text, action, f'konstruct explain {labels[0]}', labels[:3])
+    return Finding('gap', text, action, f'konstruct explain {shlex.quote(labels[0])}', labels[:3])
