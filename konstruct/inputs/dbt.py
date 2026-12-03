@@ -54,6 +54,12 @@ class DbtProject:
     (``model``, ``seed``, ``snapshot``, ``macro``, ``test``)."""
 
     @property
+    def macro_paths(self) -> list[Path] | None:
+        """The folders dbt reads macros from, as ``macro-paths`` names them whatever they are
+        called; None when the paths were not read, for the renderer's default ``macros/``."""
+        return self.paths.get('macro')
+
+    @property
     def manifest_path(self) -> Path:
         return self.target_path / 'manifest.json'
 
@@ -574,10 +580,9 @@ def load(
     overview = manifest.overview(project.name)
     if overview:
         graph.meta.setdefault('overviews', {})[project.name] = overview
-    macro_paths = [p for p in project.source_paths if 'macro' in p.name]
     variables = project_vars(root, manifest.project_name(), known_packages(root, manifest.macro_packages()))
     found = manifest.load(
-        graph, catalog, project.name, root, graph_root, dialect, macro_paths or None, keep, variables, named
+        graph, catalog, project.name, root, graph_root, dialect, project.macro_paths, keep, variables, named
     )
     models = [ModelSql(*row) for row in found['models']]
     if found['unrendered']:
