@@ -44,9 +44,9 @@ _TERM_LISTS = {
     'DISTINCT ON': 'SELECT {}',
     'ORDER BY': 'SELECT 1 ORDER BY {}',
 }
-# Conditions whose text names no column: what a set operation does, a number of rows, or the SQL
-# that makes rows.
-_LITERAL_CLAUSES = ('UNION', 'INTERSECT', 'EXCEPT', 'LIMIT', 'OFFSET', 'ROWS FROM')
+# Conditions whose text names no column: what a set operation does, a number of rows, the SQL
+# that makes rows, or a sample of them.
+_LITERAL_CLAUSES = ('UNION', 'INTERSECT', 'EXCEPT', 'LIMIT', 'OFFSET', 'ROWS FROM', 'SAMPLE')
 _QUALIFIED_COLUMN = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){1,3}')
 
 
@@ -354,7 +354,7 @@ class ConditionTerms(NamedTuple):
     terms: list[exp.Expr] | None
     """A GROUP BY, DISTINCT, DISTINCT ON or ORDER BY list item by item (an ORDER BY item with its
     direction), any other condition as one expression, empty if it does not parse, and None for one
-    whose text names no column (a set operation, LIMIT, OFFSET or ROWS FROM)."""
+    whose text names no column (a set operation, LIMIT, OFFSET, ROWS FROM or SAMPLE)."""
 
 
 def condition_terms(text: str, parse: Callable[[str], exp.Expr | None]) -> ConditionTerms:

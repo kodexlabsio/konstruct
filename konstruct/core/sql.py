@@ -1754,7 +1754,7 @@ def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -
     """The joins, filters and grouping of ``query``, its DISTINCT and DISTINCT ON, LIMIT and OFFSET,
     the ORDER BY those pick rows by, the rows a set operation that removes duplicates compares, and
     the rows it makes from a table function, VALUES, an UNNEST, a LATERAL, a Snowflake TABLE(...),
-    a PIVOT or an UNPIVOT.
+    a PIVOT, an UNPIVOT or a CTE or subquery that reads no relation, and a sample of them.
     One walk gives both the conditions and the references; the WHERE of a scope in ``folded`` (by
     id) is part of a join's ON instead."""
     args = query.args
@@ -1814,9 +1814,16 @@ def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -
         if query.args.get('distinct') or kind != 'UNION':
             items = [item for select in _branches(query) for item in _selected(select)]
             yield _Clause(kind, ['DISTINCT' if query.args.get('distinct') else 'ALL'], items)
-    # Rows the query makes itself, from a table function or VALUES, which no column of a relation
-    # describes: what they are is in the SQL.
+    # A sample of the rows the query reads (DuckDB's USING SAMPLE), or of those of one source.
+    sample = args.get('sample')
+    if isinstance(sample, exp.TableSample):
+        yield _Clause('SAMPLE', [_Printed(sample)], [])
+    # Rows the query makes itself, from a table function, VALUES or a query that reads no relation,
+    # which no column of a relation describes: what they are is in the SQL.
     for node, source in scope.selected_sources.values():
+        sample = node.args.get('sample')
+        if isinstance(sample, exp.TableSample):
+            yield _Clause('SAMPLE', [_Printed(sample)], [])
         # A PIVOT groups the rows it reads and an UNPIVOT makes several rows of each.
         for pivot in node.args.get('pivots') or []:
             made = pivot.copy()
@@ -1828,12 +1835,18 @@ def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -
             values = source.expression.copy()
             values.set('alias', None)  # what it is called is not what it holds
             yield _Clause('ROWS FROM', [_Printed(values, unbracket=True)], [])
+        elif isinstance(source, Scope) and not any(source.expression.find_all(*_ROW_SOURCES)):
+            yield _Clause('ROWS FROM', [_Printed(source.expression, unbracket=True)], [])
     # An UNNEST, a LATERAL or a Snowflake TABLE(...) makes rows from each row of another source, and
     # no relation describes them.
     joined = [args.get('from_'), *(args.get('joins') or [])]
     for made in [*(j.this for j in joined if j is not None), *(args.get('laterals') or [])]:
         if isinstance(made, (exp.Unnest, exp.Lateral, exp.TableFromRows)):
             yield _Clause('ROWS FROM', [made], [])
+
+
+# What a query reads rows from: a relation or table function, VALUES, or rows another source makes.
+_ROW_SOURCES = (exp.Table, exp.Values, exp.Unnest, exp.Lateral, exp.TableFromRows)
 
 
 def _selected(select: exp.Select) -> list[exp.Expr]:

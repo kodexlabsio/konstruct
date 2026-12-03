@@ -2229,6 +2229,30 @@ def test_every_column_the_sql_names_is_read_even_where_nothing_uses_it() -> None
     assert one(f'with p as (select * from {PAYMENTS}) select order_id from p').columns_read == []
 
 
+def test_a_sample_is_a_condition() -> None:
+    """TABLESAMPLE and DuckDB's USING SAMPLE keep some of the rows they read."""
+    assert one(f'select id from {ORDERS} tablesample reservoir(1 rows)').conditions == [
+        'SAMPLE: TABLESAMPLE RESERVOIR (1 ROWS)'
+    ]
+    assert one(f'select id from {ORDERS} using sample 10%').conditions == [
+        'SAMPLE: TABLESAMPLE SYSTEM (10 PERCENT)'
+    ]
+
+
+def test_rows_of_a_source_that_reads_no_relation_are_a_condition() -> None:
+    """A CTE or subquery that reads no relation makes its rows itself, as VALUES does: joined, it
+    keeps or repeats the rows of what it is joined to as its SQL says."""
+    assert one(
+        f'with params as (select 2 as wanted) select t.id from {ORDERS} t join params p on t.id = p.wanted'
+    ).conditions == [f'JOIN ON: {ORDERS}.id = 2', 'ROWS FROM: SELECT 2 AS wanted']
+    once = one(f'select o.id from {ORDERS} o left join (select 1 as x) s on TRUE').conditions
+    twice = one(
+        f'select o.id from {ORDERS} o left join (select 1 as x union all select 1) s on TRUE'
+    ).conditions
+    assert 'ROWS FROM: SELECT 1 AS x' in once
+    assert once != twice
+
+
 def test_rows_a_pivot_or_unpivot_makes_are_a_condition() -> None:
     """A PIVOT groups the rows it reads, one row per value of the columns it does not pivot, and an
     UNPIVOT makes several rows of each: the rows either keeps are those of its SQL, whatever the

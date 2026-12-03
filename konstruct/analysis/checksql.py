@@ -269,7 +269,10 @@ _PLURALS = {'query': 'queries', 'person': 'people'}
 
 def _rebuilt(relation: Node) -> bool:
     """Whether ``relation`` holds the rows of its own query: a view, or a dbt model built whole as
-    a table, rather than one merged into the rows of its earlier runs."""
+    a table, rather than one merged into the rows of its earlier runs, or one a pre- or post-hook
+    can change after its query wrote it."""
+    if relation.attrs.get('hooks'):
+        return False
     materialized = str(relation.attrs.get('materialized') or '').lower()
     if materialized:
         return materialized in ('view', 'table')
@@ -575,7 +578,7 @@ class Checker:
             if column is None or relation is None or not _rebuilt(relation):
                 continue
             edges = graph.out_edges(column.id, 'derived_from')
-            if len(edges) != 1 or edges[0].attrs.get('transform') != 'direct':
+            if len(edges) != 1 or edges[0].attrs.get('transform') != 'direct' or not self._bare(column):
                 continue
             source = graph.nodes.get(edges[0].target)
             if source is None or source.parent is None or source.id in unique or source.id in found:
@@ -587,6 +590,20 @@ class Checker:
                 found.add(source.id)
                 stack.append(source.id)
         return frozenset(found)
+
+    def _bare(self, column: Node) -> bool:
+        """Whether ``column``'s formula is its source column as it is: not one branch of a UNION ALL,
+        whose other branches add rows, and whose collation or type, taken from all of them, can tell
+        apart values the source compares equal."""
+        expression = column.attrs.get('expression')
+        if not isinstance(expression, str):
+            return False
+        dialect = self.graph.meta.get('dialect')
+        try:
+            tree = sqlglot.parse_one(expression, read=dialect if isinstance(dialect, str) else None)
+        except PARSE_ERRORS:
+            return False
+        return isinstance(tree, exp.Column)
 
     def _schema(self) -> dict[str, dict[str, str]]:
         schema: dict[str, dict[str, str]] = {}

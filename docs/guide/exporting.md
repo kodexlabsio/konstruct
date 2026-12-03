@@ -29,13 +29,14 @@ The tests validate every OpenLineage event, and its column lineage and schema fa
 
 The `owl`, `semantic-view` and `metric-view` files open with comments that list what each leaves out and why; the `ossie` export names each measure it leaves out on standard error (see [Apache Ossie Models](ossie.md)). The `ossie`, `semantic-view` and `metric-view` exports leave out, and `owl` writes without its formula, a measure whose composed formula, by what the graph records of the queries on the way, would count other rows than the measure does. Each relation on the way from the measure's column down to source columns is checked:
 
-- a `WHERE`, `HAVING`, `QUALIFY`, `LIMIT`, `OFFSET`, `DISTINCT`, anti join, `UNION` that removes duplicates, `INTERSECT` or `EXCEPT` changes the rows;
+- a `WHERE`, `HAVING`, `QUALIFY`, `LIMIT`, `OFFSET`, `DISTINCT`, sample (`TABLESAMPLE`, `USING SAMPLE`), anti join, `UNION` that removes duplicates, `INTERSECT` or `EXCEPT` changes the rows;
+- an inner or semi join whose `ON` does more than set a column of one relation equal to one of another (`ON TRUE`, `ON a.id = 2`, a filter beside a pair of keys) changes them;
 - a join keeps them only when the joined side's column is known to be unique (a `unique` test, a primary key or an identifier field), so that it matches at most one row;
 - an inner join, or an outer join that reads the measure's table only on its nullable side (or joins it through such a table), also drops rows unless a `not_null` test and a `relationships` test on the foreign key, targeting the joined column, show that every row matches;
 - a self join keeps them only when both its columns are unique, a join between two tables the measure reads is checked both ways, and a table read with no such join condition, as a cross join reads it, changes them;
-- a source that makes rows of its own anywhere in the relation's query, a table function (`generate_series`, `range`, a Snowflake `TABLE(FLATTEN(...))`), `VALUES`, `UNNEST`, `LATERAL` or `LATERAL VIEW`, changes them.
+- a source that makes rows of its own anywhere in the relation's query, a table function (`generate_series`, `range`, a Snowflake `TABLE(FLATTEN(...))`), `VALUES`, `UNNEST`, `LATERAL`, `LATERAL VIEW`, a `PIVOT` or `UNPIVOT`, or a CTE or subquery that reads no relation, changes them.
 
-Konstruct does not record the rows a `PIVOT` or `UNPIVOT` makes or a recursive CTE adds, so a measure composed through one is not left out for them; a query whose SQL Konstruct could not analyse records nothing to check: its formula does not reach source columns, so its measure is left out for that reason.
+Konstruct does not record the rows a recursive CTE adds, so a measure composed through one is not left out for them; a query whose SQL Konstruct could not analyse records nothing to check: its formula does not reach source columns, so its measure is left out for that reason.
 
 A measure is composed from another column bound to it when its first column's way down changes the rows. A measure that aggregates an aggregate (`AVG(SUM(...))`), as a formula composed across two grains does, or that combines the rows of a `UNION ALL`, is left out too. So is a metric of dbt's semantic layer, which dbt's own tools write out with its filters.
 
