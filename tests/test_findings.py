@@ -422,7 +422,12 @@ def test_no_definition_finding_when_dbt_was_not_read(tmp_path: Path) -> None:
     )
     project = Project(tmp_path)
     project.build(run_dbt=False)
-    assert any(s.get('input') == 'dbt' and 'status' in s for s in project.graph.meta['sources'])
+    # With no manifest and dbt not run, the models are read from their files, so the column the
+    # term names is there.
+    assert any(
+        s.get('input') == 'dbt' and 'read from their files' in s.get('note', '')
+        for s in project.graph.meta['sources']
+    )
     assert 'definition' not in kinds(findings(project))
 
 
