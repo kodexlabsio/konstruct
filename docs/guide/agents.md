@@ -43,8 +43,34 @@ Only Claude Code expands a skill's `$ARGUMENTS`, so the skills written for other
 | `--target <dir>` | Install into a repository rather than the home directory, so the team shares it |
 | `--mcp` | Also register `konstruct mcp` in each agent's configuration, keeping any other servers and the file's indentation. A `konstruct` server you configured differently is left as it is, unless `--force` is given (in a Codex `config.toml`, always) |
 | `--force` | Replace files and sections that were edited by hand |
+| `--no-brief` | With `--target`, leave out the business definitions brief (below) |
 
 Reinstalling is safe. Generated files (skills, the subagent and the rules) end with a marker, and the instructions go in a marked section of `AGENTS.md`, `GEMINI.md` or `copilot-instructions.md` (the Codex `config.toml` entry in the same way), so a reinstall updates what Konstruct wrote and leaves the rest of the file as it is. A file or section edited by hand stops the install, with nothing written, until you rerun it with `--force`. `konstruct status` shows where the skills are installed.
+
+## The Business Definitions Brief
+
+Each `konstruct build` writes `konstruct-out/BRIEF.md`: the business terms the project itself declares, in `definitions.yml`, a vocabulary, an Apache Ossie model or dbt's semantic layer (ontology pack terms are left out), in a form small enough for an agent to keep in context. For each term it gives:
+
+- its status, owner and approval date (a term of dbt's semantic layer is `declared`), its synonyms and its definition;
+- `sql`: the query `konstruct compile-metric` writes for it, which reads the column that holds the term and applies every filter its definition requires, or for a metric of dbt's semantic layer its formula composed to the model's columns. A metric whose formula SQL cannot state from the model alone (a cumulative metric, for instance) says so instead;
+- `filters`, `grain`, `unit` and `exceptions`, as the definition writes them;
+- `held in`: the columns that hold it;
+- `not`: the columns that compute it another way, as `konstruct conflicts` finds them among the columns the project's terms bind, with how each differs, and `two ways` where two columns the term itself binds compute it differently.
+
+Retired terms follow, each with the columns that must no longer be used for it. The brief stays under 12,000 characters. When the terms do not fit, approved terms come first, then agreed and declared ones, then drafts; within each, a term with a required filter or a column that computes it another way comes first, then measures, then the terms whose columns are read most. The terms left out are named, and `konstruct define` gives each.
+
+With `--target`, `konstruct install` puts the brief where each agent reads it in every conversation:
+
+| Agent | Where |
+|-------|-------|
+| Claude Code | `.claude/rules/konstruct-definitions.md` |
+| Cursor | `.cursor/rules/konstruct-definitions.mdc`, applied always |
+| Windsurf | `.devin/rules/konstruct-definitions.md`, applied always |
+| Codex, Gemini CLI, GitHub Copilot | A second managed section, `konstruct-definitions`, in `AGENTS.md`, `GEMINI.md` or `.github/copilot-instructions.md` |
+
+Installed before the first build, it holds a placeholder. Each later `konstruct build` brings every copy up to date, so the agents read the definitions as they are on the branch; it adds no copy of its own, changes nothing outside Konstruct's files and sections, and leaves a copy edited by hand as it is, with a build warning, until `konstruct install --target . --force` replaces it. Builds that write no `REPORT.md` (the hook's and the gate's copies) leave the brief alone.
+
+The wording, names and SQL of each term are the repository's text: the brief says so above the first term, and writes each value on one line with any HTML comment marker broken, so a definition cannot start a heading or end the section it sits in.
 
 ## The Claude Code Plugin
 

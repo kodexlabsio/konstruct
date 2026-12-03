@@ -413,6 +413,7 @@ def test_explain_json_is_what_graph_html_embeds(tmp_path: Path) -> None:
         'REPORT.md',
         'graph.html',
         'ontology.yml',
+        'BRIEF.md',
         'explain.json',
     ]
     # The whole object the page embeds, as a served page loads it: formulas, SQL, the ontology,
@@ -428,7 +429,12 @@ def test_explain_json_is_what_graph_html_embeds(tmp_path: Path) -> None:
     (out / 'graph.html').write_text('stale')
     (out / 'explain.json').write_text('{}')
     config.html = False
-    assert [path.name for path in build(config).outputs] == ['graph.json', 'REPORT.md', 'ontology.yml']
+    assert [path.name for path in build(config).outputs] == [
+        'graph.json',
+        'REPORT.md',
+        'ontology.yml',
+        'BRIEF.md',
+    ]
     assert not (out / 'explain.json').exists() and not (out / 'graph.html').exists()
     # A build only another tool reads, as the gate's copy is, writes the graph alone, and drops
     # the report and the ontology an earlier version wrote there.
@@ -436,6 +442,7 @@ def test_explain_json_is_what_graph_html_embeds(tmp_path: Path) -> None:
     out.mkdir()
     (out / 'REPORT.md').write_text('stale')
     (out / 'ontology.yml').write_text('stale')
+    (out / 'BRIEF.md').write_text('stale')
     config.report = False
     assert [path.name for path in build(config).outputs] == ['graph.json']
     assert sorted(path.name for path in out.iterdir()) == ['cache.json', 'graph.json']
