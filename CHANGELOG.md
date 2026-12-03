@@ -1,3 +1,12 @@
+## v0.13.35 (2026-12-03)
+
+### Fix
+
+- **deps**: Bump pyyaml from 6.0.3 to 6.0.4
+- **tests**: Read merge keys in the YAML oracle as YAML 1.1 does
+- **deps**: Bump sqlglot from 30.30.0 to 30.33.0
+- **lineage**: Say when a modulo gives no value for a zero divisor
+
 ## v0.13.34 (2026-12-03)
 
 ### Fix
