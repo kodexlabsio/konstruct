@@ -80,6 +80,8 @@ zero-width spaces and joiners), surrogates and private use."""
 # Prose outside a code span: a link or an image is `](`, a tag or an autolink starts `<` and a letter.
 _MARKUP = re.compile(r'\]\(|<(?=[A-Za-z/!?])')
 _GRAINS = ('day', 'week', 'month', 'quarter', 'year')
+# What the brief calls a term whose name is only characters it never writes.
+_UNNAMED = '(unnamed term)'
 
 
 @dataclass
@@ -106,6 +108,12 @@ def one_line(text: Any, longest: int = LONGEST, *, prose: bool = False) -> str:
         return line
     cut = line[: longest - 3].rsplit(' ', 1)[0]
     return f'{cut}...'
+
+
+def _name(name: str, longest: int = 120) -> str:
+    """A term's name as one line of prose; one of invisible characters alone has none to show, and
+    a heading or a list of names with nothing in it would say nothing, so it is a placeholder."""
+    return one_line(name, longest, prose=True) or _UNNAMED
 
 
 def code(text: str) -> str:
@@ -314,7 +322,7 @@ def _entry(graph: Graph, term: _Term, ontology: Ontology) -> str:
     said = [f'{status} in {attrs["declared_in"]}' if attrs.get('declared_in') else status]
     if free:
         said += [str(v) for v in (_owner(attrs.get('owner')), attrs.get('approved')) if v]
-    lines = [f'### {one_line(node.name, 120, prose=True)}', f'- {one_line("; ".join(said), prose=True)}']
+    lines = [f'### {_name(node.name)}', f'- {one_line("; ".join(said), prose=True)}']
     if free:
         # A metric's name is its label's synonym; written as the label in snake case, it says nothing.
         synonyms = [str(s) for s in attrs.get('synonyms') or [] if _plain(str(s)) != _plain(node.name)]
@@ -368,7 +376,7 @@ def _entry(graph: Graph, term: _Term, ontology: Ontology) -> str:
 def _retired(graph: Graph, node: Node, current: set[str]) -> str:
     """A retired term: its columns that no current term holds must not be used for it."""
     held = _held(graph, node)
-    lines = [f'### {one_line(node.name, 120, prose=True)} (retired)']
+    lines = [f'### {_name(node.name)} (retired)']
     dropped = [h for h in held if h not in current]
     if dropped:
         lines.append(f'- not: {", ".join(code(h) for h in dropped)} (retired; do not answer with it)')
@@ -435,7 +443,7 @@ def _names(names: list[str], room: int) -> str:
     """As many of ``names`` as fit in ``room`` characters, then how many more."""
     shown: list[str] = []
     for name in names:
-        text = one_line(name, 80, prose=True)
+        text = _name(name, 80)
         if sum(len(s) + 2 for s in shown) + len(text) > room:
             return (
                 f'{", ".join(shown)} and {len(names) - len(shown)} others'
