@@ -468,22 +468,19 @@ def test_a_first_build_with_no_terms_shows_what_the_lineage_holds(
 ) -> None:
     """Acceptance: a first build of a dbt project with no definitions.yml, no business terms and
     no trust leads with what its lineage holds, each with the command that shows more: the widest
-    reach, the column read most, the columns with no lineage, and then one command to run next.
-    REPORT.md opens with the same lines, and lists no input the build found none of."""
+    reach and the column read most, and then one command to run next. Every column of its models
+    is followed or only documented, so there is no gap. REPORT.md opens with the same lines, and
+    lists no input the build found none of."""
     (jaffle / 'definitions.yml').unlink()
     assert main(['--no-color', 'build', str(jaffle)]) == 0
     shown = capsys.readouterr().out.split('\nFindings\n')[1].splitlines()
     found = dict(line.split(None, 1) for line in shown)
     # The example's warehouse is there to check the lineage against, so the claim leads.
-    assert list(found) == ['claim', 'reach', 'read', 'gap', 'next']
+    assert list(found) == ['claim', 'reach', 'read', 'next']
     assert found['reach'].startswith('a change to raw_payments.amount reaches 1 exposure')
     assert found['read'] == (
         'stg_payments.amount is read directly by 7 columns, more than any other column; see what reads '
         'it: `konstruct impact stg_payments.amount --depth 1`'
-    )
-    assert found['gap'] == (
-        'customers.total_order_amount, a column of a model, has no upstream column; see what is known '
-        'of it: `konstruct explain customers.total_order_amount`'
     )
     assert found['next'] == 'graph.html draws the graph and its column lineage; open it: `konstruct open`'
     assert not any(word in line for line in shown for word in ('term', 'definition', 'conflict'))
@@ -494,7 +491,7 @@ def test_a_first_build_with_no_terms_shows_what_the_lineage_holds(
     assert '| 0 |' not in report
     assert main(['build', str(jaffle), '--json']) == 0
     data = json.loads(capsys.readouterr().out)
-    assert [f['kind'] for f in data['findings']] == ['claim', 'reach', 'read', 'gap']
+    assert [f['kind'] for f in data['findings']] == ['claim', 'reach', 'read']
     assert data['next']['command'] == 'konstruct open'
 
 
@@ -529,6 +526,89 @@ def test_the_column_read_most_counts_the_joins_on_it_and_is_not_the_reach(tmp_pa
         'more than any other column'
     )
     assert _most_read(graph, {'stg_orders.order_id'}) is None
+
+
+GAP_SCHEMA = """\
+version: 2
+models:
+  - name: stg
+    columns: [{name: id}, {name: amount}, {name: extra}]
+  - name: wide
+    columns: [{name: event_id}]
+  - name: broken
+    columns: [{name: total}]
+"""
+
+
+def gap_project(root: Path, *, star: bool = True, broken: bool = True) -> Project:
+    """A dbt project with literals, ``COUNT(*)``, a column only its YAML documents, and, when
+    asked, a model that selects ``*`` from a table whose columns are unknown and one whose SQL
+    does not parse."""
+    (root / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    models = root / 'models'
+    models.mkdir()
+    (models / 'schema.yml').write_text(GAP_SCHEMA)
+    (models / 'stg.sql').write_text('select 1 as id, 2 as amount')
+    (models / 'totals.sql').write_text(
+        "select id, count(*) as n, 'x' as label, current_date as day from {{ ref('stg') }} group by id"
+    )
+    if star:
+        (models / 'wide.sql').write_text('select * from raw.events')
+    if broken:
+        (models / 'broken.sql').write_text('select sum( as total from')
+    project = Project(root)
+    project.build()
+    return project
+
+
+def test_a_gap_is_a_column_whose_sql_could_not_be_followed(tmp_path: Path) -> None:
+    """A gap is a column Konstruct could not follow, and it says why: its SQL could not be
+    analysed, or selects ``*`` from relations whose columns are unknown. Literals, constants,
+    ``COUNT(*)`` and a column only the YAML documents are never one."""
+    project = gap_project(tmp_path)
+    found = {f.kind: f for f in findings(project).findings}
+    assert found['gap'].text == (
+        '2 columns of models have no upstream column, as the SQL that builds them could not be '
+        'analysed or selects * from relations whose columns are unknown: broken.total and wide.event_id'
+    )
+    assert found['gap'].command == 'konstruct explain broken.total'
+    assert found['gap'].subjects == ['broken.total', 'wide.event_id']
+    graph = project.graph
+    assert graph.nodes['model.shop.broken'].attrs['partial_lineage'] == 'failed'
+    assert graph.nodes['model.shop.wide'].attrs['partial_lineage'] == 'star'
+    assert 'partial_lineage' not in graph.nodes['model.shop.stg'].attrs
+
+
+@pytest.mark.parametrize(
+    ('star', 'text'),
+    [
+        (
+            True,
+            'wide.event_id has no upstream column: its SQL selects * from relations whose columns are '
+            'unknown',
+        ),
+        (False, 'broken.total has no upstream column: its SQL could not be analysed'),
+    ],
+)
+def test_a_single_gap_says_why(tmp_path: Path, star: bool, text: str) -> None:
+    found = {f.kind: f for f in findings(gap_project(tmp_path, star=star, broken=not star)).findings}
+    assert found['gap'].text == text
+
+
+def test_constants_and_documented_columns_are_no_gap(tmp_path: Path) -> None:
+    """Without SQL Konstruct could not follow there is no gap, and a column the YAML documents but
+    the model's SQL, which lists all its columns, does not build is documented only, as explain
+    says."""
+    project = gap_project(tmp_path, star=False, broken=False)
+    assert 'gap' not in {f.kind for f in findings(project).findings}
+    extra = project.graph.column('model.shop.stg', 'extra')
+    assert extra is not None and extra.attrs.get('documented_only') is True
+    built = [project.graph.column('model.shop.stg', c) for c in ('id', 'amount')]
+    assert all(c is not None and 'documented_only' not in c.attrs for c in built)
+    explained = project.explain('stg.extra')
+    assert explained.to_dict()['documented_only'] is True
+    assert "described in dbt's YAML, and the model does not build it" in str(explained)
+    assert 'documented_only' not in project.explain('stg.amount').to_dict()
 
 
 def test_an_empty_project_has_no_findings(tmp_path: Path) -> None:

@@ -48,7 +48,6 @@ Built dbt-labs/jaffle-shop at 5beb145
 Findings
   reach  a change to ecom.raw_products.type reaches 12 columns and 4 relations; see everything downstream: `konstruct impact ecom.raw_products.type --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
   read   stg_orders.order_id is read directly by 1 column and by 2 relations that join or filter on it, as much as any other column; see what reads it: `konstruct impact stg_orders.order_id --depth 1 --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
-  gap    metricflow_time_spine.date_day, a column of a model, has no upstream column; see what is known of it: `konstruct explain metricflow_time_spine.date_day --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
   next   graph.html draws the graph and its column lineage; open it: `konstruct open --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
 ```
 
@@ -132,11 +131,11 @@ A build ends with up to six findings, each one line that says what was found and
 - **claim:** what the last `konstruct verify` found the lineage or the ontology claims wrongly (an influence the lineage does not record, a key that repeats, a relationship with values its key lacks), or, where a warehouse the build read holds the models and verify has not run, that the lineage is unchecked. Seeds alone are not enough for `konstruct verify`, which reruns each model on its own inputs; run `dbt build` first.
 - **reach:** the project's own column whose change reaches the most exposures and dashboards, and then the most of the project's own columns. Models of installed dbt packages, such as elementary or dbt_project_evaluator, are left out of the choice. What it reaches is counted as `konstruct impact` counts it: every column and exposure downstream, and every relation, those that only join or filter on it included.
 - **read:** the column read most directly, by the columns derived from it and the relations that join or filter on it, as REPORT.md's Most used columns counts them, with `konstruct impact --depth 1` to list them. There is none when it is the column the reach names.
-- **gap:** the columns of models and built tables with no upstream column (a constant, a column the model's YAML documents that its SQL does not select, or SQL Konstruct could not resolve), as REPORT.md's Columns with no lineage lists them.
+- **gap:** the columns of models and built tables whose lineage Konstruct could not follow, and why: the SQL that builds them could not be analysed, or selects `*` from relations whose columns are unknown. A literal, a constant or `COUNT(*)` has no upstream column but is no gap, as its expression says what it is; nor is a column the model's YAML documents that its SQL, which lists all its columns, does not build, as `konstruct explain` says of it. There is none when every column was followed.
 
 Each kind but `conflict` gives at most one finding. After them, `next` gives one command to run next, `konstruct open` for graph.html, unless the graph is empty or the build wrote no graph.html. A finding that cannot be made, such as one from a `verify.json` or `conflict_data.json` this Konstruct cannot read, is left out with a note under the findings; it never fails the build.
 
-The findings read only the graph and what earlier `verify` runs wrote beside it, never the warehouse, so a project with no `definitions.yml` and no warehouse still gets the reach, the column read most and the columns with no lineage. The explanation of a conflict comes from the SQL alone; how the two differ on the data is added once `verify --conflicts` can run them, on the warehouse or on the seeds. `--json` lists them under `findings` and the command to run next under `next`, and `Project.findings()` returns them.
+The findings read only the graph and what earlier `verify` runs wrote beside it, never the warehouse, so a project with no `definitions.yml` and no warehouse still gets the reach, the column read most and the columns whose lineage could not be followed. The explanation of a conflict comes from the SQL alone; how the two differ on the data is added once `verify --conflicts` can run them, on the warehouse or on the seeds. `--json` lists them under `findings` and the command to run next under `next`, and `Project.findings()` returns them.
 
 ```text
 $ konstruct verify --conflicts

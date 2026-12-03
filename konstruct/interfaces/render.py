@@ -571,7 +571,10 @@ def explanation_lines(result: Explanation, style: Style) -> Lines:
             blank(),
             *paragraph(
                 style,
-                'No expression recorded: this column is read from a source, or the SQL that builds it '
+                "No expression recorded: this column is described in dbt's YAML, and the model does not "
+                'build it.'
+                if result.documented_only
+                else 'No expression recorded: this column is read from a source, or the SQL that builds it '
                 'could not be analysed.',
             ),
         ]

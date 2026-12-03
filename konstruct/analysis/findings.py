@@ -27,7 +27,9 @@ more, in this order:
 * ``read``: the column read most directly, by the columns derived from it and the relations that
   join or filter on it, as REPORT.md's Most used columns counts it, when it is not the column the
   reach names;
-* ``gap``: the columns of models and built tables with no upstream column, as REPORT.md lists them.
+* ``gap``: the columns of models and built tables the lineage could not follow, as the SQL that
+  builds them could not be analysed or selects * from relations whose columns are unknown; none
+  for a literal, a constant, ``COUNT(*)`` or a column only dbt's YAML documents.
 
 Each kind but ``conflict`` gives at most one finding. A finding that cannot be made (a file an
 earlier run wrote that this Konstruct cannot read) is left out with a note, never raised. After
@@ -873,23 +875,44 @@ def _most_read(graph: Graph, named: set[str]) -> Finding | None:
 # gap
 
 
+GAP_REASONS = {
+    'failed': 'could not be analysed',
+    'star': 'selects * from relations whose columns are unknown',
+}
+"""Why a relation's columns can have no upstream column the lineage could follow, by its
+``partial_lineage``, as the end of a sentence about its SQL."""
+
+
 def _gap(graph: Graph) -> Finding | None:
-    """The columns of models and built tables with no upstream column, as REPORT.md lists them:
-    a constant, a column the SQL does not build, or SQL Konstruct could not resolve."""
+    """The columns of models and built tables the lineage could not follow, and why: the SQL that
+    builds them could not be analysed, or selects * from relations whose columns are unknown. A
+    literal, a constant or ``COUNT(*)`` has no upstream column either, but its expression says
+    what it is, and a column only dbt's YAML documents is not built at all: neither is a gap."""
     from konstruct.outputs.report import analyse
 
-    missing = analyse(graph).no_lineage
-    if not missing:
+    gaps = [
+        (column, owner, reason)
+        for column in analyse(graph).no_lineage
+        if column.name
+        and 'expression' not in column.attrs
+        and (owner := graph.parent_of(column)) is not None
+        and (reason := owner.attrs.get('partial_lineage')) in GAP_REASONS
+    ]
+    if not gaps:
         return None
-    labels = [graph.label(c) for c in missing]
-    if len(labels) == 1:
-        owner = graph.parent_of(missing[0])
-        kind = 'a model' if owner is not None and owner.kind in ('model', 'snapshot') else 'a built table'
-        text = f'{labels[0]}, a column of {kind}, has no upstream column'
+    labels = [graph.label(column) for column, _, _ in gaps]
+    if len(gaps) == 1:
+        text = f'{labels[0]} has no upstream column: its SQL {GAP_REASONS[gaps[0][2]]}'
         action = 'see what is known of it'
     else:
+        owners = {'models' if o.kind in ('model', 'snapshot') else 'built tables' for _, o, _ in gaps}
+        reasons = {reason for _, _, reason in gaps}
+        why = ' or '.join(GAP_REASONS[r] for r in GAP_REASONS if r in reasons)
         shown = labels[:3] + ([f'{len(labels) - 3} more'] if len(labels) > 3 else [])
         listed = ', '.join(shown[:-1]) + f' and {shown[-1]}'
-        text = f'{len(labels)} columns of models and built tables have no upstream column: {listed}'
+        text = (
+            f'{len(labels)} columns of {" and ".join(sorted(owners, key=lambda o: o != "models"))} have no '
+            f'upstream column, as the SQL that builds them {why}: {listed}'
+        )
         action = 'see what is known of the first'
     return Finding('gap', text, action, f'konstruct explain {labels[0]}', labels[:3])
