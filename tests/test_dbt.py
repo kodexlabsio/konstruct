@@ -435,6 +435,33 @@ def test_the_vars_record_is_the_manifests_and_kept_in_the_users_cache(
     assert not dbt.same_vars({'a': 1}, {'a': True}) and dbt.same_vars({'a': 1, 'b': 2}, {'b': 2, 'a': 1})
 
 
+def test_the_vars_record_is_private_whatever_the_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A umask that lets the group write (002, common where users have their own group) does not
+    make the record one :func:`made_with` refuses, which would run dbt again on every build; nor
+    does a record left writable by others before stay so once it is written again."""
+    for variable in ('CI', 'GITHUB_ACTIONS'):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\n')
+    project = dbt.find_projects(tmp_path)[0]
+    project.manifest_path.parent.mkdir()
+    project.manifest_path.write_text('{"metadata": {"invocation_id": "a-1"}}')
+    before = os.umask(0o002)
+    try:
+        dbt.record_vars(project, {'claims_enabled': True})
+        assert dbt.made_with(project) == {'claims_enabled': True}
+        [record] = (tmp_path / 'cache' / 'konstruct' / dbt.VARS_CACHE).iterdir()
+        assert record.stat().st_mode & 0o777 == 0o600
+        record.chmod(0o664)
+        dbt.record_vars(project, {'claims_enabled': False})
+        assert record.stat().st_mode & 0o777 == 0o600
+        assert dbt.made_with(project) == {'claims_enabled': False}
+    finally:
+        os.umask(before)
+
+
 def test_a_manifest_made_with_other_vars_is_a_warning_without_dbt_on_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
