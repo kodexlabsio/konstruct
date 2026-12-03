@@ -186,7 +186,9 @@ def manifest_at(
                 result.package_macros.append(str(item.get('name')))
     like = _typical(nodes, own) or _default(project, own)
     documents = _documents(project, files)
-    render = _template_renderer(project, keep, target, fetched, vars)
+    render = _template_renderer(
+        project, keep, target, fetched, vars, (manifest.get('metadata') or {}).get('adapter_type')
+    )
     declared = {
         str(entry['name']): entry.get('config')
         for _, data in documents
@@ -522,16 +524,19 @@ def files_manifest(
     unsure: list[str] | None = None,
     packages: Sequence[Package] | None = None,
     vars: Mapping[str, Any] | None = None,
+    adapter: str | None = None,
 ) -> dict[str, Any]:
     """A manifest for ``project`` made from its files alone, for a project dbt has not parsed:
     each model dbt enables and each seed from its file, its dependencies from its refs and
     sources, the sources and tests its YAML declares, in a database named after the project.
     Rendered by Konstruct's own sandbox, as each commit's files are (:func:`manifest_at`), so two
-    commits read alike, with the ``packages`` Konstruct fetched and the ``vars`` given. The
-    models kept although whether dbt enables them cannot be told
+    commits read alike, with the ``packages`` Konstruct fetched and the ``vars`` given, for
+    ``adapter`` (its ``metadata.adapter_type``, which the renderer dispatches for) where one is
+    given. The models kept although whether dbt enables them cannot be told
     (:attr:`ManifestAt.unsure_enabled`) are added to ``unsure``."""
+    metadata = {'generated_by': FILES_ONLY, 'project_name': project.name}
     empty = {
-        'metadata': {'generated_by': FILES_ONLY, 'project_name': project.name},
+        'metadata': {**metadata, 'adapter_type': adapter} if adapter else metadata,
         'nodes': {},
         'sources': {},
     }
@@ -653,9 +658,10 @@ class _TemplateRenderer:
         target: str,
         packages: Sequence[Package] | None = None,
         vars: Mapping[str, Any] | None = None,
+        adapter: str | None = None,
     ) -> None:
         self.project, self.keep, self.target = project, keep, target
-        self.packages, self.vars = packages, vars
+        self.packages, self.vars, self.adapter = packages, vars, adapter
         self.made: Any = None
 
     def _renderer(self) -> Any:
@@ -666,6 +672,7 @@ class _TemplateRenderer:
                 self.project.root,
                 {'metadata': {'project_name': self.project.name}},
                 macro_paths=self.project.macro_paths,
+                adapter_type=self.adapter,
                 keep=self.keep,
                 target_name=self.target,
                 packages=self.packages,
@@ -689,9 +696,13 @@ def _template_renderer(
     target: str,
     packages: Sequence[Package] | None = None,
     vars: Mapping[str, Any] | None = None,
+    adapter: Any = None,
 ) -> _TemplateRenderer:
-    """The renderer of a project's short templates (:class:`_TemplateRenderer`)."""
-    return _TemplateRenderer(project, keep, target, packages, vars)
+    """The renderer of a project's short templates (:class:`_TemplateRenderer`), for the adapter
+    the manifest names (``adapter``), as its models are rendered."""
+    return _TemplateRenderer(
+        project, keep, target, packages, vars, adapter if isinstance(adapter, str) else None
+    )
 
 
 def _rendered(value: Any, render: Callable[[str], str], default: Any) -> Any:

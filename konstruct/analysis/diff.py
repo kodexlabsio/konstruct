@@ -935,12 +935,13 @@ def _configured(root: Path) -> Config | None:
 
 
 class Context:
-    """What comparing versions of a project's files needs: the graph's schema and dialect, and
-    each dbt model's manifest entry and Jinja renderer. ``packages`` are the dbt packages
-    Konstruct fetched for a project, by its resolved directory, which both sides of a model are
-    rendered with; a project not among them reads those in its ``dbt_packages/``. Both sides
-    read the project's ``[dbt] vars`` with the vars the graph's build was given over them
-    (:func:`konstruct.inputs.dbt.built_vars`)."""
+    """What comparing versions of a project's files needs: the graph's schema and dialect (and
+    each dbt model's own, :func:`~konstruct.inputs.dialect.dialect_of`), and each dbt model's
+    manifest entry and Jinja renderer, for the adapter the build rendered it for. ``packages``
+    are the dbt packages Konstruct fetched for a project, by its resolved directory, which both
+    sides of a model are rendered with; a project not among them reads those in its
+    ``dbt_packages/``. Both sides read the project's ``[dbt] vars`` with the vars the graph's
+    build was given over them (:func:`konstruct.inputs.dbt.built_vars`)."""
 
     def __init__(
         self, graph: Graph, root: Path, packages: Mapping[Path, Sequence[Package]] | None = None
@@ -967,12 +968,14 @@ class Context:
                     continue
                 # No manifest: the models are read from their files, as the build reads them.
                 from konstruct.inputs.dbt_commit import files_manifest
+                from konstruct.inputs.dialect import profile_type, render_adapter
 
                 manifest = files_manifest(
                     project,
                     target=dbt.target_name(project, configured),
                     packages=(packages or {}).get(project.root.resolve()),
                     vars=given,
+                    adapter=render_adapter(profile_type(project, configured)),
                 )
             renderer = Renderer(
                 project.root,
@@ -1025,13 +1028,21 @@ class Context:
         return sql, item.get('database'), item.get('schema')
 
     def lineage(
-        self, sql: str, catalog: str | None, schema: str | None, target: str | None
+        self,
+        sql: str,
+        catalog: str | None,
+        schema: str | None,
+        target: str | None,
+        node: Node | None = None,
     ) -> list[StatementLineage]:
+        """The lineage of ``sql``, read in the dialect of ``node``, the dbt model it is a version of,
+        where one is given, else the graph's."""
         from konstruct.core.sql import analyse
+        from konstruct.inputs.dialect import dialect_of
 
         return analyse(
             sql,
-            dialect=self.dialect,
+            dialect=self.dialect if node is None else dialect_of(self.graph, node),
             schema=self.schema,
             guessed=self.guessed,
             default_catalog=catalog or self.graph.meta.get('default_catalog'),
@@ -1287,7 +1298,7 @@ def compare_model(
         sql, catalog, schema = context.model_sql(node, text)
         selects = [
             s
-            for s in context.lineage(sql, catalog, schema, node.relation)
+            for s in context.lineage(sql, catalog, schema, node.relation, node)
             if s.kind in ('select', 'unparsed')
         ]
         # A query that parses is compared, whatever it warns of (a star it cannot expand): only
@@ -1575,9 +1586,9 @@ def _compare_statements(
     if old is not None and new is not None:
         # Compared in one form however each is written: ``a = b`` is ``b = a``.
         from konstruct.core.sql import canonical_condition
+        from konstruct.inputs.dialect import dialect_of
 
-        dialect = graph.meta.get('dialect')
-        dialect = dialect if isinstance(dialect, str) else None
+        dialect = dialect_of(graph, node)
         was = {canonical_condition(c, dialect): c for c in old.conditions}
         now = {canonical_condition(c, dialect): c for c in new.conditions}
         change.conditions_added = sorted(now[k] for k in set(now) - set(was))
@@ -1625,7 +1636,7 @@ def _statements(context: Context, consumer: Node) -> list[StatementLineage]:
     text = current.read_text(encoding='utf-8')
     if 'dbt' in consumer.origins:
         sql, catalog, schema = context.model_sql(consumer, text)
-        return context.lineage(sql, catalog, schema, consumer.relation)
+        return context.lineage(sql, catalog, schema, consumer.relation, consumer)
     return [
         s for s in context.lineage(strip_templating(text), None, None, None) if s.target == consumer.relation
     ]
