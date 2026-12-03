@@ -270,8 +270,10 @@ _PLURALS = {'query': 'queries', 'person': 'people'}
 def _rebuilt(relation: Node) -> bool:
     """Whether ``relation`` holds the rows of its own query: a view, or a dbt model built whole as
     a table, rather than one merged into the rows of its earlier runs, or one a pre- or post-hook
-    can change after its query wrote it."""
-    if relation.attrs.get('hooks'):
+    can change after its query wrote it. A dbt model read from its uncompiled SQL may not: the
+    reading leaves out the Jinja only dbt runs (``{% if execute %}``, ``run_query``, a macro it
+    cannot read), which can filter the rows."""
+    if relation.attrs.get('hooks') or relation.attrs.get('lineage') == 'from uncompiled SQL':
         return False
     materialized = str(relation.attrs.get('materialized') or '').lower()
     if materialized:
