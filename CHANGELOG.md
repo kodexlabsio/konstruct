@@ -1,3 +1,10 @@
+## v0.13.36 (2026-12-03)
+
+### Fix
+
+- Read a left join to a model grouped by its key under the names the model gives it
+- Read a model renamed word for word by its new name at the base too
+
 ## v0.13.35 (2026-12-03)
 
 ### Fix
