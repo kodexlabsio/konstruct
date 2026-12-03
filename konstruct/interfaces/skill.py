@@ -272,7 +272,7 @@ def _checked(path: Path, base: Path, project: bool) -> None:
                 f'{current} is a symbolic link, and an install writes nothing through one; nothing was '
                 'written. Remove the link, or add the file by hand'
             )
-        if current.is_symlink() and not current.exists() and not current.resolve().parent.is_dir():
+        if current.is_symlink() and not current.exists() and not _leads_somewhere(current):
             raise InstallError(f'{current} is a symbolic link that leads to nothing; nothing was written')
         if not current.exists():
             continue
@@ -290,6 +290,15 @@ def _checked(path: Path, base: Path, project: bool) -> None:
             )
     if project and not path.resolve().is_relative_to(base.resolve()):
         raise InstallError(f'{path} leads outside {base}; nothing was written')
+
+
+def _leads_somewhere(link: Path) -> bool:
+    """Whether a link to nothing yet leads where a file can be made: into a directory, not round
+    a loop of links."""
+    try:
+        return link.resolve().parent.is_dir()
+    except (OSError, RuntimeError):  # a loop: RuntimeError before Python 3.13, OSError since
+        return False
 
 
 def _generated(path: Path, content: str, force: bool) -> _Change:
