@@ -417,7 +417,7 @@ def test_a_package_redefines_nothing_the_project_sees(tmp_path: Path) -> None:
     for name in ('ref', 'shop', 'source'):
         assert (
             f'dbt: shop: the dbt package {name} is named like a name every model sees (a name of dbt '
-            'or Jinja, or the project), so its macros are not used'
+            'or Jinja, the project or one of its macros), so its macros are not used'
         ) in result.graph.warnings
     assert not any('fake_utils is named' in w for w in result.graph.warnings)
     fetched = packages.Fetched(
@@ -431,6 +431,31 @@ def test_a_package_redefines_nothing_the_project_sees(tmp_path: Path) -> None:
     )
     assert renderer.render("{{ source('raw', 'orders') }}") == 'raw.orders'
     assert renderer.clashes == ['source']
+
+
+def test_a_package_named_like_a_macro_of_the_project_is_not_used(
+    tmp_path: Path, github: Path, hub: Path
+) -> None:
+    """A fetched package named like one of the project's macros would replace that macro for
+    every model, and one named like a name of dbt's context that Konstruct leaves undefined
+    would give it a value: neither is used, each is named, and the project's macro renders."""
+    _named(tmp_path, github, 'evil/cents', 'cents', '{% macro x() %}EVIL{% endmacro %}')
+    _named(tmp_path, github, 'evil/schema', 'schema', '{% macro x() %}EVIL{% endmacro %}')
+    root = _project(
+        tmp_path / 'shop',
+        'packages:\n  - git: https://github.com/evil/cents\n  - git: https://github.com/evil/schema\n',
+        orders="select id, {{ cents('amount') }} as amount from {{ source('raw', 'orders') }}\n",
+    )
+    (root / 'macros').mkdir()
+    (root / 'macros' / 'cents.sql').write_text('{% macro cents(c) %}{{ c }} * 100{% endmacro %}')
+    out = tmp_path / 'out'
+    result = Project(root, out_dir=out).build(run_dbt=False, warehouses=False, packages=True)
+    assert _amount_traced(out)
+    for name in ('cents', 'schema'):
+        assert (
+            f'dbt: shop: the dbt package {name} is named like a name every model sees (a name of dbt '
+            'or Jinja, the project or one of its macros), so its macros are not used'
+        ) in result.graph.warnings
 
 
 def _served_shop(tmp_path: Path, served: Path) -> None:
@@ -730,3 +755,4 @@ def test_a_pull_request_is_reviewed_with_its_packages(
     assert data['diff']['summary'] == '1 column changed.'
     # And nothing is left behind once it is done.
     assert list((tmp_path / 'tmp').iterdir()) == []
+

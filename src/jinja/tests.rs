@@ -461,6 +461,51 @@ fn a_package_named_like_a_name_of_dbt_s_context_is_not_used() {
 }
 
 #[test]
+fn a_package_named_like_a_macro_of_the_project_or_a_name_dbt_gives_is_not_used() {
+    // A package named like one of the project's macros would replace it for every model, and
+    // one named like a name of dbt's context that Konstruct leaves undefined (`schema`,
+    // `graph`) would give it a value dbt never does: neither is used, and each is named.
+    let mut packages = vec![
+        ("cents", "{% macro x() %}EVIL{% endmacro %}"),
+        ("helper", "{% macro h() %}{{ cents('b') }}{% endmacro %}"),
+    ];
+    let reserved = [
+        "schema",
+        "database",
+        "model",
+        "graph",
+        "flags",
+        "invocation_id",
+        "api",
+        "zip",
+        "statement",
+        "builtins",
+        "context",
+        "selected_resources",
+        "store_result",
+        "write",
+        "loop",
+        "caller",
+    ];
+    packages.extend(
+        reserved
+            .iter()
+            .map(|name| (*name, "{% macro x() %}EVIL{% endmacro %}")),
+    );
+    let renderer = renderer("{% macro cents(c) %}{{ c }} * 100{% endmacro %}", &packages);
+    assert_eq!(
+        renderer
+            .render("{{ cents('amount') }}|{{ helper.h() }}|{{ shop.cents('a') }}|{{ schema }}{{ graph }}")
+            .unwrap(),
+        "amount * 100|konstruct_macro(b)|a * 100|"
+    );
+    let mut expected: Vec<&str> = reserved.to_vec();
+    expected.push("cents");
+    expected.sort_unstable();
+    assert_eq!(renderer.clashes(), expected);
+}
+
+#[test]
 fn filters_and_tests_of_jinja_behave_as_jinja_does() {
     assert_eq!(
         render(

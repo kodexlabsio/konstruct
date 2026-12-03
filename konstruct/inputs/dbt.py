@@ -631,7 +631,7 @@ def load(
     for name in found['package_clashes']:
         graph.warn(
             f'dbt: {project.name}: the dbt package {name} is named like a name every model sees '
-            '(a name of dbt or Jinja, or the project), so its macros are not used'
+            '(a name of dbt or Jinja, the project or one of its macros), so its macros are not used'
         )
     if found['run_hooks']:
         # on-run-start and on-run-end: SQL dbt runs around the build, which can change any table.
