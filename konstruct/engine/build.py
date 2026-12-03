@@ -26,6 +26,7 @@ from konstruct.core.sql import (
     PARSE_ERRORS,
     PARTIAL_COLUMNS,
     PLACEHOLDER,
+    UNPARSED,
     StatementLineage,
     analyse,
     dialect_for,
@@ -1532,6 +1533,14 @@ class Builder:
                     if not model.compiled:
                         node.attrs['lineage'] = 'from uncompiled SQL'
                     for statement in selects[-1:]:
+                        if node.path:
+                            # The SQL is the model's file as dbt or the sandbox rendered it.
+                            statement.errors = [
+                                f'could not parse the SQL rendered from {node.path}{e[len(UNPARSED) :]}'
+                                if e.startswith(UNPARSED)
+                                else e
+                                for e in statement.errors
+                            ]
                         self.apply(statement, target=node, origin='dbt', label=f'dbt model {node.name}')
                     applied.add(model.node_id)
                     count += 1

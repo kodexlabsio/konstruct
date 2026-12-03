@@ -572,6 +572,48 @@ def test_a_seed_header_lists_all_its_columns_without_a_catalog(tmp_path: Path) -
     )
 
 
+def small_shop(root: Path) -> Path:
+    """A dbt project with no artefacts: a source, a staging model that reads it and a model over
+    the staging model."""
+    (root / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (root / 'models' / 'staging').mkdir(parents=True)
+    (root / 'models' / 'staging' / '__sources.yml').write_text(
+        'version: 2\nsources:\n  - name: ecom\n    schema: raw\n    tables:\n      - name: raw_customers\n'
+        '        columns:\n          - name: id\n          - name: name\n'
+    )
+    (root / 'models' / 'staging' / 'stg_customers.sql').write_text(
+        "with source as (select * from {{ source('ecom', 'raw_customers') }}),\n"
+        'renamed as (select id as customer_id, name as customer_name from source)\n'
+        'select * from renamed\n'
+    )
+    (root / 'models' / 'customers.sql').write_text("select * from {{ ref('stg_customers') }}\n")
+    return root
+
+
+def small_shop_graph(root: Path) -> Graph:
+    """The graph a build from the files of :func:`small_shop`'s project gives."""
+    config = load_config(small_shop(root))
+    config.run_dbt = False
+    return build(config).graph
+
+
+def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Path) -> None:
+    """The warning names the model's file, the line and the dialect, not the parser's classes."""
+    small_shop(tmp_path)
+    (tmp_path / 'models' / 'broken.sql').write_text(
+        "select\n  cast( as int) as x\nfrom {{ ref('stg_customers') }}\n"
+    )
+    config = load_config(tmp_path)
+    config.run_dbt = False
+    config.dialect = 'bigquery'
+    warnings = build(config).graph.warnings
+    assert (
+        'dbt model broken: could not parse the SQL rendered from models/broken.sql at line 2 '
+        '(dialect bigquery): CAST is missing a required part'
+    ) in warnings
+    assert not [w for w in warnings if 'sqlglot' in w or 'Required keyword' in w]
+
+
 def test_relation_index_suffixes_and_placeholders() -> None:
     graph = Graph()
     graph.add_node(Node('a', 'table', 'orders', relation='db.sales.orders'))

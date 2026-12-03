@@ -1280,13 +1280,15 @@ def test_a_changed_model_that_cannot_be_read_is_named_first_and_loses_no_columns
     (unread,) = result.unreadable
     assert unread['path'] == 'models/customers.sql' and unread['relation'] == 'customers'
     assert (
-        unread['side'] == 'head' and unread['reason'] == "Required keyword: 'this' missing. Line 4, Col: 18."
+        unread['side'] == 'head'
+        and unread['reason']
+        == 'could not parse the SQL at line 4 (dialect not set): CAST is missing a required part'
     )
     text = result.markdown()
     assert text.startswith(
         '### Konstruct: 1 changed model could not be read, so its numbers were not checked\n\n'
-        '- **Not checked:** Konstruct could not read `models/customers.sql` at the head (Required keyword: '
-        "'this' missing. Line 4, Col: 18.), so its numbers were not checked.\n"
+        '- **Not checked:** Konstruct could not read `models/customers.sql` at the head (could not parse the '
+        'SQL at line 4 (dialect not set): CAST is missing a required part), so its numbers were not checked.\n'
     ), text
     assert 'no business number changes meaning' not in text.lower()
     assert 'dbt build --select customers' in text
