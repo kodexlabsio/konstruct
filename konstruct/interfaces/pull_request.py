@@ -150,7 +150,9 @@ def choose(
 ) -> tuple[str, list[str]]:
     """The dbt project to review, and the others whose SQL the pull request changes.
 
-    The project whose SQL files the pull request changes most is reviewed, or ``wanted``.
+    The project whose SQL files the pull request changes most is reviewed, or ``wanted``. A macro
+    is a SQL file, and ``dbt_project.yml`` counts as one: its vars and configuration change what
+    the models render to without a model's file changing.
 
     Raises:
         FetchError: There is no dbt project, ``wanted`` is none, or no SQL file of the
@@ -158,9 +160,21 @@ def choose(
     """
     if not projects:
         raise FetchError(f'{pull.name} has no dbt project: no dbt_project.yml at its head')
-    counts = github.sql_counts(changed, projects)
-    if not any(p.endswith('.sql') and not set(PurePosixPath(p).parts) & github.SKIP for p in changed):
-        raise FetchError(f'{pull.name} changes no SQL file, so no business number can change meaning')
+    reviewed = [
+        p
+        for p in changed
+        if (p.endswith('.sql') or PurePosixPath(p).name == 'dbt_project.yml')
+        and not set(PurePosixPath(p).parts) & github.SKIP
+    ]
+    if not reviewed:
+        raise FetchError(
+            f'{pull.name} changes no SQL file or dbt_project.yml, so no business number can change meaning'
+        )
+    counts: dict[str, int] = {}
+    for path in reviewed:
+        found = github.owner(path, projects)
+        if found is not None:
+            counts[found] = counts.get(found, 0) + 1
     if wanted is not None:
         cleaned = github.cleaned(wanted)
         if cleaned not in projects:

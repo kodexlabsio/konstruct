@@ -192,6 +192,59 @@ def test_a_pull_request_merged_through_another_branch_is_compared_with_main_as_i
     assert data['base'] == fork and data['changes']
 
 
+@pytest.mark.parametrize(
+    ('path', 'before', 'after', 'model', 'was'),
+    [
+        (
+            'macros/with_tax.sql',
+            '{% macro with_tax(x) %}{{ x }}{% endmacro %}\n',
+            '{% macro with_tax(x) %}{{ x }} * 1.2{% endmacro %}\n',
+            REVENUE.replace('sum(amount)', "sum({{ with_tax('amount') }})"),
+            '[amount]',
+        ),
+        (
+            'dbt_project.yml',
+            PROJECT + 'vars:\n  tax: 1\n',
+            PROJECT + 'vars:\n  tax: 1.2\n',
+            REVENUE.replace('sum(amount)', "sum(amount * {{ var('tax') }})"),
+            '([amount] times 1)',
+        ),
+    ],
+)
+def test_a_pull_request_that_changes_only_a_macro_or_a_var_is_reviewed(
+    tmp_path: Path,
+    github: Path,
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+    before: str,
+    after: str,
+    model: str,
+    was: str,
+) -> None:
+    """A macro the models call, or a var they read, changes their numbers without a model file
+    changing: the models are rendered at both sides and compared."""
+    work = tmp_path / 'work'
+    project = work / 'analytics'
+    (project / 'models').mkdir(parents=True)
+    (project / 'macros').mkdir()
+    git(work, 'init', '-q', '-b', 'main')
+    (project / 'dbt_project.yml').write_text(PROJECT)
+    (project / 'models' / 'sources.yml').write_text(SOURCES)
+    (project / 'models' / 'orders.sql').write_text(ORDERS)
+    (project / 'models' / 'revenue.sql').write_text(model)
+    (project / path).write_text(before)
+    commit(work, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(work, 'checkout', '-q', '-b', 'tax')
+    (project / path).write_text(after)
+    commit(work, 'Add tax to revenue', 'Sam', '2026-02-01T10:00:00+00:00')
+    bare = _publish(work, github)
+    git(work, 'push', '-q', str(bare), 'tax:refs/pull/7/head')
+    assert main(['--no-color', '-q', 'review', PULL]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f'Konstruct: Total revenue: is now the sum of ([amount] times 1.2), not the sum of {was}'
+    )
+
+
 def test_the_base_branch_comes_from_the_api(
     tmp_path: Path, github: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -315,13 +368,17 @@ def test_a_pull_request_with_no_sql_or_no_dbt_project(
     (work / 'dbt_project.yml').write_text(PROJECT)
     commit(work, 'Make it a dbt project', 'Sam', '2026-02-02T10:00:00+00:00')
     git(work, 'push', '-q', '-f', str(bare), 'sql:refs/pull/2/head')
-    git(work, 'checkout', '-q', 'words')
+    git(work, 'checkout', '-q', 'main')
     (work / 'dbt_project.yml').write_text(PROJECT)
     commit(work, 'Make it a dbt project', 'Sam', '2026-02-02T10:00:00+00:00')
-    git(work, 'push', '-q', '-f', str(bare), 'words:refs/pull/1/head')
+    git(work, 'checkout', '-q', '-B', 'words', 'main')
+    (work / 'README.md').write_text('Words.\n')
+    commit(work, 'Add words', 'Sam', '2026-02-03T10:00:00+00:00')
+    git(work, 'push', '-q', '-f', str(bare), 'main:main', 'words:refs/pull/1/head')
     assert main(['-q', 'review', 'acme/docs#1']) == 1
     assert (
-        'acme/docs#1 changes no SQL file, so no business number can change meaning' in capsys.readouterr().err
+        'acme/docs#1 changes no SQL file or dbt_project.yml, so no business number can change meaning'
+        in capsys.readouterr().err
     )
 
 

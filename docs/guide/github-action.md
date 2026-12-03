@@ -119,8 +119,9 @@ It prints the review as above, in any `--format`, with `--json-file` and `--comm
 - **The base** is the merge base of the head with the pull request's base branch, which GitHub's REST API names, with the token in `GITHUB_TOKEN` when it is set. When the API cannot be reached, the base branch is the repository's default branch. A pull request that was merged with a merge commit, into the base branch or into a branch merged into it later, is compared with the base branch as it was when the change entered it.
 - **The dbt project** is the one whose SQL files the pull request changes most. `--project-dir DIR` picks another, by its directory in the repository, and Konstruct names the other projects whose SQL the pull request changes.
 - **Limits.** `--max-size MB` (default 500) bounds the temporary clone on disk and `--timeout SECONDS` (default 600) the time fetching, building and reviewing take together; reaching either stops the review with a message naming the option to raise.
+- **The dbt project** is the one whose SQL files (models and macros) and `dbt_project.yml` the pull request changes most. A change to a macro or to the project's vars alone is reviewed like a change to a model: the models are rendered at both sides and compared. `--project-dir DIR` picks another, by its directory in the repository, and Konstruct names the other projects whose SQL the pull request changes.
 
-A private repository, a pull request that does not exist, a repository with no `dbt_project.yml` and a pull request that changes no SQL file each end with a message and exit status 1. For a private repository, clone it and run `konstruct review --base` in the clone.
+A private repository, a pull request that does not exist, a repository with no `dbt_project.yml` and a pull request that changes no SQL file (a model or a macro) and no `dbt_project.yml` each end with a message and exit status 1. For a private repository, clone it and run `konstruct review --base` in the clone.
 
 [Reviews of Public Pull Requests](review-gallery.md) shows what it prints on merged pull requests of public dbt projects.
 
