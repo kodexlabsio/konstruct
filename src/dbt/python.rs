@@ -670,6 +670,36 @@ fn relation_attrs<'py>(
     Ok(attrs)
 }
 
+/// The macros of the project, or of a package installed in `dbt_packages/`, that replace how dbt
+/// creates a view or a table (`*create_view_as`, `*create_table_as`, `get_create_view_as_sql`,
+/// `get_create_table_as_sql`) or a view or table materialization: what they write can be other
+/// rows than a model's query makes. dbt's own and an adapter's macros are not among them.
+fn build_macros(doc: Doc<'_>, project: &str, root: &Path) -> Vec<String> {
+    let Some(macros) = get(doc, 0, "macros").filter(|m| doc.kind(*m) == Kind::Object) else {
+        return Vec::new();
+    };
+    unique_members(doc, macros)
+        .into_iter()
+        .map(|(_, m)| m)
+        .filter(|m| doc.kind(*m) == Kind::Object)
+        .filter(|m| {
+            let name = text(doc, *m, "name").unwrap_or_default();
+            name.ends_with("create_view_as")
+                || name.ends_with("create_table_as")
+                || name == "get_create_view_as_sql"
+                || name == "get_create_table_as_sql"
+                || name.starts_with("materialization_view_")
+                || name.starts_with("materialization_table_")
+        })
+        .filter(|m| {
+            text(doc, *m, "package_name").is_some_and(|package| {
+                package == project || root.join("dbt_packages").join(package.as_ref()).is_dir()
+            })
+        })
+        .filter_map(|m| nonempty(doc, m, "unique_id").map(Cow::into_owned))
+        .collect()
+}
+
 /// The one of `targets` that a test's `model` argument (`{{ get_where_subquery(source('raw',
 /// 'orders')) }}`) reads as `source(...)`, by its id (`source.<package>.raw.orders`).
 fn source_read(model: &str, targets: &[String]) -> Option<String> {
@@ -909,7 +939,6 @@ impl Artefact {
         target_name: Option<String>,
     ) -> PyResult<Bound<'py, PyDict>> {
         guarded(|| {
-            let _ = project_name;
             let doc = self.doc();
             let view = catalog.map(|c| CatalogView::new(c.doc()));
             let view = view.as_ref();
@@ -1139,6 +1168,10 @@ impl Artefact {
             }
             result.set_item("unrendered", failed)?;
             result.set_item("run_hooks", PyList::new(py, run_hooks)?)?;
+            result.set_item(
+                "build_macros",
+                PyList::new(py, build_macros(doc, project_name, &root))?,
+            )?;
             if !unrendered.is_empty() {
                 result.set_item("tables", self.tables(py, doc)?)?;
             }

@@ -272,9 +272,11 @@ def _rebuilt(graph: Graph, relation: Node) -> bool:
     a table, rather than one merged into the rows of its earlier runs, or one a pre- or post-hook,
     or a project's ``on-run-start`` or ``on-run-end`` hook, can change after its query wrote it. A
     dbt model read from its uncompiled SQL may not: the reading leaves out the Jinja only dbt runs
-    (``{% if execute %}``, ``run_query``, a macro it cannot read), which can filter the rows. Nor
-    does one under an enforced contract hold its query's values: dbt inserts them into the column
-    types the contract declares, which can drop a collation that compares two values equal."""
+    (``{% if execute %}``, ``run_query``, a macro it cannot read), which can filter the rows; nor
+    may a model of a project whose own macros, or an installed package's, replace how dbt creates
+    views or tables (``dbt_build_macros``). Nor does one under an enforced contract hold its
+    query's values: dbt inserts them into the column types the contract declares, which can drop a
+    collation that compares two values equal."""
     if (
         relation.attrs.get('hooks')
         or relation.attrs.get('contract_enforced')
@@ -283,6 +285,10 @@ def _rebuilt(graph: Graph, relation: Node) -> bool:
         return False
     materialized = str(relation.attrs.get('materialized') or '').lower()
     if materialized:
+        # A macro of the project or a package that replaces how dbt creates views or tables
+        # decides what any model holds.
+        if graph.meta.get('dbt_build_macros'):
+            return False
         return materialized == 'view' or (materialized == 'table' and not graph.meta.get('dbt_run_hooks'))
     return str(relation.attrs.get('table_type') or '').lower() == 'view' and not relation.attrs.get(
         'materialized_view'

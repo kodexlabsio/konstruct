@@ -279,6 +279,19 @@ def load(
     ]
     if hooks:
         graph.meta.setdefault('dbt_run_hooks', {})[project.name] = hooks
+    builds = [
+        str(item['unique_id'])
+        for item in (manifest.get('macros') or {}).values()
+        if isinstance(item, dict)
+        and item.get('unique_id')
+        and _builds(str(item.get('name') or ''))
+        and (
+            item.get('package_name') == project.name
+            or (root / 'dbt_packages' / str(item.get('package_name'))).is_dir()
+        )
+    ]
+    if builds:
+        graph.meta.setdefault('dbt_build_macros', {})[project.name] = builds
 
     semantic = semantic_metrics(manifest, rel_path)
     layer = semantic_layer(manifest, rel_path)
@@ -313,6 +326,15 @@ def load(
 def _threshold(value: Any) -> str | None:
     text = str(value).strip() if value is not None else ''
     return text if text and text.replace(' ', '') not in ('!=0', '>0', '>=1') else None
+
+
+def _builds(name: str) -> bool:
+    """Whether a macro of this name replaces how dbt creates a view or a table."""
+    return (
+        name.endswith(('create_view_as', 'create_table_as'))
+        or name in ('get_create_view_as_sql', 'get_create_table_as_sql')
+        or name.startswith(('materialization_view_', 'materialization_table_'))
+    )
 
 
 DBT_TESTS = ('unique', 'not_null', 'relationships', 'accepted_values')
