@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from konstruct.interfaces import toolkit
+from konstruct.interfaces import skill, toolkit
 from konstruct.interfaces.cli import main
 from konstruct.interfaces.skill import (
     BRIEF,
@@ -411,6 +411,39 @@ def test_a_home_install_refused_writes_nothing(tmp_path: Path) -> None:
         '.codex',
         '.codex/AGENTS.md',
     ]
+
+
+def test_a_project_install_writes_nothing_through_a_hard_link(tmp_path: Path) -> None:
+    project, outside = tmp_path / 'project', tmp_path / 'outside.md'
+    project.mkdir()
+    outside.write_text('Theirs.\n')
+    (project / 'AGENTS.md').hardlink_to(outside)
+    with pytest.raises(InstallError, match='hard link'):
+        install(agents=['claude', 'codex'], project=project)
+    assert outside.read_text() == 'Theirs.\n'
+    assert sorted(p.name for p in project.rglob('*')) == ['AGENTS.md']
+
+
+def test_a_directory_swapped_for_a_link_after_the_checks_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project, outside = tmp_path / 'project', tmp_path / 'outside'
+    project.mkdir()
+    outside.mkdir()
+    write = skill._Change.write
+
+    def swapped(change: skill._Change, *args: object) -> None:
+        # Between the checks and this write, someone puts a link where the rules directory goes.
+        rules = project / '.claude' / 'rules'
+        if rules in change.path.parents and not rules.is_symlink():
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.symlink_to(outside)
+        write(change, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(skill._Change, 'write', swapped)
+    with pytest.raises(InstallError, match='cannot write'):
+        install(agents='claude', project=project)
+    assert list(outside.iterdir()) == []
 
 
 def test_a_file_in_another_encoding_keeps_its_bytes(tmp_path: Path) -> None:

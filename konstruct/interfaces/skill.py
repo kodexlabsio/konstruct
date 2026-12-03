@@ -23,19 +23,23 @@ someone edited, unless ``force`` is given. Every file is checked before any is w
 install that stops on an edited file changes nothing.
 
 An install in a project writes only inside it: it refuses, writing nothing, a path that a symbolic
-link in the project would lead elsewhere, or where something other than a file or directory is in
-the way. An install in the home directory follows the user's own links (dotfiles kept elsewhere),
-but refuses a link that leads to nothing before writing anything. A file it cannot read, or a JSON configuration that is not UTF-8, is left as it is, with a
-note naming it; the managed section of an instructions file in another encoding is found in its
-bytes, and the rest of the file is kept as it was.
+link in the project would lead elsewhere, a file with another hard link, or a path where something
+other than a file or directory is in the way; each file is written from the project's root down,
+through no link, so a link put in place of a directory once the checks are done is refused too. An
+install in the home directory follows the user's own links (dotfiles kept elsewhere), but refuses a
+link that leads to nothing before writing anything. A file it cannot read, or a JSON configuration
+that is not UTF-8, is left as it is, with a note naming it; the managed section of an instructions
+file in another encoding is found in its bytes, and the rest of the file is kept as it was.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import stat
 import tomllib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -142,20 +146,56 @@ class _Change:
 
     def write(self, project: Path | None = None) -> None:
         """Write the text in the file's own line endings, so a CRLF file stays CRLF, and any bytes
-        of another encoding kept from it as they were. In ``project``, never through a symbolic
-        link; a home install follows the user's own links, as their dotfiles may be kept elsewhere."""
+        of another encoding kept from it as they were. In ``project``, never through a symbolic or
+        a hard link: each directory down to the file is opened from the project's root, none
+        through a link, so one put in place of a directory after the checks is refused too. A home
+        install follows the user's own links, as their dotfiles may be kept elsewhere."""
         if self.text is None:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         data = self.text.replace('\n', self.newline).encode('utf-8', 'surrogateescape')
-        nofollow = getattr(os, 'O_NOFOLLOW', 0) if project is not None else 0
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
         try:
-            descriptor = os.open(self.path, flags, 0o644)
+            if project is not None and _BENEATH:
+                descriptor = _open_beneath(project, self.path.relative_to(project))
+            else:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                nofollow = getattr(os, 'O_NOFOLLOW', 0) if project is not None else 0
+                descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | nofollow, 0o644)
         except OSError as error:
             raise InstallError(f'cannot write {self.path}: {error.strerror or error}') from error
         with os.fdopen(descriptor, 'wb') as file:
+            # Checked before it is emptied: another name of the file can be outside the project.
+            found = os.fstat(file.fileno())
+            if project is not None and (not stat.S_ISREG(found.st_mode) or found.st_nlink > 1):
+                raise InstallError(f'{self.path} is not a file of the project alone; it was not written')
+            file.truncate()
             file.write(data)
+
+
+# Where the platform opens a file relative to a directory and refuses a link, a project's files
+# are opened from its root down; elsewhere the checks before any write (_checked) are all there is.
+_BENEATH = (
+    hasattr(os, 'O_NOFOLLOW')
+    and hasattr(os, 'O_DIRECTORY')
+    and os.open in os.supports_dir_fd
+    and os.mkdir in os.supports_dir_fd
+)
+
+
+def _open_beneath(root: Path, relative: Path) -> int:
+    """The file at ``relative`` under ``root``, opened for writing and created if need be, with
+    each directory on the way opened (or made) from the one above it and none of them, nor the
+    file, through a link."""
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in relative.parts[:-1]:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o777, dir_fd=directory)
+            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = inner
+        return os.open(relative.parts[-1], os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644, dir_fd=directory)
+    finally:
+        os.close(directory)
 
 
 class _Unreadable(Exception):
@@ -210,10 +250,10 @@ class _Planner:
 
 
 def _checked(path: Path, base: Path, project: bool) -> None:
-    """Refuse ``path`` before anything is written: in a project, when it is outside it or a symbolic
-    link in it leads elsewhere; anywhere, when a link leads to nothing that could be written, or
-    something other than a directory is where a directory must be, or other than a file where the
-    file is.
+    """Refuse ``path`` before anything is written: in a project, when it is outside it, a symbolic
+    link in it leads elsewhere or the file has another hard link; anywhere, when a link leads to
+    nothing that could be written, or something other than a directory is where a directory must
+    be, or other than a file where the file is.
 
     Raises:
         InstallError: The path is refused.
@@ -241,6 +281,12 @@ def _checked(path: Path, base: Path, project: bool) -> None:
             )
         if last and not current.is_file():
             raise InstallError(f'{current} is not a regular file; nothing was written')
+        if project and last and current.stat().st_nlink > 1:
+            raise InstallError(
+                f'{current} has another hard link, which can be outside the project, and an install '
+                'writes nothing through one; nothing was written. Copy the file in its place, or add '
+                'the section by hand'
+            )
     if project and not path.resolve().is_relative_to(base.resolve()):
         raise InstallError(f'{path} leads outside {base}; nothing was written')
 
@@ -492,8 +538,8 @@ def install(
     Raises:
         InstallError: A file Konstruct would replace was edited by hand (and ``force`` is not
             set), a configuration file it would add to cannot be parsed, or, in a project, a path
-            it would write is a symbolic link, leads outside the project or is not a file. Nothing
-            is written.
+            it would write is a symbolic link, leads outside the project, is not a file or has
+            another hard link. Nothing is written.
     """
     chosen = resolve_agents(agents)
     base = project or home or Path.home()
