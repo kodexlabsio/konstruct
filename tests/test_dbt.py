@@ -478,6 +478,8 @@ def test_primary_key_constraints(tmp_path: Path) -> None:
     }
     assert graph.nodes['model.p.composite'].attrs['primary_key_enforced'] is True
     assert 'primary_key_enforced' not in graph.nodes['model.p.declared'].attrs
+    assert graph.nodes['model.p.composite'].attrs['contract_enforced'] is True
+    assert 'contract_enforced' not in graph.nodes['model.p.declared'].attrs
 
 
 def test_dbt_runs_with_its_usage_statistics_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
