@@ -248,14 +248,16 @@ def _built(
 ) -> int:
     """The summary of a build: ``shown`` names what was built, and ``repository`` the repository
     on GitHub it was fetched from (see :attr:`konstruct.engine.config.Config.repository`)."""
-    from konstruct.analysis.findings import top_findings
+    from konstruct.analysis.findings import point_at, top_findings
     from konstruct.outputs.report import analyse
 
     graph = result.graph
     findings = analyse(graph)
-    leads = result.findings or top_findings(graph, result.outputs[0].parent, root)
-    if repository is not None:
-        _point_at(leads, result.outputs[0])
+    # The build makes the findings for REPORT.md, already pointed at the graph; without one, here.
+    leads = result.findings
+    if leads is None:
+        leads = top_findings(graph, result.outputs[0].parent, root)
+        point_at(leads, result.outputs[0], root, repository is not None)
     stats = graph.stats()
     outputs = [_relative(p) for p in result.outputs]
     if args.json:
@@ -280,20 +282,6 @@ def _built(
     else:
         _print_build(console, shown, result, findings, outputs, args.update, leads)
     return 1 if args.strict and graph.warnings else 0
-
-
-def _point_at(leads: Any, graph: Path) -> None:
-    """Add ``--graph`` to each finding's command that takes it, as the project the graph was
-    built from is not in the current directory."""
-    import shlex
-
-    commands = next(a for a in parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
-    option = f' --graph {shlex.quote(_relative(graph))}'
-    for finding in [*leads.findings, *([leads.next] if leads.next is not None else [])]:
-        words = finding.command.split()
-        command = commands.get(words[1]) if len(words) > 1 and words[0] == 'konstruct' else None
-        if command is not None and any('--graph' in a.option_strings for a in command._actions):
-            finding.command += option
 
 
 def _print_build(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import textwrap
 from pathlib import Path
@@ -668,6 +669,32 @@ def test_the_build_ends_with_the_findings(tmp_path: Path, capsys: pytest.Capture
     assert main(['build', str(root), '--json']) == 0
     data = json.loads(capsys.readouterr().out)
     assert [f['kind'] for f in data['findings']] == ['conflict', 'claim', 'reach', 'read']
+
+
+def test_a_build_written_elsewhere_names_its_graph_in_every_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Run from the project's root, a command of the findings finds the graph in konstruct-out;
+    written elsewhere with ``--out``, each command that takes ``--graph`` names it, in the terminal
+    and in REPORT.md alike."""
+    root = tmp_path / 'shop'
+    make_shop(root, DECLARED)
+    monkeypatch.chdir(root)
+
+    def commands(text: str) -> list[str]:
+        return re.findall(r'`(konstruct [^`]+)`', text)
+
+    for out, option in ((None, ''), ('elsewhere', ' --graph elsewhere/graph.json')):
+        assert main(['--no-color', 'build', *(['--out', out] if out else [])]) == 0
+        printed = commands(capsys.readouterr().out.split('\nFindings\n')[1])
+        report = (root / (out or 'konstruct-out') / 'REPORT.md').read_text().split('\n## Summary\n')[0]
+        assert commands('\n'.join(line for line in report.splitlines() if line.startswith('- **'))) == printed
+        assert f'konstruct impact orders.amount{option}' in printed
+        assert f'konstruct open{option}' in printed
+        assert f'konstruct verify --conflicts{option}' in printed
+        assert main(['build', *(['--out', out] if out else []), '--json']) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert [f['command'] for f in data['findings']] + [data['next']['command']] == printed
 
 
 @pytest.mark.dbt

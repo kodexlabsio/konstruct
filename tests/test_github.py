@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -114,6 +115,21 @@ def test_a_repository_is_built_from_its_default_branch(
     assert main(['-q', 'impact', 'raw.orders.amount', '--graph', str(out / 'graph.json')]) == 0
     impact = capsys.readouterr()
     assert 'revenue.total_revenue' in impact.out and 'older than' not in impact.err
+
+
+def test_the_commands_of_the_findings_name_the_graph_in_the_terminal_and_the_report(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The project is not where the user stands, so each command that takes ``--graph`` names the
+    graph, in what the build prints and in REPORT.md alike."""
+    _served(tmp_path, github)
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    printed = re.findall(r'`(konstruct [^`]+)`', capsys.readouterr().out.split('\nFindings\n')[1])
+    report = (here / 'konstruct-out' / 'acme-shop' / 'REPORT.md').read_text()
+    listed = '\n'.join(line for line in report.splitlines() if line.startswith('- **'))
+    assert re.findall(r'`(konstruct [^`]+)`', listed) == printed
+    graphed = [c for c in printed if c.startswith(('konstruct impact', 'konstruct open'))]
+    assert graphed and all(c.endswith(' --graph konstruct-out/acme-shop/graph.json') for c in graphed)
 
 
 def test_the_summary_as_json_names_the_commit_and_the_graph(
