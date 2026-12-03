@@ -63,7 +63,7 @@ from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
 from konstruct.semantics import definitions
 
 if TYPE_CHECKING:
-    from konstruct.inputs.packages import Fetched
+    from konstruct.inputs.packages import Budget, Fetched
     from konstruct.plugins.api import Endpoint, Fragment, PluginEdge
 
 log = logging.getLogger(__name__)
@@ -272,6 +272,8 @@ class Builder:
         self.plugins = Plugins.for_config(config)
         # Connections the repository's own configuration names but the user has not trusted.
         self.untrusted: list[str] = []
+        # What fetching dbt packages may still take, shared by every dbt project of the build.
+        self.package_budget: Budget | None = None
         # Relations a loader configuration file says that loader lands.
         self.declared: dict[str, str] = {}
         # The relations whose columns a dbt catalog or the SQL that writes them lists in full (the
@@ -923,7 +925,11 @@ class Builder:
             self.untrusted.append('the dbt package hosts konstruct.toml adds')
             hosts = []
         self.watch(*(project.root / name for name in packages.files_of(project.root)))
-        fetched = stack.enter_context(packages.fetch(project.root, boundary=self.config.root, hosts=hosts))
+        if self.package_budget is None:
+            self.package_budget = packages.Budget.start()
+        fetched = stack.enter_context(
+            packages.fetch(project.root, boundary=self.config.root, hosts=hosts, budget=self.package_budget)
+        )
         for problem in fetched.problems:
             self.graph.warn(
                 f'dbt: {project.name}: the dbt package {problem}; '

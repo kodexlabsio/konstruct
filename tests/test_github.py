@@ -443,7 +443,14 @@ def test_git_fetches_from_github_over_https_alone() -> None:
     from konstruct.interfaces import github as fetching
 
     assert fetching.SITE == 'https://github.com'
-    assert fetching.protocols() == ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always']
+    assert fetching.protocols() == [
+        '-c',
+        'protocol.allow=never',
+        '-c',
+        'protocol.https.allow=always',
+        '-c',
+        'http.followRedirects=false',
+    ]
 
 
 def _slow(*args: Any, **options: Any) -> Any:

@@ -138,9 +138,17 @@ _INHERITED = frozenset(
 
 
 def protocols() -> list[str]:
-    """The options that let git reach the site by its own protocol alone (https for GitHub), so
-    no URL, rewritten or redirected, takes a fetch anywhere else."""
-    return ['-c', 'protocol.allow=never', '-c', f'protocol.{SITE.split(":", 1)[0]}.allow=always']
+    """The options that let git reach the site by its own protocol alone (https for GitHub), and
+    follow no redirect, so no URL, rewritten or redirected, takes a fetch anywhere else. GitHub
+    serves a renamed or moved repository at its old URL without one."""
+    return [
+        '-c',
+        'protocol.allow=never',
+        '-c',
+        f'protocol.{SITE.split(":", 1)[0]}.allow=always',
+        '-c',
+        'http.followRedirects=false',
+    ]
 
 
 class Git:
@@ -182,6 +190,10 @@ class Git:
         """Run git, stopping it when the clone outgrows its limit or the time runs out."""
         # On every command, as a checkout of a partial clone fetches the contents it needs.
         command = ['git', *protocols(), *(['-C', str(where)] if where else []), *args]
+        # Past the deadline, or the limit, git is not started at all.
+        problem = self._over()
+        if problem:
+            raise FetchError(problem)
         with (
             # git reads ~/.netrc (and on Windows _netrc) whatever its configuration says, and sends
             # the password it holds for a host to that host, so git's home is an empty directory
@@ -313,12 +325,20 @@ def _forward(
         raise KeyboardInterrupt
 
 
+_BLOCK = 4096
+"""The room a file or a folder takes on disk at the least, in bytes."""
+
+
 def _size(directory: Path) -> int:
+    """The room ``directory`` takes on disk: each file in whole blocks, and each folder a block, so
+    that countless empty files count as what they take."""
     total = 0
-    for parent, _, names in os.walk(directory):
+    for parent, folders, names in os.walk(directory):
+        total += _BLOCK * len(folders)
         for name in names:
             with suppress(OSError):
-                total += (Path(parent) / name).lstat().st_size
+                size = (Path(parent) / name).lstat().st_size
+                total += max(-(-size // _BLOCK), 1) * _BLOCK
     return total
 
 
