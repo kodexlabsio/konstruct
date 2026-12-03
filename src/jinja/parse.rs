@@ -638,6 +638,32 @@ impl Parser {
                     body,
                 })))
             }
+            // dbt reads a materialization in a macro file as the macro
+            // `materialization_<name>_<adapter>`; its body is dbt's to run, and here it is only
+            // defined.
+            "materialization" => {
+                let name = self.name()?;
+                let mut adapter = String::from("default");
+                if self.skip_op(",") && !self.skip_name("default") && self.skip_name("adapter") {
+                    self.expect_op("=")?;
+                    if let Expr::Const(Value::Str(given)) = &self.expression()? {
+                        adapter = given.to_string();
+                    }
+                }
+                // What follows (`supported_languages=[...]`) only tells dbt where it applies.
+                while !matches!(self.peek(), Tok::BlockEnd | Tok::Eof) {
+                    self.at += 1;
+                }
+                self.block_end()?;
+                let (body, _) = self.statements(&["endmaterialization"])?;
+                self.skip_name_then_end()?;
+                Ok(Stmt::Macro(std::rc::Rc::new(MacroDef {
+                    escape: self.escape,
+                    name: format!("materialization_{name}_{adapter}"),
+                    params: Vec::new(),
+                    body,
+                })))
+            }
             "call" => {
                 let params = if self.is_op("(") {
                     self.params()?
