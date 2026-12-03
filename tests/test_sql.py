@@ -2566,6 +2566,9 @@ def _left_self_join(item: str, unknown: bool) -> dict[str, Any]:
     }
 
 
+_PLAIN = {'form': 'plain', 'unknown': False}
+
+
 def _union_self_join(first: str, second: str) -> dict[str, Any]:
     """``with q as (select * from t union all select * from t), r as (select * from q) select
     <first>.amount as c0, <second>.id as c1 from r a left join r b on b.amount > a.amount where
@@ -2660,6 +2663,18 @@ def self_join_pairs(draw: st.DrawFn) -> tuple[dict[str, Any], dict[str, Any]]:
 @example((_left_self_join('a.id', False), _left_self_join('b.id', False)))
 @example((_left_self_join('a.id', True), _left_self_join('b.id', True)))
 @example((_union_self_join('a', 'b'), _union_self_join('b', 'a')))
+@example(
+    (
+        {'relations': ['t', 't'], 'joins': [('', 'TRUE')], 'filter': '', 'items': ['count(*)'], **_PLAIN},
+        {
+            'relations': ['t', 't', 'u'],
+            'joins': [('', 'TRUE')] * 2,
+            'filter': '',
+            'items': ['count(*)'],
+            **_PLAIN,
+        },
+    )
+)
 def test_self_joins_that_return_other_rows_print_differently(
     pair: tuple[dict[str, Any], dict[str, Any]],
 ) -> None:
@@ -2942,6 +2957,28 @@ def test_a_join_whose_on_does_not_name_its_reading_names_it_in_its_label(on: str
     sql = f'select a.id, {{x}}.amount as amount from t a left join t b on {on} left join t c on c.parent_id = b.parent_id'
     assert _rows(sql.format(x='b')) != _rows(sql.format(x='c'))
     assert _printed(sql.format(x='b')) != _printed(sql.format(x='c'))
+
+
+@pytest.mark.parametrize('on', ['TRUE', "a.kind = 'x'"])
+def test_a_join_of_a_relation_read_once_whose_on_does_not_name_it_names_it_in_its_label(on: str) -> None:
+    """A join of u that names no column of u says nothing of u in its ON, and is not the ON the
+    self-join of t before it prints: which relation it joins is in its label, as the rows it
+    multiplies the self-join's by are."""
+    first = f'select count(*) from t a join t b on {on}'
+    second = f'{first} join u c on {on}'
+    assert _rows(first) != _rows(second)
+    assert _printed(first) != _printed(second)
+    assert any(c.startswith('JOIN db.main.u ON: ') for c in one(second, schema=PAIRS_TABLE).conditions)
+
+
+def test_a_join_whose_on_names_a_relation_with_a_longer_name_still_names_its_own() -> None:
+    """``db.main.t2.kind`` is no column of t: the join of t names t in its label."""
+    columns = {'id': 'int', 'kind': 'text'}
+    statement = one(
+        "select count(*) from t2 a join t b on a.kind = 'x'",
+        schema={'db.main.t': columns, 'db.main.t2': columns},
+    )
+    assert "JOIN db.main.t ON: db.main.t2.kind = 'x'" in statement.conditions
 
 
 def test_a_comparison_between_readings_written_the_other_way_round_is_the_same() -> None:

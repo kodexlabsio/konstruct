@@ -2790,11 +2790,12 @@ class Canonical:
                 found.add(condition)
                 if clause.join is not None:
                     # A join whose ON does not name the reading it joins, as ``ON TRUE`` does not,
-                    # names it in its label too: which reading it is is which rows it joins.
+                    # names it in its label too: which reading it is is which rows it joins, of a
+                    # relation read once as much as of one read twice.
                     joined = scope.selected_sources.get(clause.join.this.alias_or_name)
                     readings = self._readings_in(joined[1], self.segment(joined[0])) if joined else []
                     for reading in readings:
-                        if reading not in text:
+                        if f'{reading}.' not in text:
                             label = clause.label.replace('JOIN ON', f'JOIN {reading} ON')
                             found.add(in_context(f'{label}: {text}', side, steps + before))
                 filtered = {
@@ -2822,10 +2823,12 @@ class Canonical:
         return sorted(found)
 
     def _readings_in(self, source: exp.Table | Scope, path: str) -> list[str]:
-        """The readings of relations the statement reads more than once that ``source``, read
-        through the CTE references ``path`` names, reads."""
+        """The readings of relations that ``source``, read through the CTE references ``path``
+        names, reads, each as canonical text names it (see :meth:`relation`)."""
         if isinstance(source, exp.Table):
-            return [self.relation(source, path)] if id(source) in self.repeated else []
+            return (
+                [self.relation(source, path)] if isinstance(source.this, (exp.Identifier, exp.Func)) else []
+            )
         found: list[str] = []
         for branch in source.set_operation_scopes if isinstance(source.expression, exp.SetOperation) else []:
             found += self._readings_in(branch, path)

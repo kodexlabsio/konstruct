@@ -972,7 +972,11 @@ def test_an_inner_join_on_the_joined_side_of_a_left_join_is_not_a_left_join(tmp_
     assert not same
     [change] = result.changes
     assert change.conditions_added == ['LEFT JOIN ON: customers.id = payments.cid']
-    assert change.conditions_removed == ['JOIN ON: customers.id = payments.cid']
+    # The left-joined query reads payments too, which its ON does not name.
+    assert change.conditions_removed == [
+        'JOIN ON: customers.id = payments.cid',
+        'LEFT JOIN payments ON: customers.id = orders.customer_id',
+    ]
 
 
 def test_a_filter_under_a_full_join_is_not_part_of_its_on(tmp_path: Path) -> None:
