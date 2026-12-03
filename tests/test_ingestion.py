@@ -1897,9 +1897,20 @@ def test_dms_mappings_with_thousands_of_rules() -> None:
         )
         for i in range(3_000)
     ]
+    # A hundred reads of 30 selections and 30 transformations, timed in the same process, are the
+    # unit: they read as many rules as the one read of 3,000, so a busy runner, an emulator or
+    # coverage slows both alike. A linear reading takes about one unit (0.8 to 1.6 measured, with
+    # and without coverage); one that checks every transformation against every selection takes
+    # about 60.
+    few = json.dumps({'rules': named[:30] + named[3_000:3_030]})
+    start = time.process_time()
+    for _ in range(100):
+        read('dms', 'mappings.json', few)
+    unit = time.process_time() - start
     start = time.process_time()
     reading = read('dms', 'mappings.json', json.dumps({'rules': named}))
-    assert time.process_time() - start < 2
+    whole = time.process_time() - start
+    assert whole < unit * 10, f'{whole:.3f}s for 3,000 rules, {unit:.3f}s for 100 reads of 30'
     assert len(reading.feeds) == 3_000 and reading.feeds[0].target == ('s', 'x_t0')
     patterns = named[:3_000] + [
         rule(
