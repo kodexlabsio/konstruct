@@ -848,6 +848,34 @@ def test_sql_the_parser_fails_on_is_unparsed(dialect: str, sql: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ('message', 'reason'),
+    [
+        (
+            "Cannot find column's source with index 14 in query: SELECT a.password AS p FROM t AS a",
+            "Cannot find column's source with index 14 in the query",
+        ),
+        (
+            "Could not find x in WITH s AS (SELECT 'hunter2' AS x) SELECT x FROM s",
+            'Could not find x in the query',
+        ),
+        ('Unknown column: gtfs_dataset_key', 'Unknown column: gtfs_dataset_key'),
+    ],
+)
+def test_a_lineage_failure_says_why_without_the_query(
+    message: str, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some of sqlglot's messages quote the query whole, which can hold a password and would be
+    written to REPORT.md: the reason is kept, the query is not."""
+    import konstruct.core.sql as sql_module
+
+    def fail(*args: object) -> None:
+        raise sqlglot.errors.SqlglotError(message)
+
+    monkeypatch.setattr(sql_module, '_column_lineage', fail)
+    assert one('select id from orders').errors == [f'column lineage failed: {reason}']
+
+
+@pytest.mark.parametrize(
     'sql',
     [
         'select * from (x {}) s',

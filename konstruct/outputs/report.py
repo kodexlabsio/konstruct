@@ -16,6 +16,9 @@ LISTED_WARNINGS = 10
 EXAMPLES = 5
 """The warnings of each kind REPORT.md shows when it counts them by kind."""
 
+PROJECTS = 'How the dbt projects were read'
+"""The kind of the warnings about a whole dbt project (``dbt: shop: ...``): a missing manifest or
+catalog, a package, a model kept although it may be disabled. REPORT.md puts them first."""
 # The kinds of warning, matched in order against the text after the input and the name it is about.
 WARNING_KINDS = (
     (
@@ -23,7 +26,11 @@ WARNING_KINDS = (
         re.compile(r'SELECT \* over relations with unknown columns'),
     ),
     ('SQL that could not be parsed', re.compile(r'could not parse ')),
-    ('Column lineage failed', re.compile(r'column lineage failed', re.IGNORECASE)),
+    (
+        'Column lineage that could not be traced',
+        re.compile(r'column lineage failed|INSERT column list does not match', re.IGNORECASE),
+    ),
+    ('Column lineage traced on a guess (correlated subqueries)', re.compile(r'\(a correlated subquery\)')),
 )
 
 # Relations that are expected to have no upstream: data enters the stack here.
@@ -132,8 +139,9 @@ def _bullets(graph: Graph, nodes: Iterable[Node], detail: bool = True) -> list[s
 
 
 def warning_kind(warning: str) -> str:
-    """The kind of a build warning, as REPORT.md counts it: one of :data:`WARNING_KINDS`, else the
-    input it is about (``dbt projects`` for ``dbt: shop: ...``, ``ontology``), else ``Other``."""
+    """The kind of a build warning, as REPORT.md counts it: one of :data:`WARNING_KINDS`, else
+    :data:`PROJECTS` for a warning about a whole dbt project (``dbt: shop: ...``), else what it is
+    about (``Other warnings about dbt models``, ``Warnings about ontology``), else ``Other``."""
     for name, pattern in WARNING_KINDS:
         if pattern.search(warning):
             return name
@@ -141,21 +149,24 @@ def warning_kind(warning: str) -> str:
     if not colon:
         return 'Other'
     if head == 'dbt':
-        return 'dbt projects'
-    return head.split(' ')[0] if ' ' in head else head
+        return PROJECTS
+    if head.startswith('dbt model '):
+        return 'Other warnings about dbt models'
+    return f'Warnings about {head.split(" ")[0]}'
 
 
 def warning_lines(warnings: list[str]) -> list[str]:
-    """The Warnings section's lines: each warning, or past :data:`LISTED_WARNINGS`, a count of
-    each kind (:func:`warning_kind`), most first, then the first few of each."""
+    """The Warnings section's lines: each warning, those about a whole dbt project first, or past
+    :data:`LISTED_WARNINGS`, a count of each kind (:func:`warning_kind`), :data:`PROJECTS` first
+    and then most first, then the first few of each."""
     if not warnings:
         return ['None.']
     if len(warnings) <= LISTED_WARNINGS:
-        return [f'- {w}' for w in warnings]
+        return [f'- {w}' for w in sorted(warnings, key=lambda w: warning_kind(w) != PROJECTS)]
     kinds: dict[str, list[str]] = {}
     for warning in warnings:
         kinds.setdefault(warning_kind(warning), []).append(warning)
-    ordered = sorted(kinds.items(), key=lambda item: (-len(item[1]), item[0]))
+    ordered = sorted(kinds.items(), key=lambda item: (item[0] != PROJECTS, -len(item[1]), item[0]))
     lines = [
         f'{len(warnings)} warnings. graph.json lists them all.',
         '',

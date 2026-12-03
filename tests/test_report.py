@@ -84,13 +84,25 @@ def test_many_warnings_are_counted_by_kind_with_a_few_of_each() -> None:
         g.warn(f'dbt model p{i:02}: could not parse models/p{i:02}.sql at line 3 (dialect bigquery)')
     for i in range(7):
         g.warn(f'dbt model f{i}: column lineage failed: not a query')
+    for i in range(2):
+        g.warn(
+            f'dbt model c{i}: unqualified columns in a subquery taken to be ... (a correlated subquery): id'
+        )
+    g.warn('ontology: a measure is defined twice')
     text = render(g)
     section = text.split('## Warnings\n', 1)[1]
-    assert '348 warnings.' in section
-    assert '| SELECT * over relations with unknown columns | 300 |' in section
-    assert '| SQL that could not be parsed | 40 |' in section
-    assert '| Column lineage failed | 7 |' in section
-    assert '| dbt projects | 1 |' in section
+    assert '351 warnings.' in section
+    # What each kind is about in words, the whole projects' first, then the most first.
+    rows = [line for line in section.splitlines() if line.startswith('| ') and not line.startswith('| Kind')]
+    assert rows == [
+        '| How the dbt projects were read | 1 |',
+        '| SELECT * over relations with unknown columns | 300 |',
+        '| SQL that could not be parsed | 40 |',
+        '| Column lineage that could not be traced | 7 |',
+        '| Column lineage traced on a guess (correlated subqueries) | 2 |',
+        '| Warnings about ontology | 1 |',
+    ]
+    assert section.index('### How the dbt projects were read') < section.index('### SELECT *')
     assert '- dbt model m000: SELECT * over relations with unknown columns: db.raw.r000' in section
     assert '- dbt model m005:' not in section
     assert '- and 295 more (see graph.json)' in section
@@ -98,14 +110,16 @@ def test_many_warnings_are_counted_by_kind_with_a_few_of_each() -> None:
     # The build's summary counts what REPORT.md does.
     lines = build_lines(Style(), 'shop', [], {}, 0, 0, None, g.warnings, 'x', 'REPORT.md')
     shown = '\n'.join(str(line) for line in lines)
-    assert 'and 343 more, counted by kind in REPORT.md and listed in graph.json' in shown
+    assert 'and 346 more, counted by kind in REPORT.md and listed in graph.json' in shown
 
 
-def test_a_few_warnings_are_listed_whole() -> None:
+def test_a_few_warnings_are_listed_whole_those_about_a_project_first() -> None:
     g = graph()
     g.warn('dbt model y: SELECT * over relations with unknown columns: db.raw.a')
+    g.warn('dbt: shop: target/manifest.json is missing')
     section = render(g).split('## Warnings\n', 1)[1]
     assert section.strip().splitlines() == [
+        '- dbt: shop: target/manifest.json is missing',
         '- dbt model x: column lineage failed',
         '- dbt model y: SELECT * over relations with unknown columns: db.raw.a',
     ]

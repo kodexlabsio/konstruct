@@ -614,6 +614,28 @@ def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Pat
     assert not [w for w in warnings if 'sqlglot' in w or 'Required keyword' in w]
 
 
+def test_a_model_whose_lineage_fails_is_named_by_its_file_without_its_sql(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warning names the model's file and the reason, not the query sqlglot's message quotes."""
+    import sqlglot
+
+    import konstruct.core.sql as sql_module
+
+    def fail(*args: object) -> None:
+        raise sqlglot.errors.SqlglotError(
+            "Cannot find column's source with index 1 in query: SELECT 'hunter2'"
+        )
+
+    monkeypatch.setattr(sql_module, '_column_lineage', fail)
+    warnings = small_shop_graph(tmp_path).warnings
+    assert (
+        'dbt model customers: column lineage failed in models/customers.sql: '
+        "Cannot find column's source with index 1 in the query"
+    ) in warnings
+    assert not [w for w in warnings if 'hunter2' in w]
+
+
 def test_relation_index_suffixes_and_placeholders() -> None:
     graph = Graph()
     graph.add_node(Node('a', 'table', 'orders', relation='db.sales.orders'))
