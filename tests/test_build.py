@@ -211,8 +211,9 @@ def guessed_project(root: Path) -> Graph:
 
 def test_a_build_records_the_relations_whose_columns_it_only_guessed(tmp_path: Path) -> None:
     graph = guessed_project(tmp_path)
-    # m3 also writes what a star over guessed columns passes on, and raw.other is only read.
-    assert graph.guessed_relations() == ['main.m2', 'main.m3', 'raw.other', 'raw.src']
+    # raw.other is only read. m3's star over guessed columns reads region, which its output names
+    # alone, so region is every column m3 has.
+    assert graph.guessed_relations() == ['main.m2', 'raw.other', 'raw.src']
     assert {e.target for e in graph.out_edges('table.main.m3#region', 'derived_from')} == {
         'table.main.m2#region',
         'table.raw.other#region',
