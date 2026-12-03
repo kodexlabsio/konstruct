@@ -2356,12 +2356,7 @@ def _without_kept_joins(
         own = [k for k in keys if k.startswith('LEFT JOIN ON: ') and _reads(k, relation)] or (
             ons if len(joined) == 1 else []
         )
-        pairs = [
-            [_uncast_name(side) for side in part.split(' = ')]
-            for k in own
-            for part in k.partition(': ')[2].split(' AND ')
-            if part.count(' = ') == 1
-        ]
+        pairs = [pair for k in own for pair in _pairs(k.partition(': ')[2])]
         if not own and not ons and _same_join(graph, relation, keys, old):
             # The join was there, to a CTE, and now names the model the CTE moved into.
             dropped.add(f'LEFT JOIN: {relation}')
@@ -2577,11 +2572,7 @@ def _grouped_join(graph: Graph, relation: str, keys: set[str]) -> tuple[set[str]
         ]
         if len(ons) != 1 or not groups:
             continue
-        pairs = [
-            [_uncast_name(side) for side in part.split(' = ')]
-            for part in conditions[ons[0]].partition(': ')[2].split(' AND ')
-            if part.count(' = ') == 1
-        ]
+        pairs = _pairs(conditions[ons[0]].partition(': ')[2])
         joined = {side.lower() for pair in pairs for side in pair if _reads(side, name)}
         columns = graph.columns_of(owner.id)
         theirs = [c for c in columns if c.attrs.get('row_reading') == name]
@@ -2617,12 +2608,7 @@ def _same_join(graph: Graph, relation: str, keys: set[str], old: set[str]) -> bo
     ons = [k for k in keys if k.startswith('LEFT JOIN ON: ')]
     if not ons or not set(ons) <= old:
         return False
-    pairs = [
-        [_uncast_name(side) for side in part.split(' = ')]
-        for k in ons
-        for part in k.partition(': ')[2].split(' AND ')
-        if part.count(' = ') == 1
-    ]
+    pairs = [pair for k in ons for pair in _pairs(k.partition(': ')[2])]
     theirs = _bodies(_joined_conditions(graph, relation, pairs))
     return bool(theirs) and theirs <= {k.partition(': ')[2] for k in old}
 
@@ -2715,12 +2701,27 @@ _FIRST_ROW = re.compile(
 """A QUALIFY that keeps the first row of each value of what it partitions by."""
 
 
-_CAST = re.compile(r'^\(*CAST\((?P<inner>.+) AS [^()]+(?:\([^()]*\))?\)\)*$', re.IGNORECASE)
+_CAST = re.compile(r'^\(*CAST\((?P<inner>.+) AS (?:VARCHAR|TEXT|STRING|NVARCHAR)\)\)*$', re.IGNORECASE)
+"""A cast to text of no set length, which keeps distinct values apart."""
+_COLLATE = re.compile(r'\bCOLLATE\b', re.IGNORECASE)
+
+
+def _pairs(on: str) -> list[list[str]]:
+    """The sides each conjunct of the join condition ``on`` sets equal (:func:`_uncast_name`). A
+    conjunct under a collation sets nothing equal: ``a`` and ``A`` match under ``NOCASE``, so two
+    keys of one side can match one row of the other."""
+    return [
+        [_uncast_name(side) for side in part.split(' = ')]
+        for part in on.split(' AND ')
+        if part.count(' = ') == 1 and not _COLLATE.search(part)
+    ]
 
 
 def _uncast_name(side: str) -> str:
-    """A join's side or a partition's column with the cast around it taken off: a key cast to
-    text on both sides is joined by the same column."""
+    """A join's side or a partition's column with a cast to text of no set length around it taken
+    off: a key cast to text on both sides is joined by the same column. A cast to anything else
+    stays, as it can make two values one (``'1'`` and ``'01'`` as a number), so the side names no
+    column."""
     side = side.strip()
     while (match := _CAST.match(side)) is not None:
         side = match['inner'].strip()
