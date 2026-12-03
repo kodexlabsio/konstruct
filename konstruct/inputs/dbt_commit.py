@@ -192,10 +192,10 @@ def manifest_at(
         for entry in data.get('models') or []
         if isinstance(entry, dict) and entry.get('name')
     }
-    enabled = _Enabled.of(project, own, vars, fetched)
+    enabled = _Enabled.of(project, own, render, vars, fetched)
 
     def built(path: str, raw: str) -> bool:
-        return enabled.model(path, raw, declared.get(Path(path).stem), render)
+        return enabled.model(path, raw, declared.get(Path(path).stem))
 
     _new_nodes(nodes, sources, project, files, covered, own, like, built)
     result.unsure_enabled = sorted(enabled.unsure)
@@ -737,7 +737,7 @@ def _semantic_layer(
     (:func:`_depends_on`), but those ``enabled`` says dbt disables. Today's of the project are
     kept only where the commit's YAML could declare them some other way: their file is there and
     has no list of its kind. An installed package's are today's."""
-    on = enabled or _Enabled({}, own, {}, [])
+    on = enabled or _Enabled({}, own, [])
     declared: dict[str, dict[str, Any]] = {section: {} for section, _ in _DECLARED}
 
     def add(section: str, kind: str, path: str, item: dict[str, Any]) -> None:
@@ -849,7 +849,6 @@ _PROJECT_KEYS = {
     'metrics': ('metrics',),
     'exposures': ('exposures',),
 }
-_VAR_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 
 @dataclass
@@ -857,13 +856,16 @@ class _Enabled:
     """Whether dbt enables a semantic model, metric or exposure the commit's YAML declares: by the
     entry's own ``config: {enabled: ...}``, else by ``+enabled`` in the commit's dbt_project.yml,
     under the section, the project's name and the folders of the file (its fqn), the innermost
-    setting winning. A value that is a template is rendered with the commit's vars, as dbt
-    renders it; one that cannot be rendered here leaves the entry enabled."""
+    setting winning. A value that is a template is rendered as dbt renders it, with every var
+    (a list's or a mapping's too), the project's macros and its packages'; one that cannot be
+    rendered here leaves the entry enabled."""
 
     config: dict[str, Any]
     own: str
-    variables: dict[str, Any]
     resource_paths: list[str]
+    render: _TemplateRenderer | None = None
+    """What renders a template ``enabled`` holds, as a model is rendered; without it, such a
+    template leaves the entry enabled."""
     templated: set[str] = field(default_factory=set)
     """The vars dbt_project.yml sets to a template, whose value only dbt can render."""
     unsure: list[str] = field(default_factory=list)
@@ -874,10 +876,11 @@ class _Enabled:
         cls,
         project: dbt.DbtProject,
         own: str,
+        render: _TemplateRenderer,
         vars: Mapping[str, Any] | None = None,
         fetched: Sequence[Package] | None = None,
     ) -> _Enabled:
-        from konstruct.inputs.jinja import known_packages, project_vars, templated_vars
+        from konstruct.inputs.jinja import known_packages, templated_vars
 
         try:
             config = yamlio.read(project.root / 'dbt_project.yml')
@@ -892,9 +895,8 @@ class _Enabled:
         # A block of vars under a fetched package's name is that package's, as it is when the
         # project's models are rendered (konstruct.inputs.dbt.load).
         packages = known_packages(project.root, ()) | {p.name for p in fetched or ()}
-        variables = project_vars(project.root, own, packages, vars)
         templated = templated_vars(project.root, own, packages, vars or {})
-        return cls(config if isinstance(config, dict) else {}, own, variables, paths, templated)
+        return cls(config if isinstance(config, dict) else {}, own, paths, render, templated)
 
     def __call__(self, section: str, path: str, entry: dict[str, Any]) -> bool:
         given = entry.get('config')
@@ -917,7 +919,7 @@ class _Enabled:
                         break
         return self.truth(value)
 
-    def model(self, path: str, raw: str, declared: Any, render: _TemplateRenderer) -> bool:
+    def model(self, path: str, raw: str, declared: Any) -> bool:
         """Whether dbt enables the model whose file is ``path`` and SQL ``raw``: by the ``enabled``
         its ``config()`` call gives, rendered by the sandbox with the project's vars (a Fivetran
         package enables one of two versions of a model by a var), else by ``declared``, its YAML
@@ -936,7 +938,7 @@ class _Enabled:
         template = _config_enabled(raw)
         if template is not None:
             try:
-                given, known = render.known(template)
+                given, known = self.render.known(template) if self.render is not None else ('', False)
             except ValueError:
                 known = False
             if not known:
@@ -959,33 +961,15 @@ class _Enabled:
         return value.strip().lower() not in ('false', 'no', 'off', '0')
 
     def rendered(self, text: str) -> str:
-        """``text`` rendered with the commit's vars and nothing else of dbt's; ``text`` itself,
-        which reads as enabled, when it cannot be."""
-        import json
-
-        from konstruct.inputs.jinja import Renderer
-
-        def literal(value: Any) -> str | None:
-            if isinstance(value, bool):
-                return 'true' if value else 'false'
-            if isinstance(value, (int, float)):
-                return repr(value)
-            return json.dumps(value) if isinstance(value, str) else 'none' if value is None else None
-
-        pairs = ', '.join(
-            f'{json.dumps(k)}: {shown}'
-            for k, v in sorted(self.variables.items())
-            if _VAR_NAME.match(k) and (shown := literal(v)) is not None
-        )
-        prelude = (
-            '{%- set _konstruct_vars = {' + pairs + '} -%}'
-            '{%- macro var(name, default=none) -%}'
-            '{{ _konstruct_vars[name] if name in _konstruct_vars else default }}{%- endmacro -%}'
-        )
+        """``text`` rendered as a model's templates are (:attr:`render`); ``true``, which reads as
+        enabled, when it cannot be, or only by standing in for what Konstruct does not know."""
+        if self.render is None:
+            return 'true'
         try:
-            return Renderer.bare().render(prelude + text)
+            found, known = self.render.known(text)
         except ValueError:
             return 'true'
+        return found if known else 'true'
 
 
 def _named(value: Any) -> list[dict[str, Any]]:
