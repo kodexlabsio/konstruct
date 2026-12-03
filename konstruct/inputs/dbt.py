@@ -8,11 +8,11 @@ import re
 import shutil
 import stat
 import subprocess
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -21,6 +21,9 @@ from konstruct._core import file_identity as identity
 from konstruct.core import jsonio, yamlio
 from konstruct.core.graph import Graph, Node, NodeKind
 from konstruct.inputs.jinja import dispatch_order, known_packages, project_vars
+
+if TYPE_CHECKING:
+    from konstruct.inputs.packages import Package
 
 log = logging.getLogger(__name__)
 
@@ -581,10 +584,13 @@ def load(
     dialect: str | None,
     keep: Callable[[Iterable[Path]], list[Path]] | None = None,
     target: str | None = None,
+    packages: Sequence[Package] | None = None,
 ) -> DbtLoad | None:
     """Add a dbt project's nodes, columns, tests and exposures to ``graph``. ``keep`` chooses
     which macro files may be read to render uncompiled models (by default, all); ``target`` is the
-    target konstruct.toml names them to be read for (:func:`target_name`)."""
+    target konstruct.toml names them to be read for (:func:`target_name`); ``packages`` are the
+    packages Konstruct fetched for a project without ``dbt_packages/``
+    (:mod:`konstruct.inputs.packages`), whose macros the models are rendered with."""
     # The SQL parser, which finding a project and reading its configuration do not need.
     from konstruct.core.sql import dialect_for
 
@@ -605,7 +611,8 @@ def load(
     overview = manifest.overview(project.name)
     if overview:
         graph.meta.setdefault('overviews', {})[project.name] = overview
-    variables = project_vars(root, manifest.project_name(), known_packages(root, manifest.macro_packages()))
+    known = known_packages(root, manifest.macro_packages()) | {p.name for p in packages or ()}
+    variables = project_vars(root, manifest.project_name(), known)
     found = manifest.load(
         graph,
         catalog,
@@ -617,6 +624,7 @@ def load(
         keep,
         variables,
         named,
+        packages=None if packages is None else [p.spec() for p in packages],
         dispatch=dispatch_order(root),
     )
     models = [ModelSql(*row) for row in found['models']]

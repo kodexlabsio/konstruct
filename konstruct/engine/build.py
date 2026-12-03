@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -62,6 +63,7 @@ from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
 from konstruct.semantics import definitions
 
 if TYPE_CHECKING:
+    from konstruct.inputs.packages import Fetched
     from konstruct.plugins.api import Endpoint, Fragment, PluginEdge
 
 log = logging.getLogger(__name__)
@@ -861,17 +863,22 @@ class Builder:
                 self.watch(*sorted(p / 'macros' for p in packages.iterdir() if (p / 'macros').is_dir()))
             status = dbt.ensure_artefacts(project, run_dbt=run_dbt, graph=self.graph, why_not=why_not)
             artefacts = [project.manifest_path, project.catalog_path]
-            if len(self.config.inside(artefacts)) < len(artefacts):
-                loaded = None  # the dbt artefacts link outside the project, which needs trust
-            else:
-                self.watch(*artefacts)
-                loaded = dbt.load(
-                    project,
-                    self.graph,
-                    dialect=self.config.dialect,
-                    keep=self.config.inside,
-                    target=self.config.dbt_target,
-                )
+            with contextlib.ExitStack() as stack:
+                fetched = self.fetch_packages(project, stack)
+                if fetched is not None and fetched.packages:
+                    status += '; dbt packages fetched: ' + ', '.join(p.name for p in fetched.packages)
+                if len(self.config.inside(artefacts)) < len(artefacts):
+                    loaded = None  # the dbt artefacts link outside the project, which needs trust
+                else:
+                    self.watch(*artefacts)
+                    loaded = dbt.load(
+                        project,
+                        self.graph,
+                        dialect=self.config.dialect,
+                        keep=self.config.inside,
+                        target=self.config.dbt_target,
+                        packages=None if fetched is None else fetched.packages,
+                    )
             entry = {
                 'input': 'dbt',
                 'name': project.name,
@@ -892,6 +899,32 @@ class Builder:
             self.default_schema = self.default_schema or loaded.default_schema
         self.inputs['dbt_projects'] = len(self.loads)
         return projects
+
+    def fetch_packages(self, project: dbt.DbtProject, stack: contextlib.ExitStack) -> Fetched | None:
+        """The dbt packages of a project whose models are read from their files and that has no
+        ``dbt_packages/``, fetched while ``stack`` is open, when :attr:`Config.fetch_packages`
+        asks for them; None when it does not, or the project needs none."""
+        from konstruct.inputs import packages
+
+        if (
+            not self.config.fetch_packages
+            or project.manifest_path.is_file()
+            or not packages.needed(project.root)
+        ):
+            return None
+        if 'packages' not in self.config.options and not self.config.trusted:
+            # The packages file chooses what is requested and from where, so only a trusted
+            # configuration turns fetching on; the command line's own option needs no trust.
+            self.untrusted.append(f'fetching the dbt packages of {project.name}')
+            return None
+        self.watch(*(project.root / name for name in packages.files_of(project.root)))
+        fetched = stack.enter_context(packages.fetch(project.root, boundary=self.config.root))
+        for problem in fetched.problems:
+            self.graph.warn(
+                f'dbt: {project.name}: the dbt package {problem}; '
+                'models that call its macros are read without them'
+            )
+        return fetched
 
     def load_warehouses(self, projects: list[dbt.DbtProject]) -> None:
         count = 0

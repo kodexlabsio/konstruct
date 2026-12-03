@@ -272,6 +272,12 @@ class Config:
     dbt_target: str | None = None
     """``[dbt] target``: the target a model Konstruct renders itself is read for, over
     ``DBT_TARGET`` and the profile's (:func:`konstruct.inputs.dbt.target_name`)."""
+    fetch_packages: bool = False
+    """``[dbt] fetch_packages``: fetch the dbt packages a project without a manifest or
+    ``dbt_packages/`` names, so its models render with their macros
+    (:mod:`konstruct.inputs.packages`). From the configuration file it needs trust, as it makes
+    requests the repository chooses; ``konstruct build OWNER/REPO`` turns it on, and
+    ``--no-packages`` off."""
     dag_paths: list[Path] | None = None
     dagster_paths: list[Path] | None = None
     spark_paths: list[Path] | None = None
@@ -346,10 +352,15 @@ class Config:
         warehouses: bool = True,
         dialect: str | None = None,
         plugins: bool = True,
+        packages: bool | None = None,
     ) -> None:
         """Apply build options over the configuration files: ``run_dbt=False`` never runs dbt,
-        ``warehouses=False`` connects to no warehouse, ``dialect`` replaces the detected one and
-        ``plugins=False`` runs no plugins."""
+        ``warehouses=False`` connects to no warehouse, ``dialect`` replaces the detected one,
+        ``plugins=False`` runs no plugins and ``packages`` fetches dbt packages or not
+        (:attr:`fetch_packages`)."""
+        if packages is not None:
+            self.fetch_packages = packages
+            self.options['packages'] = packages
         if not plugins:
             self.use_plugins = False
             self.options['plugins'] = False
@@ -744,6 +755,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         run_dbt=bool(dbt.get('run', True)),
         dbt_projects=_listed(data, root, 'dbt', 'projects'),
         dbt_target=_target(dbt.get('target')),
+        fetch_packages=_flag(dbt, 'fetch_packages', '[dbt] fetch_packages', False),
         dag_paths=_listed(data, root, 'airflow', 'dags'),
         dagster_paths=_listed(data, root, 'dagster', 'paths'),
         spark_paths=_listed(data, root, 'spark', 'paths'),
