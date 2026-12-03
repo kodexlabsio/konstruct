@@ -73,7 +73,16 @@ from konstruct.analysis.verify import (
 from konstruct.core import files, formats, jsonio
 from konstruct.core.formats import FIELD, FormatError, document
 from konstruct.core.graph import Graph, Node
-from konstruct.core.sql import PARSE_ERRORS, build_schema, case_insensitive, table_key, without_readings
+from konstruct.core.sql import (
+    PARSE_ERRORS,
+    SET_RETURNING,
+    SET_RETURNING_NAMES,
+    build_schema,
+    calls,
+    case_insensitive,
+    table_key,
+    without_readings,
+)
 from konstruct.semantics.ontology import enforced_key, fails_on_any_row
 
 if TYPE_CHECKING:
@@ -112,49 +121,6 @@ _EXACT_CASTS = frozenset({exp.DataType.Type.DOUBLE, exp.DataType.Type.BIGDECIMAL
 # Dialects where DECIMAL with no precision keeps any number exactly. Elsewhere it has a default
 # scale (DuckDB's DECIMAL(18, 3), Spark's DECIMAL(10, 0), Snowflake's NUMBER(38, 0)) and rounds.
 _EXACT_DECIMAL = frozenset({'postgres'})
-# Projections that return several rows for each input row.
-_SET_RETURNING = (
-    exp.Explode,
-    exp.ExplodeOuter,
-    exp.Posexplode,
-    exp.Inline,
-    exp.GenerateSeries,
-    exp.Unnest,
-    exp.Stack,
-)
-_SET_RETURNING_NAMES = frozenset(
-    {
-        'unnest',
-        'explode',
-        'explode_outer',
-        'posexplode',
-        'posexplode_outer',
-        'inline',
-        'inline_outer',
-        'generate_series',
-        'generate_subscripts',
-        'json_array_elements',
-        'json_array_elements_text',
-        'jsonb_array_elements',
-        'jsonb_array_elements_text',
-        'json_each',
-        'json_each_text',
-        'jsonb_each',
-        'jsonb_each_text',
-        'json_object_keys',
-        'jsonb_object_keys',
-        'json_to_recordset',
-        'jsonb_to_recordset',
-        'json_populate_recordset',
-        'jsonb_populate_recordset',
-        'jsonb_path_query',
-        'regexp_matches',
-        'regexp_split_to_table',
-        'string_to_table',
-        'flatten',
-        'stack',
-    }
-)
 # Values that change from one run to the next, so a filter on them selects different rows each time.
 _VOLATILE = (exp.Rand, exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime, exp.CurrentDatetime, exp.Uuid)
 _VOLATILE_NAMES = frozenset(
@@ -881,26 +847,13 @@ class _Tests:
         return node.parent, node.name.lower()
 
 
-def _calls(expression: exp.Expr, classes: tuple[type[exp.Expr], ...], names: frozenset[str]) -> bool:
-    """Whether ``expression`` calls one of ``classes``, or a function sqlglot does not know by one of
-    ``names``, outside a subquery."""
-    for node in expression.walk(
-        prune=lambda n: isinstance(n, (exp.Subquery, exp.Select)) and n is not expression
-    ):
-        if isinstance(node, classes):
-            return True
-        if isinstance(node, exp.Anonymous) and str(node.this).lower() in names:
-            return True
-    return False
-
-
 def _pivoted(source: exp.Expr, *, unpivot: bool = False) -> bool:
     """Whether a table or subquery in a FROM clause is pivoted (with ``unpivot``, unpivoted)."""
     return any(p.args.get('unpivot') or not unpivot for p in source.args.get('pivots') or [])
 
 
 def _volatile(expression: exp.Expr) -> bool:
-    return _calls(expression, _VOLATILE, _VOLATILE_NAMES)
+    return calls(expression, _VOLATILE, _VOLATILE_NAMES)
 
 
 def _conjuncts(condition: exp.Expr) -> list[exp.Expr]:
@@ -1408,7 +1361,7 @@ class _Analyser:
         sources += [join.this for join in select.args.get('joins') or []]
         if any(_pivoted(source) for source in sources):
             return 'a PIVOT or UNPIVOT, which groups rows or repeats them and drops NULLs'
-        if any(_calls(p, _SET_RETURNING, _SET_RETURNING_NAMES) for p in select.selects):
+        if any(calls(p, SET_RETURNING, SET_RETURNING_NAMES) for p in select.selects):
             return 'a set-returning function in the SELECT, which repeats rows'
         return None
 
@@ -1559,7 +1512,7 @@ class _Analyser:
             return None
         select = source.expression
         # A set-returning function repeats rows whatever the grouping: no key survives it.
-        if any(_calls(p, _SET_RETURNING, _SET_RETURNING_NAMES) for p in select.selects):
+        if any(calls(p, SET_RETURNING, SET_RETURNING_NAMES) for p in select.selects):
             return None
         projections = self._projections(source)
         named = [_unalias(projections[c]) for c in columns if c in projections]

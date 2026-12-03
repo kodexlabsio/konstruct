@@ -397,6 +397,8 @@ HIDDEN_ATTRS = frozenset(
         'nullable',
         'read_before',
         'star_reads',
+        'keyed_joins',
+        'makes_rows',
     }
 )
 

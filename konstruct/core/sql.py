@@ -215,6 +215,16 @@ class StatementLineage:
     # name as canonical text has it (``db.main.orders#2``, or the relation for one read once): two
     # columns of the relation with the same reading come from the same rows.
     readings: dict[str, str] = field(default_factory=dict)
+    # Each LEFT JOIN of a CTE or subquery grouped by the columns the join's ON sets equal to the
+    # other side, which so keeps every row of that side once, where nothing outside the joined
+    # query reads its values but the output columns listed (see :func:`_keyed_joins`): the
+    # positions in ``conditions`` of the joined query's conditions and of the ON (``conditions``),
+    # of its grouping and the ON alone (``keys``), and the output columns that read it
+    # (``columns``).
+    keyed_joins: list[dict[str, list[Any]]] = field(default_factory=list)
+    # Whether a query of the statement selects a set-returning function (``SELECT UNNEST(tags)``),
+    # which makes several rows of one with no condition to say so.
+    makes_rows: bool = False
     # The relations read only on the side of an outer join that may find no row of them, with
     # that join's side (LEFT, RIGHT or FULL), and those read before a window function, QUALIFY
     # or LIMIT, with those steps: their own conditions apply there. And the relations whose every
@@ -248,6 +258,8 @@ class StatementLineage:
             'shaped_by': self.shaped_by,
             'aggregated': self.aggregated,
             'readings': self.readings,
+            'keyed_joins': self.keyed_joins,
+            'makes_rows': self.makes_rows,
             'nullable': self.nullable,
             'read_before': self.read_before,
             'star_reads': self.star_reads,
@@ -273,6 +285,8 @@ class StatementLineage:
             shaped_by={k: list(v) for k, v in data.get('shaped_by', {}).items()},
             aggregated=list(data.get('aggregated', [])),
             readings=dict(data.get('readings', {})),
+            keyed_joins=[{k: list(v) for k, v in j.items()} for j in data.get('keyed_joins', [])],
+            makes_rows=bool(data.get('makes_rows', False)),
             nullable=dict(data.get('nullable', {})),
             read_before={k: list(v) for k, v in data.get('read_before', {}).items()},
             star_reads={k: list(v) for k, v in data.get('star_reads', {}).items()},
@@ -986,6 +1000,12 @@ def _column_lineage(
         scopes = _named_readings(canon, scope, key, result)
     result.nullable, result.read_before, result.star_reads = scopes.nullable, scopes.read_before, scopes.stars
     _claims(canon, nodes, out_names, result)
+    _keyed_joins(canon, scope, nodes, out_names, result)
+    result.makes_rows = any(
+        isinstance(inner.expression, exp.Select)
+        and any(calls(item, SET_RETURNING, SET_RETURNING_NAMES) for item in inner.expression.selects)
+        for inner in scope.traverse()
+    )
 
 
 class Readings:
@@ -1118,6 +1138,262 @@ def _claims(
             [reading] = read
             if reading[0] != '*':
                 result.readings[out_name] = canon.reading_name(reading)
+
+
+SET_RETURNING: tuple[type[exp.Expr], ...] = (
+    exp.Explode,
+    exp.ExplodeOuter,
+    exp.Posexplode,
+    exp.Inline,
+    exp.GenerateSeries,
+    exp.Unnest,
+    exp.Stack,
+)
+"""Projections that return several rows for each input row."""
+SET_RETURNING_NAMES = frozenset(
+    {
+        'unnest',
+        'explode',
+        'explode_outer',
+        'posexplode',
+        'posexplode_outer',
+        'inline',
+        'inline_outer',
+        'generate_series',
+        'generate_subscripts',
+        'json_array_elements',
+        'json_array_elements_text',
+        'jsonb_array_elements',
+        'jsonb_array_elements_text',
+        'json_each',
+        'json_each_text',
+        'jsonb_each',
+        'jsonb_each_text',
+        'json_object_keys',
+        'jsonb_object_keys',
+        'json_to_recordset',
+        'jsonb_to_recordset',
+        'json_populate_recordset',
+        'jsonb_populate_recordset',
+        'jsonb_path_query',
+        'regexp_matches',
+        'regexp_split_to_table',
+        'string_to_table',
+        'flatten',
+        'stack',
+    }
+)
+"""The functions sqlglot does not know that do so too, by name."""
+
+
+def calls(expression: exp.Expr, classes: tuple[type[exp.Expr], ...], names: frozenset[str]) -> bool:
+    """Whether ``expression`` calls one of ``classes``, or a function sqlglot does not know by one of
+    ``names``, outside a subquery."""
+    for node in expression.walk(
+        prune=lambda n: isinstance(n, (exp.Subquery, exp.Select)) and n is not expression
+    ):
+        if isinstance(node, classes):
+            return True
+        if isinstance(node, exp.Anonymous) and str(node.this).lower() in names:
+            return True
+    return False
+
+
+def _keyed_joins(
+    canon: Canonical,
+    root: Scope,
+    nodes: Mapping[str, LineageNode],
+    out_names: list[str] | None,
+    result: StatementLineage,
+) -> None:
+    """Record the statement's left joins that keep every row of their left side once, whatever the
+    joined query's own conditions (``keyed_joins``): of a CTE or subquery read once, grouped by
+    columns it outputs as they are, each set equal by the ON to something of the other side, so it
+    holds at most one row for each row it is joined to. Its conditions then decide only the values
+    of the columns read from it. A join is not recorded where a condition outside the joined query
+    reads its values (a filter on whether a row was found, a later join on one of its columns, a
+    grouping or DISTINCT over them), where a query outside it makes rows with a set-returning
+    function, or where the statement's columns are not all known (an unexpanded star): each would
+    let the joined query's rows decide the statement's."""
+    if '*' in nodes or not result.conditions:
+        return
+    readings = Readings(root, canon.key)
+    scopes = list(root.traverse())
+    rename = canon.rename if canon.repeated else (lambda text: text)
+    position = {text: i for i, text in enumerate(result.conditions)}
+    unread = set(result.conditions) - {rename(t) for t in canon.origins}
+    for scope in scopes:
+        select = scope.expression
+        if not isinstance(select, exp.Select):
+            continue
+        for join in select.args.get('joins') or []:
+            alias = join.this.alias_or_name
+            selected = scope.selected_sources.get(alias)
+            inner = selected[1] if selected else None
+            on = join.args.get('on')
+            if (
+                (join.side or '').upper() != 'LEFT'
+                or (join.kind or '').upper() not in ('', 'OUTER')
+                or join.args.get('using')
+                or join.args.get('method')
+                or not isinstance(inner, Scope)
+                or not isinstance(on, exp.Expr)
+                or readings.reached(inner) != 1
+                or readings.reached(scope) != 1
+                or not _kept_whole(scope, readings)
+            ):
+                continue
+            keys = _output_keys(inner)
+            equated = _equated(on, alias)
+            if not keys or not all(names & equated for names in keys):
+                continue
+            inside = _inside(scopes, inner, readings)
+            if any(
+                id(s) not in inside
+                and isinstance(s.expression, exp.Select)
+                and any(calls(item, SET_RETURNING, SET_RETURNING_NAMES) for item in s.expression.selects)
+                for s in scopes
+            ):
+                continue
+            ids = {id(s.expression) for s in scopes if id(s) in inside}
+            reads = canon._readings_in(inner, '')
+            named = [canon.names.get(r, r) for r in reads]
+            kept: set[str] = set()
+            group: set[str] = set()
+            ons: set[str] = set()
+            outside: set[str] = set()
+            for text, origins in canon.origins.items():
+                if all(query in ids for query, _ in origins):
+                    kept.add(text)
+                    if (id(inner.expression), 'GROUP BY') in origins:
+                        group.add(text)
+                elif origins == {(id(select), id(join))}:
+                    kept.add(text)
+                    ons.add(text)
+                elif any(_names(text, r) for r in reads):
+                    break
+                else:
+                    outside.add(rename(text))
+            else:
+                if not reads or not group or not ons or any(_names(t, r) for t in unread for r in named):
+                    continue
+                columns = [
+                    (out_names[index] if out_names else name).lower()
+                    for index, (name, node) in enumerate(nodes.items())
+                    if any(id(n.source) in ids for n in node.walk())
+                ]
+                at = {position[rename(t)] for t in kept if rename(t) not in outside}
+                result.keyed_joins.append(
+                    {
+                        'conditions': sorted(at),
+                        'keys': sorted(position[rename(t)] for t in group | ons if position[rename(t)] in at),
+                        'columns': sorted(columns),
+                    }
+                )
+
+
+def _output_keys(scope: Scope) -> list[set[str]]:
+    """For a query grouped only by columns, without ROLLUP, CUBE or GROUPING SETS, and making no
+    rows with a set-returning function: for each column it is grouped by, the names it outputs that
+    column under as it is. Empty when it is not so grouped, or a column it is grouped by is not
+    output as it is (``parent_id % 2 AS parent_id`` for ``GROUP BY parent_id``)."""
+    select = scope.expression
+    group = select.args.get('group') if isinstance(select, exp.Select) else None
+    if (
+        not isinstance(select, exp.Select)
+        or not isinstance(group, exp.Group)
+        or not group.expressions
+        # ``WITH ROLLUP``, ``WITH CUBE`` and ClickHouse's ``WITH TOTALS`` are of the grouping, not
+        # its keys; ``ROLLUP (a)``, ``CUBE (a)`` and ``GROUPING SETS`` are keys no column is.
+        or any(group.args.get(k) for k in ('rollup', 'cube', 'totals'))
+        or any(calls(item, SET_RETURNING, SET_RETURNING_NAMES) for item in select.selects)
+    ):
+        return []
+    outputs = [(item.alias_or_name.lower(), item.unalias()) for item in select.selects]
+    if len({name for name, _ in outputs}) != len(outputs):
+        return []
+    found = []
+    for key in group.expressions:
+        names = {
+            name
+            for name, item in outputs
+            if isinstance(key, exp.Column)
+            and isinstance(item, exp.Column)
+            and item.name.lower() == key.name.lower()
+            and item.table.lower() == key.table.lower()
+        }
+        if not names:
+            return []
+        found.append(names)
+    return found
+
+
+def _equated(on: exp.Expr, alias: str) -> set[str]:
+    """The names of the columns of ``alias`` that a conjunct of the join condition ``on`` sets equal
+    to a column of another relation, both as they are or both cast alike to text of no set length.
+    Any other comparison may match two keys of ``alias`` to one row: a collation (``COLLATE
+    NOCASE``), a cast to a number (``'1'`` and ``'01'``), or a computed value. Two columns of
+    different types are compared as one type, which the SQL alone does not tell."""
+    found = set()
+    for part in split_conjuncts(on):
+        if not isinstance(part, exp.EQ):
+            continue
+        sides = (part.this, part.expression)
+        if all(isinstance(side, exp.Cast) and keeps_text(side.args.get('to')) for side in sides):
+            if sides[0].args['to'] != sides[1].args['to']:
+                continue
+            sides = (sides[0].this, sides[1].this)
+        for mine, theirs in (sides, sides[::-1]):
+            if (
+                isinstance(mine, exp.Column)
+                and isinstance(theirs, exp.Column)
+                and mine.table == alias
+                and theirs.table != alias
+            ):
+                found.add(mine.name.lower())
+    return found
+
+
+def _kept_whole(scope: Scope, readings: Readings) -> bool:
+    """Whether the rows ``scope`` returns reach the statement each as many times as it returns
+    them: no query they pass through on the way, the set operation it is a branch of, the query it
+    is a subquery of or a query that reads it as a CTE, up to the statement, is a set operation
+    other than UNION ALL, which merges or matches rows alike, so their values decide which are kept."""
+    pending, seen = [scope], set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        query = current.expression
+        if isinstance(query, exp.SetOperation) and (
+            not isinstance(query, exp.Union) or query.args.get('distinct') is not False
+        ):
+            return False
+        if current.is_cte:
+            pending += readings.referrers.get(id(current), [])
+        elif current.parent is not None:
+            pending.append(current.parent)
+    return True
+
+
+def _inside(scopes: list[Scope], inner: Scope, readings: Readings) -> set[int]:
+    """The ids of ``inner`` and of the scopes whose rows reach the statement only through it: its
+    subqueries and set operation branches, and the CTEs only those read."""
+    inside = {id(inner)}
+    grown = True
+    while grown:
+        grown = False
+        for scope in scopes:
+            referrers = readings.referrers.get(id(scope))
+            if id(scope) not in inside and (
+                (referrers and all(id(r) in inside for r in referrers))
+                if scope.is_cte
+                else scope.parent is not None and id(scope.parent) in inside
+            ):
+                inside.add(id(scope))
+                grown = True
+    return inside
 
 
 _AFTER_AGGREGATING = (
@@ -2682,6 +2958,9 @@ class Canonical:
         # Each condition's text, as printed before its readings are named, to the queries (by
         # ``id``) whose clauses give it, with where in each it holds.
         self.condition_scopes: dict[str, dict[int, list[_Where]]] = {}
+        # Each condition's text, as printed before its readings are named, to the clauses that give
+        # it: the query (by ``id``) and the join (by ``id``) or the clause's label.
+        self.origins: dict[str, set[tuple[int, int | str]]] = {}
         self._wheres: dict[int, list[tuple[str, _Where]]] = {}
         self._read: dict[tuple[int, str], tuple[LineageNode, frozenset[Reading]]] = {}
 
@@ -3124,9 +3403,11 @@ class Canonical:
             side, before = scopes.sides.get(id(scope)), scopes.before.get(id(scope), [])
             commuting = _inner_joins(query)
             inner_on: list[str] = []  # what the ONs of those joins say
+
             for clause in _row_clauses(query, scope, folded):
                 if clause.label is None:
                     continue
+                origin = id(clause.join) if clause.join is not None else clause.label
                 terms = [self._term(term, scope, schema, clause.union) for term in clause.terms]
                 inner = scopes.folded.get(id(clause.join)) if clause.join is not None else None
                 if inner is not None:
@@ -3149,7 +3430,7 @@ class Canonical:
                     inner_on.append(text)
                     if text.upper() == 'TRUE':
                         continue
-                found.add(condition)
+                self._add(found, condition, query, origin)
                 if clause.join is not None and id(clause.join) not in commuting:
                     # A join whose ON names no relation or reading it joins, as ``ON TRUE`` does
                     # not, names them in its label too: which they are is which rows it joins.
@@ -3158,7 +3439,9 @@ class Canonical:
                     if not any(_names(text, r) for r in readings):
                         for reading in readings:
                             label = clause.label.replace('JOIN ON', f'JOIN {reading} ON')
-                            found.add(in_context(f'{label}: {text}', side, steps + before))
+                            self._add(
+                                found, in_context(f'{label}: {text}', side, steps + before), query, origin
+                            )
                 filtered = {
                     r
                     for c in _filtered_columns(clause)
@@ -3197,12 +3480,23 @@ class Canonical:
                 for readings in members:
                     if not any(_names(said, r) for r in readings):
                         for reading in readings:
-                            found.add(in_context(f'JOIN {reading} ON: TRUE', side, steps + before))
+                            self._add(
+                                found,
+                                in_context(f'JOIN {reading} ON: TRUE', side, steps + before),
+                                query,
+                                'JOIN ON',
+                            )
         self._wheres = {}
         for text, queries in self.condition_scopes.items():
             for query_id, wheres in queries.items():
                 self._wheres.setdefault(query_id, []).extend((text, w) for w in wheres)
         return sorted(found)
+
+    def _add(self, found: set[str], text: str, query: exp.Expr, clause: int | str) -> None:
+        """Add the condition ``text`` to ``found``, as given by ``clause`` of ``query`` (see
+        ``origins``)."""
+        found.add(text)
+        self.origins.setdefault(text, set()).add((id(query), clause))
 
     def _readings_in(self, source: exp.Table | Scope, path: str) -> list[str]:
         """The relations ``source``, read through the CTE references ``path`` names, reads, each
