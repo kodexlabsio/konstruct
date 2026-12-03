@@ -640,3 +640,41 @@ fn a_bare_render_sees_only_what_it_defines() {
     // The dbt renderer, by contrast, gives each of them a value.
     assert_eq!(render("{{ var('region') }}"), "eu");
 }
+
+#[test]
+fn return_gives_the_macros_value_and_stops_it() {
+    // dbt's `return(x)` makes the macro's call evaluate to x itself, not to the text the macro
+    // writes, and nothing after it in the macro runs.
+    let own = "{% macro flag(name, default) %}{{ return(var(name, default)) }}{% endmacro %}\
+               {% macro cols() %}{{ return(['a', 'b']) }}{% endmacro %}\
+               {% macro early(l) %}x{% do l.append(1) %}{{ return(l) }}{% do l.append(2) %}y{% endmacro %}\
+               {% macro outer() %}[{{ early([]) | length }}]{% endmacro %}";
+    let shop = renderer(own, &[]);
+    let render = |sql: &str| shop.render(sql).unwrap();
+    assert_eq!(
+        render("{% if flag('clinical', false) %}on{% else %}off{% endif %}"),
+        "off"
+    );
+    assert_eq!(
+        render("{% if shop.flag('clinical', false) %}on{% else %}off{% endif %}"),
+        "off"
+    );
+    assert_eq!(
+        render("{% if flag('region', false) %}{{ flag('region', false) }}{% endif %}"),
+        "eu"
+    );
+    assert_eq!(
+        render("{% for c in cols() %}{{ c }}{% endfor %}|{{ cols() | length }}"),
+        "ab|2"
+    );
+    assert_eq!(render("{{ early([]) }}|{{ outer() }}"), "[1]|[1]");
+    // A macro that does not return is its text, as before.
+    assert_eq!(
+        renderer("{% macro t() %}{{ false }}{% endmacro %}", &[])
+            .render("{% if t() %}text{% endif %}")
+            .unwrap(),
+        "text"
+    );
+    // Outside a macro there is no call to return from: the value is written.
+    assert_eq!(render("{{ return(3) }}|{{ return(none) }}"), "3|None");
+}

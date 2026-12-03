@@ -43,6 +43,10 @@ pub trait Callable {
         args: &[Value],
         kwargs: &Kwargs,
     ) -> Result<Value, Error>;
+
+    /// dbt's `return(value)`: inside a macro, it ends the macro's call, which evaluates to
+    /// `value`; outside one there is no call to end, and it is `value`.
+    fn give_back(&mut self, value: Value) -> Result<Value, Error>;
 }
 
 enum Kind {
@@ -185,6 +189,10 @@ pub struct Interp {
     pub(crate) escape: bool,
     /// The text a `{% filter %}` block filters.
     hole: Option<Value>,
+    /// How many macros are being called.
+    macros: usize,
+    /// The value a `return` gave, carried by the error that unwinds to the macro's call.
+    returned: Option<Value>,
 }
 
 /// Whether `name` is used anywhere in these statements: a macro takes `caller`, `varargs` and
@@ -269,6 +277,8 @@ impl Interp {
             budget,
             escape: false,
             hole: None,
+            macros: 0,
+            returned: None,
         }
     }
 
@@ -812,6 +822,7 @@ impl Interp {
         let escaping = self.escape;
         let saved = std::mem::replace(&mut self.host, Rc::clone(host));
         self.depth += 1;
+        self.macros += 1;
         let result = (|| {
             for (at, param) in def.params.iter().enumerate() {
                 let given = args.get(at).cloned().or_else(|| {
@@ -831,6 +842,12 @@ impl Interp {
         })();
         self.host = saved;
         self.depth -= 1;
+        self.macros -= 1;
+        // A `return` unwinds to here as an error that carries nothing: its value is set aside, and
+        // it is what the call evaluates to, whatever the macro wrote before it.
+        if let (Err(_), Some(value)) = (&result, self.returned.take()) {
+            return Ok(value);
+        }
         result.map(|text| {
             if escaping {
                 Value::Safe(text.into())
@@ -842,6 +859,14 @@ impl Interp {
 }
 
 impl Callable for Interp {
+    fn give_back(&mut self, value: Value) -> Result<Value, Error> {
+        if self.macros == 0 {
+            return Ok(value);
+        }
+        self.returned = Some(value);
+        Err(Error::new("return ends the macro's call"))
+    }
+
     fn call_value(
         &mut self,
         function: &Value,
