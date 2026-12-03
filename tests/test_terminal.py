@@ -754,3 +754,34 @@ def test_usage_errors_honour_no_color_and_name_the_commands_help(
         'konstruct: error: unrecognized arguments: --bogus',
         '  run konstruct impact --help for its options and examples',
     ]
+
+
+def test_text_from_the_repository_cannot_drive_the_terminal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], clean_env: pytest.MonkeyPatch
+) -> None:
+    """A file, model or column name, or a warning that quotes one, is the repository's text: a
+    control or formatting character in it (an ANSI escape, a bidirectional override) reaches the
+    terminal as a space, so it cannot colour the output, move the cursor or reorder a line."""
+    project = tmp_path / 'project'
+    (project / 'sql').mkdir(parents=True)
+    (project / 'sql' / 'bad\x1b[31mred‮.sql').write_text('create table t as select ((( from\n')
+    assert main(['-q', 'build', str(project), '--no-dbt', '--no-warehouse']) in (0, 1)
+    captured = capsys.readouterr()
+    for stream in (captured.out, captured.err):
+        assert '\x1b' not in stream and '‮' not in stream
+    assert 'sql/bad [31mred .sql' in captured.out
+    screen = Terminal()
+    clean_env.setattr(sys, 'stdout', screen)
+    clean_env.setattr(sys, 'stderr', screen)
+    assert main(['-q', 'build', str(project), '--no-dbt', '--no-warehouse']) in (0, 1)
+    out = screen.getvalue()
+    assert 'sql/bad [31mred .sql' in out and '‮' not in out
+    assert not [code for code in ESCAPE.findall(out) if code == '\x1b[31m'], out
+    console = Console(colour=True)
+    console.err = io.StringIO()
+    console.warn('a warning about x\x1b[2Jy‮', 'a detail about \x1b]0;title\x07')
+    console.info('a hint about \x1b[31mz')
+    console.error('cannot read \x1b[31mw; it is \x1b[1Abroken', hint='look at \x1b[31mv')
+    written = ESCAPE.sub('', console.err.getvalue())
+    assert '\x1b' not in written and '‮' not in written and '\x07' not in written
+    assert 'x [2Jy ' in written and 'it is  [1Abroken' in written

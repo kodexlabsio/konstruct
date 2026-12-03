@@ -20,7 +20,7 @@ import time
 from types import TracebackType
 from typing import Any, TextIO
 
-from konstruct.interfaces.layout import Style
+from konstruct.interfaces.layout import Style, printable
 
 
 def _terminal(stream: TextIO) -> bool:
@@ -82,7 +82,10 @@ class Console:
         return self.err_ui.paint(text, role)
 
     def _commands(self, text: str) -> str:
-        """Commands in backticks, picked out in the accent colour on a terminal."""
+        """Commands in backticks, picked out in the accent colour on a terminal. A message can
+        quote the repository's text (a file, model or column name), so a control character in
+        it is written as a space (see :func:`~konstruct.interfaces.layout.printable`)."""
+        text = printable(text)
         if not self.err_ui.colour:
             return text
         return _COMMAND.sub(lambda m: self._paint(m.group(1), 'accent'), text)
@@ -103,13 +106,13 @@ class Console:
         A message in the form ``what; why or fix`` (the form Konstruct's errors take) is split
         there, so the first line stays short."""
         what, *rest = text.split('; ')
-        print(f'{self._paint("konstruct: error:", "error+strong")} {what}', file=self.err)
+        print(f'{self._paint("konstruct: error:", "error+strong")} {printable(what)}', file=self.err)
         for part in rest:
             if suggestions and part.startswith('did you mean'):
                 continue
             print(f'  {self._commands(part)}', file=self.err)
         if suggestions:
-            shown = ', '.join(self._paint(s, 'accent') for s in suggestions)
+            shown = ', '.join(self._paint(printable(s), 'accent') for s in suggestions)
             print(f'  {self._paint("did you mean", "dim")} {shown}', file=self.err)
         if hint:
             print(f'  {self._paint("try", "dim")} {self._commands(hint)}', file=self.err)
@@ -210,9 +213,9 @@ class Progress(logging.Handler):
         """The spinner's line at ``index``: the frame, the step, its count and the time taken."""
         ui = self.console.err_ui
         frames = _FRAMES if ui.unicode else _ASCII_FRAMES
-        line = f'{ui.paint(frames[index % len(frames)], "accent")} {self.text}'
+        line = f'{ui.paint(frames[index % len(frames)], "accent")} {printable(self.text)}'
         if self.detail:
-            line += '  ' + ui.paint(self.detail, 'dim')
+            line += '  ' + ui.paint(printable(self.detail), 'dim')
         elapsed = time.monotonic() - self._started
         if elapsed >= 1:
             line += '  ' + ui.paint(f'{elapsed:.0f}s', 'dim')
