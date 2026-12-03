@@ -502,6 +502,7 @@
  "konstruct install --force": "flag",
  "konstruct install --help": "flag",
  "konstruct install --mcp": "flag",
+ "konstruct install --no-brief": "flag",
  "konstruct install --no-color": "flag",
  "konstruct install --no-colour": "flag",
  "konstruct install --no-plugins": "flag",
