@@ -49,6 +49,26 @@ The answer taking shape is a context layer: a model of the business that agents 
 
 **Konstruct is an open context layer that proves itself.** It reads your repository and your warehouse and builds the ontology of your business on every build: the entities and their keys, the metrics with their formulas composed down to source columns, the business definitions with their owners, and the relationships between them. The entities, keys and relationships are derived from the code and its tests; the metrics and definitions come from `definitions.yml`, Apache Ossie models and the ontology packs. Then Konstruct checks its SQL lineage and formulas against the data, guards the model on every change, and serves it to any agent that speaks MCP. It runs locally, with no server and no account, over DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino and Iceberg alike.
 
+## What a Review Says
+
+`konstruct review` reads a pull request and says on its first line which business numbers it changes, and exactly how. Two public dbt pull requests on GitHub, each reviewed with one command:
+
+```text
+$ konstruct review https://github.com/derekschultz/nhl-data-pipeline/pull/3
+Konstruct: Is home win: rows now need game.game_state IN ('FINAL', 'OFF') (was game.game_state = 'FINAL'); away losses: the rows it joins now need game.game_state IN ('FINAL', 'OFF') (was game.game_state = 'FINAL'); 9 more numbers computed in the SQL may change meaning (check each)
+```
+
+[derekschultz/nhl-data-pipeline#3](https://github.com/derekschultz/nhl-data-pipeline/pull/3) keeps games whose state is `OFF` as well as `FINAL` in `stg_games`, so every standing computed from it counts more games.
+
+```text
+$ konstruct review https://github.com/admmpy/fpl-dbt-sf/pull/3
+Konstruct: Current value: is now [now cost] divided by 10.0, not [now cost]; 2 more numbers computed in the SQL may change meaning (check each); 1 more proposed number was not compared
+```
+
+[admmpy/fpl-dbt-sf#3](https://github.com/admmpy/fpl-dbt-sf/pull/3) divides each player's `now_cost` by 10 in staging, a change of unit that reaches the current value in `dim_players`.
+
+A review of a public pull request fetches only the dbt project's files from git and runs nothing from the repository. On your own repository, `konstruct review --base origin/main` reviews a branch, and the [GitHub Action](https://kodexlabsio.github.io/konstruct/guide/github-action.html) posts the review on each pull request.
+
 ## A Self-Building Ontology
 
 One command derives it from what you already have: dbt, SQL, Airflow, Dagster, Spark, Looker, Power BI and the warehouse itself.
