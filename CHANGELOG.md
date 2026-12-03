@@ -1,3 +1,9 @@
+## v0.13.37 (2026-12-03)
+
+### Fix
+
+- Read a left join to a grouped query in another model as keeping the rows
+
 ## v0.13.36 (2026-12-03)
 
 ### Fix
