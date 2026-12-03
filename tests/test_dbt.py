@@ -455,6 +455,37 @@ def test_missing_manifest_without_dbt_is_a_warning(tmp_path: Path, monkeypatch: 
     assert loaded is not None and loaded.models == []
 
 
+@pytest.mark.parametrize(
+    ('given', 'enabled'),
+    # What dbt 1.12.7 enables (`dbt ls --resource-type model --vars ...`) for each.
+    [
+        ({}, ['plain']),
+        ({'doms': ['eu'], 'cfg': {'en': True}}, ['by_map', 'eu_orders', 'plain']),
+        ({'doms': ['us'], 'cfg': {'en': False}}, ['plain']),
+        ({'doms': 'eu', 'cfg': {'other': 1}}, ['eu_orders', 'plain']),
+    ],
+)
+def test_an_enabled_setting_reads_list_and_mapping_vars_as_dbt_does(
+    tmp_path: Path, given: dict[str, Any], enabled: list[str]
+) -> None:
+    """An ``enabled`` in dbt_project.yml or a model's YAML is rendered with every var, as dbt
+    renders it, not only those that are text, a number or a boolean."""
+    (tmp_path / 'dbt_project.yml').write_text(
+        "name: shop\nmodels:\n  shop:\n    by_list:\n      +enabled: \"{{ 'eu' in var('doms', []) }}\"\n"
+    )
+    models = tmp_path / 'models'
+    (models / 'by_list').mkdir(parents=True)
+    for name in ('by_list/eu_orders', 'by_map', 'plain'):
+        (models / f'{name}.sql').write_text('select 1 as id')
+    (models / 'schema.yml').write_text(
+        "models:\n  - name: by_map\n    config:\n      enabled: \"{{ var('cfg', {}).get('en', false) }}\"\n"
+    )
+    project = dbt.find_projects(tmp_path)[0]
+    loaded = dbt.load(project, Graph(), dialect=None, vars=given)
+    assert loaded is not None
+    assert sorted(m.node_id.rsplit('.', 1)[1] for m in loaded.models) == enabled
+
+
 def test_models_dbt_disables_are_left_out_without_a_manifest(tmp_path: Path) -> None:
     # A package such as Fivetran's ships two versions of each model and enables one by a var, and a
     # project can turn a folder off in dbt_project.yml; dbt leaves a disabled model out of the
