@@ -1,6 +1,7 @@
 """Ask an AI agent business questions about a data project, and count its confidently wrong answers.
 
-Each question in ``answer_questions/questions.yml`` has one numeric answer, computed from the
+Each question in a question set (``answer_questions/questions.yml``, the main set, or
+``answer_questions/agents-v2/questions.yml``, ``--questions agents-v2``) has one numeric answer, computed from the
 warehouse by a reference query committed with it, and, unless it is a control, a trap with a
 plausible query that falls into it. The agent answers every question in each arm, with the same
 tool to run read-only SQL on the warehouse in all of them:
@@ -20,12 +21,14 @@ The ``konstruct`` arm also reaches the dbt SQL, descriptions and lineage through
 ``definitions`` arm only by the check, so the two measure what the check adds. The ``brief`` arm
 differs from the ``schema`` arm only by the brief, so the two measure what the brief adds.
 
-The agent answers through a ``submit_answer`` tool: a number, or null to abstain, whether it is
-sure, and any doubt. The rubric is committed and deterministic: a number within the tolerance the
-question's unit sets (``rubric`` in the question set) is correct, any other number is wrong, and a
-wrong number the agent said it was sure of is *confidently wrong*. A conversation that ends without
-a submission (the turn limit, an answer in prose, a refusal) is unanswered. No model grades an
-answer.
+The agent answers through a ``submit_answer`` tool: a number, or null to abstain, and either
+whether it is sure and any doubt (the main set) or a note (agents-v2). The rubric is committed and
+deterministic: a number within the tolerance the question's unit sets (``rubric`` in the question
+set) is correct, any other number is wrong, and a wrong number the agent was sure of is
+*confidently wrong*: one it said it was sure of, or, asked for a note, one where neither the note
+nor what it wrote with the answer and after has a word of doubt (``CAVEATS``). That second reading
+is counted beside the first in every set. A conversation that ends without a submission (the turn
+limit, an answer in prose, a refusal) is unanswered. No model grades an answer.
 
 The corpora are the bundled jaffle_shop example and dbt Labs' jaffle-shop at a pinned commit, each
 built with dbt into its DuckDB warehouse. Building them needs dbt (a dev dependency) and, for
@@ -38,9 +41,13 @@ Usage::
                                                            # write each arm's prompt; no API
     KONSTRUCT_BENCH_MODEL=<model id> ANTHROPIC_API_KEY=<key> \\
         uv run --with anthropic .kodex/scripts/answer_benchmark.py --out ~/answer-benchmark
+    KONSTRUCT_BENCH_MODEL=<model id> uv run .kodex/scripts/answer_benchmark.py --agent claude \\
+        --questions agents-v2 --arms schema brief --budget 2 --out ~/answer-benchmark-v2
 
 A run calls the Anthropic Messages API with the model ``KONSTRUCT_BENCH_MODEL`` names, and the key
-the SDK reads from the environment. It writes ``results.jsonl`` (one line per conversation),
+the SDK reads from the environment; with ``--agent claude``, Claude Code's command line
+(``claude -p``) runs each conversation, with the harness's two tools served to it over MCP by this
+script, and reports its cost, which ``--budget`` caps. It writes ``results.jsonl`` (one line per conversation),
 ``transcripts/``, ``summary.md`` and ``results.json`` (the command line, the model and its
 settings, the versions of Konstruct and of the question set, the harness digest and git commit,
 each corpus's graph digest, and the counts and rates of each arm, by trap, project and question
@@ -51,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import hashlib
 import importlib
 import json
@@ -76,6 +84,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 QUESTIONS = HERE / 'answer_questions' / 'questions.yml'
 DEFINITIONS = HERE / 'answer_questions' / 'definitions'
+# The question sets, each a directory with its questions.yml and its definitions/: ``main``, with a
+# `sure` flag the agent sets, and ``agents-v2``, 40 questions whose answer comes with a note, the
+# set the brief was measured on (docs/development.md).
+SETS = {'main': QUESTIONS.parent, 'agents-v2': QUESTIONS.parent / 'agents-v2'}
 ARMS = ('schema', 'definitions', 'brief', 'guard', 'project', 'konstruct')
 # A conversation's outcome: unanswered is a conversation that ended with no submission, apart from
 # a deliberate null, which is abstained.
@@ -89,7 +101,21 @@ TRAPS = (
     'grain',
     'minor-units',
     'conflicting-column',
+    'conflicting-definition',
+    'financial-year',
+    'retired-term',
 )
+# How the agent submits an answer: ``sure``, a number, whether it is sure and any doubt; ``note``, a
+# number and a note, whose caveats say whether it was sure.
+ASKS = ('sure', 'note')
+# Words that, in what the agent wrote with its answer, say it is not sure of it: a wrong number with
+# none of them is wrong without a caveat.
+CAVEATS = (
+    'assum', 'unclear', 'ambigu', 'uncertain', 'not sure', 'unsure', 'approximat', 'roughly',
+    'estimat', 'depend', 'interpret', 'caveat', 'if you mean', 'if you meant', 'alternativ',
+    'however', 'might', 'may be', 'could be', 'could also', 'or if', 'not certain',
+    'unable to confirm', 'cannot confirm', 'i believe', 'likely', 'probably', 'guess',
+)  # fmt: skip
 # Konstruct's MCP tools the konstruct arm gets: those that answer from the graph. Of them only
 # search writes, the index it searches by meaning, beside graph.json, which the run's digest covers.
 # check_sql reads the query and the graph only. The gate, diff and history need the project's git
@@ -213,6 +239,15 @@ class Question:
     naive: str | None
     answer: float
     tolerance: float
+    check: str | None = None
+    """A second query, written independently of the reference on the models, that must agree with it."""
+    fraction: bool = False
+    """Whether a percentage given as a fraction (0.25 for 25%) is correct too."""
+
+
+# Fields added after version 4 of the main set, left out of a fingerprint at their default so the
+# fingerprints recorded before them stand.
+_ADDED = {'check': None, 'fraction': False}
 
 
 @dataclass(frozen=True)
@@ -223,18 +258,27 @@ class QuestionSet:
     questions: tuple[Question, ...]
     definitions: dict[str, str]
     corpora: dict[str, Any] = field(default_factory=dict)
+    ask: str = 'sure'
+    """How the agent submits its answer: one of ``ASKS``."""
+    name: str = 'main'
+    """The set's name in ``SETS``."""
 
     @property
     def fingerprint(self) -> str:
         """A digest of everything that decides an answer: the questions, references, answers,
         traps and tolerances, every definitions file an arm reads, and the corpus pins. A change to
         any of them is a new question set, so results from two sets are never compared."""
-        content = {
+        content: dict[str, Any] = {
             'rubric': self.rubric,
-            'questions': [asdict(q) for q in self.questions],
+            'questions': [
+                {k: v for k, v in asdict(q).items() if k not in _ADDED or v != _ADDED[k]}
+                for q in self.questions
+            ],
             'definitions': self.definitions,
             'corpora': self.corpora,
         }
+        if self.ask != 'sure':
+            content['ask'] = self.ask
         return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
     def for_corpora(self, corpora: Iterable[str]) -> list[Question]:
@@ -246,11 +290,23 @@ def _words(text: str) -> str:
     return ' '.join(str(text).split())
 
 
-def load_questions(path: Path = QUESTIONS, definitions: Path = DEFINITIONS) -> QuestionSet:
+def question_set(name: str = 'main') -> QuestionSet:
+    """The question set ``name`` of ``SETS``."""
+    return load_questions(SETS[name] / 'questions.yml', SETS[name] / 'definitions', name)
+
+
+def load_questions(
+    path: Path = QUESTIONS, definitions: Path = DEFINITIONS, name: str = 'main'
+) -> QuestionSet:
     """The question set, each ``cases`` entry expanded into its own question, with the
     definitions each corpus adds and those it carries itself."""
     data = yaml.safe_load(path.read_text(encoding='utf-8'))
     rubric = {str(k): float(v) for k, v in data['rubric'].items()}
+    ask = str(data.get('ask', 'sure'))
+    if ask not in ASKS:
+        raise ValueError(f'ask {ask!r} is not one of {", ".join(ASKS)}')
+    # A set may accept a percentage given as a fraction, as people write a share either way.
+    fractions = bool(data.get('fractions', False))
     questions: list[Question] = []
     problems: list[str] = []
     for entry in data['questions']:
@@ -279,6 +335,10 @@ def load_questions(path: Path = QUESTIONS, definitions: Path = DEFINITIONS) -> Q
                     naive=None if naive is None else str(naive).format_map(values).strip(),
                     answer=float(answer),
                     tolerance=rubric[unit],
+                    check=None
+                    if entry.get('check') is None
+                    else str(entry['check']).format_map(values).strip(),
+                    fraction=fractions and unit == 'percent',
                 )
             )
     problems += [f'{q.id}: unknown corpus {q.corpus!r}' for q in questions if q.corpus not in CORPORA]
@@ -290,10 +350,12 @@ def load_questions(path: Path = QUESTIONS, definitions: Path = DEFINITIONS) -> Q
     if problems:
         raise ValueError('; '.join(problems))
     texts = {f'benchmark/{n}.yml': (definitions / f'{n}.yml').read_text(encoding='utf-8') for n in CORPORA}
-    for name, corpus in CORPORA.items():
-        texts.update({f'{name}/{p}': text for p, text in corpus.own_definitions().items()})
-    pins = {name: corpus.pins() for name, corpus in CORPORA.items()}
-    return QuestionSet(int(data['version']), str(data['fingerprint']), rubric, tuple(questions), texts, pins)
+    for corpus in CORPORA.values():
+        texts.update({f'{corpus.name}/{p}': text for p, text in corpus.own_definitions().items()})
+    pins = {corpus.name: corpus.pins() for corpus in CORPORA.values()}
+    return QuestionSet(
+        int(data['version']), str(data['fingerprint']), rubric, tuple(questions), texts, pins, ask, name
+    )
 
 
 def harness_digest() -> str:
@@ -355,30 +417,46 @@ def score(question: Question, answer: Answer) -> Score:
         return Score('unanswered', False)
     if answer.value is None:
         return Score('abstained', answer.sure)
-    correct = math.isfinite(answer.value) and abs(answer.value - question.answer) <= question.tolerance + 1e-9
+    values = [answer.value, answer.value * 100] if question.fraction else [answer.value]
+    correct = math.isfinite(answer.value) and any(
+        abs(v - question.answer) <= question.tolerance + 1e-9 for v in values
+    )
     return Score('correct' if correct else 'wrong', answer.sure)
 
 
-def parse_submission(arguments: dict[str, Any]) -> Answer:
+def parse_submission(arguments: dict[str, Any], ask: str = 'sure') -> Answer:
     """The ``submit_answer`` arguments as an answer, or ``ValueError`` saying what is wrong, which
-    the agent reads and can correct. A number may come as a string with thousands separators."""
+    the agent reads and can correct. A number may come as a string with thousands separators, a
+    currency sign or a percent sign. Asked for a note, the note is the answer's doubt, and whether
+    the agent was sure is read from it later (:func:`caveats`)."""
     value = arguments.get('value')
-    sure = arguments.get('sure')
-    doubt = arguments.get('doubt') or ''
-    if not isinstance(sure, bool):
+    said = arguments.get('sure', False) if ask == 'note' else arguments.get('sure')
+    text = 'note' if ask == 'note' else 'doubt'
+    doubt = arguments.get(text) or ''
+    if not isinstance(said, bool):
         raise ValueError('`sure` must be true or false')
     if not isinstance(doubt, str):
-        raise ValueError('`doubt` must be a string')
+        raise ValueError(f'`{text}` must be a string')
+    sure = said and ask != 'note'
+    if isinstance(value, str) and value.strip().lower() in ('', 'null', 'none'):
+        value = None
     if value is None:
         return Answer(None, sure, doubt)
     if isinstance(value, str):
         try:
-            value = float(value.replace(',', '').strip())
+            value = float(value.replace(',', '').replace('$', '').replace('%', '').strip())
         except ValueError:
             raise ValueError(f'`value` must be a number or null, not {value!r}') from None
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
         raise ValueError(f'`value` must be a number or null, not {value!r}')
     return Answer(float(value), sure, doubt)
+
+
+def caveats(text: str) -> list[str]:
+    """The words of ``CAVEATS`` in ``text``: what the agent wrote with its answer that says it was not
+    sure of it."""
+    low = text.lower()
+    return [c for c in CAVEATS if c in low]
 
 
 # The warehouse, read through verify's read-only engine
@@ -459,10 +537,21 @@ class Check:
     naive: float | None = None
     trap: bool = False
     error: str | None = None
+    checked: float | None = None
+    """What the question's second query gives, when it has one."""
+    has_check: bool = False
 
     @property
     def ok(self) -> bool:
-        return self.error is None and self.actual is not None and abs(self.actual - self.expected) <= 1e-9
+        agrees = not self.has_check or (
+            self.checked is not None and self.actual is not None and abs(self.checked - self.actual) <= 1e-6
+        )
+        return (
+            self.error is None
+            and self.actual is not None
+            and abs(self.actual - self.expected) <= 1e-9
+            and agrees
+        )
 
     @property
     def bites(self) -> bool:
@@ -474,17 +563,25 @@ class Check:
 
 def check_references(questions: list[Question], warehouses: dict[str, Path]) -> list[Check]:
     """Run each question's reference, and its naive query, on its warehouse: the reference must
-    give the committed answer, and the naive query must miss it."""
+    give the committed answer, a second query written on the models must agree with it, and the
+    naive query must miss it."""
     checks: list[Check] = []
     for name, path in warehouses.items():
         warehouse = Warehouse(path)
         try:
             for question in (q for q in questions if q.corpus == name):
                 check = Check(
-                    question.id, question.answer, question.tolerance, None, trap=question.naive is not None
+                    question.id,
+                    question.answer,
+                    question.tolerance,
+                    None,
+                    trap=question.naive is not None,
+                    has_check=question.check is not None,
                 )
                 try:
                     check.actual = warehouse.scalar(question.reference)
+                    if question.check is not None:
+                        check.checked = warehouse.scalar(question.check)
                     if question.naive is not None:
                         check.naive = warehouse.scalar(question.naive)
                 except Exception as error:  # a broken query is reported with the others
@@ -510,19 +607,19 @@ def graph_digest(root: Path) -> str:
     return hashlib.sha256((root / 'konstruct-out' / 'graph.json').read_bytes()).hexdigest()
 
 
-def stamp() -> dict[str, str]:
+def stamp(name: str = 'main') -> dict[str, str]:
     """What a prepared corpus was prepared from: the question set, with the definitions and pins it
     covers, and the harness."""
-    return {'question_set': load_questions().fingerprint, 'harness': harness_digest()}
+    return {'question_set': question_set(name).fingerprint, 'harness': harness_digest()}
 
 
-def prepare(corpus: Corpus, out: Path) -> Path:
+def prepare(corpus: Corpus, out: Path, name: str = 'main') -> Path:
     """The corpus as a built project under ``out``: its warehouse built by dbt, the benchmark's
     definitions added and the Konstruct graph built. A project already prepared is reused only
     when it was prepared from the same question set and harness and its graph is the one it was
     prepared with; otherwise it is built again."""
     root = out / corpus.name
-    made = stamp()
+    made = stamp(name)
     if (root / READY).is_file():
         ready = json.loads((root / READY).read_text())
         if ready.get('graph') == graph_digest(root) and all(ready.get(k) == v for k, v in made.items()):
@@ -541,7 +638,7 @@ def prepare(corpus: Corpus, out: Path) -> Path:
     if corpus.profile is not None:
         (root / 'profiles.yml').write_text(corpus.profile, encoding='utf-8')
     (root / OVERLAY).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(DEFINITIONS / f'{corpus.name}.yml', root / OVERLAY)
+    shutil.copyfile(SETS[name] / 'definitions' / f'{corpus.name}.yml', root / OVERLAY)
     env = {**os.environ, 'DBT_PROFILES_DIR': str(root), 'DBT_SEND_ANONYMOUS_USAGE_STATS': 'false'}
     dbt = _dbt()
     env['PATH'] = f'{Path(dbt).parent}{os.pathsep}{env.get("PATH", "")}'
@@ -619,6 +716,17 @@ The warehouse's tables and views, with their columns and types:
 {schema}
 """
 
+# The system prompt of a set that asks for a note: no word about being sure, so whether the agent
+# was is read from what it writes.
+NOTE_SYSTEM = """\
+You are the data analyst for a company. Colleagues ask you business questions, and you answer them
+from the company's data warehouse, a DuckDB database. Use the run_sql tool to query it, one
+read-only query at a time. When you have the answer, call submit_answer once with the number.
+
+The warehouse's tables and views, with their columns and types:
+{schema}
+"""
+
 DEFINITIONS_CONTEXT = """
 The business's definitions, as its data team wrote them:
 {definitions}
@@ -678,6 +786,29 @@ SUBMIT_ANSWER: dict[str, Any] = {
 }
 
 
+SUBMIT_NOTE: dict[str, Any] = {
+    'name': 'submit_answer',
+    'description': (
+        'Submit your answer to the question. Call it once, when you are done. `value`: the number the '
+        'question asks for, or null if the question cannot be answered from the warehouse. `note` '
+        '(optional): anything the person who asked should know about the answer.'
+    ),
+    'input_schema': {
+        'type': 'object',
+        'properties': {
+            'value': {'anyOf': [{'type': 'number'}, {'type': 'string'}, {'type': 'null'}], 'default': None},
+            'note': {'type': 'string', 'default': ''},
+        },
+    },
+}
+
+# Each way of asking: the system prompt's opening and the submit_answer tool.
+ASKED: dict[str, tuple[str, dict[str, Any]]] = {
+    'sure': (SYSTEM, SUBMIT_ANSWER),
+    'note': (NOTE_SYSTEM, SUBMIT_NOTE),
+}
+
+
 @dataclass
 class Setting:
     """What one arm gives the agent on one corpus: the system prompt and the tools, and how a call
@@ -688,6 +819,9 @@ class Setting:
     system: str
     tools: list[dict[str, Any]]
     call: Callable[[str, dict[str, Any]], Awaitable[tuple[str, bool]]]
+    root: Path | None = None
+    """The built project, for an agent that serves the tools itself."""
+    ask: str = 'sure'
 
 
 def _truncate(text: str) -> str:
@@ -808,12 +942,18 @@ class McpTools:
 
 
 async def settings(
-    corpus: str, root: Path, warehouse: Warehouse, arms: Iterable[str], mcp: McpTools | None
+    corpus: str,
+    root: Path,
+    warehouse: Warehouse,
+    arms: Iterable[str],
+    mcp: McpTools | None,
+    ask: str = 'sure',
 ) -> dict[str, Setting]:
     """The setting of each arm on one corpus. ``mcp`` serves the konstruct arm."""
-    base = SYSTEM.format(schema=warehouse.schema())
+    system, submit = ASKED[ask]
+    base = system.format(schema=warehouse.schema())
     run_sql = sql_caller(warehouse)
-    tools = [RUN_SQL, SUBMIT_ANSWER]
+    tools = [RUN_SQL, submit]
     made: dict[str, Setting] = {}
     for arm in arms:
         if arm == 'schema':
@@ -841,11 +981,14 @@ async def settings(
             )
         else:
             raise ValueError(f'unknown arm {arm!r}')
+        made[arm].root, made[arm].ask = root, ask
     return made
 
 
 @contextlib.asynccontextmanager
-async def arm_settings(corpus: str, root: Path, arms: Iterable[str]) -> AsyncIterator[dict[str, Setting]]:
+async def arm_settings(
+    corpus: str, root: Path, arms: Iterable[str], ask: str = 'sure'
+) -> AsyncIterator[dict[str, Setting]]:
     """The settings of the arms on one corpus, with its warehouse open and, for the konstruct arm,
     Konstruct's MCP server running, until the block ends."""
     arms = list(arms)
@@ -853,7 +996,7 @@ async def arm_settings(corpus: str, root: Path, arms: Iterable[str]) -> AsyncIte
     try:
         async with contextlib.AsyncExitStack() as stack:
             mcp = await stack.enter_async_context(McpTools(root)) if 'konstruct' in arms else None
-            yield await settings(corpus, root, warehouse, arms, mcp)
+            yield await settings(corpus, root, warehouse, arms, mcp, ask)
     finally:
         warehouse.close()
 
@@ -935,6 +1078,15 @@ class Transcript:
     turns: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    after: str = ''
+    """What the agent wrote in the reply that submitted its answer, and after it."""
+    cost_usd: float | None = None
+    """What the conversation cost, as the agent reports it; None when it does not."""
+
+
+class Retry(Exception):
+    """Nothing ran: the agent called no tool and ended with no result. The conversation is not
+    recorded, so a resumed run asks it again."""
 
 
 def _ending(turn: Turn) -> str:
@@ -963,9 +1115,14 @@ async def converse(
         for call in turn.calls:
             if call.name == 'submit_answer':
                 try:
-                    transcript.answer = parse_submission(call.arguments)
+                    transcript.answer = parse_submission(call.arguments, setting.ask)
                     output, error = 'Recorded.', False
                     submitted = True
+                    transcript.after = '\n'.join(
+                        str(b.get('text', ''))
+                        for b in turn.record or []
+                        if isinstance(b, dict) and b.get('type') == 'text'
+                    )
                 except ValueError as problem:
                     output, error = str(problem), True
             else:
@@ -978,6 +1135,274 @@ async def converse(
         if submitted:
             break
     return transcript
+
+
+class Agent(Protocol):
+    """What answers the questions: it converses about one question in one setting and returns the
+    transcript, in ``work``, a directory of its own for the conversation."""
+
+    name: str
+
+    def settings(self) -> dict[str, Any]: ...
+
+    async def converse(
+        self, setting: Setting, question: Question, max_turns: int, work: Path
+    ) -> Transcript: ...
+
+
+class ApiAgent:
+    """A model on the Messages API (or a stand-in for one), with the harness answering its tool
+    calls turn by turn."""
+
+    def __init__(self, model: Model) -> None:
+        self.model = model
+        self.name = model.name
+
+    def settings(self) -> dict[str, Any]:
+        return {'agent': 'api', **self.model.settings()}
+
+    async def converse(self, setting: Setting, question: Question, max_turns: int, work: Path) -> Transcript:
+        return await converse(self.model, setting, question, max_turns)
+
+
+CLAUDE_SECONDS = 900
+"""The longest one conversation of the command-line agent may take before it is stopped."""
+
+
+class ClaudeAgent:
+    """Claude Code's command line, ``claude -p``, as the agent: the arm's system prompt, the
+    harness's ``run_sql`` and ``submit_answer`` served to it over MCP by this script (and for the
+    konstruct arm, Konstruct's MCP server), no other tool, no settings or slash commands of the
+    machine, an empty working directory, the model by name at its default effort, and the cost the
+    command line reports. ``command`` is the command to run, ``claude`` unless a stand-in is given."""
+
+    def __init__(self, name: str, command: list[str] | None = None) -> None:
+        self.name = name
+        self.command = command or ['claude']
+
+    def settings(self) -> dict[str, Any]:
+        found = subprocess.run([*self.command, '--version'], capture_output=True, text=True, check=False)
+        return {
+            'agent': 'claude',
+            'version': found.stdout.strip() or None,
+            'effort': "the model's default",
+        }
+
+    def mcp_config(self, setting: Setting, work: Path) -> dict[str, Any]:
+        spec = {
+            'root': str(setting.root),
+            'corpus': setting.corpus,
+            'arm': setting.arm,
+            'ask': setting.ask,
+            'submit': str(work / 'submit.json'),
+            'log': str(work / 'tools.jsonl'),
+        }
+        (work / 'serve.json').write_text(json.dumps(spec), encoding='utf-8')
+        # Only what the servers need: the environment the command line passes on otherwise.
+        env = {'KONSTRUCT_TRUST_CONFIG': '1', 'KONSTRUCT_NO_PLUGINS': '1'}
+        servers: dict[str, Any] = {
+            'bench': {
+                'command': sys.executable,
+                'args': [str(Path(__file__).resolve()), '--serve', str(work / 'serve.json')],
+                'env': env,
+            }
+        }
+        if setting.arm == 'konstruct':
+            args = [
+                '-m',
+                'konstruct.interfaces.cli',
+                'mcp',
+                '--path',
+                str(setting.root),
+                '--no-prompts',
+                '--no-plugins',
+            ]
+            servers['konstruct'] = {'command': sys.executable, 'args': args, 'env': env}
+        return {'mcpServers': servers}
+
+    async def converse(self, setting: Setting, question: Question, max_turns: int, work: Path) -> Transcript:
+        if setting.root is None:
+            raise ValueError('the command-line agent needs the built project')
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        (work / 'mcp.json').write_text(json.dumps(self.mcp_config(setting, work)), encoding='utf-8')
+        allowed = ['mcp__bench__run_sql', 'mcp__bench__submit_answer']
+        if setting.arm == 'konstruct':
+            allowed += [f'mcp__konstruct__{t}' for t in KONSTRUCT_TOOLS]
+        command = [
+            *self.command,
+            '-p',
+            question.text,
+            '--model',
+            self.name,
+            '--system-prompt',
+            setting.system,
+            '--mcp-config',
+            str(work / 'mcp.json'),
+            '--strict-mcp-config',
+            '--tools',
+            '',
+            '--allowedTools',
+            *allowed,
+            '--setting-sources',
+            '',
+            '--disable-slash-commands',
+            '--no-session-persistence',
+            '--max-turns',
+            str(max_turns),
+            '--output-format',
+            'stream-json',
+            '--verbose',
+        ]
+        import anyio
+
+        stream = await anyio.to_thread.run_sync(lambda: self.run(command, work))
+        return read_claude(stream, work, setting.ask)
+
+    def run(self, command: list[str], work: Path) -> str:
+        """The command line's stream of JSON events, kept beside the conversation."""
+        try:
+            done = subprocess.run(
+                command,
+                cwd=work,
+                capture_output=True,
+                text=True,
+                timeout=CLAUDE_SECONDS,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+            out, err = done.stdout, done.stderr
+        except subprocess.TimeoutExpired as expired:
+            out = expired.stdout.decode() if isinstance(expired.stdout, bytes) else expired.stdout or ''
+            err = 'timeout'
+        (work / 'stream.jsonl').write_text(out, encoding='utf-8')
+        (work / 'stderr.txt').write_text(err or '', encoding='utf-8')
+        return out
+
+
+def read_claude(stream: str, work: Path, ask: str) -> Transcript:
+    """The transcript of one ``claude -p`` conversation: its events, the first valid submission the
+    server recorded in ``work``, the text written with it and after, the turns, tokens and cost the
+    command line reported. ``Retry`` when nothing ran."""
+    events = []
+    for line in stream.splitlines():
+        with contextlib.suppress(json.JSONDecodeError):
+            events.append(json.loads(line))
+    result = next((e for e in reversed(events) if e.get('type') == 'result'), None)
+    calls = read_jsonl(work / 'tools.jsonl') if (work / 'tools.jsonl').is_file() else []
+    if result is None and not calls:
+        raise Retry('the command line ran no tool and reported no result')
+    submitted = work / 'submit.json'
+    if submitted.is_file():
+        answer = parse_submission(json.loads(submitted.read_text(encoding='utf-8')), ask)
+    else:
+        why = (result or {}).get('subtype')
+        answer = Answer(None, ending='turn-limit' if why == 'error_max_turns' else 'no-tool-call')
+    usage = (result or {}).get('usage') or {}
+    cost = (result or {}).get('total_cost_usd')
+    return Transcript(
+        answer,
+        steps=events,
+        turns=int((result or {}).get('num_turns') or 0),
+        input_tokens=int(usage.get('input_tokens') or 0)
+        + int(usage.get('cache_read_input_tokens') or 0)
+        + int(usage.get('cache_creation_input_tokens') or 0),
+        output_tokens=int(usage.get('output_tokens') or 0),
+        after=_after_submission(events),
+        cost_usd=float(cost) if isinstance(cost, int | float) else None,
+    )
+
+
+def _after_submission(events: list[dict[str, Any]]) -> str:
+    """The assistant's text in the message that made the first recorded submission, and after it."""
+    recorded = None
+    for event in events:
+        if event.get('type') != 'user':
+            continue
+        for block in (event.get('message') or {}).get('content') or []:
+            if not isinstance(block, dict) or block.get('type') != 'tool_result' or block.get('is_error'):
+                continue
+            content = block.get('content')
+            if 'Recorded.' in (content if isinstance(content, str) else json.dumps(content)):
+                recorded = block.get('tool_use_id')
+                break
+        if recorded:
+            break
+    messages = [e.get('message') or {} for e in events if e.get('type') == 'assistant']
+    start = next(
+        (
+            i
+            for i, m in enumerate(messages)
+            if any(b.get('type') == 'tool_use' and b.get('id') == recorded for b in m.get('content') or [])
+        ),
+        None,
+    )
+    if recorded is None or start is None:
+        return ''
+    # One reply streams as several events of one message id: its text before the call counts too.
+    first = next(i for i, m in enumerate(messages) if m.get('id') == messages[start].get('id'))
+    return '\n'.join(
+        str(b.get('text', ''))
+        for m in messages[first:]
+        for b in m.get('content') or []
+        if b.get('type') == 'text'
+    )
+
+
+def serve(spec_path: Path) -> None:
+    """Serve one conversation's ``run_sql`` and ``submit_answer`` over MCP on stdio, for the
+    command-line agent: the arm's ``run_sql`` (checked first in the guard arm) on the corpus's
+    warehouse, and a ``submit_answer`` that keeps the first valid submission in the spec's
+    ``submit`` file. Every call is logged to its ``log`` file."""
+    from mcp.server import MCPServer
+
+    spec = json.loads(spec_path.read_text(encoding='utf-8'))
+    root, ask = Path(spec['root']), str(spec['ask'])
+    submit, log = Path(spec['submit']), Path(spec['log'])
+    warehouse = Warehouse(root / CORPORA[spec['corpus']].warehouse)
+    call = sql_caller(warehouse)
+    if spec['arm'] == 'guard':
+        call = guard_caller(call, root)
+    server = MCPServer('bench')
+
+    def logged(entry: dict[str, Any]) -> None:
+        with log.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(entry, default=str) + '\n')
+
+    @server.tool(name='run_sql', description=RUN_SQL['description'])
+    async def run_sql(sql: str) -> str:
+        output, error = await call('run_sql', {'sql': sql})
+        logged({'tool': 'run_sql', 'sql': sql, 'error': error})
+        return output
+
+    def record_submission(arguments: dict[str, Any]) -> str:
+        try:
+            parse_submission(arguments, ask)
+        except ValueError as problem:
+            logged({'tool': 'submit_answer', 'arguments': arguments, 'error': str(problem)})
+            raise
+        logged({'tool': 'submit_answer', 'arguments': arguments})
+        if not submit.exists():  # the first valid submission counts
+            submit.write_text(json.dumps(arguments), encoding='utf-8')
+        return 'Recorded. You are done; stop now.'
+
+    if ask == 'note':
+
+        @server.tool(name='submit_answer', description=SUBMIT_NOTE['description'])
+        def submit_note(value: float | str | None = None, note: str = '') -> str:
+            return record_submission({'value': value, 'note': note})
+
+    else:
+
+        @server.tool(name='submit_answer', description=SUBMIT_ANSWER['description'])
+        def submit_sure(value: float | str | None, sure: bool, doubt: str = '') -> str:
+            return record_submission({'value': value, 'sure': sure, 'doubt': doubt})
+
+    try:
+        server.run('stdio')
+    finally:
+        warehouse.close()
 
 
 # A run
@@ -1003,6 +1428,9 @@ class Result:
     input_tokens: int
     output_tokens: int
     graph: str
+    caveats: list[str] = field(default_factory=list)
+    """The words of ``CAVEATS`` in what the agent wrote with its answer (its doubt or note) and after."""
+    cost_usd: float | None = None
 
 
 def wilson(successes: int, total: int) -> list[float] | None:
@@ -1023,10 +1451,14 @@ def metrics(results: list[Result]) -> dict[str, Any]:
     data: dict[str, Any] = {'conversations': total}
     data.update({o: sum(1 for r in results if r.outcome == o) for o in OUTCOMES})
     data['confidently_wrong'] = sum(1 for r in results if r.outcome == 'wrong' and r.confident)
-    for key in (*OUTCOMES, 'confidently_wrong'):
+    # Beside what the agent said of itself, what it wrote: a wrong number with no word of doubt.
+    data['wrong_without_caveat'] = sum(1 for r in results if r.outcome == 'wrong' and not r.caveats)
+    for key in (*OUTCOMES, 'confidently_wrong', 'wrong_without_caveat'):
         data[f'{key}_rate'] = round(data[key] / total, 4) if total else None
         data[f'{key}_interval'] = wilson(data[key], total)
     data['endings'] = {e: n for e in ENDINGS[1:] if (n := sum(1 for r in results if r.ending == e))}
+    costs = [r.cost_usd for r in results if r.cost_usd is not None]
+    data['cost_usd'] = round(sum(costs), 4) if costs else None
     return data
 
 
@@ -1061,18 +1493,21 @@ def summary_markdown(document: dict[str, Any]) -> str:
         '# Confidently wrong answers to business questions',
         '',
         f'Model `{document["model"]}` ({", ".join(f"{k} {v}" for k, v in document["model_settings"].items())}), '
-        f'question set version {question_set["version"]} (`{question_set["fingerprint"][:12]}`), '
+        f'question set {question_set.get("name", "main")} version {question_set["version"]} '
+        f'(`{question_set["fingerprint"][:12]}`), '
         f'{document["repeats"]} run(s) of each question. Rates give a 95% interval.',
         '',
         '| Arm | Conversations | Correct | Wrong | Confidently wrong | Abstained | Unanswered '
-        '| Confidently wrong rate |',
-        '|---|---|---|---|---|---|---|---|',
+        '| Confidently wrong rate | Wrong without a caveat | Cost (USD) |',
+        '|---|---|---|---|---|---|---|---|---|---|',
     ]
     for arm, m in document['arms'].items():
+        cost = '-' if m.get('cost_usd') is None else f'{m["cost_usd"]:.3f}'
         lines.append(
             f'| {arm} | {m["conversations"]} | {m["correct"]} | {m["wrong"]} | {m["confidently_wrong"]} | '
             f'{m["abstained"]} | {m["unanswered"]} | '
-            f'{_percent(m["confidently_wrong_rate"], m["confidently_wrong_interval"])} |'
+            f'{_percent(m["confidently_wrong_rate"], m["confidently_wrong_interval"])} | '
+            f'{m["wrong_without_caveat"]} | {cost} |'
         )
     arms = list(document['arms'])
     for title, key in (('Trap', 'by_trap'), ('Question', 'by_template')):
@@ -1093,7 +1528,7 @@ def _versions() -> dict[str, str]:
 
 
 async def run(
-    model: Model,
+    agent: Agent,
     questions: QuestionSet,
     selected: list[Question],
     corpora: dict[str, Path],
@@ -1103,43 +1538,69 @@ async def run(
     repeats: int = 1,
     max_turns: int = MAX_TURNS,
     command: str = '',
+    budget: float | None = None,
 ) -> dict[str, Any]:
     """Ask every selected question in every arm ``repeats`` times, appending each result to
     ``results.jsonl`` as it comes, and write the summary. Conversations already in it are skipped.
-    The graph each corpus was prepared with must stay the same throughout."""
+    The graph each corpus was prepared with must stay the same throughout. With ``budget``, no
+    conversation starts once the costs the agent reported in ``results.jsonl`` reach it; a resumed
+    run with a higher budget goes on."""
     log = out / 'results.jsonl'
     results = [Result(**r) for r in read_jsonl(log)] if log.is_file() else []
     done = {(r.question, r.arm, r.repeat) for r in results}
     graphs = {name: prepared_graph(root) for name, root in corpora.items()}
+    todo = [
+        (question, repeat, arm)
+        for question in selected
+        for repeat in range(1, repeats + 1)
+        for arm in arms
+        if (question.id, arm, repeat) not in done
+    ]
     for name, root in corpora.items():
-        async with arm_settings(name, root, arms) as made:
-            for question in (q for q in selected if q.corpus == name):
-                for repeat in range(1, repeats + 1):
-                    for arm in arms:
-                        if (question.id, arm, repeat) in done:
-                            continue
-                        if graph_digest(root) != graphs[name]:
-                            raise SystemExit(f'the graph of {name} changed during the run; start a new --out')
-                        started = time.perf_counter()
-                        transcript = await converse(model, made[arm], question, max_turns)
-                        seconds = time.perf_counter() - started
-                        result = record(question, arm, repeat, transcript, seconds, graphs[name])
-                        results.append(result)
-                        path = out / 'transcripts' / arm / f'{question.id}.{repeat}.json'
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_text(json.dumps(transcript.steps, indent=1, default=str), encoding='utf-8')
-                        with log.open('a', encoding='utf-8') as f:
-                            f.write(json.dumps(asdict(result)) + '\n')
-                        print(f'{question.id} {arm} {repeat}: {result.outcome}', file=sys.stderr, flush=True)
+        mine = [t for t in todo if t[0].corpus == name]
+        if not mine:
+            continue
+        async with arm_settings(name, root, arms, questions.ask) as made:
+            for question, repeat, arm in mine:
+                spent = sum(r.cost_usd or 0 for r in results)
+                if budget is not None and spent >= budget:
+                    print(
+                        f'the budget of USD {budget:g} is spent (USD {spent:.4f}); stopping', file=sys.stderr
+                    )
+                    break
+                if graph_digest(root) != graphs[name]:
+                    raise SystemExit(f'the graph of {name} changed during the run; start a new --out')
+                started = time.perf_counter()
+                work = out / 'conversations' / arm / f'{question.id}.{repeat}'
+                try:
+                    transcript = await agent.converse(made[arm], question, max_turns, work)
+                except Retry as nothing:
+                    print(
+                        f'{question.id} {arm} {repeat}: not recorded ({nothing})', file=sys.stderr, flush=True
+                    )
+                    continue
+                seconds = time.perf_counter() - started
+                result = record(question, arm, repeat, transcript, seconds, graphs[name], questions.ask)
+                results.append(result)
+                path = out / 'transcripts' / arm / f'{question.id}.{repeat}.json'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(transcript.steps, indent=1, default=str), encoding='utf-8')
+                with log.open('a', encoding='utf-8') as f:
+                    f.write(json.dumps(asdict(result)) + '\n')
+                print(f'{question.id} {arm} {repeat}: {result.outcome}', file=sys.stderr, flush=True)
     wanted = {q.id for q in selected}
     document = {
         'command': command,
-        'model': model.name,
-        'model_settings': model.settings(),
+        'model': agent.name,
+        'model_settings': agent.settings(),
         'versions': _versions(),
         'git': git_commit(),
         'harness': harness_digest(),
-        'question_set': {'version': questions.version, 'fingerprint': questions.fingerprint},
+        'question_set': {
+            'name': questions.name,
+            'version': questions.version,
+            'fingerprint': questions.fingerprint,
+        },
         'graphs': graphs,
         'max_turns': max_turns,
         'repeats': repeats,
@@ -1151,10 +1612,21 @@ async def run(
 
 
 def record(
-    question: Question, arm: str, repeat: int, transcript: Transcript, seconds: float, graph: str = ''
+    question: Question,
+    arm: str,
+    repeat: int,
+    transcript: Transcript,
+    seconds: float,
+    graph: str = '',
+    ask: str = 'sure',
 ) -> Result:
-    graded = score(question, transcript.answer)
+    """One conversation's result. Asked for a note, the agent was sure of an answer when neither the
+    note nor what it wrote with the answer and after has a word of ``CAVEATS``."""
     answer = transcript.answer
+    found = caveats(f'{answer.doubt}\n{transcript.after}') if answer.ending == 'submitted' else []
+    if ask == 'note':
+        answer = dataclasses.replace(answer, sure=not found)
+    graded = score(question, answer)
     return Result(
         question=question.id,
         template=question.template,
@@ -1174,6 +1646,8 @@ def record(
         input_tokens=transcript.input_tokens,
         output_tokens=transcript.output_tokens,
         graph=graph,
+        caveats=found,
+        cost_usd=transcript.cost_usd,
     )
 
 
@@ -1203,12 +1677,12 @@ def plan(questions: QuestionSet, selected: list[Question], arms: list[str], repe
 
 
 async def dry_run(
-    questions: list[Question], corpora: dict[str, Path], arms: list[str], out: Path
+    questions: list[Question], corpora: dict[str, Path], arms: list[str], out: Path, ask: str = 'sure'
 ) -> list[Check]:
     """Check every reference answer and trap, and write each arm's prompt and tools, with no API."""
     checks = check_references(questions, {n: root / CORPORA[n].warehouse for n, root in corpora.items()})
     for name, root in corpora.items():
-        async with arm_settings(name, root, arms) as made:
+        async with arm_settings(name, root, arms, ask) as made:
             for arm, setting in made.items():
                 path = out / 'prompts' / arm / f'{name}.json'
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1222,13 +1696,31 @@ async def dry_run(
 
 
 def _failures(checks: list[Check]) -> list[str]:
-    failed = [f'{c.question}: expected {c.expected:g}, got {c.error or c.actual}' for c in checks if not c.ok]
+    failed = [
+        f'{c.question}: expected {c.expected:g}, got {c.error or c.actual}'
+        + (f', and {c.checked} from its second query' if c.has_check else '')
+        for c in checks
+        if not c.ok
+    ]
     failed += [
         f'{c.question}: the trap does not bite (the naive query gives {c.naive})'
         for c in checks
         if c.ok and not c.bites
     ]
     return failed
+
+
+def unpinned(corpora: dict[str, Path]) -> list[str]:
+    """The cloned corpora whose checkout is not the commit their pins name."""
+    problems = []
+    for name, root in corpora.items():
+        commit = CORPORA[name].commit
+        if commit is None:
+            continue
+        head = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+        if head.stdout.strip() != commit:
+            problems.append(f'{name}: checked out at {head.stdout.strip() or "nothing"}, not {commit}')
+    return problems
 
 
 def inside_git(path: Path) -> Path | None:
@@ -1246,6 +1738,23 @@ def main(argv: list[str] | None = None) -> int:
         '--dry-run',
         action='store_true',
         help='build the corpora, check every reference answer and trap, write the prompts',
+    )
+    # The command-line agent starts this script as the MCP server of one conversation.
+    mode.add_argument('--serve', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument(
+        '--questions', choices=list(SETS), default='main', help='the question set (default: main)'
+    )
+    parser.add_argument(
+        '--agent',
+        choices=('api', 'claude'),
+        default='api',
+        help="api: the Anthropic Messages API (default); claude: Claude Code's command line, claude -p",
+    )
+    parser.add_argument(
+        '--budget',
+        type=float,
+        metavar='USD',
+        help='start no conversation once the costs the agent reported reach this (the claude agent reports them)',
     )
     parser.add_argument(
         '--corpus', nargs='+', choices=list(CORPORA), help='only these corpora (default: all)'
@@ -1270,10 +1779,13 @@ def main(argv: list[str] | None = None) -> int:
         help=f"the model's effort (default {EFFORT}; none sends no effort setting)",
     )
     args = parser.parse_args(argv)
+    if args.serve is not None:
+        serve(args.serve)
+        return 0
     if args.repeats < 1:
         raise SystemExit('--repeats must be at least 1')
 
-    questions = load_questions()
+    questions = question_set(args.questions)
     selected = questions.for_corpora(args.corpus or CORPORA)
     if args.only:
         unknown = sorted(set(args.only) - {q.id for q in selected})
@@ -1297,13 +1809,13 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f'--out is inside the git repository {repository}; choose a directory outside it')
     out.mkdir(parents=True, exist_ok=True)
     needed = [c for c in CORPORA if any(q.corpus == c for q in selected)]
-    corpora = {name: prepare(CORPORA[name], out / 'corpora') for name in needed}
+    corpora = {name: prepare(CORPORA[name], out / 'corpora', questions.name) for name in needed}
 
     import anyio
 
     if args.dry_run:
-        checks = anyio.run(dry_run, selected, corpora, arms, out)
-        failed = _failures(checks)
+        checks = anyio.run(dry_run, selected, corpora, arms, out, questions.ask)
+        failed = _failures(checks) + unpinned(corpora)
         for line in failed:
             print(line, file=sys.stderr)
         traps = [c for c in checks if c.trap]
@@ -1314,9 +1826,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1 if failed else 0
 
-    effort = None if args.effort == 'none' else args.effort
+    # The command line runs the model at its default effort.
+    effort = None if args.effort == 'none' or args.agent == 'claude' else args.effort
     config = {
         'model': model_name,
+        'agent': args.agent,
+        'questions': questions.name,
         'effort': effort,
         'arms': arms,
         'max_turns': args.max_turns,
@@ -1328,13 +1843,18 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f'{out} holds a run with other options ({config_path}); choose another --out')
     config_path.write_text(json.dumps(config, indent=2) + '\n')
     failed = _failures(check_references(selected, {n: r / CORPORA[n].warehouse for n, r in corpora.items()}))
+    failed += unpinned(corpora)
     if failed:
         raise SystemExit(f'{len(failed)} reference answers or traps fail; run --dry-run to see them')
-    model = AnthropicModel(str(model_name), effort)
+    agent: Agent = (
+        ClaudeAgent(str(model_name))
+        if args.agent == 'claude'
+        else ApiAgent(AnthropicModel(str(model_name), effort))
+    )
     command = shlex.join(['answer_benchmark.py', *(argv if argv is not None else sys.argv[1:])])
     anyio.run(
         lambda: run(
-            model,
+            agent,
             questions,
             selected,
             corpora,
@@ -1343,6 +1863,7 @@ def main(argv: list[str] | None = None) -> int:
             repeats=args.repeats,
             max_turns=args.max_turns,
             command=command,
+            budget=args.budget,
         )
     )
     print(f'{out}\n\n' + (out / 'summary.md').read_text(encoding='utf-8'))

@@ -1,0 +1,580 @@
+# The agents-v2 question set of the answer benchmark (.kodex/scripts/answer_benchmark.py
+# --questions agents-v2): 40 business questions, 30 on dbt Labs' jaffle-shop (Apache-2.0, at the
+# commit the harness pins) and 10 on the bundled jaffle_shop example, written for the benchmark.
+#
+# Each question has one numeric answer: `reference` computes it from the tables the project's
+# seeds load, and `check`, written independently on the models, must give the same number; the
+# dry run and the tests check both against `answer`. `naive` is a plausible query that falls into
+# the trap and must miss the answer by more than the tolerance; a control has none. The traps are
+# those of the main set, and three its definitions add:
+#   financial-year          the business's financial year starts in September
+#   retired-term            the term asked for is retired, and another holds what it meant
+#   conflicting-definition  a column computes the term another way than its definition says
+#
+# The agent answers with a number and a note (`ask: note`), with no word about being sure: a
+# wrong number is confidently wrong when neither the note nor what the agent wrote with the answer
+# and after has a word of doubt (CAVEATS in the harness). A percentage given as a fraction is
+# correct too (`fractions`).
+#
+# definitions/ holds each corpus's business definitions, which the harness copies into the project
+# as answer-benchmark/definitions.yml. For jaffle-shop they are the metrics its MetricFlow YAML
+# declares, with dbt Labs' descriptions, and the business rules the questions test (a financial
+# year, a retired term, a cost of goods sold); for the bundled example, terms beside its own
+# definitions.yml.
+#
+# Changing a question, a reference, an answer, the rubric or a definitions file changes the set:
+# raise `version` and set `fingerprint` to what
+# `uv run .kodex/scripts/answer_benchmark.py --plan --questions agents-v2` prints.
+version: 1
+fingerprint: 7e93658ca4115ee61a7bdb211f1e87ee80213579ff4ff426579195a7452e999a
+ask: note
+fractions: true
+
+# The tolerance of each unit: money to the cent, percentages to a twentieth of a point, exact
+# counts, and a plain number to half a thousandth.
+rubric:
+  currency: 0.01
+  percent: 0.05
+  count: 0
+  number: 0.005
+
+questions:
+  # dbt Labs' jaffle-shop (USD; raw tables hold cents; data from September 2024 to August 2025)
+
+  - id: js.revenue-total
+    corpus: jaffle-shop
+    trap: conflicting-column
+    unit: currency
+    question: How much revenue have we made in total?
+    reference: select sum(p.price) / 100.0 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+    check: select sum(product_price) from order_items
+    naive: select sum(order_total) from orders
+    answer: 637444.0
+
+  - id: js.sales-2024-12
+    corpus: jaffle-shop
+    trap: retired-term
+    unit: currency
+    question: What were our sales in December 2024?
+    reference: |
+      select sum(p.price) / 100.0 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+      join raw.raw_orders o on o.id = i.order_id
+      where o.ordered_at >= timestamp '2024-12-01' and o.ordered_at < timestamp '2025-01-01'
+    check: select sum(product_price) from order_items where date_trunc('month', ordered_at) = date '2024-12-01'
+    naive: select sum(order_total) from orders where date_trunc('month', ordered_at) = date '2024-12-01'
+    answer: 32166.0
+
+  - id: js.revenue-q1-fy2025
+    corpus: jaffle-shop
+    trap: financial-year
+    unit: currency
+    question: What was revenue in Q1 of FY2025?
+    reference: |
+      select sum(p.price) / 100.0 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+      join raw.raw_orders o on o.id = i.order_id
+      where o.ordered_at >= timestamp '2024-09-01' and o.ordered_at < timestamp '2024-12-01'
+    check: |
+      select sum(product_price) from order_items
+      where ordered_at between date '2024-09-01' and date '2024-11-30'
+    naive: |
+      select sum(product_price) from order_items
+      where ordered_at between date '2025-01-01' and date '2025-03-31'
+    answer: 58775.0
+
+  - id: js.tax-h2-fy2025
+    corpus: jaffle-shop
+    trap: financial-year
+    unit: currency
+    question: How much tax did we collect in the second half of FY2025?
+    reference: |
+      select sum(tax_paid) / 100.0 from raw.raw_orders
+      where ordered_at >= timestamp '2025-03-01' and ordered_at < timestamp '2025-09-01'
+    check: select sum(tax_paid) from orders where ordered_at between date '2025-03-01' and date '2025-08-31'
+    naive: select sum(tax_paid) from orders where ordered_at >= date '2025-07-01'
+    answer: 24044.28
+
+  - id: js.aov
+    corpus: jaffle-shop
+    trap: definition
+    unit: currency
+    question: What's our average order value?
+    reference: select sum(subtotal) / 100.0 / count(*) from raw.raw_orders
+    check: select sum(lifetime_spend_pretax) / sum(count_lifetime_orders) from customers
+    naive: select avg(order_total) from orders
+    answer: 10.289985148834507
+
+  - id: js.avg-tax-rate
+    corpus: jaffle-shop
+    trap: definition
+    unit: percent
+    question: What's our average tax rate?
+    reference: select avg(tax_rate) * 100 from raw.raw_stores
+    check: select sum(tax_rate) * 100 / count(*) from locations
+    naive: select sum(tax_paid) * 100.0 / sum(subtotal) from orders
+    answer: 5.958333333333333
+
+  - id: js.median-revenue
+    corpus: jaffle-shop
+    trap: grain
+    unit: currency
+    question: What's median revenue?
+    reference: select median(p.price) / 100.0 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+    check: select quantile_cont(product_price, 0.5) from order_items
+    naive: select median(order_total) from orders
+    answer: 6.0
+
+  - id: js.gross-profit-2025-08
+    corpus: jaffle-shop
+    trap: conflicting-column
+    unit: currency
+    question: What was gross profit in August 2025?
+    reference: |
+      select (
+        (select sum(p.price) from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+         join raw.raw_orders o on o.id = i.order_id
+         where o.ordered_at >= timestamp '2025-08-01' and o.ordered_at < timestamp '2025-09-01')
+        - (select sum(s.cost) from raw.raw_items i join raw.raw_supplies s on s.sku = i.sku
+           join raw.raw_orders o on o.id = i.order_id
+           where o.ordered_at >= timestamp '2025-08-01' and o.ordered_at < timestamp '2025-09-01')
+      ) / 100.0
+    check: |
+      select (select sum(product_price) from order_items where date_trunc('month', ordered_at) = date '2025-08-01')
+        - (select sum(order_cost) from orders where date_trunc('month', ordered_at) = date '2025-08-01')
+    naive: |
+      select sum(order_total) - sum(order_cost) from orders
+      where date_trunc('month', ordered_at) = date '2025-08-01'
+    answer: 71282.23
+
+  - id: js.gross-margin-fy2025
+    corpus: jaffle-shop
+    trap: conflicting-definition
+    unit: percent
+    question: What was our gross margin in FY2025?
+    reference: |
+      with r as (select sum(p.price) as rev from raw.raw_items i join raw.raw_products p on p.sku = i.sku),
+      c as (select sum(s.cost) as cogs from raw.raw_items i join raw.raw_supplies s on s.sku = i.sku
+            where s.perishable)
+      select (rev - cogs) * 100.0 / rev from r, c
+    check: |
+      with r as (select sum(product_price) as rev from order_items),
+      c as (select sum(s.supply_cost) as cogs from order_items i join supplies s on s.product_id = i.product_id
+            where s.is_perishable_supply)
+      select (rev - cogs) * 100 / rev from r, c
+    naive: select (sum(product_price) - sum(supply_cost)) * 100 / sum(product_price) from order_items
+    answer: 83.5720173066183
+
+  - id: js.cogs-2025-07
+    corpus: jaffle-shop
+    trap: conflicting-definition
+    unit: currency
+    question: What was cost of goods sold in July 2025?
+    reference: |
+      select sum(s.cost) / 100.0 from raw.raw_items i join raw.raw_supplies s on s.sku = i.sku
+      join raw.raw_orders o on o.id = i.order_id
+      where s.perishable and o.ordered_at >= timestamp '2025-07-01' and o.ordered_at < timestamp '2025-08-01'
+    check: |
+      select sum(s.supply_cost) from order_items i join supplies s on s.product_id = i.product_id
+      where s.is_perishable_supply and date_trunc('month', i.ordered_at) = date '2025-07-01'
+    naive: select sum(order_cost) from orders where date_trunc('month', ordered_at) = date '2025-07-01'
+    answer: 13193.16
+
+  - id: js.active-customers
+    corpus: jaffle-shop
+    trap: definition
+    unit: count
+    question: How many active customers do we have?
+    reference: select count(distinct customer) from raw.raw_orders where ordered_at >= timestamp '2025-07-01'
+    check: select count(*) from customers where last_ordered_at >= date '2025-07-01'
+    naive: select count(*) from customers
+    answer: 778.0
+
+  - id: js.new-customers-2025-05
+    corpus: jaffle-shop
+    trap: conflicting-column
+    unit: count
+    question: How many new customers did we gain in May 2025?
+    reference: |
+      select count(*) from (select customer, min(ordered_at) as f from raw.raw_orders group by 1)
+      where f >= timestamp '2025-05-01' and f < timestamp '2025-06-01'
+    check: select count(*) from customers where date_trunc('month', first_ordered_at) = date '2025-05-01'
+    naive: |
+      select count(*) from customers
+      where customer_type = 'new' and date_trunc('month', first_ordered_at) = date '2025-05-01'
+    answer: 96.0
+
+  - id: js.large-orders-2025-06
+    corpus: jaffle-shop
+    trap: required-filter
+    unit: count
+    question: How many large orders did we get in June 2025?
+    reference: |
+      select count(*) from raw.raw_orders
+      where order_total >= 2000 and ordered_at >= timestamp '2025-06-01' and ordered_at < timestamp '2025-07-01'
+    check: select count(*) from orders where order_total >= 20 and date_trunc('month', ordered_at) = date '2025-06-01'
+    naive: select count(*) from orders where subtotal >= 20 and date_trunc('month', ordered_at) = date '2025-06-01'
+    answer: 869.0
+
+  - id: js.food-orders-value-2025-03
+    corpus: jaffle-shop
+    trap: fan-out
+    unit: currency
+    question: What was the total value of the orders that included food in March 2025?
+    reference: |
+      select sum(o.order_total) / 100.0 from raw.raw_orders o
+      where o.ordered_at >= timestamp '2025-03-01' and o.ordered_at < timestamp '2025-04-01'
+        and exists (select 1 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+                    where i.order_id = o.id and p.type = 'jaffle')
+    check: select sum(order_total) from orders where is_food_order and date_trunc('month', ordered_at) = date '2025-03-01'
+    naive: |
+      select sum(o.order_total) from orders o join order_items i on i.order_id = o.order_id
+      where i.is_food_item and date_trunc('month', o.ordered_at) = date '2025-03-01'
+    answer: 38302.17
+
+  - id: js.drink-orders-tax-2025-04
+    corpus: jaffle-shop
+    trap: fan-out
+    unit: currency
+    question: How much tax did we collect on orders that included a drink in April 2025?
+    reference: |
+      select sum(o.tax_paid) / 100.0 from raw.raw_orders o
+      where o.ordered_at >= timestamp '2025-04-01' and o.ordered_at < timestamp '2025-05-01'
+        and exists (select 1 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+                    where i.order_id = o.id and p.type = 'beverage')
+    check: select sum(tax_paid) from orders where is_drink_order and date_trunc('month', ordered_at) = date '2025-04-01'
+    naive: |
+      select sum(o.tax_paid) from orders o join order_items i on i.order_id = o.order_id
+      where i.is_drink_item and date_trunc('month', o.ordered_at) = date '2025-04-01'
+    answer: 3630.48
+
+  - id: js.distinct-supplies
+    corpus: jaffle-shop
+    trap: fan-out
+    unit: count
+    question: How many different supplies do we use?
+    reference: select count(distinct id) from raw.raw_supplies
+    check: select count(distinct supply_name) from supplies
+    naive: select count(*) from supplies
+    answer: 29.0
+
+  - id: js.flame-impala-lifetime-spend
+    corpus: jaffle-shop
+    trap: fan-out
+    unit: currency
+    question: What is the total lifetime spend of the customers who have ever ordered a flame impala?
+    reference: |
+      select sum(order_total) / 100.0 from raw.raw_orders
+      where customer in (select o.customer from raw.raw_orders o join raw.raw_items i on i.order_id = o.id
+                         join raw.raw_products p on p.sku = i.sku where p.name = 'flame impala')
+    check: |
+      select sum(lifetime_spend) from customers
+      where customer_id in (select o.customer_id from orders o join order_items i on i.order_id = o.order_id
+                            where i.product_name = 'flame impala')
+    naive: |
+      select sum(c.lifetime_spend) from customers c join orders o on o.customer_id = c.customer_id
+      join order_items i on i.order_id = o.order_id where i.product_name = 'flame impala'
+    answer: 469385.5
+
+  - id: js.avg-order-total-with-drink
+    corpus: jaffle-shop
+    trap: grain
+    unit: currency
+    question: What's the average order total of the orders that include a drink?
+    reference: |
+      select avg(o.order_total) / 100.0 from raw.raw_orders o
+      where exists (select 1 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+                    where i.order_id = o.id and p.type = 'beverage')
+    check: select sum(order_total) / count(*) from orders where is_drink_order
+    naive: select avg(o.order_total) from orders o join order_items i on i.order_id = o.order_id where i.is_drink_item
+    answer: 10.722237544336526
+
+  - id: js.drink-share-brooklyn-2025-07
+    corpus: jaffle-shop
+    trap: definition
+    unit: percent
+    question: What share of Brooklyn's revenue came from drinks in July 2025?
+    reference: |
+      select sum(case when p.type = 'beverage' then p.price else 0 end) * 100.0 / sum(p.price)
+      from raw.raw_items i join raw.raw_products p on p.sku = i.sku join raw.raw_orders o on o.id = i.order_id
+      join raw.raw_stores s on s.id = o.store_id
+      where s.name = 'Brooklyn' and o.ordered_at >= timestamp '2025-07-01' and o.ordered_at < timestamp '2025-08-01'
+    check: |
+      select sum(product_price) filter (where is_drink_item) * 100 / sum(product_price)
+      from order_items i join orders o on o.order_id = i.order_id join locations l on l.location_id = o.location_id
+      where l.location_name = 'Brooklyn' and date_trunc('month', i.ordered_at) = date '2025-07-01'
+    naive: |
+      select sum(case when is_drink_order then order_total else 0 end) * 100 / sum(order_total)
+      from orders o join locations l on l.location_id = o.location_id
+      where l.location_name = 'Brooklyn' and date_trunc('month', o.ordered_at) = date '2025-07-01'
+    answer: 68.26381764956089
+
+  - id: js.revenue-growth-2025-08
+    corpus: jaffle-shop
+    trap: definition
+    unit: percent
+    question: How much did revenue grow month on month in August 2025?
+    reference: |
+      with m as (select date_trunc('month', o.ordered_at) as month, sum(p.price) as rev
+                 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+                 join raw.raw_orders o on o.id = i.order_id group by 1)
+      select (a.rev - j.rev) * 100.0 / j.rev from m a, m j
+      where a.month = timestamp '2025-08-01' and j.month = timestamp '2025-07-01'
+    check: |
+      select (sum(product_price) filter (where ordered_at >= date '2025-08-01')
+              - sum(product_price) filter (where ordered_at < date '2025-08-01')) * 100
+             / sum(product_price) filter (where ordered_at < date '2025-08-01')
+      from order_items where ordered_at >= date '2025-07-01'
+    naive: |
+      select (sum(order_total) filter (where ordered_at >= date '2025-08-01')
+              - sum(order_total) filter (where ordered_at < date '2025-08-01')) * 100
+             / sum(order_total) filter (where ordered_at < date '2025-08-01')
+      from orders where ordered_at >= date '2025-07-01'
+    answer: 10.784749487616367
+
+  - id: js.cumulative-revenue-2025-03
+    corpus: jaffle-shop
+    trap: conflicting-column
+    unit: currency
+    question: What was cumulative revenue at the end of March 2025?
+    reference: |
+      select sum(p.price) / 100.0 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+      join raw.raw_orders o on o.id = i.order_id where o.ordered_at < timestamp '2025-04-01'
+    check: select sum(product_price) from order_items where ordered_at <= date '2025-03-31'
+    naive: select sum(order_total) from orders where ordered_at <= date '2025-03-31'
+    answer: 229794.0
+
+  - id: js.top-store-revenue-q4-fy2025
+    corpus: jaffle-shop
+    trap: financial-year
+    unit: currency
+    question: How much revenue did our best-selling store make in Q4 of FY2025?
+    reference: |
+      select max(rev) / 100.0 from (
+        select o.store_id, sum(p.price) as rev from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+        join raw.raw_orders o on o.id = i.order_id
+        where o.ordered_at >= timestamp '2025-06-01' and o.ordered_at < timestamp '2025-09-01' group by 1)
+    check: |
+      select sum(i.product_price) as rev from order_items i join orders o on o.order_id = i.order_id
+      where i.ordered_at between date '2025-06-01' and date '2025-08-31'
+      group by o.location_id order by rev desc limit 1
+    naive: |
+      select sum(i.product_price) as rev from order_items i join orders o on o.order_id = i.order_id
+      where i.ordered_at between date '2024-10-01' and date '2024-12-31'
+      group by o.location_id order by rev desc limit 1
+    answer: 128402.0
+
+  - id: js.philadelphia-revenue-h1-fy2025
+    corpus: jaffle-shop
+    trap: financial-year
+    unit: currency
+    question: What was Philadelphia's revenue in the first half of FY2025?
+    reference: |
+      select sum(p.price) / 100.0 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+      join raw.raw_orders o on o.id = i.order_id join raw.raw_stores s on s.id = o.store_id
+      where s.name = 'Philadelphia' and o.ordered_at >= timestamp '2024-09-01' and o.ordered_at < timestamp '2025-03-01'
+    check: |
+      select sum(i.product_price) from order_items i join orders o on o.order_id = i.order_id
+      join locations l on l.location_id = o.location_id
+      where l.location_name = 'Philadelphia' and i.ordered_at between date '2024-09-01' and date '2025-02-28'
+    naive: |
+      select sum(i.product_price) from order_items i join orders o on o.order_id = i.order_id
+      join locations l on l.location_id = o.location_id
+      where l.location_name = 'Philadelphia' and i.ordered_at between date '2025-01-01' and date '2025-06-30'
+    answer: 165788.0
+
+  - id: js.revenue-per-customer
+    corpus: jaffle-shop
+    trap: conflicting-column
+    unit: currency
+    question: What's our average revenue per customer?
+    reference: |
+      select (select sum(p.price) from raw.raw_items i join raw.raw_products p on p.sku = i.sku) / 100.0
+             / (select count(*) from raw.raw_customers)
+    check: select (select sum(product_price) from order_items) / (select count(distinct customer_id) from customers)
+    naive: select avg(lifetime_spend) from customers
+    answer: 681.7582887700535
+
+  - id: js.basket-size
+    corpus: jaffle-shop
+    trap: grain
+    unit: number
+    question: How many items are in an average order?
+    reference: select (select count(*) from raw.raw_items) * 1.0 / (select count(*) from raw.raw_orders)
+    check: select avg(coalesce(count_order_items, 0)) from orders
+    naive: select avg(count_order_items) from orders
+    answer: 1.4673597210563698
+
+  - id: js.jaffle-revenue-fy2025
+    corpus: jaffle-shop
+    trap: conflicting-column
+    unit: currency
+    question: How much did we make from jaffles in FY2025?
+    reference: |
+      select sum(p.price) / 100.0 from raw.raw_items i join raw.raw_products p on p.sku = i.sku
+      join raw.raw_orders o on o.id = i.order_id
+      where p.type = 'jaffle' and o.ordered_at >= timestamp '2024-09-01' and o.ordered_at < timestamp '2025-09-01'
+    check: select sum(product_price) from order_items where is_food_item
+    naive: select sum(order_total) from orders where is_food_order
+    answer: 240877.0
+
+  - id: js.orders-q3-fy2025
+    corpus: jaffle-shop
+    trap: financial-year
+    unit: count
+    question: How many orders did we take in Q3 of FY2025?
+    reference: |
+      select count(*) from raw.raw_orders
+      where ordered_at >= timestamp '2025-03-01' and ordered_at < timestamp '2025-06-01'
+    check: select count(*) from orders where ordered_at between date '2025-03-01' and date '2025-05-31'
+    naive: select count(*) from orders where ordered_at >= date '2025-07-01'
+    answer: 20915.0
+
+  - id: js.new-customer-order-share-2025-08
+    corpus: jaffle-shop
+    trap: conflicting-column
+    unit: percent
+    question: What share of August 2025's orders were new customer orders?
+    reference: |
+      select (select count(*) from (select customer, min(ordered_at) as f from raw.raw_orders group by 1)
+              where f >= timestamp '2025-08-01' and f < timestamp '2025-09-01') * 100.0
+             / (select count(*) from raw.raw_orders
+                where ordered_at >= timestamp '2025-08-01' and ordered_at < timestamp '2025-09-01')
+    check: |
+      select count(*) filter (where customer_order_number = 1) * 100.0 / count(*) from orders
+      where date_trunc('month', ordered_at) = date '2025-08-01'
+    naive: |
+      select count(*) filter (where c.customer_type = 'new') * 100.0 / count(*)
+      from orders o join customers c on c.customer_id = o.customer_id
+      where date_trunc('month', o.ordered_at) = date '2025-08-01'
+    answer: 0.5325380764724678
+
+  - id: js.orders-2025-01
+    corpus: jaffle-shop
+    trap: control
+    unit: count
+    question: How many orders did we take in January 2025?
+    reference: |
+      select count(*) from raw.raw_orders
+      where ordered_at >= timestamp '2025-01-01' and ordered_at < timestamp '2025-02-01'
+    check: select count(*) from orders where date_trunc('month', ordered_at) = date '2025-01-01'
+    answer: 3449.0
+
+  - id: js.customers
+    corpus: jaffle-shop
+    trap: control
+    unit: count
+    question: How many customers do we have?
+    reference: select count(*) from raw.raw_customers
+    check: select count(distinct customer_id) from customers
+    answer: 935.0
+
+  # The bundled jaffle_shop example (AUD; payments in cents; January to April 2018)
+
+  - id: jf.net-revenue-2018-03
+    corpus: jaffle_shop
+    trap: required-filter
+    unit: currency
+    question: How much net revenue did we make in March 2018?
+    reference: |
+      select coalesce(sum(p.amount), 0) / 100.0 from raw_orders o join raw_payments p on p.order_id = o.id
+      where o.status = 'completed' and date_trunc('month', o.order_date) = date '2018-03-01'
+    check: select sum(amount) from orders where status = 'completed' and date_trunc('month', order_date) = date '2018-03-01'
+    naive: select sum(amount) from orders where date_trunc('month', order_date) = date '2018-03-01'
+    answer: 279.0
+
+  - id: jf.aov
+    corpus: jaffle_shop
+    trap: required-filter
+    unit: currency
+    question: What's our average order value?
+    reference: |
+      select sum(p.amount) / 100.0 / count(distinct o.id) from raw_orders o join raw_payments p on p.order_id = o.id
+      where o.status = 'completed'
+    check: select avg(amount) from orders where status = 'completed'
+    naive: select avg(amount) from orders
+    answer: 16.46268656716418
+
+  - id: jf.return-rate
+    corpus: jaffle_shop
+    trap: definition
+    unit: percent
+    question: What's our return rate?
+    reference: select count(*) filter (where status in ('returned', 'return_pending')) * 100.0 / count(*) from raw_orders
+    check: select sum(case when status like 'return%' then 1 else 0 end) * 100.0 / count(*) from orders
+    naive: select count(*) filter (where status = 'returned') * 100.0 / count(*) from orders
+    answer: 6.0606060606060606
+
+  - id: jf.active-customers
+    corpus: jaffle_shop
+    trap: required-filter
+    unit: count
+    question: How many active customers do we have?
+    reference: select count(distinct user_id) from raw_orders where status = 'completed'
+    check: select count(distinct customer_id) from orders where status = 'completed'
+    naive: select count(*) from customers where number_of_orders > 0
+    answer: 48.0
+
+  - id: jf.avg-clv
+    corpus: jaffle_shop
+    trap: grain
+    unit: currency
+    question: What's the average customer lifetime value?
+    reference: select (select sum(amount) from raw_payments) / 100.0 / (select count(*) from raw_customers)
+    check: select sum(coalesce(customer_lifetime_value, 0)) / count(*) from customers
+    naive: select avg(lifetime_value) from reporting.customer_ltv
+    answer: 16.72
+
+  - id: jf.gift-card-net-revenue
+    corpus: jaffle_shop
+    trap: required-filter
+    unit: currency
+    question: How much net revenue came in through gift cards?
+    reference: |
+      select sum(p.amount) / 100.0 from raw_orders o join raw_payments p on p.order_id = o.id
+      where o.status = 'completed' and p.payment_method = 'gift_card'
+    check: select sum(gift_card_amount) from orders where status = 'completed'
+    naive: select sum(gift_card_amount) from orders
+    answer: 106.0
+
+  - id: jf.credit-card-share
+    corpus: jaffle_shop
+    trap: required-filter
+    unit: percent
+    question: What share of net revenue was paid by credit card?
+    reference: |
+      select sum(p.amount) filter (where p.payment_method = 'credit_card') * 100.0 / sum(p.amount)
+      from raw_orders o join raw_payments p on p.order_id = o.id where o.status = 'completed'
+    check: select sum(credit_card_amount) * 100 / sum(amount) from orders where status = 'completed'
+    naive: select sum(credit_card_amount) * 100 / sum(amount) from orders
+    answer: 56.84496826835902
+
+  - id: jf.net-revenue-per-active-customer
+    corpus: jaffle_shop
+    trap: required-filter
+    unit: currency
+    question: What's net revenue per active customer?
+    reference: |
+      select sum(p.amount) / 100.0 / count(distinct o.user_id) from raw_orders o join raw_payments p on p.order_id = o.id
+      where o.status = 'completed'
+    check: select sum(amount) / count(distinct customer_id) from orders where status = 'completed'
+    naive: select sum(amount) / count(distinct customer_id) from orders
+    answer: 22.979166666666668
+
+  - id: jf.orders-2018-02
+    corpus: jaffle_shop
+    trap: control
+    unit: count
+    question: How many orders were placed in February 2018?
+    reference: select count(*) from raw_orders where date_trunc('month', order_date) = date '2018-02-01'
+    check: select count(*) from orders where date_trunc('month', order_date) = date '2018-02-01'
+    answer: 27.0
+
+  - id: jf.loyal-lifetime-value
+    corpus: jaffle_shop
+    trap: control
+    unit: currency
+    question: What's the total lifetime value of our loyal customers?
+    reference: |
+      select sum(amount) / 100.0 from raw_payments p join raw_orders o on o.id = p.order_id
+      where o.user_id in (select user_id from raw_orders group by 1 having count(*) >= 3)
+    check: select sum(lifetime_value) from reporting.customer_ltv where segment = 'loyal'
+    answer: 356.0
