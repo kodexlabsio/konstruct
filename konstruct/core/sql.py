@@ -2243,6 +2243,25 @@ OUTER_SIDES = ('LEFT', 'RIGHT', 'FULL')
 """The sides of an outer join, as ``Join.side`` spells them."""
 
 
+def _inner_joins(query: exp.Expr) -> set[int]:
+    """The ids of ``query``'s inner joins: a JOIN, INNER JOIN, CROSS JOIN or comma join, which
+    commute with each other, of a relation, CTE or subquery rather than of rows another source
+    makes (an UNNEST, a LATERAL, a table function of another source's columns)."""
+    return {
+        id(join)
+        for join in query.args.get('joins') or []
+        if not join.side
+        and (join.kind or '').upper() in ('', 'INNER', 'CROSS')
+        and not join.args.get('method')
+        and not isinstance(join.this, (exp.Unnest, exp.Lateral, exp.TableFromRows))
+    }
+
+
+def _names(text: str, reading: str) -> bool:
+    """Whether ``text``, a condition, names the relation or reading ``reading``."""
+    return re.search(rf'(?<![\w"]){re.escape(reading)}(?![\w"#])', text) is not None
+
+
 def in_context(condition: str, side: str | None = None, before: Sequence[str] = ()) -> str:
     """``condition`` labelled with where it applies, so that moving it changes it.
 
@@ -2954,6 +2973,8 @@ class Canonical:
             if not isinstance(query, exp.Query):
                 continue
             side, before = scopes.sides.get(id(scope)), scopes.before.get(id(scope), [])
+            commuting = _inner_joins(query)
+            inner_on: list[str] = []  # what the ONs of those joins say
             for clause in _row_clauses(query, scope, folded):
                 if clause.label is None:
                     continue
@@ -2973,13 +2994,19 @@ class Canonical:
                 condition = in_context(f'{clause.label}: {text}', side, steps + before)
                 if not clause.ordered and len(terms) > 1 and '__kreading' in text:
                     self.term_lists[condition] = terms
+                if clause.join is not None and id(clause.join) in commuting:
+                    # An inner join's ON filters the rows of every relation the inner joins bring
+                    # together, whichever join it is written on; ON TRUE filters none of them.
+                    inner_on.append(text)
+                    if text.upper() == 'TRUE':
+                        continue
                 found.add(condition)
-                if clause.join is not None:
+                if clause.join is not None and id(clause.join) not in commuting:
                     # A join whose ON names no relation or reading it joins, as ``ON TRUE`` does
                     # not, names them in its label too: which they are is which rows it joins.
                     joined = scope.selected_sources.get(clause.join.this.alias_or_name)
                     readings = self._readings_in(joined[1], self.segment(joined[0])) if joined else []
-                    if not any(re.search(rf'(?<![\w"]){re.escape(r)}(?![\w"#])', text) for r in readings):
+                    if not any(_names(text, r) for r in readings):
                         for reading in readings:
                             label = clause.label.replace('JOIN ON', f'JOIN {reading} ON')
                             found.add(in_context(f'{label}: {text}', side, steps + before))
@@ -3001,6 +3028,27 @@ class Canonical:
                     }
                     held.setdefault(id(inner.expression), []).append(_Where(None, frozenset()))
                 held.setdefault(id(query), []).append(_Where(_only(clause), frozenset(filtered)))
+            # The relations an inner join brings together are a set, whichever side each is
+            # written on: one that none of their ONs names is listed as joined.
+            joined_together = [
+                query.args.get('from_'),
+                *(j for j in query.args.get('joins') or [] if id(j) in commuting),
+            ]
+            members = []
+            for part in joined_together:
+                if part is not None and not isinstance(
+                    part.this, (exp.Unnest, exp.Lateral, exp.TableFromRows)
+                ):
+                    joined = scope.selected_sources.get(part.this.alias_or_name)
+                    if joined and (readings := self._readings_in(joined[1], self.segment(joined[0]))):
+                        members.append(readings)
+            if len(members) > 1:
+                said = ' '.join(inner_on)
+                steps = _steps_after(query, 'JOIN ON')
+                for readings in members:
+                    if not any(_names(said, r) for r in readings):
+                        for reading in readings:
+                            found.add(in_context(f'JOIN {reading} ON: TRUE', side, steps + before))
         self._wheres = {}
         for text, queries in self.condition_scopes.items():
             for query_id, wheres in queries.items():
