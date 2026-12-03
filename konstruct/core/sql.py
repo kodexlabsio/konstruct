@@ -977,7 +977,8 @@ def _column_lineage(
 
     tracer = _Tracer(dialect)
     owners = _Sources(scope)
-    result.references = _references(scope, owners, tracer, dialect, schema, default_catalog, default_db)
+    made = _made_rows(scope)
+    result.references = _references(scope, owners, tracer, dialect, schema, default_catalog, default_db, made)
     result.columns_read = _columns_read(scope, owners, default_catalog, default_db)
     if spared:
         result.columns_read = sorted(
@@ -995,17 +996,24 @@ def _column_lineage(
         return table_key(table, default_catalog, default_db)
 
     scopes = _scopes(scope, lambda table, _: key(table))
-    result.conditions = canon.conditions(scope, schema, scopes)
+    result.conditions = canon.conditions(scope, schema, scopes, made)
     if canon.repeated:
         scopes = _named_readings(canon, scope, key, result)
     result.nullable, result.read_before, result.star_reads = scopes.nullable, scopes.read_before, scopes.stars
     _claims(canon, nodes, out_names, result)
     _keyed_joins(canon, scope, nodes, out_names, result)
-    result.makes_rows = any(
-        isinstance(inner.expression, exp.Select)
-        and any(calls(item, SET_RETURNING, SET_RETURNING_NAMES) for item in inner.expression.selects)
-        for inner in scope.traverse()
-    )
+    result.makes_rows = any(made.values())
+
+
+def _made_rows(root: Scope) -> dict[int, list[exp.Expr]]:
+    """The calls of a set-returning function each SELECT of the statement selects (see
+    :func:`set_returning`), by the query's id: found once for the conditions, the references and
+    :attr:`StatementLineage.makes_rows`, as a walk of every column each time costs."""
+    return {
+        id(inner.expression): [call for item in inner.expression.selects for call in set_returning(item)]
+        for inner in root.traverse()
+        if isinstance(inner.expression, exp.Select)
+    }
 
 
 class Readings:
@@ -1189,10 +1197,8 @@ SET_RETURNING_NAMES = frozenset(
 def set_returning(expression: exp.Expr) -> Iterator[exp.Expr]:
     """The calls of a set-returning function (:data:`SET_RETURNING`, :data:`SET_RETURNING_NAMES`) in
     ``expression`` outside a subquery, each outermost one once."""
-    for node in expression.walk(
-        prune=lambda n: (isinstance(n, (exp.Subquery, exp.Select)) and n is not expression) or _returns_set(n)
-    ):
-        if _returns_set(node):
+    for node in expression.find_all(*SET_RETURNING, exp.Anonymous):
+        if _returns_set(node) and not _held(node, expression, _returns_set):
             yield node
 
 
@@ -1205,13 +1211,24 @@ def _returns_set(node: exp.Expr) -> bool:
 def calls(expression: exp.Expr, classes: tuple[type[exp.Expr], ...], names: frozenset[str]) -> bool:
     """Whether ``expression`` calls one of ``classes``, or a function sqlglot does not know by one of
     ``names``, outside a subquery."""
-    for node in expression.walk(
-        prune=lambda n: isinstance(n, (exp.Subquery, exp.Select)) and n is not expression
-    ):
-        if isinstance(node, classes):
+    return any(
+        (isinstance(node, classes) or str(node.this).lower() in names) and not _held(node, expression, _no)
+        for node in expression.find_all(*classes, exp.Anonymous)
+    )
+
+
+def _held(node: exp.Expr, expression: exp.Expr, by: Callable[[exp.Expr], bool]) -> bool:
+    """Whether a subquery inside ``expression``, or ``expression`` or a node between them that ``by``
+    accepts, holds ``node``. Asking from the few nodes a search finds, rather than pruning a walk at
+    each node, keeps the search over every node in sqlglot's compiled code."""
+    while node is not expression and node.parent is not None:
+        node = node.parent
+        if by(node) or (node is not expression and isinstance(node, (exp.Subquery, exp.Select))):
             return True
-        if isinstance(node, exp.Anonymous) and str(node.this).lower() in names:
-            return True
+    return False
+
+
+def _no(node: exp.Expr) -> bool:
     return False
 
 
@@ -2180,13 +2197,16 @@ class _Clause(NamedTuple):
     """The join, for a join's ON."""
 
 
-def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -> Iterator[_Clause]:
+def _row_clauses(
+    query: exp.Query, scope: Scope, selected: Mapping[int, Sequence[exp.Expr]], folded: Collection[int] = ()
+) -> Iterator[_Clause]:
     """The joins, filters and grouping of ``query``, its DISTINCT and DISTINCT ON, LIMIT and OFFSET,
     the ORDER BY those pick rows by, the rows a set operation that removes duplicates compares, and
     the rows it makes from a table function, VALUES, an UNNEST, a LATERAL, a Snowflake TABLE(...),
     a PIVOT, an UNPIVOT or a CTE or subquery that reads no relation, and a sample of them.
     One walk gives both the conditions and the references; the WHERE of a scope in ``folded`` (by
-    id) is part of a join's ON instead."""
+    id) is part of a join's ON instead, and ``selected`` holds the set-returning calls each SELECT
+    selects (see :func:`_made_rows`)."""
     args = query.args
     for join in args.get('joins') or []:
         on = join.args.get('on')
@@ -2275,10 +2295,8 @@ def _row_clauses(query: exp.Query, scope: Scope, folded: Collection[int] = ()) -
             yield _Clause('ROWS FROM', [made], [])
     # A set-returning function the query selects makes several rows of each row it reads, as an
     # UNNEST joined does, and what they are follows the columns it reads.
-    if isinstance(query, exp.Select):
-        for item in query.selects:
-            for made in set_returning(item):
-                yield _Clause('ROWS FROM', [made], [made])
+    for call in selected.get(id(query), ()):
+        yield _Clause('ROWS FROM', [call], [call])
 
 
 # What a query reads rows from: a relation or table function, VALUES, or rows another source makes.
@@ -3410,7 +3428,9 @@ class Canonical:
         except (SqlglotError, ValueError, KeyError, IndexError, AttributeError):
             return None
 
-    def conditions(self, root: Scope, schema: MappingSchema, scopes: _Scopes) -> list[str]:
+    def conditions(
+        self, root: Scope, schema: MappingSchema, scopes: _Scopes, made: Mapping[int, Sequence[exp.Expr]]
+    ) -> list[str]:
         """The statement's joins, filters, grouping, DISTINCT, LIMIT and OFFSET, and the ORDER BY
         a LIMIT or DISTINCT ON picks rows by, each labelled with where it applies (see
         :func:`in_context`)."""
@@ -3426,7 +3446,7 @@ class Canonical:
             commuting = _inner_joins(query)
             inner_on: list[str] = []  # what the ONs of those joins say
 
-            for clause in _row_clauses(query, scope, folded):
+            for clause in _row_clauses(query, scope, made, folded):
                 if clause.label is None:
                     continue
                 origin = id(clause.join) if clause.join is not None else clause.label
@@ -3707,6 +3727,7 @@ def _references(
     schema: MappingSchema,
     default_catalog: str | None,
     default_db: str | None,
+    made: Mapping[int, Sequence[exp.Expr]],
 ) -> list[tuple[str, str]]:
     """Physical columns that decide which rows a query returns (see :func:`_row_clauses`)."""
     found: list[tuple[str, str]] = []
@@ -3721,7 +3742,7 @@ def _references(
             continue
         columns = [
             c
-            for clause in _row_clauses(scope.expression, scope)
+            for clause in _row_clauses(scope.expression, scope, made)
             for part in clause.parts
             for c in part.find_all(exp.Column)
         ]
