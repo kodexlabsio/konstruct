@@ -46,7 +46,7 @@ It answers from the command line, a Python API, an MCP server for coding agents,
 
 1. **Konstruct is MIT licensed.** Every release is published under the MIT licence in [LICENSE](LICENSE), which lets anyone use, study, change and share it, for any purpose.
 
-2. **Konstruct collects no telemetry.** It makes no network requests of its own beyond the warehouses you configure; when it runs dbt, it turns dbt's anonymous usage statistics off, and on DuckDB `konstruct verify` runs a model's SQL against copies of its inputs with DuckDB's external access off, so a model that reads files or URLs directly is skipped rather than run. `graph.html` loads nothing from the network, and the browser tests fail if it requests anything. See [SECURITY.md](SECURITY.md).
+2. **Konstruct collects no telemetry.** It makes no network requests of its own beyond the warehouses you configure and the repositories and dbt packages you ask it to fetch; when it runs dbt, it turns dbt's anonymous usage statistics off, and on DuckDB `konstruct verify` runs a model's SQL against copies of its inputs with DuckDB's external access off, so a model that reads files or URLs directly is skipped rather than run. `graph.html` loads nothing from the network, and the browser tests fail if it requests anything. See [SECURITY.md](SECURITY.md).
 
 3. **Konstruct runs locally.** No server, no account, no sign-in. To check, run `konstruct build --no-dbt --no-warehouse` in a repository on a machine with no network: it builds the graph from the files alone.
 

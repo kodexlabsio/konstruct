@@ -14,6 +14,7 @@ repositories = ["../marketing"]   # other repositories built into the same graph
 projects = ["transform"]          # default: every dbt_project.yml found
 run = true                        # run `dbt docs generate` when artefacts are missing or stale (trusted projects only)
 target = "prod"                   # target.name in models Konstruct renders; default: DBT_TARGET, else the profile's target, else prod
+fetch_packages = false             # fetch the dbt packages a project without a manifest or dbt_packages/ names (trusted projects only)
 
 [airflow]
 dags = ["orchestration/dags"]     # default: Python files that look like DAGs
