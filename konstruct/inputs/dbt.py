@@ -54,6 +54,8 @@ class DbtProject:
     (``model``, ``seed``, ``snapshot``, ``macro``, ``test``)."""
     warnings: list[str] = field(default_factory=list)
     """What reading ``dbt_project.yml`` left out, for the build to report."""
+    outside: list[str] = field(default_factory=list)
+    """The resource paths ``dbt_project.yml`` names outside the project, which are not read."""
 
     @property
     def macro_paths(self) -> list[Path] | None:
@@ -122,6 +124,7 @@ def read_project(root: Path) -> DbtProject | None:
     name = str(config.get('name', root.name))
     paths: dict[str, list[Path]] = {}
     warnings = []
+    outside: list[str] = []
     for key, default in (
         ('model-paths', ['models']),
         ('seed-paths', ['seeds']),
@@ -136,6 +139,7 @@ def read_project(root: Path) -> DbtProject | None:
                 continue
             if _leaves(entry):
                 warnings.append(f'dbt: {name}: {key} names {entry}, outside the project, so it is not read')
+                outside.append(entry)
                 continue
             kept.append(root / entry)
         paths[key.removesuffix('-paths')] = kept
@@ -148,6 +152,7 @@ def read_project(root: Path) -> DbtProject | None:
         found=found,
         paths=paths,
         warnings=warnings,
+        outside=outside,
     )
 
 
