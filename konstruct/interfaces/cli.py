@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.release_notes import ReleaseNotes
     from konstruct.analysis.review import Review
     from konstruct.analysis.timeline import Timeline
+    from konstruct.interfaces import github
 
 __all__ = ['OUT_DIR', 'find_out_dir', 'main', 'parser']
 
@@ -110,8 +111,24 @@ def _relative(path: Path) -> str:
 def cmd_build(args: argparse.Namespace, console: Console) -> int:
     from konstruct.engine.build import build
     from konstruct.engine.config import load_config
-    from konstruct.outputs.report import analyse
 
+    if args.path and not Path(args.path).is_dir():
+        from konstruct.interfaces import github, pull_request
+
+        if pull_request.parse(args.path) is not None:
+            console.error(f'{args.path} is a pull request; review it with `konstruct review {args.path}`')
+            return 2
+        repository = github.parse(args.path)
+        if repository is not None:
+            return _build_repository(repository, args, console)
+    for given, option in (
+        (args.project_dir, '--project-dir'),
+        (args.max_size is not None, '--max-size'),
+        (args.timeout is not None, '--timeout'),
+    ):
+        if given:
+            console.error(f'{option} is for a repository on GitHub; give its URL')
+            return 2
     root = Path(args.path or args.project)
     if not root.is_dir():
         console.error(f'{root} is not a directory')
@@ -128,17 +145,111 @@ def cmd_build(args: argparse.Namespace, console: Console) -> int:
         console.info(f'building {config.root}')
     with progress:
         result = build(config, update=args.update)
+    return _built(console, args, config.root, str(config.root), result)
+
+
+def _build_repository(repository: github.Repository, args: argparse.Namespace, console: Console) -> int:
+    """`build OWNER/REPO`: the repository's dbt project fetched into a temporary clone and built
+    there, untrusted, into ``konstruct-out/OWNER-REPO`` (or ``--out``)."""
+    from contextlib import ExitStack
+
+    from konstruct.engine.build import build
+    from konstruct.engine.config import ConfigError, load_config
+    from konstruct.interfaces import github
+
+    given = [
+        option
+        for value, option in (
+            (args.project != '.', '-C'),
+            (args.trust_config, '--trust-config'),
+            (args.update, '--update'),
+        )
+        if value
+    ]
+    if given:
+        console.error(
+            f'{repository.name} is built afresh in a temporary clone and is never trusted; '
+            f'drop {" and ".join(given)}'
+        )
+        return 2
+    for value, option in ((args.max_size, '--max-size'), (args.timeout, '--timeout')):
+        if value is not None and value <= 0:
+            console.error(f'{option} must be more than 0')
+            return 2
+    out = Path(args.out or Path(OUT_DIR) / f'{repository.owner}-{repository.repo}').resolve()
+    try:
+        with ExitStack() as stack:
+            progress = console.progress(f'Fetching {repository.name}')
+            if not args.json and not progress.enabled:
+                console.info(f'fetching {repository.name}')
+            with progress:
+                checkout = stack.enter_context(
+                    github.fetch(
+                        repository,
+                        project=args.project_dir,
+                        max_size=args.max_size or github.MAX_SIZE,
+                        timeout=args.timeout or github.TIMEOUT,
+                    )
+                )
+            if checkout.others:
+                shown = ', '.join(checkout.others[:5]) + (
+                    f' and {len(checkout.others) - 5} more' if len(checkout.others) > 5 else ''
+                )
+                console.info(
+                    f'{repository.owner}/{repository.repo} also has dbt projects in {shown}; '
+                    'build one with --project-dir DIR'
+                )
+            name = f'{repository.owner}/{repository.repo}'
+            inside = f'/{checkout.project}' if checkout.project != '.' else ''
+            shown_root = f'{name}{inside} at {checkout.commit[:7]}'
+            # The repository's own connections, paths and plugins are never used, and dbt never runs.
+            config = load_config(checkout.root, out, trusted=False)
+            config.override(run_dbt=False, warehouses=False, dialect=args.dialect, plugins=False)
+            config.repository = {
+                'url': f'{repository.url}/tree/{checkout.commit}{inside}',
+                'name': name,
+                'ref': repository.ref,
+                'commit': checkout.commit,
+                'project': checkout.project,
+            }
+            progress = console.progress(f'Building {shown_root}')
+            if not args.json and not progress.enabled:
+                console.info(f'building {shown_root}')
+            with progress:
+                result = build(config)
+            return _built(console, args, config.root, shown_root, result, config.repository)
+    except github.Unreadable as error:
+        url = 'github.com' in args.path
+        console.error(str(error) if url else f'there is no directory {args.path}, and on GitHub {error}')
+    except (github.FetchError, ConfigError) as error:
+        console.error(str(error))
+    return 1
+
+
+def _built(
+    console: Console,
+    args: argparse.Namespace,
+    root: Path,
+    shown: str,
+    result: Any,
+    repository: dict[str, Any] | None = None,
+) -> int:
+    """The summary of a build: ``shown`` names what was built, and ``repository`` the repository
+    on GitHub it was fetched from (see :attr:`konstruct.engine.config.Config.repository`)."""
     from konstruct.analysis.findings import top_findings
+    from konstruct.outputs.report import analyse
 
     graph = result.graph
     findings = analyse(graph)
-    leads = top_findings(graph, result.outputs[0].parent, config.root)
+    leads = top_findings(graph, result.outputs[0].parent, root)
+    if repository is not None:
+        _point_at(leads, result.outputs[0])
     stats = graph.stats()
     outputs = [_relative(p) for p in result.outputs]
     if args.json:
         summary = {
             FIELD: FIRST,
-            'root': str(config.root),
+            'root': repository['url'] if repository else str(root),
             'outputs': outputs,
             'seconds': round(result.seconds, 2),
             'inputs': graph.meta.get('sources', []),
@@ -149,15 +260,31 @@ def cmd_build(args: argparse.Namespace, console: Console) -> int:
             'warnings': graph.warnings,
             'findings': [f.to_dict() for f in leads.findings],
         }
+        if repository is not None:
+            summary['repository'] = repository
         console.print(json.dumps(summary, indent=2))
     else:
-        _print_build(console, config.root, result, findings, outputs, args.update, leads)
+        _print_build(console, shown, result, findings, outputs, args.update, leads)
     return 1 if args.strict and graph.warnings else 0
+
+
+def _point_at(leads: Any, graph: Path) -> None:
+    """Add ``--graph`` to each finding's command that takes it, as the project the graph was
+    built from is not in the current directory."""
+    import shlex
+
+    commands = next(a for a in parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
+    option = f' --graph {shlex.quote(_relative(graph))}'
+    for finding in leads.findings:
+        words = finding.command.split()
+        command = commands.get(words[1]) if len(words) > 1 and words[0] == 'konstruct' else None
+        if command is not None and any('--graph' in a.option_strings for a in command._actions):
+            finding.command += option
 
 
 def _print_build(
     console: Console,
-    root: Path,
+    root: str,
     result: Any,
     findings: Any,
     outputs: list[str],
@@ -169,7 +296,7 @@ def _print_build(
     names = ', '.join(path.name for path in result.outputs)
     lines = build_lines(
         console.ui,
-        str(root),
+        root,
         graph.meta.get('sources', []),
         graph.stats(),
         findings.lineage_covered,
@@ -907,7 +1034,7 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
                     project.graph, project.root, base=fetched.base, head=fetched.head, cache=False
                 )
             _reviewed(console, result, args)
-    except (pull_request.PullRequestError, DiffError) as error:
+    except (pull_request.FetchError, DiffError) as error:
         console.error(str(error))
         return 1
     return 0
@@ -1128,6 +1255,7 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct build', 'build the graph for the current directory'),
         ('konstruct build -u', 'reuse the analyses of unchanged inputs'),
         ('konstruct build --no-dbt --strict', 'never run dbt, and fail on any warning'),
+        ('konstruct build https://github.com/OWNER/REPO', "a public repository's dbt project, fetched"),
     ),
     'status': (
         ('konstruct status', 'what Konstruct finds here, and whether the graph is current'),
@@ -1619,11 +1747,21 @@ def parser() -> argparse.ArgumentParser:
         )
 
     build = add('build', 'build konstruct-out/graph.json, REPORT.md, graph.html and ontology.yml')
-    build.add_argument('path', nargs='?', help='project directory (default: -C or the current directory)')
+    build.add_argument(
+        'path',
+        nargs='?',
+        help='project directory (default: -C or the current directory), or a public repository on GitHub '
+        'to fetch and build, as https://github.com/OWNER/REPO or OWNER/REPO, with @REF for a branch, tag '
+        'or commit',
+    )
     build.add_argument(
         '-u', '--update', action='store_true', help='reuse cached analyses of unchanged inputs'
     )
-    build.add_argument('--out', metavar='DIR', help='output directory (default: <project>/konstruct-out)')
+    build.add_argument(
+        '--out',
+        metavar='DIR',
+        help='output directory (default: <project>/konstruct-out, or konstruct-out/OWNER-REPO for a repository)',
+    )
     build.add_argument('--no-dbt', action='store_true', help='never run dbt; use the artefacts in target/')
     build.add_argument('--no-warehouse', action='store_true', help='do not connect to any warehouse')
     build.add_argument(
@@ -1631,6 +1769,23 @@ def parser() -> argparse.ArgumentParser:
     )
     build.add_argument('--strict', action='store_true', help='exit with status 1 if there are warnings')
     build.add_argument('--json', action='store_true', help='print a JSON summary instead of text')
+    build.add_argument(
+        '--project-dir',
+        metavar='DIR',
+        help="with a repository: the dbt project's directory in it (default: the one with the most SQL files)",
+    )
+    build.add_argument(
+        '--max-size',
+        type=int,
+        metavar='MB',
+        help='with a repository: the most the temporary clone may take on disk (default: 500)',
+    )
+    build.add_argument(
+        '--timeout',
+        type=int,
+        metavar='SECONDS',
+        help='with a repository: the most time fetching it may take (default: 600)',
+    )
     build.set_defaults(func=cmd_build)
 
     trust = add('trust', "after review, use the project's own connections and run its dbt")

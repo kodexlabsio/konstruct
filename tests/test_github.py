@@ -1,0 +1,294 @@
+"""`konstruct build` of a public repository on GitHub: its dbt project fetched into a temporary
+shallow, partial clone and built there, untrusted. A bare repository served over file:// stands in
+for GitHub, so the tests use no network."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from konstruct.engine import build as building
+from konstruct.interfaces.cli import main
+from konstruct.interfaces.github import FetchError, Repository, choose, fetch, parse
+from konstruct.interfaces.project import Project
+from tests.test_history import commit, git
+from tests.test_pull_request import PROJECT, _publish, _shop, github
+
+__all__ = ['github']  # the fixture, which serves the bare repositories
+
+URL = 'https://github.com/acme/shop'
+
+
+@pytest.fixture
+def here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty working directory, where the outputs go."""
+    directory = tmp_path / 'here'
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    return directory
+
+
+def _served(tmp_path: Path, served: Path) -> Path:
+    """The shop, with its pull request's branch ``tax`` and a tag ``v1`` on main's first commit."""
+    work = _shop(tmp_path)
+    bare = _publish(work, served)
+    git(work, 'tag', 'v1', 'main~1')
+    git(work, 'push', '-q', str(bare), 'refs/tags/v1')
+    return work
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        ('https://github.com/acme/shop', Repository('acme', 'shop')),
+        ('https://github.com/acme/shop/', Repository('acme', 'shop')),
+        ('http://www.github.com/acme/shop.git', Repository('acme', 'shop')),
+        ('github.com/acme/my.shop@main', Repository('acme', 'my.shop', 'main')),
+        ('acme/shop', Repository('acme', 'shop')),
+        (' acme/shop@release/2.0 ', Repository('acme', 'shop', 'release/2.0')),
+        ('acme/shop@0123abc', Repository('acme', 'shop', '0123abc')),
+        ('https://github.com/acme/shop/@v1.2.0', Repository('acme', 'shop', 'v1.2.0')),
+        ('acme/shop@', None),
+        ('acme/shop@-x', None),
+        ('acme/shop@a:b', None),
+        ('acme/shop@+a', None),
+        ('acme/..', None),
+        ('-acme/shop', None),
+        ('acme/shop/models', None),
+        ('acme/shop#7', None),
+        ('https://github.com/acme/shop/pull/7', None),
+        ('https://github.com/acme/shop/tree/main', None),
+        ('https://gitlab.com/acme/shop', None),
+        ('./shop', None),
+    ],
+)
+def test_a_repository_is_named_by_its_url_or_owner_and_name(text: str, expected: Repository | None) -> None:
+    assert parse(text) == expected
+
+
+def test_a_repository_is_built_from_its_default_branch(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work = _served(tmp_path, github)
+    main_commit = git(work, 'rev-parse', 'main').strip()
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    text = capsys.readouterr().out
+    assert text.splitlines()[0] == f'Built acme/shop/analytics at {main_commit[:7]}'
+    assert 'to konstruct-out/acme-shop in' in text
+    out = here / 'konstruct-out' / 'acme-shop'
+    for name in ('graph.json', 'REPORT.md', 'graph.html', 'ontology.yml', 'BRIEF.md'):
+        assert (out / name).is_file(), name
+    meta = json.loads((out / 'graph.json').read_text())['meta']
+    assert meta['repository'] == {
+        'url': f'https://github.com/acme/shop/tree/{main_commit}/analytics',
+        'name': 'acme/shop',
+        'ref': None,
+        'commit': main_commit,
+        'project': 'analytics',
+    }
+    # The clone is gone, and the graph is not out of date for it.
+    assert list((tmp_path / 'tmp').iterdir()) == []
+    project = Project(here, out_dir=out)
+    assert project.changed_inputs() == []
+    assert main(['-q', 'impact', 'raw.orders.amount', '--graph', str(out / 'graph.json')]) == 0
+    impact = capsys.readouterr()
+    assert 'revenue.total_revenue' in impact.out and 'older than' not in impact.err
+
+
+def test_the_summary_as_json_names_the_commit_and_the_graph(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work = _served(tmp_path, github)
+    tax = git(work, 'rev-parse', 'tax').strip()
+    assert main(['-q', 'build', 'acme/shop@tax', '--json', '--out', 'elsewhere']) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data['root'] == f'https://github.com/acme/shop/tree/{tax}/analytics'
+    assert data['repository']['ref'] == 'tax' and data['repository']['commit'] == tax
+    assert data['outputs'][0] == 'elsewhere/graph.json'
+    assert data['findings'], data
+    for finding in data['findings']:
+        if finding['command'].startswith('konstruct impact'):
+            assert finding['command'].endswith(' --graph elsewhere/graph.json')
+    assert not (here / 'konstruct-out').exists()
+
+
+def test_a_branch_tag_or_commit_is_checked_out(tmp_path: Path, github: Path) -> None:
+    work = _served(tmp_path, github)
+    first = git(work, 'rev-parse', 'main~1').strip()
+    tax = git(work, 'rev-parse', 'tax').strip()
+    for ref, expected, taxed in (
+        ('tax', tax, True),
+        ('v1', first, False),
+        (tax, tax, True),
+        (None, None, False),
+    ):
+        with fetch(Repository('acme', 'shop', ref)) as checkout:
+            revenue = (checkout.root / 'models' / 'revenue.sql').read_text()
+            assert ('amount * 1.2' in revenue) is taxed
+            if expected is not None:
+                assert checkout.commit == expected
+            top = checkout.root.parent
+            # Only the dbt project's directory, from one commit's objects.
+            assert sorted(p.name for p in top.iterdir()) == ['.git', 'README.md', 'analytics']
+            assert git(top, 'rev-parse', '--is-shallow-repository').strip() == 'true'
+            assert git(top, 'config', 'remote.origin.promisor').strip() == 'true'
+        assert not top.exists()
+
+
+def test_the_build_is_never_trusted(
+    tmp_path: Path, github: Path, here: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the environment says, the repository's own connections, dbt and plugins are not
+    used: its configuration is read as a project nobody has trusted."""
+    _served(tmp_path, github)
+    monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    seen: list[Any] = []
+    real = building.build
+
+    def build(config: Any, **options: Any) -> Any:
+        seen.append(config)
+        return real(config, **options)
+
+    monkeypatch.setattr(building, 'build', build)
+    assert main(['-q', 'build', URL, '--json']) == 0
+    (config,) = seen
+    assert not config.trusted and not config.run_dbt and config.warehouses == [] and not config.use_plugins
+
+
+@pytest.mark.parametrize(
+    ('args', 'message'),
+    [
+        ([f'{URL}-nothing'], 'acme/shop-nothing could not be read: it is private or does not exist; '),
+        (
+            ['acme/nothing'],
+            'there is no directory acme/nothing, and on GitHub acme/nothing could not be read: it is '
+            'private or does not exist; for a private repository, clone it and run konstruct build in the clone',
+        ),
+        (['acme/shop@nope'], 'acme/shop has no branch, tag or commit nope'),
+        (
+            ['acme/shop@0123abc'],
+            'acme/shop has no branch, tag or commit 0123abc (give a commit by its full hash)',
+        ),
+        (
+            [URL, '--project-dir', 'elsewhere/'],
+            'acme/shop has no dbt_project.yml in elsewhere; its dbt projects are in analytics',
+        ),
+        ([URL, '--max-size', '1', '--timeout', '30'], None),
+    ],
+)
+def test_what_cannot_be_built_is_said_plainly(
+    tmp_path: Path,
+    github: Path,
+    here: Path,
+    capsys: pytest.CaptureFixture[str],
+    args: list[str],
+    message: str | None,
+) -> None:
+    _served(tmp_path, github)
+    code = main(['-q', 'build', *args])
+    err = capsys.readouterr().err.replace('\n  ', '; ')
+    if message is None:
+        assert code == 0  # a small repository fits
+    else:
+        assert code == 1 and message in err, err
+    assert list((tmp_path / 'tmp').iterdir()) == []
+
+
+def test_a_repository_with_no_dbt_project_or_no_commit(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work = tmp_path / 'work'
+    work.mkdir()
+    git(work, 'init', '-q', '-b', 'main')
+    (work / 'report.sql').write_text('select 1 as one\n')
+    commit(work, 'Add a report', 'Ada', '2026-01-05T10:00:00+00:00')
+    _publish(work, github, 'acme/docs')
+    assert main(['-q', 'build', 'acme/docs']) == 1
+    assert 'acme/docs has no dbt project: no dbt_project.yml in it' in capsys.readouterr().err
+    empty = github / 'acme' / 'empty.git'
+    git(github, 'init', '-q', '--bare', str(empty))
+    assert main(['-q', 'build', 'acme/empty']) == 1
+    assert 'acme/empty is empty: it has no commit' in capsys.readouterr().err
+    assert list((tmp_path / 'tmp').iterdir()) == []
+
+
+def test_the_clone_is_bounded_in_size_and_time(tmp_path: Path, github: Path) -> None:
+    _served(tmp_path, github)
+    with (
+        pytest.raises(
+            FetchError, match=r'acme/shop needs more than 0 MB to fetch; allow more with --max-size'
+        ),
+        fetch(Repository('acme', 'shop'), max_size=0),
+    ):
+        pass
+    with (
+        pytest.raises(
+            FetchError, match=r'fetching acme/shop@tax took too long; allow more time with --timeout'
+        ),
+        fetch(Repository('acme', 'shop', 'tax'), timeout=0),
+    ):
+        pass
+    assert list((tmp_path / 'tmp').iterdir()) == []
+
+
+def test_the_project_with_the_most_sql_is_built(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work = _shop(tmp_path)
+    (work / 'tiny' / 'models').mkdir(parents=True)
+    (work / 'tiny' / 'dbt_project.yml').write_text(PROJECT.replace('shop', 'tiny'))
+    (work / 'tiny' / 'models' / 'one.sql').write_text('select 1 as one\n')
+    commit(work, 'Add a tiny project', 'Ada', '2026-03-01T10:00:00+00:00')
+    _publish(work, github)
+    assert main(['--no-color', 'build', URL]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith('Built acme/shop/analytics at ')
+    assert 'acme/shop also has dbt projects in tiny; build one with --project-dir DIR' in captured.err
+    assert main(['--no-color', '-q', 'build', URL, '--project-dir', 'tiny', '--out', 'tiny']) == 0
+    assert capsys.readouterr().out.startswith('Built acme/shop/tiny at ')
+
+
+def test_which_project_is_chosen() -> None:
+    projects = ['.', 'a', 'a/b', 'c']
+    names = ['top.sql', 'a/x.sql', 'a/b/y.sql', 'a/b/z.sql', 'c/dbt_packages/p/models/m.sql']
+    assert choose(projects, names, None, 'r') == ('a/b', ['.', 'a', 'c'])
+    # A tie goes to the project nearest the top, which reads those inside it.
+    assert choose(projects, ['top.sql', 'c/x.sql'], None, 'r') == ('.', [])
+    assert choose(['a', 'ab'], [], None, 'r') == ('a', ['ab'])
+    assert choose(projects, names, '/a/', 'r') == ('a', ['.', 'c'])
+    with pytest.raises(FetchError, match='r has no dbt project'):
+        choose([], names, None, 'r')
+
+
+def test_a_local_directory_comes_first(here: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (here / 'acme' / 'shop').mkdir(parents=True)
+    assert main(['--no-color', '-q', 'build', 'acme/shop']) == 0
+    assert capsys.readouterr().out.startswith(f'Built {here / "acme" / "shop"}')
+    assert (here / 'acme' / 'shop' / 'konstruct-out' / 'graph.json').is_file()
+
+
+@pytest.mark.parametrize(
+    ('args', 'message', 'code'),
+    [
+        (['acme/shop#7'], 'acme/shop#7 is a pull request; review it with `konstruct review acme/shop#7`', 2),
+        ([f'{URL}/pull/7'], 'is a pull request; review it with', 2),
+        (
+            ['-C', 'somewhere', URL],
+            'acme/shop is built afresh in a temporary clone and is never trusted; drop -C',
+            2,
+        ),
+        ([URL, '-u', '--trust-config'], 'drop --trust-config and --update', 2),
+        ([URL, '--timeout', '0'], '--timeout must be more than 0', 2),
+        (['--project-dir', 'x'], '--project-dir is for a repository on GitHub; give its URL', 2),
+        (['.', '--max-size', '5'], '--max-size is for a repository on GitHub; give its URL', 2),
+        (['a/b/c'], 'a/b/c is not a directory', 1),
+    ],
+)
+def test_options_that_do_not_go_with_a_repository(
+    here: Path, capsys: pytest.CaptureFixture[str], args: list[str], message: str, code: int
+) -> None:
+    assert main(['-q', 'build', *args]) == code
+    assert message in capsys.readouterr().err.replace('\n  ', '; ')

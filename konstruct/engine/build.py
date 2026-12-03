@@ -239,6 +239,8 @@ class Builder:
             'root': str(config.root),
             'generated_at': datetime.now(UTC).isoformat(timespec='seconds'),
         }
+        if config.repository is not None:
+            self.graph.meta['repository'] = config.repository
         self.cache = cache if cache is not None else Cache(config.out_dir / 'cache.json', enabled=update)
         self.vocabulary_files: set[str] = set()
         self.workers = _Workers()
