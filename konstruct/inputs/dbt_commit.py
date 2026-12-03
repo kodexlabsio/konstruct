@@ -895,7 +895,7 @@ class _Enabled:
         # A block of vars under a fetched package's name is that package's, as it is when the
         # project's models are rendered (konstruct.inputs.dbt.load).
         packages = known_packages(project.root, ()) | {p.name for p in fetched or ()}
-        templated = templated_vars(project.root, own, packages, vars or {})
+        templated = templated_vars(project.root, own, packages, vars)
         return cls(config if isinstance(config, dict) else {}, own, paths, render, templated)
 
     def __call__(self, section: str, path: str, entry: dict[str, Any]) -> bool:

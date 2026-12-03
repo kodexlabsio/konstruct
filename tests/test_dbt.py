@@ -1141,10 +1141,10 @@ def test_vars_given_go_over_the_projects_own_and_reach_every_macro(tmp_path: Pat
     assert renderer.render(
         "select {{ dbt_utils.region() }}, {{ var('rate') }}, {{ var('flag') }}, {{ var('other', 7) }}"
     ) == ("select 'us', 2, True, 7")
-    # A value given is data: text that looks like a template is not rendered.
-    assert Renderer(tmp_path, {'metadata': {'project_name': 'shop'}}, vars={'region': '{{ 7 * 6 }}'}).render(
-        "{{ var('region') }}"
-    ) == ('{{ 7 * 6 }}')
+    # A value given as a template is dbt's to render: neither its text nor the project's value
+    # stands in for what dbt renders it to.
+    templated = Renderer(tmp_path, {'metadata': {'project_name': 'shop'}}, vars={'region': '{{ 7 * 6 }}'})
+    assert templated.render("{{ var('region') }}") not in ('{{ 7 * 6 }}', 'eu', 'all')
 
 
 _CLAIMS = "{{ config(enabled=var('claims_enabled', false)) }}\n"
@@ -1219,6 +1219,8 @@ def test_a_model_its_config_disables_is_not_read_from_its_files(
         (_CLAIMS, {}, True, ['claims']),
         (_CLAIMS, {'claims_enabled': False}, False, []),
         (_CLAIMS, {'claims_enabled': True}, True, []),
+        # A var given as a template is dbt's to render too.
+        (_CLAIMS, {'claims_enabled': "{{ env_var('CLAIMS') }}"}, True, ['claims']),
         # A macro nothing defines is kept and named, whatever the vars given.
         ('{{ config(enabled=no_such_macro()) }}\n', {'claims_enabled': True}, True, ['claims']),
     ],
@@ -1240,6 +1242,30 @@ def test_a_model_whose_enabled_needs_a_var_given_is_kept_without_it(
     nodes = files_manifest(project, unsure=kept, vars=given)['nodes']
     assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
     assert kept == unsure
+
+
+def test_a_var_given_as_a_template_is_not_known(tmp_path: Path) -> None:
+    """dbt renders the text of a var given with --vars or [dbt] vars as Jinja, as it renders one in
+    dbt_project.yml, so Konstruct's sandbox does not take the template's text for its value: the
+    var is left out of what var() gives, over what dbt_project.yml sets, and named as templated."""
+    from konstruct.inputs.dbt_commit import files_manifest
+    from konstruct.inputs.jinja import project_vars, templated_vars
+
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text(
+        'name: shop\nprofile: shop\nvars: {claims_enabled: false, b: 1}\n'
+    )
+    given = {'claims_enabled': "{{ env_var('CLAIMS') }}", 'a': ['{% if x %}y{% endif %}'], 'c': 2}
+    assert project_vars(tmp_path, 'shop', (), given) == {'b': 1, 'c': 2}
+    assert templated_vars(tmp_path, 'shop', (), given) == {'claims_enabled', 'a'}
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'claims.sql').write_text(_CLAIMS + 'select id from {{ ref("orders") }}')
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    kept: list[str] = []
+    nodes = files_manifest(project, unsure=kept, vars=given)['nodes']
+    assert sorted(k.rsplit('.', 1)[1] for k in nodes) == ['claims', 'orders'] and kept == ['claims']
+    assert sorted(files_manifest(project)['nodes']) == ['model.shop.orders']
 
 
 def test_a_source_reads_the_vars_given(tmp_path: Path) -> None:
