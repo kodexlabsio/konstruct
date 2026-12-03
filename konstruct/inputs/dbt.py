@@ -553,6 +553,9 @@ def record_vars(project: DbtProject, vars: Mapping[str, Any] | None) -> None:
         elif snapshot.private_directory(path.parent):
             record = {'version': 1, 'manifest': manifest, 'invocation_id': current, 'vars': dict(vars)}
             jsonio.write_text(path, jsonio.dumps(record))
+            # Under a umask that lets the group write, made_with would refuse it, and dbt would
+            # run on every build; an existing file keeps its mode when written over, so set it.
+            path.chmod(0o600)
 
 
 def ensure_artefacts(
