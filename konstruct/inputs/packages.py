@@ -148,7 +148,8 @@ def fetch(
 ) -> Iterator[Fetched]:
     """The packages the project at ``project_root`` names, fetched into the user's cache (or, in
     CI or where the cache is not the user's own, into a temporary directory removed when the
-    context ends), with those it needs in turn, unless ``package-lock.yml`` lists them all.
+    context ends, or when :func:`held` ends where one holds it), with those it needs in turn,
+    unless ``package-lock.yml`` lists them all.
 
     Args:
         project_root: The dbt project's directory.
@@ -167,7 +168,37 @@ def fetch(
         )
         found = resolver.resolve(wants, locked)
         found.problems[:0] = problems
+        holder = _HELD[-1] if _HELD else None
+        if holder is not None:
+            holder.fetched[project_root.resolve()] = found
         yield found
+
+
+@dataclass
+class Held:
+    """What the projects' packages fetched while :func:`held` holds them are, by the project's
+    resolved directory."""
+
+    fetched: dict[Path, Fetched] = field(default_factory=dict)
+    scratch: list[Path] = field(default_factory=list)
+
+
+_HELD: list[Held] = []
+
+
+@contextmanager
+def held() -> Iterator[Held]:
+    """Keep what :func:`fetch` fetches in the block until the block ends, rather than until each
+    fetch's own context does, and record it: for a review, which builds the project and then
+    renders its changed models with the same packages."""
+    holder = Held()
+    _HELD.append(holder)
+    try:
+        yield holder
+    finally:
+        _HELD.remove(holder)
+        for scratch in holder.scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 @contextmanager
@@ -180,6 +211,10 @@ def _store() -> Iterator[Path]:
         yield cache
         return
     scratch = Path(tempfile.mkdtemp(prefix='konstruct-packages-'))
+    if _HELD:
+        _HELD[-1].scratch.append(scratch)
+        yield scratch
+        return
     try:
         yield scratch
     finally:
@@ -761,9 +796,11 @@ __all__ = [
     'MAX_TOTAL',
     'TIMEOUT',
     'Fetched',
+    'Held',
     'Package',
     'choose',
     'fetch',
     'files_of',
+    'held',
     'needed',
 ]

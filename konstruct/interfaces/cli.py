@@ -994,6 +994,7 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
     from konstruct.analysis.diff import DiffError
     from konstruct.analysis.review import review
     from konstruct.engine.config import load_config
+    from konstruct.inputs import packages
     from konstruct.interfaces import github, pull_request
 
     pull = pull_request.parse(args.pull_request)
@@ -1034,6 +1035,8 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
                 max_size=args.max_size or pull_request.MAX_SIZE,
                 timeout=timeout,
             ) as fetched,
+            # The packages the build fetches are kept until the review has rendered both sides.
+            packages.held() as held,
         ):
             for other in fetched.others:
                 console.info(f'{pull.name} also changes SQL in {other}; review it with --project-dir {other}')
@@ -1048,7 +1051,12 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
                 )
             with console.progress(f'Comparing the meaning with {fetched.base[:7]}'):
                 result = review(
-                    project.graph, project.root, base=fetched.base, head=fetched.head, cache=False
+                    project.graph,
+                    project.root,
+                    base=fetched.base,
+                    head=fetched.head,
+                    cache=False,
+                    packages={root: found.packages for root, found in held.fetched.items()},
                 )
             _reviewed(console, result, args)
     except (pull_request.FetchError, DiffError) as error:
