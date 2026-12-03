@@ -253,7 +253,7 @@ def _built(
 
     graph = result.graph
     findings = analyse(graph)
-    leads = top_findings(graph, result.outputs[0].parent, root)
+    leads = result.findings or top_findings(graph, result.outputs[0].parent, root)
     if repository is not None:
         _point_at(leads, result.outputs[0])
     stats = graph.stats()
@@ -272,6 +272,8 @@ def _built(
             'warnings': graph.warnings,
             'findings': [f.to_dict() for f in leads.findings],
         }
+        if leads.next is not None:
+            summary['next'] = leads.next.to_dict()
         if repository is not None:
             summary['repository'] = repository
         console.print(json.dumps(summary, indent=2))
@@ -287,7 +289,7 @@ def _point_at(leads: Any, graph: Path) -> None:
 
     commands = next(a for a in parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
     option = f' --graph {shlex.quote(_relative(graph))}'
-    for finding in leads.findings:
+    for finding in [*leads.findings, *([leads.next] if leads.next is not None else [])]:
         words = finding.command.split()
         command = commands.get(words[1]) if len(words) > 1 and words[0] == 'konstruct' else None
         if command is not None and any('--graph' in a.option_strings for a in command._actions):

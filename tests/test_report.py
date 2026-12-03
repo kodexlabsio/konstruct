@@ -203,3 +203,32 @@ def test_a_listed_warning_is_kept_whole_and_cannot_start_a_block() -> None:
         ('- x', '- \\- x'),
     ]:
         assert _listed(text) == item
+
+
+def test_the_report_opens_with_the_findings_and_shows_only_what_was_read() -> None:
+    """REPORT.md leads with what the graph holds, as the build's findings say it, lists only the
+    inputs the build found, and has no section on the warehouse when it read none."""
+    g = graph()
+    g.meta['inputs'] = {'dbt_projects': 1, 'warehouses': 0, 'definitions': 0}
+    for node in g.nodes.values():
+        node.attrs.pop('in_warehouse', None)
+    text = render(g)
+    head, rest = text.split('\n## Summary\n')
+    assert '\n## Findings\n' in head
+    assert (
+        '- **read**: tested.id is read directly by 1 column, as much as any other column; see what reads '
+        'it: `konstruct impact tested.id --depth 1`'
+    ) in head
+    assert '| dbt projects | 1 |' in rest and '| 0 |' not in rest
+    assert 'missing from the warehouse' not in text
+    assert '\n## Documented columns missing from the warehouse\n' in render(graph())
+
+
+def test_a_name_in_the_findings_cannot_start_a_line_of_the_report() -> None:
+    g = graph()
+    model = g.nodes['model.p.tested']
+    planted = g.add_column(model, 'x\n## Planted')
+    for name in ('one', 'two'):
+        g.add_edge(g.add_column(g.nodes['model.p.untested'], name).id, planted.id, 'derived_from')
+    head = render(g).split('\n## Summary\n')[0]
+    assert '\n## Planted' not in head and '- **reach**: a change to tested.x ## Planted reaches' in head

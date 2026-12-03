@@ -47,6 +47,9 @@ Built dbt-labs/jaffle-shop at 5beb145
 
 Findings
   reach  a change to ecom.raw_products.type reaches 12 columns and 4 relations; see everything downstream: `konstruct impact ecom.raw_products.type --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
+  read   stg_orders.order_id is read directly by 1 column and by 2 relations that join or filter on it, as much as any other column; see what reads it: `konstruct impact stg_orders.order_id --depth 1 --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
+  gap    metricflow_time_spine.date_day, a column of a model, has no upstream column; see what is known of it: `konstruct explain metricflow_time_spine.date_day --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
+  next   graph.html draws the graph and its column lineage; open it: `konstruct open --graph konstruct-out/dbt-labs-jaffle-shop/graph.json`
 ```
 
 The outputs are in `konstruct-out/OWNER-REPO/` in the current directory: open `graph.html` in a browser and read `BRIEF.md`, the project's business definitions as a coding agent would get them. Query the graph with `--graph`, as the commands of the findings do; a command that runs the project, such as `konstruct verify`, needs a clone of the repository.
@@ -116,20 +119,24 @@ Findings
   conflict  orders.amount is 'Order amount' in definitions.yml, and finance_orders.order_value, named like it, computes it another way: finance_orders.order_value counts only the rows where stg_orders.status NOT IN ('returned', 'return_pending'); compare them on the data: `konstruct verify --conflicts`
   claim     the lineage claims 40 column edges, none yet checked against the data; check each one by rerunning the models: `konstruct verify`
   reach     a change to raw_payments.amount reaches 1 exposure (customer_dashboard), 9 columns and 5 relations; see everything downstream: `konstruct impact raw_payments.amount`
+  read      stg_payments.amount is read directly by 7 columns, more than any other column; see what reads it: `konstruct impact stg_payments.amount --depth 1`
+  next      graph.html draws the graph and its column lineage; open it: `konstruct open`
 ```
 
 ## First Findings
 
-A build ends with up to six findings, each one line that says what was found and the command that shows more:
+A build ends with up to six findings, each one line that says what was found and the command that shows more, and REPORT.md opens with the same lines:
 
 - **conflict:** up to three pairs of columns that the project's own terms say hold one number and that compute it in two ways, the most consequential first, each with a sentence that explains the difference (see [Finding Conflicting Definitions](guide/conflicts.md)). A metric of the project's dbt semantic layer against a model's column named like it that likely computes it another way comes first, in one sentence of what the SQL of each shows (the metric, its file, the column and what each does that the other does not), with `konstruct verify --conflicts` to check whether the numbers differ on the data, an aggregation that differs (a `SUM` against a `MAX`) before a filter (see [dbt's Semantic Layer](guide/definitions.md#dbts-semantic-layer)). Both columns are bound to the term in `definitions.yml` (or a vocabulary), or one is bound to it and the other, bound to no term of its own, is named like the term or one of its synonyms and is a likely measure conflict with it (`confident` in `konstruct conflicts --json`): a roll-up, a running total, a subset or a count named for a synonym is not one. A pair that only a name links is never one: in public projects such pairs are rarely two definitions of one number, and most differ on purpose, by grain or segment; `konstruct conflicts` lists them. Once `konstruct verify --conflicts` has run the pair on the data, the line says how the two differ there, by the key both share, and gives the `verify --why` command for the row that differs most (see [Conflicts on the Data](guide/verify.md#conflicts-on-the-data)).
 - **definition:** an approved term in `definitions.yml` that names a column no model or table builds any more, a metric or measure of the project's dbt semantic layer whose `expr` reads a column its model does not have, or a column `konstruct.lock` pins that changed since it was locked. There is none when a dbt project was found but not read (it is not trusted, or `--no-dbt` was given and it has no manifest), as the graph then lacks its models.
 - **claim:** what the last `konstruct verify` found the lineage or the ontology claims wrongly (an influence the lineage does not record, a key that repeats, a relationship with values its key lacks), or, where a warehouse the build read holds the models and verify has not run, that the lineage is unchecked. Seeds alone are not enough for `konstruct verify`, which reruns each model on its own inputs; run `dbt build` first.
 - **reach:** the project's own column whose change reaches the most exposures and dashboards, and then the most of the project's own columns. Models of installed dbt packages, such as elementary or dbt_project_evaluator, are left out of the choice. What it reaches is counted as `konstruct impact` counts it: every column and exposure downstream, and every relation, those that only join or filter on it included.
+- **read:** the column read most directly, by the columns derived from it and the relations that join or filter on it, as REPORT.md's Most used columns counts them, with `konstruct impact --depth 1` to list them. There is none when it is the column the reach names.
+- **gap:** the columns of models and built tables with no upstream column (a constant, a column the model's YAML documents that its SQL does not select, or SQL Konstruct could not resolve), as REPORT.md's Columns with no lineage lists them.
 
-Each kind but `conflict` gives at most one finding. A finding that cannot be made, such as one from a `verify.json` or `conflict_data.json` this Konstruct cannot read, is left out with a note under the findings; it never fails the build.
+Each kind but `conflict` gives at most one finding. After them, `next` gives one command to run next, `konstruct open` for graph.html, unless the graph is empty or the build wrote no graph.html. A finding that cannot be made, such as one from a `verify.json` or `conflict_data.json` this Konstruct cannot read, is left out with a note under the findings; it never fails the build.
 
-The findings read only the graph and what earlier `verify` runs wrote beside it, never the warehouse, so a project with no `definitions.yml` and no warehouse still gets the reach. The explanation of a conflict comes from the SQL alone; how the two differ on the data is added once `verify --conflicts` can run them, on the warehouse or on the seeds. `--json` lists them under `findings`, and `Project.findings()` returns them.
+The findings read only the graph and what earlier `verify` runs wrote beside it, never the warehouse, so a project with no `definitions.yml` and no warehouse still gets the reach, the column read most and the columns with no lineage. The explanation of a conflict comes from the SQL alone; how the two differ on the data is added once `verify --conflicts` can run them, on the warehouse or on the seeds. `--json` lists them under `findings` and the command to run next under `next`, and `Project.findings()` returns them.
 
 ```text
 $ konstruct verify --conflicts

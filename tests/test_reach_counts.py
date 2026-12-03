@@ -1,5 +1,6 @@
 """Every surface that counts what a change to a column reaches counts it alike: the reach finding
-`konstruct build` ends with, `konstruct impact` as text and as JSON, and the MCP impact tool."""
+`konstruct build` ends with and REPORT.md opens with, `konstruct impact` as text and as JSON, and
+the MCP impact tool."""
 
 from __future__ import annotations
 
@@ -76,6 +77,8 @@ def test_every_surface_counts_a_columns_reach_alike(
     reach = next(line for line in capsys.readouterr().out.splitlines() if line.startswith('  reach '))
     subject = re.search(r'a change to (\S+) reaches', reach)
     assert subject is not None
+    report = (jaffle_built_graph / 'konstruct-out' / 'REPORT.md').read_text()
+    assert f'- **reach**: {reach.split(None, 1)[1]}\n' in report
     refs = tuple(dict.fromkeys((subject[1], *COLUMNS)))
     answers = tool(jaffle_built_graph, refs)
     for ref in refs:

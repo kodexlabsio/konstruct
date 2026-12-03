@@ -1894,17 +1894,19 @@ def build_lines(
         )
         lines.append(Text(' ' * (width + 4), (f'and {len(warnings) - 5} more{where}', 'dim')))
     lines += pairs(style, [('wrote', wrote)], width=width)
-    if findings is not None and (findings.findings or findings.notes):
+    if findings is not None and (findings.findings or findings.notes or findings.next):
         lines += [blank(), *findings_lines(findings, style)]
     return lines
 
 
 def findings_lines(result: TopFindings, style: Style) -> Lines:
-    """The findings a build ends with, each one line with the command that shows more."""
-    if not result.findings and not result.notes:
+    """The findings a build ends with, each one line with the command that shows more, and then
+    the one command to run next."""
+    if not result.findings and not result.notes and result.next is None:
         return []
     lines = [section('Findings')]
-    lines += pairs(style, [(f.kind, _commands(printable(f.line()))) for f in result.findings])
+    shown = [*result.findings, *([result.next] if result.next is not None else [])]
+    lines += pairs(style, [(f.kind, _commands(printable(f.line()))) for f in shown])
     for note in result.notes:
         lines += paragraph(style, Text((printable(note), 'dim')), indent=2)
     return lines

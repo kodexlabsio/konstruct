@@ -987,6 +987,7 @@ EMPTY: dict[str, str] = {
     'json query .definitions[].lacking': 'the same field as define .terms[].lacking',
     'json graph.json .meta.watched_siblings[].exclude': "the projects' konstruct.toml sets no exclude patterns; "
     'each is a string (tests/test_build.py)',
+    'json build .next.subjects': 'the command to run next opens graph.html, which is no column, relation or term',
 }
 # Fields the projects only ever fill with null, each with why; every other field must show the
 # type it holds, or a change to that type would pass.

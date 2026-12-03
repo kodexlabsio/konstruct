@@ -63,10 +63,14 @@ def test_with_no_warehouse_and_no_definitions_the_findings_are_static(tmp_path: 
     project.build()
     assert len(project.conflicts().conflicts) == 1
     found = kinds(findings(project))
-    assert set(found) == {'reach'}
+    assert set(found) == {'reach', 'read'}
     assert found['reach'] == (
         'a change to orders.amount reaches 2 columns and 2 relations; see everything downstream: '
         '`konstruct impact orders.amount`'
+    )
+    assert found['read'] == (
+        'orders.customer_id is read directly by 2 columns and by 2 relations that join or filter on it, '
+        'more than any other column; see what reads it: `konstruct impact orders.customer_id --depth 1`'
     )
     (tmp_path / 'definitions.yml').write_text(REVENUE)
     project.build()
@@ -235,7 +239,7 @@ def test_with_a_warehouse_the_findings_lead_to_the_data(tmp_path: Path) -> None:
         'the lineage claims 4 column edges, none yet checked against the data; check each one by '
         'rerunning the models: `konstruct verify`'
     )
-    assert list(found) == ['conflict', 'claim', 'reach']
+    assert list(found) == ['conflict', 'claim', 'reach', 'read']
 
 
 def test_after_verify_conflicts_the_conflict_says_how_the_two_differ_on_the_data(tmp_path: Path) -> None:
@@ -368,7 +372,9 @@ def test_a_verify_report_of_the_wrong_shape_is_passed_over(tmp_path: Path, repor
     (project.out_dir / 'verify.json').write_text(report if isinstance(report, str) else json.dumps(report))
     result = findings(project)
     # A report of the wrong shape says nothing; one that cannot be read at all is as none.
-    expected = ['conflict', 'claim', 'reach'] if isinstance(report, str) else ['conflict', 'reach']
+    expected = (
+        ['conflict', 'claim', 'reach', 'read'] if isinstance(report, str) else ['conflict', 'reach', 'read']
+    )
     assert [f.kind for f in result.findings] == expected and not result.notes
     assert project.findings().to_dict() == result.to_dict()
 
@@ -456,12 +462,81 @@ def test_a_pinned_column_that_changed_is_a_definition_finding(repositories: tupl
     assert 'definition' not in kinds(top_findings(build(marketing), None, marketing))
 
 
+@pytest.mark.dbt
+def test_a_first_build_with_no_terms_shows_what_the_lineage_holds(
+    jaffle: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Acceptance: a first build of a dbt project with no definitions.yml, no business terms and
+    no trust leads with what its lineage holds, each with the command that shows more: the widest
+    reach, the column read most, the columns with no lineage, and then one command to run next.
+    REPORT.md opens with the same lines, and lists no input the build found none of."""
+    (jaffle / 'definitions.yml').unlink()
+    assert main(['--no-color', 'build', str(jaffle)]) == 0
+    shown = capsys.readouterr().out.split('\nFindings\n')[1].splitlines()
+    found = dict(line.split(None, 1) for line in shown)
+    # The example's warehouse is there to check the lineage against, so the claim leads.
+    assert list(found) == ['claim', 'reach', 'read', 'gap', 'next']
+    assert found['reach'].startswith('a change to raw_payments.amount reaches 1 exposure')
+    assert found['read'] == (
+        'stg_payments.amount is read directly by 7 columns, more than any other column; see what reads '
+        'it: `konstruct impact stg_payments.amount --depth 1`'
+    )
+    assert found['gap'] == (
+        'customers.total_order_amount, a column of a model, has no upstream column; see what is known '
+        'of it: `konstruct explain customers.total_order_amount`'
+    )
+    assert found['next'] == 'graph.html draws the graph and its column lineage; open it: `konstruct open`'
+    assert not any(word in line for line in shown for word in ('term', 'definition', 'conflict'))
+    report = (jaffle / 'konstruct-out' / 'REPORT.md').read_text()
+    head = report.split('\n## Summary\n')[0]
+    assert '\n## Findings\n' in head
+    assert all(f'- **{kind}**: {line}' in head for kind, line in found.items())
+    assert '| 0 |' not in report
+    assert main(['build', str(jaffle), '--json']) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [f['kind'] for f in data['findings']] == ['claim', 'reach', 'read', 'gap']
+    assert data['next']['command'] == 'konstruct open'
+
+
+def test_the_column_read_most_counts_the_joins_on_it_and_is_not_the_reach(tmp_path: Path) -> None:
+    """The column read most is counted as REPORT.md's Most used columns counts it: the columns
+    derived from it and the relations that join or filter on it. It is no finding when it is the
+    column the reach names."""
+    from konstruct.analysis.findings import _most_read
+    from konstruct.core.graph import Graph, Node
+
+    graph = Graph()
+
+    def column(relation: str, name: str) -> Node:
+        node = graph.nodes.get(f'model.shop.{relation}') or graph.add_node(
+            Node(f'model.shop.{relation}', 'model', relation, relation=f'db.s.{relation}')
+        )
+        return graph.add_column(node, name)
+
+    key = column('stg_orders', 'order_id')
+    for name in ('orders', 'returns'):
+        graph.add_edge(column(name, 'order_id').id, key.id, 'derived_from')
+    for name in ('payments', 'refunds', 'shipments'):
+        column(name, 'id')
+        graph.add_edge(key.id, f'model.shop.{name}', 'feeds', role='reference')
+    amount = column('stg_orders', 'amount')
+    for name in ('a', 'b', 'c', 'd'):
+        graph.add_edge(column(name, 'amount').id, amount.id, 'derived_from')
+    finding = _most_read(graph, set())
+    assert finding is not None and finding.subjects == ['stg_orders.order_id']
+    assert finding.text == (
+        'stg_orders.order_id is read directly by 2 columns and by 3 relations that join or filter on it, '
+        'more than any other column'
+    )
+    assert _most_read(graph, {'stg_orders.order_id'}) is None
+
+
 def test_an_empty_project_has_no_findings(tmp_path: Path) -> None:
     project = Project(tmp_path)
     project.build()
     result = findings(project)
     assert result.findings == [] and result.summary() == 'Nothing in the graph stands out yet.'
-    assert str(result) == ''
+    assert result.next is None and str(result) == ''
 
 
 def test_the_limit_keeps_the_first(tmp_path: Path) -> None:
@@ -484,7 +559,7 @@ def test_the_build_ends_with_the_findings(tmp_path: Path, capsys: pytest.Capture
     assert '`konstruct verify --conflicts`' in out
     assert main(['build', str(root), '--json']) == 0
     data = json.loads(capsys.readouterr().out)
-    assert [f['kind'] for f in data['findings']] == ['conflict', 'claim', 'reach']
+    assert [f['kind'] for f in data['findings']] == ['conflict', 'claim', 'reach', 'read']
 
 
 @pytest.mark.dbt
@@ -746,7 +821,9 @@ def test_an_error_in_the_findings_never_fails_the_build(
     assert 'the reach findings could not be made: RuntimeError: boom' in out
     assert '\nFindings\n  conflict  finance.revenue and sales.revenue' in out
     result = Project(tmp_path).findings()
-    assert [f.kind for f in result.findings] == ['conflict'] and 'RuntimeError: boom' in result.notes[0]
+    assert [f.kind for f in result.findings] == ['conflict', 'read'] and 'RuntimeError: boom' in result.notes[
+        0
+    ]
 
 
 @pytest.mark.parametrize(
