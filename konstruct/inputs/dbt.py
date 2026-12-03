@@ -219,9 +219,10 @@ def target_name(project: DbtProject, configured: str | None = None) -> str:
 def built_vars(graph: Graph | None) -> dict[str, Any]:
     """The vars a graph's build was given (``meta.dbt_vars``: ``--vars``, not ``[dbt] vars``),
     which a reading of the project at another commit puts over that commit's own ``[dbt] vars``,
-    as the build put them over the working tree's, so that both sides of a change read alike. A graph.json the repository commits is the
-    repository's to write, so vars it records that ``--vars`` would refuse
-    (:func:`konstruct.engine.config.bounded_vars`) are left out, with a warning."""
+    as the build put them over the working tree's, so that both sides of a change read alike. A
+    graph.json the repository commits is the repository's to write, so vars it records that
+    ``--vars`` would refuse (:func:`konstruct.engine.config.bounded_vars`) are left out, with a
+    warning."""
     from konstruct.engine.config import ConfigError, bounded_vars
 
     found = graph.meta.get('dbt_vars') if graph is not None else None
