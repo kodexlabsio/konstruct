@@ -331,7 +331,7 @@ def _wanted(directory: Path, *, lock: bool) -> tuple[list[_Want], list[str], boo
         try:
             data = yamlio.read(directory / name)
         except (OSError, yaml.YAMLError) as error:
-            return [], [f'{name} could not be read: {error}'], False
+            return [], [f'{name} could not be read: {_unreadable(error)}'], False
         entries = data.get('packages') if isinstance(data, dict) else None
         if not isinstance(entries, list):
             continue
@@ -386,6 +386,19 @@ def _want(entry: Any, directory: Path) -> _Want | str | None:
         if kind in entry:
             return f'{_plain(_shown(str(entry[kind])))} is a {kind} package, which is not fetched'
     return None
+
+
+def _unreadable(error: Exception) -> str:
+    """Why a file could not be read, on one line: what YAML found wrong and where, rather than
+    PyYAML's lines, or the system's reason, rather than its message with the path."""
+    mark = getattr(error, 'problem_mark', None)
+    if isinstance(error, OSError):
+        reason = str(error.strerror or error)
+    else:
+        reason = str(getattr(error, 'problem', None) or 'it is not valid YAML')
+        if mark is not None:
+            reason += f' (line {mark.line + 1}, column {mark.column + 1})'
+    return _plain(reason)
 
 
 def _templated(value: Any) -> bool:
@@ -810,7 +823,7 @@ def _macro_folders(top: Path) -> list[str]:
     try:
         config = yamlio.read(top / 'dbt_project.yml')
     except (OSError, yaml.YAMLError) as error:
-        raise _Problem(f'its dbt_project.yml could not be read: {error}') from None
+        raise _Problem(f'its dbt_project.yml could not be read: {_unreadable(error)}') from None
     given = config.get('macro-paths') if isinstance(config, dict) else None
     folders = given if isinstance(given, list) and given else ['macros']
     found = []
