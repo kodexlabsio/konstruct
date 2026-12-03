@@ -665,10 +665,11 @@ pub fn lenient_call(args: &[Value], kwargs: &Kwargs) -> Value {
 }
 
 /// A call of what is not defined: [`lenient_call`], or an error in a strict render.
-fn lenient(interp: &Interp, args: &[Value], kwargs: &Kwargs) -> Result<Value, Error> {
+fn lenient(interp: &mut Interp, args: &[Value], kwargs: &Kwargs) -> Result<Value, Error> {
     if interp.strict() {
         return Err(type_error("an undefined value is called"));
     }
+    interp.guesses += 1;
     Ok(lenient_call(args, kwargs))
 }
 

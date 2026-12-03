@@ -143,9 +143,17 @@ impl Target {
     }
 }
 
+/// The adapter's type when neither a manifest nor the caller names it: dispatch then finds the
+/// `default__` macros, and what a template asks of the type is a guess.
+pub(crate) const UNKNOWN_ADAPTER: &str = "default";
+
 impl Object for Target {
     fn type_name(&self) -> &'static str {
         "dict"
+    }
+
+    fn unknown(&self, name: &str) -> bool {
+        name == "type" && self.kind == UNKNOWN_ADAPTER
     }
 
     fn attr(&self, name: &str) -> Option<Value> {
@@ -301,15 +309,24 @@ impl Object for Adapter {
         (name == "type_").then(|| Value::from(self.kind.as_str()))
     }
 
+    fn unknown(&self, name: &str) -> bool {
+        name == "type_" && self.kind == UNKNOWN_ADAPTER
+    }
+
     fn method(
         &self,
-        _: &mut dyn Callable,
+        call: &mut dyn Callable,
         name: &str,
         args: &[Value],
         kwargs: &Kwargs,
     ) -> Option<Result<Value, Error>> {
         Some(match name {
-            "type" => bind("type", &[], 0, args, kwargs).map(|_| Value::from(self.kind.as_str())),
+            "type" => bind("type", &[], 0, args, kwargs).map(|_| {
+                if self.kind == UNKNOWN_ADAPTER {
+                    call.guess();
+                }
+                Value::from(self.kind.as_str())
+            }),
             "quote" => bind("quote", &["identifier"], 1, args, kwargs).map(|bound| {
                 Value::from(format!(
                     "\"{}\"",
@@ -575,11 +592,15 @@ impl Renderer {
         );
         add(
             "var",
-            native("var", move |_, args, kwargs| {
+            native("var", move |call, args, kwargs| {
                 let bound = bind("var", &["name", "default"], 1, args, kwargs)?;
                 let known = bound[0]
                     .and_then(Value::as_str)
                     .and_then(|name| variables.get(name));
+                // dbt fails on a var with no value and no default; here it is none, a guess.
+                if known.is_none() && bound[1].is_none() {
+                    call.guess();
+                }
                 Ok(known
                     .cloned()
                     .or_else(|| bound[1].cloned())
@@ -596,8 +617,12 @@ impl Renderer {
         );
         add(
             "env_var",
-            native("env_var", |_, args, kwargs| {
+            native("env_var", |call, args, kwargs| {
                 let bound = bind("env_var", &["name", "default"], 1, args, kwargs)?;
+                // The environment is never read: without a default, its value is a guess.
+                if bound[1].is_none() {
+                    call.guess();
+                }
                 Ok(bound[1].cloned().unwrap_or_else(|| Value::from("")))
             }),
         );
@@ -736,8 +761,18 @@ impl Renderer {
     }
 
     pub fn render(&self, sql: &str) -> Result<String, Error> {
+        self.render_guessed(sql).map(|(text, _)| text)
+    }
+
+    /// The rendered text, and how many times the render stood in for what it does not know: a
+    /// name, attribute or macro nothing defines, a `var` with no value and no default, an
+    /// `env_var` with no default, or the type of an adapter no one named. With none, the text is
+    /// what dbt renders from the same vars and target.
+    pub fn render_guessed(&self, sql: &str) -> Result<(String, usize), Error> {
         let body = parse(sql)?;
         let scope = Scope::root();
-        Interp::new(Rc::clone(&self.host), Rc::clone(&self.budget)).run(&body, &scope)
+        let mut interp = Interp::new(Rc::clone(&self.host), Rc::clone(&self.budget));
+        let text = interp.run(&body, &scope)?;
+        Ok((text, interp.guesses))
     }
 }

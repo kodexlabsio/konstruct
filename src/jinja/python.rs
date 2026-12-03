@@ -8,7 +8,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use super::dbt::{Macros, Renderer as Engine, Tables};
+use super::dbt::{Macros, Renderer as Engine, Tables, UNKNOWN_ADAPTER};
 use super::value::Value;
 
 /// The `.sql` files under `base`, in the order `sorted(base.rglob('*.sql'))` has them.
@@ -332,7 +332,7 @@ impl Renderer {
             let adapter_type = adapter_type
                 .filter(|text| !text.is_empty())
                 .or_else(|| from_metadata("adapter_type"))
-                .unwrap_or_else(|| "default".to_string());
+                .unwrap_or_else(|| UNKNOWN_ADAPTER.to_string());
             let packages = package_macros(py, &project_root, packages, keep.as_ref())?;
             let bases = macro_paths.unwrap_or_else(|| vec![project_root.join("macros")]);
             let macros = Macros {
@@ -375,6 +375,19 @@ impl Renderer {
         guarded(|| {
             self.engine
                 .render(sql)
+                .map_err(|error| PyValueError::new_err(error.to_string()))
+        })
+    }
+
+    /// The SQL rendered, and whether the render knew every value it used: False when it stood in
+    /// for a name, attribute or macro nothing defines, a `var` with no value and no default, an
+    /// `env_var` with no default, or the type of an adapter no one named. Raises ``ValueError`` as
+    /// :meth:`render` does.
+    fn render_known(&self, sql: &str) -> PyResult<(String, bool)> {
+        guarded(|| {
+            self.engine
+                .render_guessed(sql)
+                .map(|(text, guesses)| (text, guesses == 0))
                 .map_err(|error| PyValueError::new_err(error.to_string()))
         })
     }
