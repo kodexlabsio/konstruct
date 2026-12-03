@@ -118,7 +118,7 @@ It prints the review as above, in any `--format`, with `--json-file` and `--comm
 
 - **The base** is the merge base of the head with the pull request's base branch, which GitHub's REST API names, with the token in `GITHUB_TOKEN` when it is set. When the API cannot be reached, the base branch is the repository's default branch. A pull request that was merged with a merge commit is compared with the base branch as it was when it merged.
 - **The dbt project** is the one whose SQL files the pull request changes most. `--project-dir DIR` picks another, by its directory in the repository, and Konstruct names the other projects whose SQL the pull request changes.
-- **Limits.** `--max-size MB` (default 500) bounds the temporary clone on disk and `--timeout SECONDS` (default 600) the time fetching takes; reaching either stops the review with a message naming the option to raise.
+- **Limits.** `--max-size MB` (default 500) bounds the temporary clone on disk and `--timeout SECONDS` (default 600) the time fetching, building and reviewing take together; reaching either stops the review with a message naming the option to raise.
 
 A private repository, a pull request that does not exist, a repository with no `dbt_project.yml` and a pull request that changes no SQL file each end with a message and exit status 1. For a private repository, clone it and run `konstruct review --base` in the clone.
 
