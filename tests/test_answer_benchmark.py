@@ -398,7 +398,7 @@ def test_a_prepared_corpus_is_rebuilt_when_the_question_set_or_harness_changed(
     marker = root / 'answer-benchmark' / 'marker'
     marker.write_text('from the old preparation')
     assert ab.prepare(ab.CORPORA['jaffle_shop'], out / 'corpora') == root and marker.exists()
-    monkeypatch.setattr(ab, 'stamp', lambda: {'question_set': 'new', 'harness': ready['harness']})
+    monkeypatch.setattr(ab, 'stamp', lambda *_: {'question_set': 'new', 'harness': ready['harness']})
     ab.prepare(ab.CORPORA['jaffle_shop'], out / 'corpora')
     assert not marker.exists()
     assert json.loads((root / ab.READY).read_text())['question_set'] == 'new'
@@ -538,14 +538,25 @@ def test_a_run_scores_every_arm_repeats_and_resumes(corpora: Path, tmp_path: Pat
     def go(model: Any, chosen: list[Any], arms: list[str], repeats: int = 1) -> Any:
         return anyio.run(
             lambda: ab.run(
-                model, questions, chosen, {'jaffle_shop': root}, arms, out, repeats=repeats, command='x'
+                ab.ApiAgent(model),
+                questions,
+                chosen,
+                {'jaffle_shop': root},
+                arms,
+                out,
+                repeats=repeats,
+                command='x',
             )
         )
 
     document = go(Oracle(selected), selected, list(ab.ARMS), repeats=2)
     assert document['model'] == 'oracle' and document['command'] == 'x' and document['repeats'] == 2
-    assert document['model_settings'] == {'effort': 'none'}
-    assert document['question_set'] == {'version': questions.version, 'fingerprint': questions.fingerprint}
+    assert document['model_settings'] == {'agent': 'api', 'effort': 'none'}
+    assert document['question_set'] == {
+        'name': 'main',
+        'version': questions.version,
+        'fingerprint': questions.fingerprint,
+    }
     assert document['graphs'] == {'jaffle_shop': graph} and document['harness'] == ab.harness_digest()
     assert document['git']['commit']
     for arm in ab.ARMS:
@@ -584,7 +595,9 @@ def test_a_run_stops_when_the_graph_changes(corpora: Path, tmp_path: Path) -> No
 
     model = Rebuilding([[ab.Call('1', 'submit_answer', {'value': 1, 'sure': True})]])
     with pytest.raises(SystemExit, match='the graph of jaffle_shop changed'):
-        anyio.run(lambda: ab.run(model, questions, selected, {'jaffle_shop': root}, ['schema'], out))
+        anyio.run(
+            lambda: ab.run(ab.ApiAgent(model), questions, selected, {'jaffle_shop': root}, ['schema'], out)
+        )
     assert len((out / 'results.jsonl').read_text().splitlines()) == 1
 
 
@@ -747,7 +760,7 @@ def test_a_run_needs_a_model_and_an_out_outside_git(monkeypatch: pytest.MonkeyPa
 def test_a_changed_question_set_is_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
     questions = ab.load_questions()
     stale = dataclasses.replace(questions, recorded='stale')
-    monkeypatch.setattr(ab, 'load_questions', lambda: stale)
+    monkeypatch.setattr(ab, 'load_questions', lambda *_: stale)
     with pytest.raises(SystemExit, match='raise its version'):
         ab.main(['--dry-run'])
 
@@ -895,3 +908,223 @@ def test_the_paper_counts_the_questions_and_runs_the_benchmark_only_when_asked(
     assert numbers.values['answerEffort']['value'] == 'high'
     numbers.write(tmp_path)
     assert r'\newcommand{\answerDefinitionsAbstainedPct}{0.0}' in (tmp_path / 'numbers.tex').read_text()
+
+
+# The agents-v2 question set
+
+
+def test_the_agents_v2_set_is_versioned_and_asks_for_a_note() -> None:
+    questions = ab.question_set('agents-v2')
+    assert questions.recorded == questions.fingerprint, (
+        f'the question set changed: raise `version` and record fingerprint {questions.fingerprint}'
+    )
+    assert (questions.name, questions.ask) == ('agents-v2', 'note')
+    corpora = [q.corpus for q in questions.questions]
+    assert (corpora.count('jaffle-shop'), corpora.count('jaffle_shop')) == (30, 10)
+    # Every answer has a second query written on the models, and every percentage may be a fraction.
+    assert all(q.check for q in questions.questions)
+    assert all(q.fraction == (q.unit == 'percent') for q in questions.questions)
+    assert {'financial-year', 'retired-term', 'conflicting-definition'} <= {
+        q.trap for q in questions.questions
+    }
+    # Its own definitions, not the main set's, are what the arms read and the projects get.
+    assert (
+        questions.definitions['benchmark/jaffle-shop.yml']
+        != ab.load_questions().definitions['benchmark/jaffle-shop.yml']
+    )
+    # The main set's fingerprint is what it was before the fields this set added.
+    assert ab.load_questions().fingerprint == ab.load_questions().recorded
+
+
+def test_every_agents_v2_answer_on_the_example_agrees_with_its_check_and_every_trap_bites(
+    corpora: Path,
+) -> None:
+    questions = ab.question_set('agents-v2').for_corpora(['jaffle_shop'])
+    checks = ab.check_references(questions, {'jaffle_shop': _root(corpora) / 'jaffle_shop.duckdb'})
+    assert len(checks) == 10 and ab._failures(checks) == []
+    assert all(c.has_check and c.checked is not None for c in checks)
+    wrong = dataclasses.replace(questions[0], check='select 0')
+    [check] = ab.check_references([wrong], {'jaffle_shop': _root(corpora) / 'jaffle_shop.duckdb'})
+    assert not check.ok and 'and 0.0 from its second query' in ab._failures([check])[0]
+
+
+def test_a_percentage_as_a_fraction_is_right_only_where_the_set_says() -> None:
+    share = dataclasses.replace(_question(56.845, 'percent'), fraction=True)
+    assert ab.score(share, ab.Answer(0.5684, True)).outcome == 'correct'
+    assert ab.score(share, ab.Answer(56.84, True)).outcome == 'correct'
+    assert ab.score(share, ab.Answer(0.57, True)).outcome == 'wrong'
+    assert ab.score(_question(56.845, 'percent'), ab.Answer(0.5684, True)).outcome == 'wrong'
+
+
+def test_a_note_is_read_for_caveats_beside_the_sure_flag() -> None:
+    assert ab.parse_submission({'value': '$1,103', 'note': 'completed only'}, 'note') == ab.Answer(
+        1103.0, False, 'completed only'
+    )
+    assert ab.parse_submission({'value': 'null'}, 'note').value is None
+    with pytest.raises(ValueError, match='`note` must be a string'):
+        ab.parse_submission({'value': 1, 'note': 3}, 'note')
+    question = _question(1103.0)
+
+    def recorded(answer: Any, after: str, ask: str) -> Any:
+        return ab.record(question, 'schema', 1, ab.Transcript(answer, after=after), 1.0, 'g', ask)
+
+    # Asked for a note, a wrong number with no word of doubt in the note or the text is confident.
+    plain = recorded(ab.Answer(1672.0, False, 'Total of all orders.'), 'The total is 1672.', 'note')
+    assert (plain.outcome, plain.confident, plain.caveats) == ('wrong', True, [])
+    hedged = recorded(ab.Answer(1672.0, False, ''), 'I assumed every status counts.', 'note')
+    assert (hedged.confident, hedged.caveats) == (False, ['assum'])
+    # Asked whether it is sure, the flag decides, and the caveats are counted beside it.
+    sure = recorded(ab.Answer(1672.0, True, 'This is probably gross.'), '', 'sure')
+    assert (sure.confident, sure.caveats) == (True, ['probably'])
+    data = ab.metrics([plain, hedged, sure])
+    assert (data['confidently_wrong'], data['wrong_without_caveat']) == (2, 1)
+
+
+# The command-line agent, with a stand-in for claude -p
+
+STAND_IN = """
+import json, sys
+import anyio
+from mcp import Client
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+args = sys.argv[1:]
+if args == ['--version']:
+    print('9.9.9 (stand-in)')
+    raise SystemExit(0)
+question = args[args.index('-p') + 1]
+system = args[args.index('--system-prompt') + 1]
+config = json.load(open(args[args.index('--mcp-config') + 1]))
+allowed = args[args.index('--allowedTools') + 1 : args.index('--setting-sources')]
+if 'nothing' in question:
+    raise SystemExit(1)
+bench = config['mcpServers']['bench']
+
+
+async def main():
+    params = StdioServerParameters(command=bench['command'], args=bench['args'], env=bench['env'])
+    async with Client(stdio_client(params, errlog=sys.stderr)) as client:
+        names = sorted(t.name for t in (await client.list_tools()).tools)
+        rows = await client.call_tool('run_sql', {'sql': "select sum(amount) from orders where status = 'completed'"})
+        value = next(iter(json.loads(rows.content[0].text).values()))
+        first = await client.call_tool('submit_answer', {'value': value, 'note': 'Completed orders only.'})
+        await client.call_tool('submit_answer', {'value': 1, 'note': 'a second answer does not count'})
+        return names, first.content[0].text
+
+
+names, recorded = anyio.run(main)
+events = [
+    {'type': 'system', 'tools': names, 'allowed': allowed, 'brief': 'Business definitions' in system},
+    {'type': 'assistant', 'message': {'id': 'm1', 'content': [
+        {'type': 'text', 'text': 'Net revenue is the completed orders.'},
+        {'type': 'tool_use', 'id': 'u1', 'name': 'mcp__bench__submit_answer', 'input': {}}]}},
+    {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'u1', 'content': recorded}]}},
+    {'type': 'assistant', 'message': {'id': 'm2', 'content': [{'type': 'text', 'text': 'Done.'}]}},
+    {'type': 'result', 'subtype': 'success', 'num_turns': 3, 'total_cost_usd': 0.25,
+     'usage': {'input_tokens': 10, 'cache_read_input_tokens': 5, 'output_tokens': 4}},
+]
+print('\\n'.join(json.dumps(e) for e in events))
+"""
+
+
+def test_the_command_line_agent_serves_the_tools_and_reads_the_stream(corpora: Path, tmp_path: Path) -> None:
+    out = _with_corpora(corpora, tmp_path / 'run')
+    root = _root(out)
+    stand_in = tmp_path / 'stand_in.py'
+    stand_in.write_text(STAND_IN)
+    agent = ab.ClaudeAgent('model-under-test', [sys.executable, str(stand_in)])
+    assert agent.settings() == {
+        'agent': 'claude',
+        'version': '9.9.9 (stand-in)',
+        'effort': "the model's default",
+    }
+    questions = dataclasses.replace(ab.question_set('agents-v2'), recorded='')
+    [net] = [q for q in questions.questions if q.id == 'jf.net-revenue-2018-03']
+    asked = dataclasses.replace(net, text='How much net revenue have we made?', answer=1103.0)
+    nothing = dataclasses.replace(asked, id='jf.nothing', text='Ask nothing')
+    document = anyio.run(
+        lambda: ab.run(agent, questions, [asked, nothing], {'jaffle_shop': root}, ['brief'], out, budget=1.0)
+    )
+    [line] = [json.loads(x) for x in (out / 'results.jsonl').read_text().splitlines()]
+    assert (line['outcome'], line['value'], line['doubt'], line['confident']) == (
+        'correct',
+        1103.0,
+        'Completed orders only.',
+        True,
+    )
+    assert (line['cost_usd'], line['turns'], line['input_tokens'], line['output_tokens']) == (0.25, 3, 15, 4)
+    assert document['arms']['brief']['cost_usd'] == 0.25 and document['model_settings']['agent'] == 'claude'
+    work = out / 'conversations' / 'brief' / f'{asked.id}.1'
+    [system, *_] = [json.loads(x) for x in (work / 'stream.jsonl').read_text().splitlines()]
+    # Only the harness's two tools, served by this script, and the arm's system prompt.
+    assert system['tools'] == ['run_sql', 'submit_answer'] and system['brief']
+    assert system['allowed'] == ['mcp__bench__run_sql', 'mcp__bench__submit_answer']
+    # The first valid submission counts; the server logs every call.
+    assert json.loads((work / 'submit.json').read_text())['value'] == 1103.0
+    assert [c['tool'] for c in ab.read_jsonl(work / 'tools.jsonl')] == [
+        'run_sql',
+        'submit_answer',
+        'submit_answer',
+    ]
+    # The text of the reply that submitted and after it is read for caveats.
+    transcript = ab.read_claude((work / 'stream.jsonl').read_text(), work, 'note')
+    assert transcript.after == 'Net revenue is the completed orders.\nDone.'
+    # A conversation where nothing ran is not recorded, and is asked again on a resume.
+    assert not (out / 'transcripts' / 'brief' / 'jf.nothing.1.json').exists()
+    with pytest.raises(ab.Retry):
+        ab.read_claude('', tmp_path, 'note')
+
+
+def test_a_run_stops_at_its_budget(corpora: Path, tmp_path: Path) -> None:
+    out = _with_corpora(corpora, tmp_path)
+    questions = ab.load_questions()
+    selected = questions.for_corpora(['jaffle_shop'])[:3]
+
+    class Costly:
+        """An agent that reports what each conversation cost."""
+
+        name = 'costly'
+
+        def __init__(self, model: Any) -> None:
+            self.inner = ab.ApiAgent(model)
+
+        def settings(self) -> dict[str, Any]:
+            return {}
+
+        async def converse(self, setting: Any, question: Any, max_turns: int, work: Path) -> Any:
+            transcript = await self.inner.converse(setting, question, max_turns, work)
+            return dataclasses.replace(transcript, cost_usd=0.5)
+
+    model = Scripted([[ab.Call('1', 'submit_answer', {'value': 1, 'sure': True})]])
+    document = anyio.run(
+        lambda: ab.run(
+            Costly(model), questions, selected, {'jaffle_shop': _root(out)}, ['schema'], out, budget=0.9
+        )
+    )
+    assert document['arms']['schema']['conversations'] == 2 and document['arms']['schema']['cost_usd'] == 1.0
+
+
+def test_a_clone_not_at_its_pinned_commit_is_reported(tmp_path: Path) -> None:
+    assert ab.unpinned({'jaffle_shop': tmp_path}) == []
+    [problem] = ab.unpinned({'jaffle-shop': tmp_path})
+    assert problem.startswith('jaffle-shop: checked out at ') and problem.endswith(
+        ab.CORPORA['jaffle-shop'].commit or ''
+    )
+
+
+def test_the_command_line_agent_from_the_command_line(
+    corpora: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = _with_corpora(corpora, tmp_path / 'run')
+    stand_in = tmp_path / 'stand_in.py'
+    stand_in.write_text(STAND_IN)
+    real = ab.ClaudeAgent
+    monkeypatch.setattr(ab, 'ClaudeAgent', lambda name: real(name, [sys.executable, str(stand_in)]))
+    monkeypatch.setenv(ab.MODEL_VARIABLE, 'model-under-test')
+    argv = ['--agent', 'claude', '--questions', 'agents-v2', '--corpus', 'jaffle_shop', '--arms', 'schema']
+    argv += ['--only', 'jf.orders-2018-02', '--out', str(out), '--budget', '1']
+    assert ab.main(argv) == 0
+    document = json.loads((out / 'results.json').read_text())
+    assert document['question_set']['name'] == 'agents-v2' and document['model_settings']['agent'] == 'claude'
+    assert json.loads((out / 'config.json').read_text())['effort'] is None
+    assert '| schema | 1 |' in capsys.readouterr().out

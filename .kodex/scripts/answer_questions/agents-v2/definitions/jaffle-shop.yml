@@ -1,0 +1,345 @@
+version: 1
+terms:
+  # The metrics dbt Labs' jaffle-shop declares in its MetricFlow YAML (models/marts/orders.yml,
+  # order_items.yml, customers.yml and locations.yml, Apache-2.0), with dbt Labs' descriptions.
+
+  - name: Revenue
+    kind: measure
+    synonyms: [sales]
+    definition: >
+      The revenue generated for each order item. Revenue is calculated as a sum of revenue
+      associated with each product in an order. Excludes tax.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order item
+    columns: [order_items.product_price]
+    unit: currency
+    currency: USD
+
+  - name: Order total
+    kind: measure
+    synonyms: [order value]
+    definition: Sum of total order amount. Includes tax + revenue.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.order_total]
+    unit: currency
+    currency: USD
+
+  - name: Orders
+    kind: measure
+    definition: Count of orders.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.order_id]
+
+  - name: New customer orders
+    kind: measure
+    definition: New customer's first order count.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.customer_order_number]
+    filters: ["orders.customer_order_number = 1"]
+
+  - name: Large orders
+    kind: measure
+    definition: Count of orders with order total over 20.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.order_total]
+    filters: ["orders.order_total >= 20"]
+
+  - name: Food orders
+    kind: measure
+    definition: Count of orders that contain food order items.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.is_food_order]
+    filters: ["orders.is_food_order = true"]
+
+  - name: Drink orders
+    kind: measure
+    definition: Count of orders that contain drink order items.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.is_drink_order]
+    filters: ["orders.is_drink_order = true"]
+
+  - name: Tax paid
+    kind: measure
+    definition: The total tax paid on each order.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.tax_paid]
+    unit: currency
+    currency: USD
+
+  - name: Order cost
+    kind: measure
+    definition: >
+      The cost for each order item. Cost is calculated as a sum of the supply cost for each
+      order item.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order
+    columns: [orders.order_cost]
+    unit: currency
+    currency: USD
+
+  - name: Food revenue
+    kind: measure
+    definition: The revenue from food in each order.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order item
+    columns: [order_items.product_price, order_items.is_food_item]
+    filters: ["order_items.is_food_item = true"]
+    unit: currency
+    currency: USD
+    related: [Revenue]
+
+  - name: Drink revenue
+    kind: measure
+    definition: The revenue from drinks in each order.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order item
+    columns: [order_items.product_price, order_items.is_drink_item]
+    filters: ["order_items.is_drink_item = true"]
+    unit: currency
+    currency: USD
+    related: [Revenue]
+
+  - name: Median revenue
+    kind: measure
+    definition: The median revenue generated for each order item. Excludes tax.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order item
+    columns: [order_items.product_price]
+    unit: currency
+    currency: USD
+    related: [Revenue]
+
+  - name: Food revenue share
+    kind: measure
+    synonyms: [food revenue %, food revenue pct]
+    definition: The % of order revenue from food (food revenue divided by revenue).
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [order_items.product_price, order_items.is_food_item]
+    unit: percent
+    related: [Food revenue, Revenue]
+
+  - name: Drink revenue share
+    kind: measure
+    synonyms: [drink revenue %, drink revenue pct]
+    definition: The % of order revenue from drinks (drink revenue divided by revenue).
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [order_items.product_price, order_items.is_drink_item]
+    unit: percent
+    related: [Drink revenue, Revenue]
+
+  - name: Revenue growth % M/M
+    kind: measure
+    definition: >
+      Percentage growth of revenue compared to 1 month ago. Excludes tax. Calculated as
+      (current revenue - revenue of the previous month) * 100 / revenue of the previous month.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [order_items.product_price, order_items.ordered_at]
+    unit: percent
+    related: [Revenue]
+
+  - name: Order gross profit
+    kind: measure
+    synonyms: [gross profit]
+    definition: Gross profit from each order. Calculated as revenue - order cost.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [order_items.product_price, orders.order_cost]
+    unit: currency
+    currency: USD
+    related: [Revenue, Order cost]
+
+  - name: Cumulative revenue
+    kind: measure
+    definition: The cumulative revenue for all orders (all time, up to the date reported).
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [order_items.product_price, order_items.ordered_at]
+    unit: currency
+    currency: USD
+    related: [Revenue]
+
+  - name: Customers
+    kind: measure
+    definition: Count of unique customers.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per customer
+    columns: [customers.customer_id]
+
+  - name: Count lifetime orders
+    kind: measure
+    definition: Total count of orders per customer.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per customer
+    columns: [customers.count_lifetime_orders]
+
+  - name: LTV pre-tax
+    kind: measure
+    synonyms: [lifetime spend pre-tax]
+    definition: Customer's lifetime spend before tax.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per customer
+    columns: [customers.lifetime_spend_pretax]
+    unit: currency
+    currency: USD
+
+  - name: Lifetime spend
+    kind: measure
+    definition: Gross customer lifetime spend inclusive of taxes.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per customer
+    columns: [customers.lifetime_spend]
+    unit: currency
+    currency: USD
+
+  - name: Average order value
+    kind: measure
+    synonyms: [AOV]
+    definition: LTV pre-tax / number of orders.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [customers.lifetime_spend_pretax, customers.count_lifetime_orders]
+    unit: currency
+    currency: USD
+    related: [LTV pre-tax, Count lifetime orders]
+
+  - name: Average tax rate
+    kind: measure
+    definition: Average tax rate, the average of the locations' tax rates.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per location
+    columns: [locations.tax_rate]
+
+  # Business rules added for this measurement (not part of dbt Labs' project).
+
+  - name: Financial year
+    kind: term
+    synonyms: [FY, fiscal year]
+    definition: >
+      The financial year runs from 1 September to 31 August and is named for the calendar year
+      it ends in: FY2025 runs from 1 September 2024 to 31 August 2025. Quarters and halves are of
+      the financial year: Q1 is September to November, Q2 December to February, Q3 March to May
+      and Q4 June to August; the first half is September to February.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [orders.ordered_at]
+
+  - name: Gross sales
+    kind: measure
+    definition: >
+      Order totals including tax. Retired on 1 January 2025: sales are now reported as Revenue,
+      which excludes tax.
+    owner: {name: Finance team}
+    status: retired
+    columns: [orders.order_total]
+    unit: currency
+    currency: USD
+
+  - name: Cost of goods sold
+    kind: measure
+    synonyms: [COGS]
+    definition: >
+      The cost of the perishable supplies (food and drink ingredients) used in the items sold.
+      Non-perishable supplies, such as cups, lids, straws, cutlery, napkins and serving boats,
+      are overhead and are not cost of goods sold.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per order item
+    columns: [supplies.supply_cost]
+    filters: ["supplies.is_perishable_supply = true"]
+    unit: currency
+    currency: USD
+
+  - name: Gross margin
+    kind: measure
+    definition: Revenue less cost of goods sold, as a percentage of revenue.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [order_items.product_price, supplies.supply_cost]
+    unit: percent
+    related: [Revenue, Cost of goods sold]
+
+  - name: Active customer
+    kind: entity
+    definition: >
+      A customer who has placed at least one order in the current or the previous calendar
+      month, the current month being the month of the most recent order in the warehouse.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per customer
+    columns: [customers.customer_id, customers.last_ordered_at]
+
+  - name: New customer
+    kind: entity
+    definition: >
+      A customer in the month of their first order: the new customers of a month are those whose
+      first order was placed in it.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    grain: one row per customer
+    columns: [customers.first_ordered_at]
+
+  - name: Basket size
+    kind: measure
+    synonyms: [items per order]
+    definition: >
+      The average number of items in an order, over every order placed, an order with no items
+      counting as zero.
+    owner: {name: Finance team}
+    status: approved
+    approved: 2026-11-11
+    columns: [orders.count_order_items]
