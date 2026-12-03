@@ -2861,3 +2861,54 @@ def test_a_left_join_on_part_of_the_key_a_model_is_grouped_by_changes_its_number
     assert [c.name for c in result.changes] == ['sales qty by shop (fct_sales)'], [
         (c.name, c.plain) for c in result.changes
     ]
+
+
+ITEMS = 'order_id,product_id,amount\n1,7,4\n1,8,6\n3,7,30\n4,9,1\n'
+PRODUCTS = 'product_id,brand\n7,acme\n8,zeta\n'
+ENRICHED = (
+    'select i.order_id, i.amount as line_amount, p.brand\n'
+    "from {{ ref('raw_items') }} i left join {{ ref('raw_products') }} p on i.product_id = p.product_id\n"
+)
+WITH_REVENUE = (
+    "with revenue as (select order_id, sum(line_amount) as order_revenue from {{ ref('int_items') }}\n"
+    '    group by order_id)\n'
+    'select o.id, o.status, o.amount, r.order_revenue\n'
+    "from {{ ref('raw_orders') }} o left join revenue r on o.id = r.order_id\n"
+)
+
+
+@pytest.mark.parametrize('grouped', ['joined', 'outer'])
+def test_a_model_that_left_joins_a_grouped_cte_changes_no_number_read_through_it(
+    tmp_path: Path, grouped: str
+) -> None:
+    """A number read anew through a model that left joins a CTE grouped by the key it is joined by
+    keeps every row: the CTE holds one row per key, whatever the model it reads joins in turn (two
+    left joins arrive at once, each with its own ON). Grouped after the join instead, by the joined
+    side's key, the outer query merges the rows the join repeats, and the number changes."""
+    head = WITH_REVENUE
+    if grouped == 'outer':
+        head = (
+            'select r.order_id as id, max(o.status) as status, sum(o.amount) as amount\n'
+            "from {{ ref('raw_orders') }} o left join {{ ref('int_items') }} r on o.id = r.order_id\n"
+            'group by r.order_id\n'
+        )
+    base = "select status, count(*) as order_count, sum(amount) as revenue from {{ ref('raw_orders') }} group by 1\n"
+    fct = "select status, count(*) as order_count, sum(amount) as revenue from {{ ref('int_orders') }} group by 1\n"
+    seeds = {'raw_orders': ORDERS, 'raw_items': ITEMS, 'raw_products': PRODUCTS}
+    same = _duck(tmp_path, seeds, {}, base) == _duck(
+        tmp_path, seeds, {'int_items': ENRICHED, 'int_orders': head}, fct
+    )
+    assert same == (grouped == 'joined')
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'seeds/raw_items.csv': ITEMS,
+        'seeds/raw_products.csv': PRODUCTS,
+        'models/int_items.sql': ENRICHED,
+        'models/fct.sql': base,
+    }
+    change = {'models/int_orders.sql': head, 'models/fct.sql': fct}
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    changed = sorted(c.name for c in result.changes if 'rows' in c.fields)
+    assert changed == ([] if same else ['order count by status (fct)', 'revenue by status (fct)']), [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
