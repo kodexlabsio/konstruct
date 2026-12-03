@@ -3413,3 +3413,55 @@ def test_a_left_join_keeps_the_rows_only_when_the_joined_side_is_unique(tmp_path
     assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
+
+
+PLAIN_GROUPS = "select id, active, w from {{ ref('raw_groups') }}"
+UNNESTED_GROUPS = "select id, active, w, unnest([1, 2]) as k from {{ ref('raw_groups') }}"
+# Each case: the models as they were and as they are, and the number model. A set-returning
+# function a query selects makes rows as a join does, at the model that selects it or one a
+# number reads through.
+ROWS_MADE: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    'removed_downstream': (
+        {'base_groups': PLAIN_GROUPS, 'mid': "select *, unnest([1, 2]) as k from {{ ref('base_groups') }}"},
+        {'mid': "select * from {{ ref('base_groups') }}"},
+    ),
+    'removed_at_the_model': (
+        {'base_groups': PLAIN_GROUPS + ', unnest([1, 2]) as k', 'mid': ''},
+        {'base_groups': PLAIN_GROUPS},
+    ),
+    'added_downstream': (
+        {'base_groups': PLAIN_GROUPS, 'mid': "select * from {{ ref('base_groups') }}"},
+        {'mid': "select *, unnest(range(id)) as k from {{ ref('base_groups') }}"},
+    ),
+    'unchanged': (
+        {'base_groups': PLAIN_GROUPS, 'mid': "select *, unnest([1, 2]) as k from {{ ref('base_groups') }}"},
+        {'base_groups': PLAIN_GROUPS.replace(' w ', ' w, w * 2 as w2 ')},
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(ROWS_MADE))
+def test_a_set_returning_function_selected_or_not_changes_the_rows(tmp_path: Path, case: str) -> None:
+    """A set-returning function in a SELECT (``unnest``) makes several rows of each it reads: added
+    or taken away, at the model or at one a number reads through, it changes how many rows every
+    number over it is computed from, as a join does (``removed_downstream``, ``removed_at_the_model``,
+    ``added_downstream``). One that stays, beside a column added upstream, changes nothing."""
+    models, change = ROWS_MADE[case]
+    models = {name: sql for name, sql in models.items() if sql}
+    reads = 'mid' if 'mid' in models else 'base_groups'
+    fct = f"select active, count(*) as group_count, sum(w) as total_w from {{{{ ref('{reads}') }}}} group by active\n"
+    seeds = {'raw_groups': GROUPS}
+    before = _duck(tmp_path, seeds, models, fct)
+    after = _duck(tmp_path, seeds, models | change, fct)
+    moved = {
+        name
+        for i, name in COUNTED
+        if sorted((r[0], r[i]) for r in before) != sorted((r[0], r[i]) for r in after)
+    }
+    assert moved == (set() if case == 'unchanged' else {name for _, name in COUNTED})
+    files = {'seeds/raw_groups.csv': GROUPS, 'models/fct.sql': fct}
+    files |= {f'models/{name}.sql': sql for name, sql in models.items()}
+    result = _shop(tmp_path / 'shop', files, {f'models/{n}.sql': s for n, s in change.items()}).review('main')
+    assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]

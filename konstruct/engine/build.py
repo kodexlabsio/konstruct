@@ -73,7 +73,7 @@ log = logging.getLogger(__name__)
 progress = logging.getLogger('konstruct.progress')
 """Counts within a stage (``12 of 40 models``), for the CLI's spinner; quieter than ``log``."""
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 BUILTIN_COUNTS = frozenset(
     {
