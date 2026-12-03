@@ -197,6 +197,8 @@ def manifest_at(
     def built(path: str, raw: str) -> bool:
         return enabled.model(path, raw, declared.get(Path(path).stem))
 
+    # The commit's sources before its new models, whose dependencies name them.
+    _sources(sources, documents, own, like, render)
     _new_nodes(nodes, sources, project, files, covered, own, like, built)
     result.unsure_enabled = sorted(enabled.unsure)
     for node_id in gone.keys() & nodes.keys():
@@ -206,7 +208,6 @@ def manifest_at(
         item['config'] = {**(old.get('config') or {}), **_config_call(str(item.get('raw_code') or ''))}
         result.moved.append(str(item.get('name')))
     result.moved.sort()
-    _sources(sources, documents, own, like, render)
     by_name = {
         (str(i.get('resource_type')), str(i.get('name'))): node_id
         for node_id, i in nodes.items()

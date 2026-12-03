@@ -597,6 +597,20 @@ def small_shop_graph(root: Path) -> Graph:
     return build(config).graph
 
 
+def test_a_model_read_from_its_files_depends_on_the_source_it_reads(tmp_path: Path) -> None:
+    """Without a manifest, a model that reads a source of the project's YAML depends on it, as in
+    dbt's manifest, so the YAML that declares the source is among the files the model follows from."""
+    from konstruct.inputs import dbt
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    project = dbt.read_project(small_shop(tmp_path))
+    assert project is not None
+    manifest = files_manifest(project)
+    model = manifest['nodes']['model.shop.stg_customers']
+    assert model['depends_on']['nodes'] == ['source.shop.ecom.raw_customers']
+    assert tmp_path / 'models' / 'staging' / '__sources.yml' in dbt.files_behind(tmp_path, manifest, model)
+
+
 def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Path) -> None:
     """The warning names the model's file, the line and the dialect, not the parser's classes."""
     small_shop(tmp_path)
