@@ -10,7 +10,7 @@ project = konstruct.Project('path/to/repo')
 project.build(update=True)
 
 walk = project.impact('stg_payments.amount')
-print(walk.summary())  # 8 columns, 4 relations, 5 tests, 1 exposure, 2 tasks and 2 business terms downstream.
+print(walk.summary())  # 8 columns, 4 relations (1 through a join or filter), 5 tests, 1 exposure, ...
 for column in walk.columns:
     print(column.depth, column.label, column.transform, column.path)
 ```

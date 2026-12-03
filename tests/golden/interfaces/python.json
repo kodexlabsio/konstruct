@@ -550,6 +550,7 @@
  "python konstruct.Walk.joins_and_filters": "field list[Item]",
  "python konstruct.Walk.owners": "field dict[str, str]",
  "python konstruct.Walk.parents": "field dict[str, str | None]",
+ "python konstruct.Walk.reached_relations": "property list[Item]",
  "python konstruct.Walk.relations": "field list[Item]",
  "python konstruct.Walk.start": "field list[str]",
  "python konstruct.Walk.summary": "method",

@@ -65,7 +65,7 @@ def test_with_no_warehouse_and_no_definitions_the_findings_are_static(tmp_path: 
     found = kinds(findings(project))
     assert set(found) == {'reach'}
     assert found['reach'] == (
-        'a change to orders.amount reaches 2 columns in 2 relations; see everything downstream: '
+        'a change to orders.amount reaches 2 columns and 2 relations; see everything downstream: '
         '`konstruct impact orders.amount`'
     )
     (tmp_path / 'definitions.yml').write_text(REVENUE)
@@ -577,8 +577,9 @@ def test_the_reach_is_of_the_projects_own_columns_and_leads_with_exposures(tmp_p
 
 def test_the_reach_is_of_the_column_that_reaches_the_most(tmp_path: Path) -> None:
     """A source column read by one staging column reaches all that staging column reaches and the
-    staging column too, however many columns are read more often; and only the project's own
-    columns are counted."""
+    staging column too, however many columns are read more often. The column is chosen by the
+    project's own columns it reaches, and what it reaches is counted as `konstruct impact` counts
+    it: a package's columns too, and a relation that only filters on it."""
     from konstruct.analysis.findings import _reach
     from konstruct.core.graph import Graph, Node
 
@@ -606,9 +607,16 @@ def test_the_reach_is_of_the_column_that_reaches_the_most(tmp_path: Path) -> Non
         reads(seats, 'shop', f'mart_{j}')
     for j in range(5):  # a package's models, whose columns are not the project's to change
         reads(seats, 'elementary', f'monitor_{j}')
+    relation('shop', 'renewals')
+    graph.add_edge(quantity.id, 'model.shop.renewals', 'feeds', role='reference')
     finding = _reach(graph)
     assert finding is not None and finding.subjects == ['subscriptions.quantity']
-    assert finding.text == 'a change to subscriptions.quantity reaches 4 columns in 4 relations'
+    assert finding.text == 'a change to subscriptions.quantity reaches 9 columns and 10 relations'
+    from konstruct.analysis.query import impact
+
+    assert impact(graph, 'subscriptions.quantity').summary() == (
+        '9 columns and 10 relations (1 through a join or filter) downstream.'
+    )
 
 
 def test_seeds_and_an_empty_warehouse_do_not_advertise_verify(tmp_path: Path) -> None:
