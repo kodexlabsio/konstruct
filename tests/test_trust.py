@@ -255,10 +255,23 @@ def test_trust_lists_the_environment_variables_dbt_vars_read(tmp_path: Path) -> 
     (root / 'konstruct.toml').write_text(
         '[dbt]\nrun = false\n'
         """vars = { h = "{{ env_var('SECRET_HOST') }}", """
-        """deep = { list = ['{{ env_var("SECRET_USER", "x") }}'] } }\n"""
+        """deep = { list = ['{{ env_var("SECRET_USER", "x") }}'] }, """
+        """spaced = "{{ env_var ('SECRET_SPACED') }}", tabbed = "{{ env_var\t(\\"SECRET_TAB\\") }}" }\n"""
     )
-    assert trust.check(root).variables == ['SECRET_HOST', 'SECRET_USER']
-    assert Project(root).trust().variables == ['SECRET_HOST', 'SECRET_USER']
+    found = ['SECRET_HOST', 'SECRET_SPACED', 'SECRET_TAB', 'SECRET_USER']
+    assert trust.check(root).variables == found
+    assert Project(root).trust().variables == found
+
+
+def test_trust_lists_the_environment_variables_a_profile_reads_however_spaced(tmp_path: Path) -> None:
+    """Jinja allows space between a function's name and its arguments, so ``env_var ('X')`` in
+    profiles.yml reads the environment as ``env_var('X')`` does."""
+    root = dbt_project(
+        tmp_path / 'repo',
+        'shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n'
+        '      path: "{{ env_var (\'PROFILE_PATH\') }}"\n      schema: "{{ env_var(\'PROFILE_SCHEMA\') }}"\n',
+    )
+    assert trust.check(root).variables == ['PROFILE_PATH', 'PROFILE_SCHEMA']
 
 
 def test_a_changed_profile_withdraws_trust(tmp_path: Path, listener: Listener, secret: str) -> None:

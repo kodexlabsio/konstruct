@@ -53,7 +53,7 @@ _ADVICE = 'run `konstruct trust` after reviewing it'
 WARNING = f'{_UNTRUSTED}; {_ADVICE}'
 
 _TOML_VARIABLE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)')
-_PROFILE_VARIABLE = re.compile(r"env_var\(\s*['\"]([^'\"]+)['\"]")
+_PROFILE_VARIABLE = re.compile(r"env_var\s*\(\s*['\"]([^'\"]+)['\"]")
 
 
 def trust_file() -> Path:
