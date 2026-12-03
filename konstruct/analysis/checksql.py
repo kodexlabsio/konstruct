@@ -120,6 +120,8 @@ SHADOW_RULES = frozenset({'missing-filter', 'formula-differs'})
 """The rules that make a query in history a shadow metric: it computes a measure differently."""
 
 _FILTER_LABELS = ('WHERE', 'HAVING', 'QUALIFY')
+_UNDER = {'COUNT': 'Count', 'SUM': 'Sum', 'AVG': 'Average'}
+"""How a fix names an aggregate that counts only the rows a condition of its own keeps."""
 _QUALIFY_ERRORS: tuple[type[Exception], ...] = (*PARSE_ERRORS, KeyError, IndexError, AttributeError)
 _ANALYSIS_ERRORS: tuple[type[Exception], ...] = (*_QUALIFY_ERRORS, AssertionError)
 _NOT_ADDITIVE = (exp.Min, exp.Max)
@@ -446,6 +448,8 @@ class _Site:
     """When its one aggregate counts only some rows by a condition written into it
     (``SUM(CASE WHEN NOT is_admission THEN 1 ELSE 0 END)``), the columns that condition reads
     (:meth:`Checker.choosing`); None when it counts every row."""
+    choice: frozenset[str] = frozenset()
+    """The keys of the conjuncts of that condition, which a fix rewrites rather than adds to."""
 
 
 _NEGATING = frozenset({'non', 'not', 'no', 'ex', 'excl', 'excluding', 'without', 'other', 'minus', 'less'})
@@ -2978,6 +2982,7 @@ class _Run:
         shown = None
         reads: list[Node] = []
         chosen: frozenset[str] | None = None
+        choice: frozenset[str] = frozenset()
         if tree is not None:
             formula, condition = _formula(tree)
             for column in formula.find_all(exp.Column):
@@ -2999,6 +3004,7 @@ class _Run:
                 ]
                 conditions += [p for p in parts if p is not None]
                 chosen = checker.choosing(condition)
+                choice = frozenset(p.key for p in parts if p is not None)
             for part in conditions:
                 part.written = True
                 rows.conditions.setdefault(part.key, part)
@@ -3014,6 +3020,7 @@ class _Run:
             written if tree is not None else None,
             names,
             chosen,
+            choice,
         )
 
     def rows(self, scope: Scope, columns: list[exp.Column] | None, depth: int = 0) -> _Rows:
@@ -3967,6 +3974,12 @@ class _Run:
                 self.placed[placing] = self.place(condition, site)
             rewrite = self.placed[placing]
         fix = f'Add {condition.text} to the query.' if rewrite is None else f'Apply the filter: {rewrite}.'
+        own = next((p for p in similar if p.key in site.choice), None)
+        if own is not None:
+            # The measure counts under a condition of its own on the column: added beside it, the
+            # term's condition would keep no row or the wrong ones.
+            verb = _UNDER.get(_aggregate_of(site.shown, checker.dialect) or '', 'Aggregate')
+            fix = f'{verb} under {condition.text} in place of {own.text}.'
         if held is None and unshown is not None:
             fix = f'Run konstruct build again, then check the query again. If it still reports this: {fix}'
         if held is not None:
