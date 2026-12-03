@@ -1,3 +1,24 @@
+## v0.13.34 (2026-12-03)
+
+### Fix
+
+- **query**: Take no key from a project that replaces how dbt builds models
+- **dbt**: Take only dbt's own tests that count every failure as proof
+- **sql**: Name the relation a semi or anti join joins when its ON names none
+- **dbt**: Attach a source's relationships test to the column it tests
+- **query**: Let only tests that fail on any row vouch for a join
+- **query**: Take no key from a model with an enforced contract
+- **query**: Take no key from a table of a project with run hooks
+- **dbt**: Render uncompiled models with the macros of macro-paths
+- **query**: Take no key from a model read from its uncompiled SQL
+- **sql**: Count a column a star leaves out as read
+- **sql**: Print the relations inner joins bring together as a set
+- **query**: Take no key from a model that samples, filters or rebuilds rows
+- **sql**: Count a removed column a CTE still selects as read
+- **sql**: Name the relation a join joins when its ON names none
+- **query**: Take a key a view copies row for row as a key of its source
+- **sql**: Record the rows a PIVOT or UNPIVOT makes
+
 ## v0.13.33 (2026-12-03)
 
 ### Feat
