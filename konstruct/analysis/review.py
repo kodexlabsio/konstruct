@@ -1523,6 +1523,7 @@ def review(
     # YAML. With none of those changed, a number with no altered model on its way reads differently
     # only because of how it was read, and is left out.
     reached = _indirect(changed, {_path(n) for n in altered.values()})
+    renames = _renamed_models(root, graph, changed, base_ref, head or 'HEAD')
     for item in world:
         if item.kind == 'metric' and item.status == 'removed' and (item.before or {}).get('proposed'):
             # A number Konstruct no longer proposes whose column is still there was not compared.
@@ -1532,7 +1533,9 @@ def review(
                     f'{item.name} is no longer proposed as a number at the head, though {kept[0]} '
                     'is still there, so it was not checked'
                 )
-        meaning = _meaning(graph, item, altered, dialect if isinstance(dialect, str) else None, changed)
+        meaning = _meaning(
+            graph, item, altered, dialect if isinstance(dialect, str) else None, changed, renames
+        )
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
         if set(meaning.files) & unreadable_paths:
@@ -1674,6 +1677,62 @@ def _renamed(
     ]
 
 
+def _renamed_models(root: Path, graph: Graph, changed: Diff, base: str, head: str) -> dict[str, str]:
+    """The models the change renames word for word, each by its relation at the base to its
+    relation at the head: a SQL file the change removes whose text, as it was at ``base``, is the
+    text of exactly one model the change adds, as it is at ``head``. dbt names a model by its
+    file, so the base built it beside the new one under the old file's name."""
+    from konstruct.analysis.diff import file_at, run_git
+
+    added = [
+        (node, r.path)
+        for r in changed.relations
+        if r.status == 'added' and r.kind == 'model' and r.node_id and (node := graph.nodes.get(r.node_id))
+    ]
+    if not added:
+        return {}
+    top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
+    prefix = Path(root).resolve().relative_to(top)
+
+    def at(ref: str, path: str) -> str | None:
+        return file_at(top, ref, (prefix / path).as_posix() if str(prefix) != '.' else path)
+
+    texts = [(node, at(head, path)) for node, path in added]
+    found = {}
+    for path in changed.paths:
+        if not path.endswith('.sql') or at(head, path) is not None or (text := at(base, path)) is None:
+            continue
+        same = [node for node, other in texts if other == text and node.relation]
+        if len(same) == 1:
+            relation = str(same[0].relation)
+            old = f'{relation.rpartition(".")[0]}.{Path(path).stem}'.lstrip('.')
+            if old != relation and graph.node_for_relation(old) is None:
+                found[old] = relation
+    return found
+
+
+def _as_renamed(facts: dict[str, Any], renames: dict[str, str]) -> dict[str, Any]:
+    """``facts`` with each relation of ``renames`` named by its new name in their formula and rows."""
+    if not renames:
+        return facts
+    pattern = re.compile(
+        r'(?<![\w$."`])('
+        + '|'.join(re.escape(old) for old in sorted(renames, key=len, reverse=True))
+        + r')(?![\w$])'
+    )
+
+    def renamed(text: Any) -> Any:
+        return pattern.sub(lambda m: renames[m[1]], text) if isinstance(text, str) else text
+
+    return {
+        **facts,
+        'formula': renamed(facts.get('formula')),
+        'rows': [renamed(r) for r in facts['rows']]
+        if isinstance(facts.get('rows'), list)
+        else facts.get('rows'),
+    }
+
+
 def _spelt(words: str) -> str:
     """``words`` without case, spaces or underscores, as names that differ only so are one name."""
     return re.sub(r'[\s_]', '', words).lower()
@@ -1770,15 +1829,19 @@ def _meaning(
     altered: dict[str, Node],
     dialect: str | None,
     changed: Diff | None = None,
+    renames: dict[str, str] | None = None,
 ) -> MeaningChange | None:
     """``change`` as a change of meaning, or None when it is not one: not a metric, a metric
-    added, or one whose changed facts say nothing of what it means."""
+    added, or one whose changed facts say nothing of what it means. ``renames`` names each model
+    the change renames word for word by its new name (:func:`_renamed_models`)."""
     from konstruct.analysis.english import Plain
 
     facts = change.facts
     if change.kind != 'metric' or change.status == 'added':
         return None
-    was, now = change.before or {}, change.after or {}
+    # A model renamed with its SQL as it was is the same table: the base reads it by the name the
+    # head gives it, so a join to it is tested, and compared, as the head's is.
+    was, now = _as_renamed(change.before or {}, renames or {}), change.after or {}
     # A formula composed only so far reads alike past where it stops: the digest of its whole way
     # to source says whether it changed there, upstream of what is shown.
     deeper = 'digest' in change.fields and bool(was.get('digest')) and bool(now.get('digest'))
