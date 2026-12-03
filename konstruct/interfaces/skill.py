@@ -184,7 +184,8 @@ _BENEATH = (
 def _open_beneath(root: Path, relative: Path) -> int:
     """The file at ``relative`` under ``root``, opened for writing and created if need be, with
     each directory on the way opened (or made) from the one above it and none of them, nor the
-    file, through a link."""
+    file, through a link. The root is the user's to name, so it is made if need be."""
+    root.mkdir(parents=True, exist_ok=True)
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in relative.parts[:-1]:

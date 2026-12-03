@@ -446,6 +446,11 @@ def test_a_directory_swapped_for_a_link_after_the_checks_is_refused(
     assert list(outside.iterdir()) == []
 
 
+def test_an_install_makes_a_project_directory_not_there_yet(tmp_path: Path) -> None:
+    install(agents='claude', project=tmp_path / 'new' / 'project', brief=False)
+    assert (tmp_path / 'new' / 'project' / '.claude' / 'skills' / SKILLS[0] / 'SKILL.md').is_file()
+
+
 def test_a_file_in_another_encoding_keeps_its_bytes(tmp_path: Path) -> None:
     (tmp_path / 'AGENTS.md').write_bytes(b'# Caf\xe9 rules\r\n')
     (tmp_path / '.mcp.json').write_bytes(b'{"mcpServers": {"caf\xe9": {}}}\n')
