@@ -602,6 +602,31 @@ def test_readings_and_clauses_are_worded_in_the_text(tmp_path: Path) -> None:
     assert 'left joined on  customers.id = orders.customer_id  (before the window functions)' in text
 
 
+@pytest.mark.parametrize(
+    ('text', 'worded'),
+    [
+        ('"base#1".id > 0', 'base.id (first reading) > 0'),
+        (
+            'ecom."raw_orders#(stg_orders)".order_total',
+            'ecom.raw_orders.order_total (read through stg_orders)',
+        ),
+        ('`t#2`.amount', 't.amount (second reading)'),
+        # A string that holds what reads like a label, a column whose quoted name holds ``#``, and
+        # a name with ``#`` that is not quoted are not labels: Konstruct quotes each label it writes,
+        # and a label always qualifies a column.
+        ("x = 'abc#1'", None),
+        ('x = \'"base#1".id\' and "base#1".id = 2', 'x = \'"base#1".id\' and base.id (first reading) = 2'),
+        ('orders."ADDR#2" = 1', None),
+        ('ADDR#2 + 1', None),
+        ('orders.ADDR#2.x', None),
+    ],
+)
+def test_only_a_label_konstruct_wrote_is_worded(text: str, worded: str | None) -> None:
+    from konstruct.analysis.explain import readable
+
+    assert readable(text) == (text if worded is None else worded)
+
+
 def test_a_database_whose_name_needs_quotes_composes_down_to_its_source(tmp_path: Path) -> None:
     """A database named ``ds6-module-2`` is quoted wherever the formula names it: printed bare, it
     reads back as a subtraction, which names no column, so the formula has no sources."""
