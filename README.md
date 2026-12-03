@@ -184,7 +184,7 @@ No configuration is needed: Konstruct finds dbt projects, Airflow and Dagster fi
 ```text
 Findings
   conflict  orders.amount is 'Order amount' in definitions.yml, and finance_orders.order_value, named like it, computes it another way: finance_orders.order_value counts only the rows where stg_orders.status NOT IN ('returned', 'return_pending'); compare them on the data: `konstruct verify --conflicts`
-  reach     a change to raw_payments.amount reaches 1 exposure (customer_dashboard) and 9 columns in 5 relations; see everything downstream: `konstruct impact raw_payments.amount`
+  reach     a change to raw_payments.amount reaches 1 exposure (customer_dashboard), 9 columns and 5 relations; see everything downstream: `konstruct impact raw_payments.amount`
 
 $ konstruct verify --conflicts
 Order amount

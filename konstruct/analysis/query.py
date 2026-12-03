@@ -178,9 +178,10 @@ class Walk:
     columns: list[Item] = field(default_factory=list)
     """Columns reached, nearest first."""
     relations: list[Item] = field(default_factory=list)
-    """Tables and models reached."""
+    """Tables and models reached, other than those in ``joins_and_filters``."""
     joins_and_filters: list[Item] = field(default_factory=list)
-    """Relations that join, filter or group on the target (impact of a column)."""
+    """Relations that join, filter or group on the target (impact of a column). No relation is
+    in both lists: together they are the relations the summary counts."""
     filtered_by: list[Item] = field(default_factory=list)
     """Columns that join or filter the target's relation (trace of a column)."""
     tests: list[Item] = field(default_factory=list)
@@ -217,12 +218,21 @@ class Walk:
     def total(self) -> int:
         return sum(len(getattr(self, key)) for key in self.SECTIONS)
 
+    @property
+    def reached_relations(self) -> list[Item]:
+        """Every relation reached: ``relations`` and then ``joins_and_filters``. Each surface that
+        counts the relations a walk reaches (its summary, the text's Relations section and the
+        reach finding of ``konstruct build``) counts these."""
+        return [*self.relations, *self.joins_and_filters]
+
     def summary(self) -> str:
+        joined = len(self.joins_and_filters)
         counts = [
             _plural(count, noun)
+            + (f' ({joined} through a join or filter)' if noun == 'relation' and joined else '')
             for count, noun in (
                 (len(self.columns), 'column'),
-                (len(self.relations) + len(self.joins_and_filters), 'relation'),
+                (len(self.reached_relations), 'relation'),
                 (len(self.tests), 'test'),
                 (len(self.exposures), 'exposure'),
                 (len(self.tasks), 'task'),
