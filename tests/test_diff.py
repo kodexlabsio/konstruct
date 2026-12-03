@@ -621,3 +621,77 @@ def test_a_column_description_that_is_not_text_is_read_as_its_text() -> None:
         'models:\n  - name: m\n    columns: [{name: c, description: [1]}, {name: d, description: 7}]\n'
     )
     assert facts['descriptions'] == {'m': '', 'm.c': '[1]', 'm.d': '7'}
+
+
+# A removed column whose readers name it only where the head's columns cannot place it
+
+READERS = {
+    'join_using': 'create table c as select x.amount from b x join oo o using (id)',
+    'star_subquery': 'create table c as select s.amount from (select * from b) s',
+    'star_cte': 'create table c as with t as (select * from b) select amount from t',
+    'star_filter': 'create table c as select * from b where amount > 0',
+}
+
+LOSSES = {
+    # b drops the column itself.
+    'model': (
+        "create table b as select id, amount from read_csv('data/x.csv')",
+        "create table b as select id from read_csv('data/x.csv')",
+        'id,amount\n1,2\n',
+    ),
+    # b passes on every column of the file, whose header loses it.
+    'file': (
+        "create table b as select * from read_csv('data/x.csv')",
+        None,
+        'id\n1\n',
+    ),
+}
+
+
+def _losing_amount(root: Path, reader: str, loss: str) -> Project:
+    """A repository at ``main`` where ``c`` reads ``b.amount`` as ``reader`` does, and a working
+    tree in which ``b`` no longer has it, the graph built from the working tree as the gate
+    builds it."""
+    model, changed, header = LOSSES[loss]
+    (root / 'sql').mkdir(parents=True)
+    (root / 'data').mkdir()
+    (root / 'konstruct.toml').write_text('dialect = "duckdb"\n')
+    (root / 'data' / 'x.csv').write_text('id,amount\n1,2\n')
+    (root / 'sql' / 'b.sql').write_text(model)
+    (root / 'sql' / 'oo.sql').write_text("create table oo as select 1 as id, 'x' as status")
+    (root / 'sql' / 'c.sql').write_text(READERS[reader])
+    (root / 'README.md').write_text('# shop\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    if changed is not None:
+        (root / 'sql' / 'b.sql').write_text(changed)
+    (root / 'data' / 'x.csv').write_text(header)
+    project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    return project
+
+
+@pytest.mark.parametrize('loss', sorted(LOSSES))
+@pytest.mark.parametrize('reader', sorted(READERS))
+def test_a_removed_column_read_where_the_head_cannot_place_it_breaks_its_reader(
+    tmp_path: Path, reader: str, loss: str
+) -> None:
+    """Against the head's columns, ``c``'s analysis fails (``Unknown column: amount``) or leaves
+    ``amount`` unplaced, so it records no read of it; read with ``b`` as it was, it reads it."""
+    project = _losing_amount(tmp_path, reader, loss)
+    breaking = [(c.column, c.breaks) for _, c in project.diff(base='main').breaking]
+    assert breaking == [('amount', ['c'])]
+    result = project.gate(base='main', run_dbt=False, warehouses=False)
+    assert not result.passed
+    assert [f.message.rsplit(' ', 1)[-1] for f in result.findings if f.rule == 'breaking'] == ['c']
+
+
+def test_a_change_to_the_readme_alone_breaks_nothing(tmp_path: Path) -> None:
+    project = _losing_amount(tmp_path, 'star_cte', 'model')
+    git(tmp_path, 'checkout', '-q', '--', '.')
+    (tmp_path / 'README.md').write_text('# shop\n\nWhat the shop builds.\n')
+    project.build(run_dbt=False, warehouses=False)
+    assert project.diff(base='main').breaking == []
+    result = project.gate(base='main', run_dbt=False, warehouses=False)
+    assert result.passed, result.findings

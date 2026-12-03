@@ -735,6 +735,8 @@ def _column_lineage(
     for inner in scope.traverse():
         _spell_out_group_by_all(inner.expression)
         _select_through_laterals(inner)
+    for inner in scope.traverse():
+        _check_unplaced_columns(inner)
 
     # trim_selects only tidies node labels, at the cost of copying the query for every node.
     nodes = lineage(
@@ -2235,6 +2237,35 @@ def _named(query: exp.Query, term: exp.Expr) -> exp.Expr:
         return node
 
     return term.transform(replace)
+
+
+def _check_unplaced_columns(scope: Scope) -> None:
+    """Raise on a column a SELECT reads by name alone from its only source, a CTE or subquery that
+    does not select it, as qualify does for one it names the source of (``s.amount``). qualify
+    leaves the name unqualified, and sqlglot's lineage would then log the query it cannot place it
+    in and read the column as every column of the source."""
+    select = scope.expression
+    if not isinstance(select, exp.Select) or scope.is_subquery or scope.pivots:
+        return
+    sources = list(scope.selected_sources.values())
+    if len(sources) != 1 or not isinstance(sources[0][1], Scope):
+        return
+    query = sources[0][1].expression
+    alias = query.parent.args.get('alias') if query.parent else None
+    if not isinstance(query, exp.Query) or query.is_star or (alias is not None and alias.columns):
+        return
+    # The select's own aliases are named by ORDER BY and the like; qualify writes every column it
+    # selects as an alias of itself (``missing AS missing``), which names nothing.
+    aliases = {
+        item.alias
+        for item in select.selects
+        if isinstance(item, exp.Alias)
+        and not (isinstance(item.this, exp.Column) and item.this.name == item.alias)
+    }
+    known = {name.lower() for name in (*query.named_selects, *aliases)}
+    for column in scope.columns:
+        if not column.table and column.name.lower() not in known:
+            raise OptimizeError(f'Unknown column: {column.name}')
 
 
 def _select_through_laterals(scope: Scope) -> None:

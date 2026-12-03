@@ -139,6 +139,39 @@ def test_unused_columns_of_an_import_cte_are_not_references() -> None:
     assert result.references == []
 
 
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'with o as (select * from orders) select missing from o',
+        'with o as (select id, amount from orders) select o.id, missing as m from o',
+        'select missing from (select * from orders) s',
+    ],
+)
+def test_a_column_a_cte_or_subquery_does_not_have_is_unknown(
+    sql: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Read by name from its only source, a CTE or subquery that does not select it, a column is
+    not there, as when the source is named (``o.missing``): it is not one of the source's other
+    columns, and sqlglot is not left to log the query it could not place."""
+    caplog.set_level('WARNING', logger='sqlglot')
+    result = one(sql)
+    assert result.columns == {}
+    assert result.errors == [f'{LINEAGE_FAILED}: Unknown column: missing']
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'with o as (select id as k from orders) select k * 2 as doubled from o order by doubled',
+        'with o(a, b) as (select id, amount from orders) select a, b from o',
+        'select a from (select id from orders) as s(a)',
+    ],
+)
+def test_the_names_a_query_gives_its_own_columns_and_sources_are_known(sql: str) -> None:
+    assert one(sql).errors == []
+
+
 def test_select_star_expands_with_a_schema() -> None:
     result = one('select * from customers')
     assert list(result.columns) == ['id', 'first_name', 'last_name']

@@ -780,3 +780,31 @@ def test_a_pointer_in_the_working_tree_is_not_a_data_file(tmp_path: Path) -> Non
     node = graph.nodes[file_key('csv', ['data/x.csv'])]
     assert 'columns_from' not in node.attrs
     assert graph.meta['unread_files'] == ['data/x.csv']
+
+
+@pytest.mark.parametrize(
+    'reader',
+    [
+        "create table a as select x.amount from read_csv('data/x.csv') x join o using (id)",
+        "create table a as select s.amount from (select * from read_csv('data/x.csv')) s",
+        "create table a as with t as (select * from read_csv('data/x.csv')) select amount from t",
+        "create table a as select * from read_csv('data/x.csv') where amount > 0",
+    ],
+)
+def test_a_read_of_a_column_the_head_s_file_lacks_breaks_where_the_base_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """Checked against the head's columns alone, a read of ``amount`` that the head cannot place
+    (an unknown ``x.amount``, a bare ``amount`` over ``select *``) still breaks the reader."""
+    filter_config(monkeypatch)
+    (tmp_path / '.gitattributes').write_text('data/*.csv filter=fake\n')
+    project = pull_request(
+        tmp_path,
+        {'data/x.csv': 'id,amount\n1,2\n'},
+        {'o': 'create table o as select 1 as id', 'a': reader},
+        {'data/x.csv': 'id,amt\n1,2\n'},
+    )
+    [relation] = [r for r in project.diff(base='main').relations if r.kind == 'file']
+    assert relation.note
+    assert [(c.column, c.breaks) for c in relation.columns] == [('amount', ['a'])]
+    assert not project.gate(base='main', run_dbt=False, warehouses=False).passed

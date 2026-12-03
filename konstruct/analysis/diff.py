@@ -21,7 +21,7 @@ import json
 import re
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -887,12 +887,13 @@ class Context:
                     schema[node.relation] = columns
         return schema
 
-    def with_columns(self, relation: str, columns: dict[str, str]) -> Context:
+    def with_columns(self, relation: str, columns: dict[str, str], *, guessed: bool = False) -> Context:
         """This context with ``relation`` as having exactly ``columns``, which is how a change to
-        a relation's columns is read through the SQL that reads it."""
+        a relation's columns is read through the SQL that reads it, or, ``guessed``, as having
+        those and any others a query names."""
         other = copy.copy(self)
         other.schema = {**self.schema, relation: dict(columns)}
-        other.guessed = [r for r in self.guessed if r != relation]
+        other.guessed = [r for r in self.guessed if r != relation] + ([relation] if guessed else [])
         return other
 
     def restricted_to(self, relations: set[str | None]) -> Context:
@@ -1318,8 +1319,9 @@ def compare_data_file(
 
 def _readers_of_absent(context: Context, node: Node, columns: dict[str, str]) -> dict[str, set[str]]:
     """The relations whose current SQL reads a column of ``node`` that is not among ``columns``
-    (its columns now), by that column."""
-    now = context.with_columns(node.relation or '', columns)
+    (its columns now), by that column. The relation is read as having any other column a query
+    names, so that a read of one it lacks is placed rather than failing the analysis."""
+    now = context.with_columns(node.relation or '', columns, guessed=True)
     have = {c.lower() for c in columns}
     found: dict[str, set[str]] = {}
     for consumer in _consumers(context.graph, node):
@@ -1337,8 +1339,13 @@ def _broken_readers(
     read it from a relation that used to pass it on (``select *``) and now does not, which no
     longer has it. Each relation's SQL is read twice, once with the relations upstream of it as
     they are now and once as they were, so what it passes on is what differs, however many columns
-    are lost. A relation reached again with other lost columns (two paths meet in a join) is
-    followed again for those."""
+    are lost. A read is found in either: read as things are now, a column that is gone cannot be
+    placed (``x.amount`` fails as an unknown column, a bare ``amount`` over ``select *`` is left
+    unresolved), so the read shows only as things were, unless the SQL now finds a column of that
+    name in another relation it reads. A relation reached again with other lost columns (two paths
+    meet in a join) is followed again for those."""
+    from konstruct.core.sql import LINEAGE_FAILED
+
     broken: dict[str, set[str]] = {column: set() for column in lost}
     handled: dict[str, dict[str, set[str]]] = {}
     work = [(node, columns, {column: {column} for column in lost})]
@@ -1355,14 +1362,24 @@ def _broken_readers(
         consumers = {c.id: c for column in fresh for c in _consumers(context.graph, at, column)}
         for consumer in consumers.values():
             after = _statements(now, consumer)
+            before = _statements(was, consumer)
+            outputs = {name.lower(): name for st in after for name in st.columns}
             uses = _uses(after)
+            elsewhere = {column.lower() for relation, column in uses if relation != at.relation}
+            # A column only the statement as it was gives is passed on, not read, unless the
+            # statement cannot be analysed as it is now.
+            failed = any(e.startswith(LINEAGE_FAILED) for st in after for e in st.errors)
+            uses |= {
+                (relation, column)
+                for relation, column in _uses(before, None if failed else set(outputs))
+                if relation == at.relation and column.lower() not in elsewhere
+            }
             for column, origins in fresh.items():
                 if (at.relation, column) in uses:
                     for origin in origins:
                         broken[origin].add(context.graph.label(consumer))
-            outputs = {name.lower(): name for st in after for name in st.columns}
             passed: dict[str, set[str]] = {}
-            for st in _statements(was, consumer):
+            for st in before:
                 for name, sources in st.columns.items():
                     if name.lower() in outputs:
                         continue
@@ -1387,6 +1404,15 @@ def _compare_statements(
     graph = context.graph
     old_columns = old.expressions if old else {}
     new_columns = new.expressions if new else {}
+    broken: dict[str, set[str]] = {}
+    if node is not None and node.relation:
+        types = context.schema.get(node.relation, {})
+        broken = _broken_readers(
+            context,
+            node,
+            {c: types.get(c, 'UNKNOWN') for c in new_columns},
+            [c for c in old_columns if c not in new_columns],
+        )
     for column in sorted(
         set(old_columns) | set(new_columns),
         key=lambda c: (list(new_columns).index(c) if c in new_columns else 10**6, c),
@@ -1396,7 +1422,7 @@ def _compare_statements(
         elif column not in new_columns:
             entry = ColumnChange(column, 'removed', before=old_columns[column])
             if node is not None:
-                entry.breaks = _still_read(context, node, column)
+                entry.breaks = sorted(broken.get(column, ()))
                 entry.impact = _walk(graph, node, column)
             change.columns.append(entry)
         elif old_columns[column] != new_columns[column]:
@@ -1463,25 +1489,20 @@ def _statements(context: Context, consumer: Node) -> list[StatementLineage]:
     ]
 
 
-def _uses(statements: list[StatementLineage]) -> set[tuple[str, str]]:
-    """The relations and columns (the part before a nested field) that the statements read."""
+def _uses(statements: list[StatementLineage], outputs: Container[str] | None = None) -> set[tuple[str, str]]:
+    """The relations and columns (the part before a nested field) that the statements read: in
+    their conditions and references, and in the columns they output, or in those of them named
+    (in lower case) in ``outputs`` where it is given."""
     uses: set[tuple[str, str]] = set()
     for statement in statements:
         uses |= {
-            (s.relation, s.column.split('.')[0]) for sources in statement.columns.values() for s in sources
+            (s.relation, s.column.split('.')[0])
+            for name, sources in statement.columns.items()
+            if outputs is None or name.lower() in outputs
+            for s in sources
         }
         uses |= {(relation, name.split('.')[0]) for relation, name in statement.references}
     return uses
-
-
-def _still_read(context: Context, node: Node, column: str) -> list[str]:
-    """Downstream models and SQL-built tables whose current SQL still reads ``node.column``."""
-    graph = context.graph
-    return [
-        graph.label(consumer)
-        for consumer in _consumers(graph, node, column)
-        if (node.relation, column) in _uses(_statements(context, consumer))
-    ]
 
 
 def _compare_dag_file(
