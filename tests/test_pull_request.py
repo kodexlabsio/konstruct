@@ -380,6 +380,41 @@ def test_a_pull_request_that_changes_only_a_macro_or_a_var_is_reviewed(
     )
 
 
+@pytest.mark.parametrize(
+    'after',
+    [
+        '{% macro with_tax(x) %}{{ x }}{% endmacro %}\n{% macro unused(x) %}{{ x }} * 2{% endmacro %}\n',
+        '{# Tax, once there is any. #}\n{% macro with_tax(x) %}{{ x }}{% endmacro %}\n',
+        '{% macro with_tax(column) %}{{ return(column) }}{% endmacro %}\n',
+    ],
+)
+def test_a_macro_change_that_changes_no_model_is_quiet(
+    tmp_path: Path, github: Path, capsys: pytest.CaptureFixture[str], after: str
+) -> None:
+    """A macro added beside the one the models call, a comment, or the same text given by return:
+    every model renders as before, so no number changes meaning."""
+    work = tmp_path / 'work'
+    project = work / 'analytics'
+    (project / 'models').mkdir(parents=True)
+    (project / 'macros').mkdir()
+    git(work, 'init', '-q', '-b', 'main')
+    (project / 'dbt_project.yml').write_text(PROJECT)
+    (project / 'models' / 'sources.yml').write_text(SOURCES)
+    (project / 'models' / 'orders.sql').write_text(ORDERS)
+    (project / 'models' / 'revenue.sql').write_text(
+        REVENUE.replace('sum(amount)', "sum({{ with_tax('amount') }})")
+    )
+    (project / 'macros' / 'with_tax.sql').write_text('{% macro with_tax(x) %}{{ x }}{% endmacro %}\n')
+    commit(work, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(work, 'checkout', '-q', '-b', 'tax')
+    (project / 'macros' / 'with_tax.sql').write_text(after)
+    commit(work, 'Change the macro', 'Sam', '2026-02-01T10:00:00+00:00')
+    bare = _publish(work, github)
+    git(work, 'push', '-q', str(bare), 'tax:refs/pull/7/head')
+    assert main(['--no-color', '-q', 'review', PULL]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == 'Konstruct: no business number changes meaning.'
+
+
 def test_the_base_branch_comes_from_the_api(
     tmp_path: Path, github: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
