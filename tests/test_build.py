@@ -818,6 +818,53 @@ def test_vars_that_are_not_a_mapping_or_too_large_are_refused(text: str, error: 
         parse_vars(text)
 
 
+@pytest.mark.parametrize(
+    ('text', 'error'),
+    [
+        ('a: 9223372036854775808', r'the value: a holds 9223372036854775808, outside'),
+        ('a: [1, -9223372036854775809]', r'the value: a holds -9223372036854775809, outside'),
+        ('a: {b: .nan}', r'the value: a holds nan, which JSON cannot hold'),
+        ('a: .inf', r'the value: a holds inf, which JSON cannot hold'),
+        ('a: -1.0e+400', r'the value: a holds -inf, which JSON cannot hold'),
+        # Within 64 KiB as text, but larger once its aliases are written out.
+        (
+            'a: &a ' + 'x' * 20_000 + '\nb: [*a, *a, *a, *a]',
+            r'the value is \d+ bytes as JSON; it may be at most 65536',
+        ),
+    ],
+)
+def test_vars_json_cannot_hold_are_refused(text: str, error: str) -> None:
+    """graph.json records the vars as JSON, which holds no number beyond 64 bits and no NaN or
+    infinity, so such a value is refused where it is given rather than failing the build."""
+    from konstruct.engine.config import parse_vars
+
+    with pytest.raises(ConfigError, match=error):
+        parse_vars(text)
+    assert parse_vars('a: [9223372036854775807, -9223372036854775808, 1.5e+300]') == {
+        'a': [2**63 - 1, -(2**63), 1.5e300]
+    }
+
+
+@pytest.mark.parametrize(
+    ('written', 'error'),
+    [
+        ('vars = { big = 9223372036854775808 }', r'\[dbt\] vars: big holds 9223372036854775808, outside'),
+        ('vars = { rate = nan }', r'\[dbt\] vars: rate holds nan, which JSON cannot hold'),
+        ('vars = { rate = { top = -inf } }', r'\[dbt\] vars: rate holds -inf, which JSON cannot hold'),
+        (
+            f'vars = {{ text = "{"x" * 70_000}" }}',
+            r'\[dbt\] vars is \d+ bytes as JSON; it may be at most 65536',
+        ),
+    ],
+)
+def test_a_repositorys_vars_json_cannot_hold_are_refused(tmp_path: Path, written: str, error: str) -> None:
+    """A repository's konstruct.toml, which `konstruct build OWNER/REPO` reads untrusted, is held
+    to the same bounds as --vars: an error that names the setting, not a failed write of graph.json."""
+    (tmp_path / 'konstruct.toml').write_text(f'[dbt]\n{written}\n')
+    with pytest.raises(ConfigError, match=error):
+        load_config(tmp_path, trusted=False)
+
+
 def _gated_project(root: Path) -> None:
     """A dbt project without a manifest whose ``claims`` model a var enables, reading the column
     another var names."""

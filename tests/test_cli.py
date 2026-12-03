@@ -173,10 +173,20 @@ def test_build_takes_dbt_vars(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     for given, error in (
         ('{claims_enabled: [', 'argument --vars: the value is not YAML or JSON: '),
         ('claims_enabled', 'argument --vars: the value is a mapping of names to values'),
+        (
+            '{big: 99999999999999999999}',
+            'argument --vars: the value: big holds 99999999999999999999, outside',
+        ),
+        ('{rate: .nan}', 'argument --vars: the value: rate holds nan, which JSON cannot hold'),
     ):
         with pytest.raises(SystemExit) as exited:
             run(capsys, 'build', str(tmp_path), '--vars', given)
         assert exited.value.code == 2 and error in capsys.readouterr().err
+    # A repository's own konstruct.toml is an error that names it, not a traceback.
+    (tmp_path / 'konstruct.toml').write_text('[dbt]\nvars = { big = 99999999999999999999 }\n')
+    code, _, err = run(capsys, 'build', str(tmp_path))
+    assert code == 1 and '[dbt] vars: big holds 99999999999999999999, outside' in err
+    assert 'Traceback' not in err
 
 
 _TUVA_BOOLEAN_VAR = """{% macro tuva_boolean_var(name, default=false) %}
