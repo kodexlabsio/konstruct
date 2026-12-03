@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 HUB = 'https://hub.getdbt.com/api/v1'
 """The dbt Hub's index: ``HUB/<namespace>/<name>.json`` lists a package's versions and where
@@ -39,12 +39,12 @@ MAX_SIZE = 100
 """The most one package's fetch may take on disk, in megabytes."""
 
 MAX_TOTAL = 500
-"""The most the packages one build fetches may take on disk together, in megabytes. What the
-cache already holds costs nothing."""
+"""The most the packages one build fetches may take on disk together, in megabytes, for all its
+dbt projects. What the cache already holds costs nothing."""
 
 CACHE_SIZE = 2000
 """The most the cache of packages keeps, in megabytes: past it, the entries used least recently
-are removed when a build starts."""
+are removed before and after a build's fetches, except those used within the last hour."""
 
 KEEP_DAYS = 30
 """A package no build has used for this many days is removed from the cache."""
@@ -54,7 +54,7 @@ HOSTS = ('github.com', 'gitlab.com', 'bitbucket.org')
 others."""
 
 TIMEOUT = 300
-"""The most time fetching a project's packages may take, in seconds."""
+"""The most time fetching a build's packages may take, for all its dbt projects, in seconds."""
 
 KNOWN: dict[str, tuple[str, str]] = {
     'dbt-labs/dbt_utils': ('dbt-labs', 'dbt-utils'),
@@ -79,8 +79,14 @@ _HUB_SOURCE = re.compile(r'https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]
 _HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}')
 _COMMIT = re.compile(r'[0-9a-f]{40}')
 _REF = re.compile(r'[A-Za-z0-9_.][A-Za-z0-9_./+-]{0,254}')
-_VERSION = re.compile(r'v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+.]?([0-9A-Za-z][0-9A-Za-z.-]*))?')
+# A number of a version has at most 18 digits, so that no version takes long to read.
+_VERSION = re.compile(r'v?(\d{1,18})(?:\.(\d{1,18}))?(?:\.(\d{1,18}))?(?:[-+.]?([0-9A-Za-z][0-9A-Za-z.-]*))?')
 _CONSTRAINT = re.compile(r'\s*(>=|<=|==|=|>|<)?\s*(\S+)\s*')
+_IN_USE = 3600
+"""An entry of the cache used within this many seconds is not removed to bring the cache within
+its size, as a review may still be reading it."""
+_SHOWN = 300
+"""The most characters of a value from a packages file or from git that a message quotes."""
 
 
 @dataclass(frozen=True)
@@ -123,12 +129,35 @@ class _Want:
     subdirectory: str | None = None
 
     @property
+    def key(self) -> tuple[str, ...]:
+        """What the package is chosen by: a package of the Hub by its name, whatever its version."""
+        return (
+            (self.kind, self.target, self.subdirectory or '')
+            if self.kind == 'git'
+            else (self.kind, self.target)
+        )
+
+    @property
     def label(self) -> str:
-        return self.target if self.kind != 'git' else _shown(self.target)
+        return _plain(self.target if self.kind != 'git' else _shown(self.target))
 
 
 class _Problem(Exception):
     """A package that cannot be fetched, and why."""
+
+
+@dataclass
+class Budget:
+    """What the fetches of one build may still take, shared by each of its dbt projects: room on
+    disk, in bytes, and time, to a deadline on :func:`time.monotonic`'s clock."""
+
+    deadline: float
+    left: int = field(default_factory=lambda: MAX_TOTAL * 1_000_000)
+
+    @classmethod
+    def start(cls, timeout: float = TIMEOUT) -> Budget:
+        """A build's budget: :data:`MAX_TOTAL` and ``timeout`` seconds from now."""
+        return cls(time.monotonic() + timeout)
 
 
 def files_of(directory: Path) -> list[str]:
@@ -144,7 +173,12 @@ def needed(project_root: Path) -> bool:
 
 @contextmanager
 def fetch(
-    project_root: Path, *, boundary: Path, timeout: float = TIMEOUT, hosts: Iterable[str] = ()
+    project_root: Path,
+    *,
+    boundary: Path,
+    timeout: float = TIMEOUT,
+    hosts: Iterable[str] = (),
+    budget: Budget | None = None,
 ) -> Iterator[Fetched]:
     """The packages the project at ``project_root`` names, fetched into the user's cache (or, in
     CI or where the cache is not the user's own, into a temporary directory removed when the
@@ -154,20 +188,29 @@ def fetch(
     Args:
         project_root: The dbt project's directory.
         boundary: The directory a local package must be inside, the build's own.
-        timeout: The most time fetching may take, in seconds.
+        timeout: The most time fetching may take, in seconds, without a ``budget``.
         hosts: The hosts a git package may be fetched from besides :data:`HOSTS`, as a trusted
             configuration gives them.
+        budget: The build's :class:`Budget`, which each of its projects' fetches takes from;
+            by default one of this fetch's own, of ``timeout`` seconds.
     """
     wants, problems, locked = _wanted(project_root, lock=True)
     if not wants:
         yield Fetched(problems=problems)
         return
-    with _store() as store:
+    with _store() as (store, cached):
         resolver = _Resolver(
-            store, time.monotonic() + timeout, boundary.resolve(), project_root.resolve(), tuple(hosts)
+            store,
+            budget or Budget.start(timeout),
+            boundary.resolve(),
+            project_root.resolve(),
+            tuple(hosts),
         )
         found = resolver.resolve(wants, locked)
         found.problems[:0] = problems
+        if cached:
+            # What this build fetched counts too, so it cannot leave the cache far past its size.
+            _evict(store)
         holder = _HELD[-1] if _HELD else None
         if holder is not None:
             holder.fetched[project_root.resolve()] = found
@@ -202,21 +245,22 @@ def held() -> Iterator[Held]:
 
 
 @contextmanager
-def _store() -> Iterator[Path]:
+def _store() -> Iterator[tuple[Path, bool]]:
+    """Where packages are fetched to, and whether it is the user's cache."""
     from konstruct.engine.snapshot import private_directory, user_cache
 
     cache = user_cache('packages')
     if cache is not None and private_directory(cache):
         _evict(cache)
-        yield cache
+        yield cache, True
         return
     scratch = Path(tempfile.mkdtemp(prefix='konstruct-packages-'))
     if _HELD:
         _HELD[-1].scratch.append(scratch)
-        yield scratch
+        yield scratch, False
         return
     try:
-        yield scratch
+        yield scratch, False
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -230,7 +274,8 @@ def _size(directory: Path) -> int:
 def _evict(store: Path) -> None:
     """Remove from the cache what no build has used for :data:`KEEP_DAYS` days (and what a fetch
     stopped part way left behind a day ago), then the entries used least recently until the
-    cache is within :data:`CACHE_SIZE`. A build marks each entry it reads as used."""
+    cache is within :data:`CACHE_SIZE`, but none used within the last hour, which a build or a
+    review may still be reading. A build marks each entry it reads as used."""
     now = time.time()
     entries: list[tuple[float, int, Path]] = []
     try:
@@ -250,8 +295,8 @@ def _evict(store: Path) -> None:
         elif not left:
             entries.append((used, _size(child), child))
     total = sum(size for _, size, _ in entries)
-    for _, size, entry in sorted(entries):
-        if total <= CACHE_SIZE * 1_000_000:
+    for used, size, entry in sorted(entries):
+        if total <= CACHE_SIZE * 1_000_000 or now - used < _IN_USE:
             break
         _remove(entry)
         total -= size
@@ -288,7 +333,11 @@ def _wanted(directory: Path, *, lock: bool) -> tuple[list[_Want], list[str], boo
         wants: list[_Want] = []
         problems: list[str] = []
         for entry in entries:
-            found = _want(entry, directory)
+            try:
+                found = _want(entry, directory)
+            except ValueError:
+                # A path the system cannot take: this entry alone, as one of the others.
+                found = 'a package could not be read from it'
             if isinstance(found, str):
                 problems.append(found)
             elif found is not None:
@@ -302,13 +351,18 @@ def _want(entry: Any, directory: Path) -> _Want | str | None:
     is not a package (a mapping of nothing Konstruct knows)."""
     if not isinstance(entry, dict):
         return None
+    named = next((str(entry[k]) for k in ('package', 'git', 'local') if k in entry), 'a package')
+    for key in ('package', 'git', 'local', 'revision', 'subdirectory'):
+        # A NUL would stop git or the build with an error, and a newline or an escape would
+        # reach the terminal and REPORT.md: no name, URL, revision or folder has one.
+        if key in entry and not str(entry[key]).isprintable():
+            return f'{_plain(_shown(named))}: its {key} holds a control character'
     if _templated(entry):
-        named = next((str(entry[k]) for k in ('package', 'git', 'local') if k in entry), 'a package')
-        return f'{_shown(named)} is written as a template, which only dbt renders'
+        return f'{_plain(_shown(named))} is written as a template, which only dbt renders'
     if 'package' in entry:
         name = str(entry['package'])
         if not _HUB_NAME.fullmatch(name):
-            return f'{name} is not the name of a package of the dbt Hub'
+            return f'{_plain(name)} is not the name of a package of the dbt Hub'
         given = entry.get('version')
         versions = given if isinstance(given, list) else [] if given is None else [given]
         return _Want('hub', name, tuple(str(v) for v in versions))
@@ -325,7 +379,7 @@ def _want(entry: Any, directory: Path) -> _Want | str | None:
         return _Want('local', str((directory / str(entry['local'])).resolve()))
     for kind in ('tarball', 'private'):
         if kind in entry:
-            return f'{_shown(str(entry[kind]))} is a {kind} package, which is not fetched'
+            return f'{_plain(_shown(str(entry[kind])))} is a {kind} package, which is not fetched'
     return None
 
 
@@ -340,14 +394,27 @@ def _templated(value: Any) -> bool:
 
 
 def _shown(url: str) -> str:
-    """``url`` without a user name or password, which a message never shows."""
+    """``url`` without a user name, a password, a query or a fragment, any of which can hold a
+    credential that a message never shows, with or without a scheme (``user:token@host/a/b``)."""
     try:
-        parts = urlsplit(url)
-        if parts.username is None and parts.password is None:
-            return url
-        return urlunsplit(parts._replace(netloc=parts.netloc.rpartition('@')[2]))
+        urlsplit(url)
     except ValueError:
         return 'a URL that cannot be read'
+    scheme, separator, rest = url.partition('://')
+    if not separator:
+        scheme, rest = '', url
+    authority, slash, path = rest.partition('/')
+    host = re.split(r'[?#]', authority.rpartition('@')[2], maxsplit=1)[0]
+    path = re.split(r'[?#]', path, maxsplit=1)[0] if slash else ''
+    return f'{scheme}{separator}{host}{slash}{path}'
+
+
+def _plain(text: str) -> str:
+    """``text`` on one line, as a message quotes it: each control or formatting character (a
+    newline, an escape) as a space, so that it cannot start a line of REPORT.md or move the
+    cursor, and at most :data:`_SHOWN` characters of it."""
+    text = ''.join(c if c.isprintable() else ' ' for c in text)
+    return text if len(text) <= _SHOWN else text[:_SHOWN] + '...'
 
 
 def _version(text: str) -> tuple[tuple[int, int, int], bool, str] | None:
@@ -390,88 +457,100 @@ def choose(versions: list[str], constraints: list[str]) -> str | None:
 
 
 class _Resolver:
-    """Resolves and fetches a project's packages into ``store``, within one deadline."""
+    """Resolves and fetches a project's packages into ``store``, within the build's budget."""
 
     def __init__(
-        self, store: Path, deadline: float, boundary: Path, project: Path, hosts: tuple[str, ...] = ()
+        self, store: Path, budget: Budget, boundary: Path, project: Path, hosts: tuple[str, ...] = ()
     ) -> None:
         self.store = store
-        self.deadline = deadline
+        self.budget = budget
         self.boundary = boundary
         self.project = project
         self.hosts = hosts
         self.indexes: dict[str, dict[str, tuple[str, str, str]]] = {}
-        self.left = MAX_TOTAL * 1_000_000
-        """What this build may still fetch, in bytes."""
+        self.constraints: dict[str, list[str]] = {}
+        self.chosen: dict[tuple[str, ...], tuple[str, Package]] = {}
 
     def resolve(self, wants: list[_Want], locked: bool) -> Fetched:
         found = Fetched()
-        constraints: dict[str, list[str]] = {}
-        chosen: dict[tuple[str, ...], tuple[str, Package]] = {}
         direct: set[tuple[str, ...]] = set()
         queue = deque(wants)
         while queue:
             want = queue.popleft()
-            try:
-                if want.kind == 'hub':
-                    key: tuple[str, ...] = ('hub', want.target)
-                    constraints.setdefault(want.target, []).extend(want.versions)
-                    index = self.versions(want.target)
-                    version = choose(list(index), constraints[want.target])
-                    if version is None:
-                        raise _Problem(
-                            'no version of it matches ' + ', '.join(constraints[want.target])
-                            if constraints[want.target]
-                            else 'it has no released version'
-                        )
-                    if key in chosen and chosen[key][0] == version:
-                        continue
-                    owner, repo, tag = index[version]
-                    directory = self.fetch(_github(owner, repo), tag, None, want.label, tag=True)
-                    source = f'{want.target} {version}'
-                elif want.kind == 'git':
-                    key = ('git', want.target, want.subdirectory or '')
-                    if key in chosen:
-                        continue
-                    version = want.revision or ''
-                    directory = self.fetch(
-                        _located(want.target, self.hosts), want.revision, want.subdirectory, want.label
-                    )
-                    source = _shown(want.target) + (f' {want.revision}' if want.revision else '')
-                else:
-                    key = ('local', want.target)
-                    directory = Path(want.target)
-                    if key in chosen or directory == self.project:
-                        continue
-                    if not directory.is_relative_to(self.boundary):
-                        raise _Problem('it is outside the repository')
-                    version, source = '', want.target
-                package = _package(directory, source)
-            except _Problem as error:
-                found.problems.append(f'{want.label}: {error}')
+            if time.monotonic() >= self.budget.deadline:
+                # Each package left is named, and none is asked for.
+                if want.key not in self.chosen:
+                    found.problems.append(f'{want.label}: fetching the packages took too long')
                 continue
-            except OSError as error:
-                # git missing, a full disk, a cache that cannot be written: this package alone.
+            try:
+                taken = self.take(want)
+                if taken is None:
+                    continue
+                key, directory, package = taken
+                if want in wants:
+                    direct.add(key)
+                if not locked:
+                    # A fetched package's own local packages are its tests' projects, not its macros.
+                    more, problems, _ = _wanted(directory, lock=False)
+                    queue.extend(w for w in more if w.kind != 'local' or want.kind == 'local')
+                    found.problems.extend(f'{package.name}: {p}' for p in problems)
+            except _Problem as error:
+                found.problems.append(f'{want.label}: {_plain(str(error))}')
+            except (OSError, ValueError) as error:
+                # git missing, a full disk, a cache that cannot be written, a path the system
+                # cannot take: this package alone.
                 missing = isinstance(error, FileNotFoundError) and error.filename == 'git'
                 reason = (
                     'git could not be run'
                     if missing
-                    else f'it could not be fetched: {error.strerror or error}'
+                    else 'it could not be fetched: ' + _plain(str(getattr(error, 'strerror', None) or error))
                 )
                 found.problems.append(f'{want.label}: {reason}')
-                continue
-            chosen[key] = (version, package)
-            if want in wants:
-                direct.add(key)
-            if not locked:
-                # A fetched package's own local packages are its tests' projects, not its macros.
-                more, problems, _ = _wanted(directory, lock=False)
-                queue.extend(w for w in more if w.kind != 'local' or want.kind == 'local')
-                found.problems.extend(f'{package.name}: {p}' for p in problems)
-        found.packages, clashes = _distinct(chosen, direct)
+        found.packages, clashes = _distinct(self.chosen, direct)
         found.problems.extend(clashes)
         found.problems = list(dict.fromkeys(found.problems))
         return found
+
+    def take(self, want: _Want) -> tuple[tuple[str, ...], Path, Package] | None:
+        """The package ``want`` names, fetched and chosen, under its key and in its directory, or
+        None where it is chosen already."""
+        if want.kind == 'hub':
+            key = want.key
+            constraints = self.constraints.setdefault(want.target, [])
+            constraints.extend(want.versions)
+            index = self.versions(want.target)
+            version = choose(list(index), constraints)
+            if version is None:
+                raise _Problem(
+                    'no version of it matches ' + ', '.join(constraints)
+                    if constraints
+                    else 'it has no released version'
+                )
+            if key in self.chosen and self.chosen[key][0] == version:
+                return None
+            owner, repo, tag = index[version]
+            directory = self.fetch(_github(owner, repo), tag, None, want.label, tag=True)
+            source = f'{want.target} {version}'
+        elif want.kind == 'git':
+            key = want.key
+            if key in self.chosen:
+                return None
+            version = want.revision or ''
+            directory = self.fetch(
+                _located(want.target, self.hosts), want.revision, want.subdirectory, want.label
+            )
+            source = _shown(want.target) + (f' {want.revision}' if want.revision else '')
+        else:
+            key = want.key
+            directory = Path(want.target)
+            if key in self.chosen or directory == self.project:
+                return None
+            if not directory.is_relative_to(self.boundary):
+                raise _Problem('it is outside the repository')
+            version, source = '', want.target
+        package = _package(directory, _plain(source))
+        self.chosen[key] = (version, package)
+        return key, directory, package
 
     def versions(self, name: str) -> dict[str, tuple[str, str, str]]:
         """The versions of the Hub's package ``name``, each with the GitHub repository and tag it
@@ -489,7 +568,7 @@ class _Resolver:
         return self.indexes[name]
 
     def _hub(self, name: str, redirected: bool = False) -> dict[str, tuple[str, str, str]] | None:
-        remaining = self.deadline - time.monotonic()
+        remaining = self.budget.deadline - time.monotonic()
         if remaining <= 0:
             raise _Problem('fetching the packages took too long')
         try:
@@ -522,15 +601,15 @@ class _Resolver:
         user's credentials."""
         from konstruct.interfaces import github
 
-        limit = min(MAX_SIZE * 1_000_000, max(self.left, 0))
-        git = github.Git(directory, limit, self.deadline, f'the dbt package {label}', ('', ''))
+        limit = min(MAX_SIZE * 1_000_000, max(self.budget.left, 0))
+        git = github.Git(directory, limit, self.budget.deadline, f'the dbt package {label}', ('', ''))
         allowed = {'https', urlsplit(github.SITE).scheme}
         git.env = {**git.env, 'GIT_ALLOW_PROTOCOL': ':'.join(sorted(allowed))}
         return git
 
     def _bounded(self) -> None:
         """Refuse to fetch more once this build's fetches have taken :data:`MAX_TOTAL`."""
-        if self.left <= 0:
+        if self.budget.left <= 0:
             raise _Problem(f'the packages fetched for one build reached their limit of {MAX_TOTAL} MB')
 
     def tags(self, url: str, label: str) -> list[str]:
@@ -539,7 +618,7 @@ class _Resolver:
             try:
                 listed = self._run(self.git(Path(scratch), label), 'ls-remote', '--tags', '--refs', url)
             finally:
-                self.left -= _size(Path(scratch))
+                self.budget.left -= _size(Path(scratch))
         return [line.partition('refs/tags/')[2] for line in listed.splitlines() if 'refs/tags/' in line]
 
     def _run(self, git: Any, *args: str, where: Path | None = None) -> str:
@@ -626,7 +705,7 @@ class _Resolver:
                     raise _Problem('it could not be kept in the cache') from None
             return self._cached(entry)
         finally:
-            self.left -= _size(scratch)
+            self.budget.left -= _size(scratch)
             shutil.rmtree(scratch, ignore_errors=True)
 
     def _cached(self, entry: Path) -> Path:
@@ -765,13 +844,13 @@ def _distinct(
 
 def _said(stderr: str) -> str:
     """What git said went wrong: its first ``fatal:`` or ``error:`` line, rather than the advice
-    that can follow it, else its last line."""
+    that can follow it, else its last line, on one line (:func:`_plain`)."""
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
     for line in lines:
         for prefix in ('fatal:', 'error:'):
             if line.startswith(prefix):
-                return line.removeprefix(prefix).strip()
-    return lines[-1] if lines else 'git failed'
+                return _plain(line.removeprefix(prefix).strip())
+    return _plain(lines[-1]) if lines else 'git failed'
 
 
 def _package(directory: Path, source: str) -> Package:
@@ -801,6 +880,7 @@ __all__ = [
     'MAX_SIZE',
     'MAX_TOTAL',
     'TIMEOUT',
+    'Budget',
     'Fetched',
     'Held',
     'Package',
