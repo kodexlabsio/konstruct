@@ -902,6 +902,43 @@ def test_vars_given_to_the_build_enable_a_model_and_change_its_lineage(tmp_path:
     assert 'model.shop.claims' not in graph.nodes
 
 
+def test_the_vars_reach_every_repository_alike_at_the_head_and_the_base(tmp_path: Path) -> None:
+    """dbt's vars are those of one invocation, so the vars a build reads its own dbt projects with
+    (``[dbt] vars`` with ``--vars`` over them) reach the dbt projects of every repository it lists,
+    over that repository's own, and a base built from a commit reads them alike."""
+    import subprocess
+
+    from konstruct import Project
+    from konstruct.analysis.sensitivity import base_graph
+    from konstruct.inputs.dbt import built_vars
+
+    root = tmp_path / 'repo'
+    _gated_project(root / 'inner')
+    (root / 'inner' / 'dbt_project.yml').write_text('name: inner\nprofile: inner\n')
+    # The project's own dbt project is another, so the inner one is read as a repository it lists.
+    (root / 'shop' / 'models').mkdir(parents=True)
+    (root / 'shop' / 'dbt_project.yml').write_text('name: shop\n')
+    (root / 'shop' / 'models' / 'kept.sql').write_text('select 1 as id')
+    (root / 'konstruct.toml').write_text(
+        'repositories = ["inner"]\n[dbt]\nprojects = ["shop"]\nvars = { claims_enabled = true }\n'
+    )
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false']
+    for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-qm', 'base']):
+        subprocess.run(['git', '-C', str(root), *identity, *args], check=True, capture_output=True)
+    for given in ({}, {'measure': 'tax'}):
+        head = Project(root).build(run_dbt=False, warehouses=False, vars=given).graph
+        assert head.meta['dbt_vars'] == {'claims_enabled': True, **given}
+        base = base_graph(root, 'HEAD', vars=built_vars(head))
+        assert base is not None
+        for graph in (head, base):
+            column = graph.column('model.inner.claims', 'total')
+            assert column is not None, given
+            assert [e.target for e in graph.out_edges(column.id, 'derived_from')] == [
+                f'model.inner.orders#{given.get("measure", "amount")}'
+            ]
+
+
 def _vars_dbt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A `dbt` on PATH that writes a manifest of the ``orders`` model, and of ``claims`` when its
     ``--vars`` enable it, as dbt leaves a disabled model out, and records each run's arguments."""
