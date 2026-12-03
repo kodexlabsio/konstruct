@@ -207,6 +207,23 @@ def test_a_change_after_trust_withdraws_it(tmp_path: Path, listener: Listener, s
     assert trust.check(root).state == 'changed'
 
 
+def test_fetching_packages_and_their_hosts_are_part_of_what_is_trusted(tmp_path: Path) -> None:
+    """``[dbt] fetch_packages`` and ``package_hosts`` choose what is requested and from where, so
+    turning either on after `konstruct trust` withdraws it; another dbt setting does not."""
+    root = tmp_path / 'repo'
+    root.mkdir()
+    toml = root / 'konstruct.toml'
+    toml.write_text('[dbt]\nrun = false\n')
+    Project(root).trust()
+    assert trust.check(root).state == 'trusted'
+    for added in ('fetch_packages = true\n', 'package_hosts = ["git.example.com"]\n'):
+        toml.write_text('[dbt]\nrun = false\n' + added)
+        assert trust.check(root).state == 'changed', added
+        assert not load_config(root).trusted
+    toml.write_text('[dbt]\nrun = true\n')
+    assert trust.check(root).state == 'trusted'
+
+
 def test_a_changed_profile_withdraws_trust(tmp_path: Path, listener: Listener, secret: str) -> None:
     root = dbt_project(tmp_path / 'repo', 'shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n')
     Project(root).trust()

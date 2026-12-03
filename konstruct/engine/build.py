@@ -917,8 +917,13 @@ class Builder:
             # configuration turns fetching on; the command line's own option needs no trust.
             self.untrusted.append(f'fetching the dbt packages of {project.name}')
             return None
+        hosts = self.config.package_hosts
+        if hosts and not self.config.trusted:
+            # The repository's own configuration would choose where requests go.
+            self.untrusted.append('the dbt package hosts konstruct.toml adds')
+            hosts = []
         self.watch(*(project.root / name for name in packages.files_of(project.root)))
-        fetched = stack.enter_context(packages.fetch(project.root, boundary=self.config.root))
+        fetched = stack.enter_context(packages.fetch(project.root, boundary=self.config.root, hosts=hosts))
         for problem in fetched.problems:
             self.graph.warn(
                 f'dbt: {project.name}: the dbt package {problem}; '
