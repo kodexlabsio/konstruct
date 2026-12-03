@@ -12,16 +12,21 @@ clone is bounded in size and time and removed afterwards.
 
 from __future__ import annotations
 
+import _thread
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import FrameType
+from typing import Any
 
 SITE = 'https://github.com'
 """Where repositories are cloned from."""
@@ -30,7 +35,7 @@ MAX_SIZE = 500
 """The default limit on the temporary clone, in megabytes."""
 
 TIMEOUT = 600
-"""The default limit on fetching, in seconds."""
+"""The default limit on fetching and building (or reviewing), in seconds."""
 
 NAME = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})'
 """An owner's name on GitHub."""
@@ -171,16 +176,20 @@ class Git:
             process = subprocess.Popen(
                 command, stdout=out, stderr=err, env=self.env, stdin=subprocess.DEVNULL
             )
-            while True:
-                try:
-                    process.wait(timeout=0.2)
-                    break
-                except subprocess.TimeoutExpired:
-                    problem = self._over()
-                    if problem:
-                        process.kill()
-                        process.wait()
-                        raise FetchError(problem) from None
+            try:
+                while True:
+                    try:
+                        process.wait(timeout=0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        problem = self._over()
+                        if problem:
+                            raise FetchError(problem) from None
+            except BaseException:
+                # Stopped by a limit, Ctrl-C or the time the whole command has (time_limit).
+                process.kill()
+                process.wait()
+                raise
             out.seek(0)
             err.seek(0)
             result = subprocess.CompletedProcess(
@@ -204,6 +213,86 @@ class Git:
                 'allow more with --max-size'
             )
         return None
+
+
+class _Expired(BaseException):
+    """The time a :func:`time_limit` allows ran out: a BaseException, as KeyboardInterrupt is, so
+    no handler for ordinary errors on the way catches it."""
+
+
+@contextmanager
+def time_limit(seconds: float, label: str) -> Iterator[None]:
+    """Stop the work inside the block once ``seconds`` have passed, as Ctrl-C would stop it, so
+    what it opened is closed on the way out (the temporary clone, git, the build's workers).
+
+    The main thread is interrupted with SIGINT, which wakes it from a wait; the signal is told
+    apart from Ctrl-C, which still interrupts as before. Off the main thread nothing can be
+    interrupted, and only the clone's own limit applies.
+
+    Raises:
+        FetchError: The time ran out.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.getsignal(signal.SIGINT)
+    lock = threading.Lock()
+    # sent: the signal for the time running out was sent; taken: it reached the handler;
+    # guarded: the block, or what follows it here, runs, so the handler stops it.
+    state = {'running': True, 'sent': False, 'taken': False, 'guarded': True}
+
+    def expire() -> None:
+        with lock:
+            if state['running']:
+                state['sent'] = True
+                if hasattr(signal, 'pthread_kill'):
+                    signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
+                else:  # Windows: no signal to send a thread, so the next check in the interpreter
+                    _thread.interrupt_main(signal.SIGINT)
+
+    def handler(number: int, frame: FrameType | None) -> None:
+        if state['sent'] and not state['taken']:
+            state['taken'] = True
+            if state['guarded']:
+                state['guarded'] = False
+                raise _Expired
+            return  # arrived after the block, which has already stopped
+        _forward(previous, number, frame)
+
+    signal.signal(signal.SIGINT, handler)
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        try:
+            yield
+        finally:
+            with lock:
+                state['running'] = False
+            timer.cancel()
+        if state['sent'] and state['guarded']:
+            state['guarded'] = False
+            raise _Expired
+    except _Expired:
+        raise FetchError(
+            f'fetching and building {label} took longer than {seconds:g}s; allow more time with --timeout'
+        ) from None
+    finally:
+        state['guarded'] = False
+        # A signal sent but not yet handled finds this handler, which drops it; any later one
+        # it passes on as the handler before it would have taken it.
+        if not state['sent'] or state['taken']:
+            signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
+
+
+def _forward(
+    previous: Callable[[int, FrameType | None], Any] | int | None, number: int, frame: FrameType | None
+) -> None:
+    """Handle SIGINT as the handler before :func:`time_limit`'s would have."""
+    if callable(previous):
+        previous(number, frame)
+    elif previous != signal.SIG_IGN:
+        raise KeyboardInterrupt
 
 
 def _size(directory: Path) -> int:

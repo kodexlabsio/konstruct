@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -374,3 +377,82 @@ def test_git_fetches_from_github_over_https_alone() -> None:
 
     assert fetching.SITE == 'https://github.com'
     assert fetching.protocols() == ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always']
+
+
+def _slow(*args: Any, **options: Any) -> Any:
+    while True:
+        time.sleep(0.01)
+
+
+needs_main_thread = pytest.mark.skipif(
+    threading.current_thread() is not threading.main_thread(), reason='only the main thread is stopped'
+)
+
+
+@needs_main_thread
+def test_the_fetch_and_the_build_together_are_bounded_in_time(
+    tmp_path: Path,
+    github: Path,
+    here: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--timeout`` bounds the whole of fetching and building a repository, or reviewing a pull
+    request, not only the clone: a build that runs on is stopped, the clone removed, and the
+    command fails with a message."""
+    from konstruct.analysis import review as reviewing
+
+    _served(tmp_path, github)
+    git(tmp_path / 'work', 'push', '-q', str(github / 'acme' / 'shop.git'), 'tax:refs/pull/7/head')
+    monkeypatch.setattr(building, 'build', _slow)
+    monkeypatch.setattr(reviewing, 'review', _slow)
+    before = signal.getsignal(signal.SIGINT)
+    for args, label in (
+        (['build', URL, '--timeout', '1'], 'acme/shop'),
+        (['review', 'acme/shop#7', '--timeout', '1'], 'acme/shop#7'),
+    ):
+        started = time.monotonic()
+        assert main(['-q', *args]) == 1
+        assert time.monotonic() - started < 30
+        err = capsys.readouterr().err.replace('\n  ', '; ')
+        assert f'fetching and building {label} took longer than 1s; allow more time with --timeout' in err
+        assert list((tmp_path / 'tmp').iterdir()) == []
+        assert signal.getsignal(signal.SIGINT) is before
+
+
+@needs_main_thread
+def test_a_time_limit_stops_the_work_inside_it_and_nothing_else() -> None:
+    from konstruct.interfaces.github import time_limit
+
+    before = signal.getsignal(signal.SIGINT)
+    with (
+        pytest.raises(FetchError, match=r'fetching and building x took longer than 0.2s'),
+        time_limit(0.2, 'x'),
+    ):
+        _slow()
+    assert signal.getsignal(signal.SIGINT) is before
+    # Ctrl-C is still Ctrl-C, and work that ends in time is not stopped afterwards.
+    with pytest.raises(KeyboardInterrupt), time_limit(30, 'x'):
+        signal.raise_signal(signal.SIGINT)
+    with time_limit(0.2, 'x'):
+        pass
+    time.sleep(0.4)
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+@needs_main_thread
+def test_worker_processes_stop_with_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Workers busy with a batch are stopped when the build is, not waited for."""
+    import sys
+
+    from konstruct.interfaces.github import time_limit
+
+    hang = [sys.executable, '-c', 'import sys, time; sys.stdin.readline(); time.sleep(120)']
+    monkeypatch.setattr(building, '_worker_command', lambda: hang)
+    monkeypatch.setattr(building, '_workers', lambda: 2)
+    workers = building._Workers()
+    started = time.monotonic()
+    with pytest.raises(FetchError), time_limit(0.5, 'x'):
+        workers.map([['select 1'], ['select 2']])
+    assert time.monotonic() - started < 20
+    assert workers.processes == []

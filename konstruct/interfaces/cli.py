@@ -177,8 +177,11 @@ def _build_repository(repository: github.Repository, args: argparse.Namespace, c
             console.error(f'{option} must be more than 0')
             return 2
     out = Path(args.out or Path(OUT_DIR) / f'{repository.owner}-{repository.repo}').resolve()
+    timeout = args.timeout or github.TIMEOUT
     try:
-        with ExitStack() as stack:
+        # The time allowed covers the build too: the repository is not trusted, and its build
+        # could otherwise run as long as its files make it.
+        with github.time_limit(timeout, repository.name), ExitStack() as stack:
             progress = console.progress(f'Fetching {repository.name}')
             if not args.json and not progress.enabled:
                 console.info(f'fetching {repository.name}')
@@ -188,7 +191,7 @@ def _build_repository(repository: github.Repository, args: argparse.Namespace, c
                         repository,
                         project=args.project_dir,
                         max_size=args.max_size or github.MAX_SIZE,
-                        timeout=args.timeout or github.TIMEOUT,
+                        timeout=timeout,
                     )
                 )
             if checkout.others:
@@ -983,7 +986,7 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
     from konstruct.analysis.diff import DiffError
     from konstruct.analysis.review import review
     from konstruct.engine.config import load_config
-    from konstruct.interfaces import pull_request
+    from konstruct.interfaces import github, pull_request
 
     pull = pull_request.parse(args.pull_request)
     if pull is None:
@@ -1011,14 +1014,17 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
         if value is not None and value <= 0:
             console.error(f'{option} must be more than 0')
             return 2
+    timeout = args.timeout or pull_request.TIMEOUT
     try:
         with (
+            # The time allowed covers the build and the review too, as for `build OWNER/REPO`.
+            github.time_limit(timeout, pull.name),
             console.progress(f'Fetching {pull.name}'),
             pull_request.fetch(
                 pull,
                 project=args.project_dir,
                 max_size=args.max_size or pull_request.MAX_SIZE,
-                timeout=args.timeout or pull_request.TIMEOUT,
+                timeout=timeout,
             ) as fetched,
         ):
             for other in fetched.others:
@@ -1784,7 +1790,7 @@ def parser() -> argparse.ArgumentParser:
         '--timeout',
         type=int,
         metavar='SECONDS',
-        help='with a repository: the most time fetching it may take (default: 600)',
+        help='with a repository: the most time fetching and building it may take (default: 600)',
     )
     build.set_defaults(func=cmd_build)
 
@@ -2164,7 +2170,7 @@ def parser() -> argparse.ArgumentParser:
         '--timeout',
         type=int,
         metavar='SECONDS',
-        help='with a pull request: the most time fetching it may take (default: 600)',
+        help='with a pull request: the most time fetching and reviewing it may take (default: 600)',
     )
     reviewing.set_defaults(func=cmd_review, refresh=False, no_build=False)
 
