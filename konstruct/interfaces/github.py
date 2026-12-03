@@ -111,6 +111,32 @@ class Checkout:
     """The repository's other dbt projects."""
 
 
+# What in the environment would have git read the user's own configuration (a URL rewrite, a
+# credential helper), ask a program for a password, or work in another repository.
+_INHERITED = frozenset(
+    {
+        'GIT_CONFIG',
+        'GIT_CONFIG_PARAMETERS',
+        'GIT_CONFIG_COUNT',
+        'GIT_ASKPASS',
+        'SSH_ASKPASS',
+        'GIT_DIR',
+        'GIT_WORK_TREE',
+        'GIT_INDEX_FILE',
+        'GIT_COMMON_DIR',
+        'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+        'GIT_NAMESPACE',
+    }
+)
+
+
+def protocols() -> list[str]:
+    """The options that let git reach the site by its own protocol alone (https for GitHub), so
+    no URL, rewritten or redirected, takes a fetch anywhere else."""
+    return ['-c', 'protocol.allow=never', '-c', f'protocol.{SITE.split(":", 1)[0]}.allow=always']
+
+
 class Git:
     """git in a clone, bounded by a deadline and by the size of the clone's directory."""
 
@@ -119,10 +145,19 @@ class Git:
         self.max_bytes = max_bytes
         self.deadline = deadline
         self.label = label
-        # No prompt for a password (a private repository fails instead), and Git LFS files are
-        # kept as the pointers the commit holds rather than downloaded.
+        # None of the user's git configuration is read (the system's, the global one, or one the
+        # environment gives), so a URL rewrite or credential helper there cannot change what is
+        # fetched or send a credential with it. No prompt for a password (a private repository
+        # fails instead), and Git LFS files are kept as the pointers the commit holds rather
+        # than downloaded.
         self.env = {
-            **os.environ,
+            **{
+                name: value
+                for name, value in os.environ.items()
+                if name not in _INHERITED and not name.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))
+            },
+            'GIT_CONFIG_NOSYSTEM': '1',
+            'GIT_CONFIG_GLOBAL': os.devnull,
             'GIT_TERMINAL_PROMPT': '0',
             'GCM_INTERACTIVE': 'never',
             'GIT_LFS_SKIP_SMUDGE': '1',
@@ -130,7 +165,8 @@ class Git:
 
     def __call__(self, *args: str, where: Path | None = None) -> subprocess.CompletedProcess[str]:
         """Run git, stopping it when the clone outgrows its limit or the time runs out."""
-        command = ['git', *(['-C', str(where)] if where else []), *args]
+        # On every command, as a checkout of a partial clone fetches the contents it needs.
+        command = ['git', *protocols(), *(['-C', str(where)] if where else []), *args]
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             process = subprocess.Popen(
                 command, stdout=out, stderr=err, env=self.env, stdin=subprocess.DEVNULL
