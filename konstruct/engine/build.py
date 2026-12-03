@@ -3556,9 +3556,10 @@ def build(config: Config, *, update: bool = False) -> BuildResult:
     page = write_html(graph, config.out_dir / 'graph.html', data=data) if data is not None else None
     leads = None
     if config.report:
-        from konstruct.analysis.findings import top_findings
+        from konstruct.analysis.findings import point_at, top_findings
 
         leads = top_findings(graph, config.out_dir, config.root)
+        point_at(leads, graph_path, config.root, config.repository is not None)
         outputs.append(write_report(graph, config.out_dir / 'REPORT.md', leads))
     if page is not None:
         outputs.append(page)

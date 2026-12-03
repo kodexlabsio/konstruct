@@ -177,6 +177,27 @@ def top_findings(
     return result
 
 
+def point_at(leads: TopFindings, graph: Path, root: Path, remote: bool) -> None:
+    """Add ``--graph`` to each command of ``leads`` that takes it, the findings' and the one to run
+    next, when the commands would not find the graph from the project's root: ``remote``, the
+    project was fetched from a repository on GitHub, or ``graph`` is not in ``root``'s
+    konstruct-out. The path is as the build was run, from the current directory."""
+    import argparse
+
+    from konstruct.interfaces.cli import _relative, parser
+    from konstruct.interfaces.project import OUT_DIR
+
+    if not remote and graph.parent.resolve() == (root / OUT_DIR).resolve():
+        return
+    commands = next(a for a in parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
+    option = f' --graph {shlex.quote(_relative(graph))}'
+    for finding in [*leads.findings, *([leads.next] if leads.next is not None else [])]:
+        words = finding.command.split()
+        command = commands.get(words[1]) if len(words) > 1 and words[0] == 'konstruct' else None
+        if command is not None and any('--graph' in a.option_strings for a in command._actions):
+            finding.command += option
+
+
 def _read(path: Path | None) -> dict[str, Any] | None:
     if path is None or not path.is_file():
         return None
