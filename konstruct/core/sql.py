@@ -1340,6 +1340,7 @@ def _name_unknown_columns(
         if not expandable(scope):
             for position in _positions(scope.expression):
                 position.replace(exp.Var(this=position.sql()))
+    output = _output_scopes(root) if root is not None else set()
     for scope in scopes:
         select = scope.expression
         if not isinstance(select, exp.Select):
@@ -1347,7 +1348,7 @@ def _name_unknown_columns(
         # The scope's own columns, wherever they are in it: sqlglot leaves those in QUALIFY, and in
         # an ORDER BY that names a select item, out of the scope's columns.
         own = _own_columns(select)
-        for _, source in _star_sources(scope):
+        for _, source in _star_sources(scope) if id(scope) in output else ():
             if isinstance(source, exp.Table) and isinstance(source.this, exp.Identifier):
                 key = table_key(source, default_catalog, default_db)
                 if key in listed and key not in known:
@@ -1682,8 +1683,29 @@ def _leaf_source(
     return ColumnSource(relation, '.'.join((column, *path)), transform)
 
 
+def _output_scopes(root: Scope) -> set[int]:
+    """The scopes, by ``id``, whose columns are the query's output: the query, the branches of a
+    union it is, and each CTE or subquery a star of one of them passes on whole. A star elsewhere
+    reads columns the output names one by one, so whatever it reads, the output's columns are
+    known."""
+    found: set[int] = set()
+    stack = [root]
+    while stack:
+        scope = stack.pop()
+        if id(scope) in found:
+            continue
+        found.add(id(scope))
+        stack.extend(scope.set_operation_scopes)
+        stack.extend(source for _, source in _star_sources(scope) if isinstance(source, Scope))
+    return found
+
+
 def _unexpanded_star_tables(scope: Scope) -> Iterator[exp.Table]:
+    """The tables a star that reaches the output (:func:`_output_scopes`) could not expand."""
+    output = _output_scopes(scope)
     for inner in scope.traverse():
+        if id(inner) not in output:
+            continue
         if not isinstance(inner.expression, exp.Select) or not inner.expression.is_star:
             continue
         for source in inner.sources.values():
