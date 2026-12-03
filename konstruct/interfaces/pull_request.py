@@ -37,6 +37,7 @@ _URL = re.compile(
     rf'^(?:https?://)?(?:www\.)?github\.com/(?P<owner>{NAME})/(?P<repo>{REPO})/pulls?/(?P<number>\d+)(?:[/?#].*)?$'
 )
 _SHORT = re.compile(rf'^(?P<owner>{NAME})/(?P<repo>{REPO})#(?P<number>\d+)$')
+_HASH = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 
 
 @dataclass(frozen=True)
@@ -104,13 +105,17 @@ def _api(path: str) -> Any:
 
 def _base_branch(pull: PullRequest) -> tuple[str, str] | None:
     """The pull request's base branch and its commit, from the API, or None when the API cannot
-    say (no network, a limit on requests without a token)."""
+    say (no network, a limit on requests without a token) or answers with what is not a branch
+    and a full hash: both are passed to git, where a leading dash would make an option of them."""
     try:
         document = _api(f'/repos/{pull.owner}/{pull.repo}/pulls/{pull.number}')
         base = document['base']
-        return str(base['ref']), str(base['sha'])
+        ref, sha = str(base['ref']), str(base['sha'])
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
         return None
+    if not _HASH.fullmatch(sha) or not ref or ref.startswith('-') or not ref.isprintable():
+        return None
+    return ref, sha
 
 
 def _merge_base(git: Git, clone: Path, pull: PullRequest, head: str) -> tuple[str, tuple[str, ...]]:
