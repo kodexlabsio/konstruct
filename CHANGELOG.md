@@ -1,3 +1,23 @@
+## v0.13.33 (2026-12-03)
+
+### Feat
+
+- **mcp**: Serve the business definitions brief as a resource
+- **build**: Write a brief of the project's business terms and give it to each agent
+
+### Fix
+
+- **skill**: Tell a home link that loops back on itself by the error stat gives
+- **definitions**: Hint at the term to define when a project term takes a dbt metric's place
+- **skill**: Refuse a home link that loops back on itself before writing
+- **skill**: Make a project directory an install names that is not there yet
+- **skill**: Refuse a hard link and open each directory from the project's root
+- **skill**: Follow the user's own links in a home install
+- **definitions**: Say why a dbt metric a term took the place of is no metric
+- **build**: Name a term with no visible name in the brief
+- **build**: Never write a term's name into a command in the brief
+- **definitions**: Compile a dbt metric with its rendered filters and composed formula
+
 ## v0.13.32 (2026-12-03)
 
 ### Fix
