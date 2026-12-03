@@ -597,7 +597,12 @@ _SQL_TOKEN = re.compile(
 
 def sql(value: str) -> Text:
     """SQL with light highlighting: keywords and functions, and literals. Identifiers stay
-    plain, as do words in lower case, so a column called ``date`` is not taken for a keyword."""
+    plain, as do words in lower case, so a column called ``date`` is not taken for a keyword. A
+    relation labelled with a reading is named in words (:func:`konstruct.analysis.explain.readable`)."""
+    if '#' in value:
+        from konstruct.analysis.explain import readable
+
+        value = readable(value)
     runs: list[Part] = []
     pieces: list[str] = []
     current = ''

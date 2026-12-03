@@ -48,7 +48,7 @@ def test_composition_crosses_from_an_airflow_sql_file_into_dbt(project: Project)
     assert result.steps[0].conditions == ['WHERE: customers.customer_lifetime_value > 0']
     text = str(result)
     assert 'In terms of sources\n  = SUM(raw_payments.amount / 100)' in text
-    assert '\n      WHERE  customers.customer_lifetime_value > 0\n' in text
+    assert '\n      filtered by  customers.customer_lifetime_value > 0\n' in text
     data = result.to_dict()
     assert data['composed'] == 'SUM(raw_payments.amount / 100)'
     assert json.loads(json.dumps(data)) == data
@@ -568,6 +568,40 @@ def test_each_reading_of_a_model_read_twice_composes_down_as_its_own(tmp_path: P
     assert pairs.conditions == ['GROUP BY: "base#1".id', 'JOIN ON: "base#2".customer_id = "base#1".id']
 
 
+def test_readings_and_clauses_are_worded_in_the_text(tmp_path: Path) -> None:
+    """The text explain prints names a reading of a relation in words, not by the label that tells
+    readings apart in the formula (``"orders#(base#1)"``), and each clause plainly; the formula
+    itself, which locks and identities compare, keeps the label."""
+    (tmp_path / 'base.sql').write_text(
+        'create table main.base as select id, customer_id, amount * 2 as amount from raw.orders'
+    )
+    (tmp_path / 'pairs.sql').write_text(
+        'create table main.pairs as select o.id, max(o.amount - p.amount) as gap from main.base o '
+        'join main.base p on p.customer_id = o.id group by o.id'
+    )
+    (tmp_path / 'ranked.sql').write_text(
+        'create table main.ranked as select o.id, sum(o.amount) as total, '
+        'row_number() over (order by sum(o.amount)) as place from raw.orders o '
+        'left join raw.customers c on c.id = o.customer_id group by o.id'
+    )
+    project = Project(tmp_path)
+    project.build(warehouses=False, run_dbt=False)
+    result = project.explain('pairs.gap')
+    assert result.composed == 'MAX(("orders#(base#1)".amount * 2) - ("orders#(base#2)".amount * 2))'
+    text = str(result)
+    assert '#' not in text and 'BY' not in text and 'JOIN' not in text, text
+    assert (
+        '= MAX((orders.amount (read through the first reading of base) * 2) - '
+        '(orders.amount (read through the second reading of base) * 2))'
+    ) in text
+    assert 'grouped by  base.id (first reading)' in text
+    assert 'joined on   base.customer_id (second reading) = base.id (first reading)' in text
+    text = str(project.explain('ranked.place'))
+    assert 'BEFORE' not in text and 'WINDOW' not in text, text
+    assert 'grouped by      orders.id  (before the window functions)' in text
+    assert 'left joined on  customers.id = orders.customer_id  (before the window functions)' in text
+
+
 def test_a_database_whose_name_needs_quotes_composes_down_to_its_source(tmp_path: Path) -> None:
     """A database named ``ds6-module-2`` is quoted wherever the formula names it: printed bare, it
     reads back as a subtraction, which names no column, so the formula has no sources."""
@@ -688,8 +722,8 @@ def test_a_join_named_for_its_reading_is_shortened_as_other_names_are(
         capsys.readouterr()
         assert main(['--no-color', '-C', str(root), *args]) == 0
         out = capsys.readouterr().out
-        assert 'LEFT JOIN "orders#1" ON' in out, out
-        assert 'raw."orders#1" ON' not in out
+        assert 'left joined to orders (first reading) on' in out, out
+        assert 'raw.orders' not in out
 
 
 def test_a_relation_named_in_four_parts_is_named_without_error() -> None:

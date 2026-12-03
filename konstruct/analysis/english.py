@@ -33,7 +33,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
-from konstruct.analysis.explain import Explainer, joined_reading, split_condition
+from konstruct.analysis.explain import STEP_WORDS, Explainer, joined_reading, reading_words, split_condition
 from konstruct.core.graph import Graph, Node, split_reading
 from konstruct.core.sql import PARSE_ERRORS
 from konstruct.semantics.ontology import id_like
@@ -699,45 +699,6 @@ def words(name: str) -> str:
     return ' '.join(name.replace('_', ' ').split()) or name
 
 
-_ORDINALS = ('first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth')
-_READING = re.compile(r'(\d+)?((?:/\d+)*)(?:\((.+)\))?')
-
-
-def _ordinal(number: str) -> str:
-    value = int(number)
-    if 0 < value <= len(_ORDINALS):
-        return _ORDINALS[value - 1]
-    suffix = 'th' if 10 <= value % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(value % 10, 'th')
-    return f'{value}{suffix}'
-
-
-def reading_words(name: str) -> str:
-    """A relation's name as words, where it names one reading of a relation a query reads more
-    than once (see :func:`konstruct.core.graph.split_reading`): ``orders#2`` is ``the second
-    reading of orders``, ``orders#2/1`` the second reading through the first reference to the CTE
-    that reads it, ``orders#2/1/3`` through the first reference to one CTE and then the third to
-    another that reads that one, and ``orders#(base#1)`` orders as read through the first reading
-    of base."""
-    relation, reading = split_reading(name)
-    if not reading:
-        return relation
-    match = _READING.fullmatch(reading)
-    if match is None or not any(match.groups()):
-        return f'{relation} (reading {reading})'
-    number, path, through = match.groups()
-    text = f'the {_ordinal(number)} reading of {relation}' if number else relation
-    references = [_ordinal(r) for r in path.split('/') if r]
-    if len(references) == 1:
-        text += f', through the {references[0]} reference to its CTE'
-    elif references:
-        text += f', through the {references[0]} reference to one CTE' + ''.join(
-            f', then the {r} to another' for r in references[1:]
-        )
-    if through:
-        text += f', as read through {reading_words(through)}'
-    return text
-
-
 @dataclass
 class Name:
     """How a sentence names one column."""
@@ -827,7 +788,6 @@ _JOINS = {
     'FULL OUTER JOIN ON': 'rows are joined where {c}, keeping every row of both sides, with no values '
     'from the other side where a row has no match',
 }
-_STEPS = {'WINDOW': 'the window functions', 'LIMIT': 'the limit'}
 
 
 class Condition:
@@ -929,7 +889,7 @@ def word_condition(condition: Condition, wording: Wording) -> str:
         wording.verbatim.append(condition.text)
         return f'`{condition.text}`'
     if condition.before:
-        steps = [_STEPS.get(s, s.lower()) for s in condition.before]
+        steps = [STEP_WORDS.get(s, s.lower()) for s in condition.before]
         text += f' (before {" and ".join(steps)})'
     return text
 
