@@ -122,6 +122,8 @@ It prints the review as above, in any `--format`, with `--json-file` and `--comm
 
 A private repository, a pull request that does not exist, a repository with no `dbt_project.yml` and a pull request that changes no SQL file each end with a message and exit status 1. For a private repository, clone it and run `konstruct review --base` in the clone.
 
+[Reviews of Public Pull Requests](review-gallery.md) shows what it prints on merged pull requests of public dbt projects.
+
 ## The Data Effect
 
 `effect` says what the data effect runs on, always through `konstruct verify`: each side of a change must be a single query that only reads, and nothing is written to a warehouse.

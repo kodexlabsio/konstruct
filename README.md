@@ -67,7 +67,7 @@ Konstruct: Current value: is now [now cost] divided by 10.0, not [now cost]; 2 m
 
 [admmpy/fpl-dbt-sf#3](https://github.com/admmpy/fpl-dbt-sf/pull/3) divides each player's `now_cost` by 10 in staging, a change of unit that reaches the current value in `dim_players`.
 
-A review of a public pull request fetches only the dbt project's files from git and runs nothing from the repository. On your own repository, `konstruct review --base origin/main` reviews a branch, and the [GitHub Action](https://kodexlabsio.github.io/konstruct/guide/github-action.html) posts the review on each pull request.
+A review of a public pull request fetches only the dbt project's files from git and runs nothing from the repository. [Reviews of Public Pull Requests](https://kodexlabsio.github.io/konstruct/guide/review-gallery.html) shows the reviews of these and other merged dbt pull requests, each beside what it changes. On your own repository, `konstruct review --base origin/main` reviews a branch, and the [GitHub Action](https://kodexlabsio.github.io/konstruct/guide/github-action.html) posts the review on each pull request.
 
 ## A Self-Building Ontology
 
