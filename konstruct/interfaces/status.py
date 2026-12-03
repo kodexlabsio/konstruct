@@ -290,7 +290,7 @@ def inspect(
         root=root, config_file=_relative(config.config_file, root) if config.config_file else None
     )
     projects = (
-        [p for r in config.dbt_projects if (p := dbt.read_project(r))]
+        [p for r in config.dbt_projects if (p := dbt.read_project(r, root))]
         if config.dbt_projects is not None
         else dbt.find_projects(root)
     )
@@ -426,7 +426,7 @@ def render_config(config: Config, status: Status, warehouses: list[WarehouseConf
         '# inputs, and this file records what it found so you can pin or change it.',
         '# See https://github.com/kodexlabsio/konstruct#configuration',
         '',
-        '# dialect = "duckdb"              # SQL dialect; default: the dbt adapter, profile or warehouse, else inferred',
+        '# dialect = "duckdb"              # SQL dialect; default: the dbt adapter, warehouse or profile',
         '# default_catalog = "analytics"   # for unqualified tables in Airflow and SQL files',
         '# default_schema = "public"',
         '# exclude = ["scratch/**"]',

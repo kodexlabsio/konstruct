@@ -16,9 +16,9 @@ import yaml
 from konstruct.analysis.diff import _yaml_facts, compare_yaml
 from konstruct.core import yamlio
 from konstruct.engine.build import build
-from konstruct.engine.config import _read_target, load_config
+from konstruct.engine.config import load_config
 from konstruct.inputs import ingestion
-from konstruct.inputs.dbt import read_project
+from konstruct.inputs.dbt import _profiles, read_project
 from konstruct.interfaces import hook
 from konstruct.semantics import definitions, ossie
 
@@ -270,7 +270,7 @@ def test_ingestion_lists_a_problem(kind: str, path: str, text: str) -> None:
 def test_dbt_projects_profiles_and_diffs_read_nothing(tmp_path: Path, content: bytes) -> None:
     (tmp_path / 'dbt_project.yml').write_bytes(content)
     assert read_project(tmp_path) is None
-    assert _read_target(tmp_path / 'dbt_project.yml', 'name', expand=False) is None
+    assert _profiles(tmp_path / 'dbt_project.yml') is None
     if content != NOT_UTF8:
         with pytest.raises(yaml.YAMLError):
             _yaml_facts(content.decode())

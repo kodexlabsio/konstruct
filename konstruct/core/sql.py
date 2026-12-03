@@ -110,9 +110,13 @@ def aggregate_sql(kind: str, expression: str) -> str | None:
 
 
 def dialect_for(name: str | None) -> str | None:
+    """The sqlglot dialect of a dbt adapter or profile type (``sqlserver`` is ``tsql``), or None
+    when sqlglot has none of that name (``glue``, ``vertica``): reading SQL in a dialect sqlglot
+    does not know fails, so such a type names no dialect and the SQL is read in the default."""
     if not name:
         return None
-    return DIALECTS.get(name.lower(), name.lower())
+    name = name.lower()
+    return DIALECTS.get(name) or (name if name in Dialect.classes else None)
 
 
 _KEEPS_TEXT = frozenset({exp.DType.VARCHAR, exp.DType.NVARCHAR, exp.DType.TEXT})

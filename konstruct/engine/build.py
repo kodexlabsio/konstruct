@@ -64,7 +64,7 @@ from konstruct.engine.config import (
 from konstruct.engine.snapshot import LFS_POINTER
 from konstruct.engine.watch import seen_files, watched_files
 from konstruct.inputs import airflow, dagster, dbt
-from konstruct.inputs.dialect import Choice, choose
+from konstruct.inputs.dialect import Choice, from_profile
 from konstruct.inputs.warehouse import MissingDriver, RelationMeta
 from konstruct.plugins.api import briefly, json_problem, one_line
 from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
@@ -266,12 +266,14 @@ class Builder:
         self.workers = _Workers()
         self.index = RelationIndex(self.graph)
         self.dialect: str | None = config.dialect
-        # Where the dialect came from, once something names one (or the files point to several).
+        # Where the dialect came from, once something names one.
         self.dialect_choice: Choice | None = (
             Choice(config.dialect, 'option' if config.options.get('dialect') else 'configuration')
             if config.dialect
             else None
         )
+        # The dialect of the first warehouse connected to, which comes before a dbt profile's.
+        self.warehouse_dialect: str | None = None
         self.default_catalog = config.default_catalog
         self.default_schema = config.default_schema
         self.inputs: dict[str, int] = {}
@@ -867,6 +869,7 @@ class Builder:
         projects = self.load_dbt()
         log.info('reading warehouses')
         self.load_warehouses(projects)
+        self.settle_dialects()
         feeds = self.read_ingestion()
         self.load_loaders()
         self.apply_ingestion(feeds + self.read_dlt_versions())
@@ -963,11 +966,6 @@ class Builder:
                 project, run_dbt=run_dbt, graph=self.graph, why_not=why_not, vars=given
             )
             artefacts = [project.manifest_path, project.catalog_path]
-            # What a manifest without an adapter is read in: the profile's type, else what the
-            # project's files point to.
-            choice = (
-                None if self.config.dialect else choose(project, self.config.inside, self.config.dbt_target)
-            )
             with contextlib.ExitStack() as stack:
                 fetched = self.fetch_packages(project, stack)
                 if fetched is not None and fetched.packages:
@@ -980,7 +978,6 @@ class Builder:
                         project,
                         self.graph,
                         dialect=self.config.dialect,
-                        fallback=choice.dialect if choice else None,
                         keep=self.config.inside,
                         target=self.config.dbt_target,
                         packages=None if fetched is None else fetched.packages,
@@ -1003,9 +1000,7 @@ class Builder:
             self.complete |= loaded.catalogued | dbt.headed_seeds(self.graph, project, self.config.inside)
             if self.dialect is None and loaded.dialect:
                 self.dialect = loaded.dialect
-                self.dialect_choice = Choice(loaded.dialect, 'manifest') if loaded.adapter else choice
-            elif self.dialect is None and self.dialect_choice is None:
-                self.dialect_choice = choice
+                self.dialect_choice = Choice(loaded.dialect, 'manifest', (project.name,))
             self.default_catalog = self.default_catalog or loaded.default_catalog
             self.default_schema = self.default_schema or loaded.default_schema
         self.inputs['dbt_projects'] = len(self.loads)
@@ -1016,6 +1011,23 @@ class Builder:
             # (konstruct.inputs.dbt.built_vars).
             self.graph.meta['dbt_vars'] = invocation
         return projects
+
+    def settle_dialects(self) -> None:
+        """The dialect of each dbt project that names none of its own (by an option, the
+        configuration or its manifest's adapter): the warehouse's, else its profile's, else the
+        build's; never another project's profile. The build's own, for the SQL outside dbt, is
+        then the first project's profile's when nothing else named one."""
+        build = self.dialect
+        for loaded in self.loads:
+            if loaded.dialect is not None:
+                continue
+            own = self.warehouse_dialect or from_profile(
+                loaded.project, self.config.dbt_target, self.graph.warn
+            )
+            loaded.dialect = own or build
+            if self.dialect is None and own:
+                self.dialect = own
+                self.dialect_choice = Choice(own, 'profile', (loaded.project.name,))
 
     def fetch_packages(self, project: dbt.DbtProject, stack: contextlib.ExitStack) -> Fetched | None:
         """The dbt packages of a project whose models are read from their files and that has no
@@ -1116,6 +1128,7 @@ class Builder:
                     'note': warehouse.source,
                 }
             )
+            self.warehouse_dialect = self.warehouse_dialect or connector.dialect
             if self.dialect is None and connector.dialect:
                 self.dialect = connector.dialect
                 self.dialect_choice = Choice(connector.dialect, 'warehouse')
@@ -1707,7 +1720,8 @@ class Builder:
         columns are only guessed, its dialect, and its project's folder from the repository's root,
         which the paths of the files it reads are relative to."""
         node = self.graph.nodes[model.node_id]
-        dialect = loaded.dialect or self.dialect
+        # Never the build's alone, which may be another project's profile (see settle_dialects).
+        dialect = loaded.dialect
         base = self.rel_path(loaded.project.root).replace(os.sep, '/')
         base = '' if base == '.' else base
         files = self.model_files.get(model.node_id)
@@ -1719,7 +1733,7 @@ class Builder:
         schema = self.schema_columns(upstream)
         guessed = self.guessed(schema)
         key = Cache.key(
-            'dbt', model.sql, self.dialect, model.relation, schema, guessed, node.attrs.get('checksum'), base
+            'dbt', model.sql, dialect, model.relation, schema, guessed, node.attrs.get('checksum'), base
         )
         return key, schema, guessed, dialect, base
 
