@@ -6,10 +6,10 @@ Built <time> from `<root>` by Konstruct <version> in <seconds>s. SQL dialect: du
 
 The findings `konstruct build` ends with: what to look at first, each with the command that shows more.
 
-- **conflict**: orders.amount is 'Order amount' in definitions.yml, and finance_orders.order_value, named like it, computes it another way: finance_orders.order_value counts only the rows where stg_orders.status NOT IN ('returned', 'return_pending'); compare them on the data: `konstruct verify --conflicts`
+- **conflict**: `orders.amount` is 'Order amount' in definitions.yml, and `finance_orders.order_value`, named like it, computes it another way: `finance_orders.order_value` counts only the rows where stg\_orders.status NOT IN ('returned', 'return\_pending'); compare them on the data: `konstruct verify --conflicts`
 - **claim**: the lineage claims 40 column edges, none yet checked against the data; check each one by rerunning the models: `konstruct verify`
-- **reach**: a change to raw_payments.amount reaches 1 exposure (customer_dashboard), 9 columns and 5 relations; see everything downstream: `konstruct impact raw_payments.amount`
-- **read**: stg_payments.amount is read directly by 7 columns, more than any other column; see what reads it: `konstruct impact stg_payments.amount --depth 1`
+- **reach**: a change to `raw_payments.amount` reaches 1 exposure (customer\_dashboard), 9 columns and 5 relations; see everything downstream: `konstruct impact raw_payments.amount`
+- **read**: `stg_payments.amount` is read directly by 7 columns, more than any other column; see what reads it: `konstruct impact stg_payments.amount --depth 1`
 - **next**: graph.html draws the graph and its column lineage; open it: `konstruct open`
 
 ## Summary
