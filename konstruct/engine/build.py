@@ -3315,7 +3315,10 @@ _FILTER_MISSING = re.compile(r": required filter .+ reads '(.+?)', which does no
 
 
 def build(config: Config, *, update: bool = False) -> BuildResult:
-    """Build the graph for ``config`` and write ``graph.json``, ``REPORT.md``, ``graph.html``, ``ontology.yml`` and ``explain.json``; :meth:`konstruct.Project.build` is the usual way in."""
+    """Build the graph for ``config`` and write ``graph.json``, ``REPORT.md``, ``graph.html``, ``ontology.yml``, ``BRIEF.md`` and ``explain.json``; :meth:`konstruct.Project.build` is the usual way in.
+
+    A build writes nothing but its output directory: the copies of the brief ``konstruct install``
+    gives coding agents are refreshed by running it again."""
     from konstruct.outputs.html import viewer_data, write_html, write_viewer_data
     from konstruct.outputs.report import write_report
     from konstruct.semantics.ontology import derive as derive_ontology
@@ -3352,12 +3355,17 @@ def build(config: Config, *, update: bool = False) -> BuildResult:
         if rule.name not in ('bound-columns-exist', 'approved-terms-are-owned'):
             for violation in rule.violations:
                 graph.warn(f'ontology: {violation}')
+    brief = None
+    if config.report:
+        from konstruct.outputs.brief import render as render_brief
+
+        brief = render_brief(graph, ontology)
     # The viewer's data, for graph.html and for explain.json, which `konstruct serve` sends the
     # page; written before graph.json, since the server reloads both when graph.json changes.
     data = viewer_data(graph, config.out_dir, builder.cache.quiet(), ontology) if config.html else None
     explain_path = write_viewer_data(data, config.out_dir / 'explain.json') if data is not None else None
     graph.meta['build_seconds'] = round(time.perf_counter() - started, 2)
-    log.info('writing graph.json, REPORT.md, graph.html, ontology.yml and explain.json')
+    log.info('writing graph.json, REPORT.md, graph.html, ontology.yml, BRIEF.md and explain.json')
     graph.write(graph_path)
     outputs = [graph_path]
     if config.report:
@@ -3366,12 +3374,18 @@ def build(config: Config, *, update: bool = False) -> BuildResult:
         outputs.append(write_html(graph, config.out_dir / 'graph.html', data=data))
     if config.report:
         outputs.append(ontology.write(config.out_dir / 'ontology.yml'))
+    if brief is not None:
+        from konstruct.outputs.brief import FILE as BRIEF
+
+        jsonio.write_text(config.out_dir / BRIEF, brief)
+        outputs.append(config.out_dir / BRIEF)
     if explain_path is not None:
         outputs.append(explain_path)
     # An output this build does not write, left by an earlier one, would describe another graph.
     for name, written in (
         ('REPORT.md', config.report),
         ('ontology.yml', config.report),
+        ('BRIEF.md', config.report),
         ('graph.html', config.html),
         ('explain.json', config.html),
     ):

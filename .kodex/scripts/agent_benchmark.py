@@ -226,7 +226,7 @@ def general_only(project: Path, agents: list[str], *, mcp: bool) -> None:
     workflow skills, and the instructions without them, so nothing points at what is missing."""
     from konstruct.interfaces.skill import install
 
-    install(agents=agents, project=project, mcp=mcp, workflows=False)
+    install(agents=agents, project=project, mcp=mcp, workflows=False, brief=False)
 
 
 def attempt(

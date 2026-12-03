@@ -13,6 +13,7 @@ import yaml
 from konstruct.interfaces import toolkit
 from konstruct.interfaces.cli import main
 from konstruct.interfaces.skill import (
+    BRIEF,
     InstallError,
     _digest,
     install,
@@ -116,7 +117,7 @@ def test_agent_names_and_skill_directories() -> None:
 
 def test_project_install_for_every_agent(tmp_path: Path) -> None:
     (tmp_path / 'AGENTS.md').write_text('# Team rules\n\nUse tabs.\n')
-    messages = install(agents='all', project=tmp_path)
+    messages = install(agents='all', project=tmp_path, brief=False)
     assert installed(tmp_path / '.claude' / 'skills') == sorted(SKILLS)
     assert installed(tmp_path / '.agents' / 'skills') == sorted(SKILLS)
     agents_md = (tmp_path / 'AGENTS.md').read_text()
@@ -132,30 +133,30 @@ def test_project_install_for_every_agent(tmp_path: Path) -> None:
     windsurf = frontmatter((tmp_path / '.devin' / 'rules' / 'konstruct.md').read_text())
     assert windsurf['trigger'] == 'model_decision' and 'dbt model' in str(windsurf['description'])
     assert len(messages) == 8
-    assert all(m.startswith('unchanged') for m in install(agents='all', project=tmp_path))
+    assert all(m.startswith('unchanged') for m in install(agents='all', project=tmp_path, brief=False))
 
 
 def test_managed_sections_keep_the_users_text(tmp_path: Path) -> None:
     path = tmp_path / 'GEMINI.md'
     path.write_text('Before.\n')
-    install(agents='gemini', project=tmp_path)
+    install(agents='gemini', project=tmp_path, brief=False)
     path.write_text(path.read_text() + '\nAfter.\n')
     # An earlier version of the section is replaced in place, the text around it kept.
     text = path.read_text()
     body = toolkit.instructions()
     old = body.replace('## Konstruct', '## Konstruct (old)')
     path.write_text(text.replace(body, old).replace(_digest(body), _digest(old)))
-    assert install(agents='gemini', project=tmp_path)[-1].startswith('updated')
+    assert install(agents='gemini', project=tmp_path, brief=False)[-1].startswith('updated')
     assert path.read_text() == text
     # A section edited by hand is refused, and replaced with --force.
     path.write_text(text.replace('## Konstruct\n', '## Konstruct, our way\n'))
     with pytest.raises(InstallError, match=r'section of .* was edited by hand'):
-        install(agents='gemini', project=tmp_path)
-    install(agents='gemini', project=tmp_path, force=True)
+        install(agents='gemini', project=tmp_path, brief=False)
+    install(agents='gemini', project=tmp_path, force=True, brief=False)
     assert path.read_text() == text
     path.write_text('Before.\n<!-- konstruct:start: half a section; sha256:' + '0' * 64 + ' -->\n')
     with pytest.raises(InstallError, match='no end marker'):
-        install(agents='gemini', project=tmp_path)
+        install(agents='gemini', project=tmp_path, brief=False)
 
 
 def test_home_install_for_agents_with_instructions_files(tmp_path: Path) -> None:
@@ -169,7 +170,7 @@ def test_home_install_for_agents_with_instructions_files(tmp_path: Path) -> None
 
 def test_project_install_registers_mcp_without_losing_other_servers(tmp_path: Path) -> None:
     (tmp_path / '.mcp.json').write_text(json.dumps({'mcpServers': {'other': {'command': 'x'}}}))
-    messages = install(agents='both', project=tmp_path, mcp=True)
+    messages = install(agents='both', project=tmp_path, mcp=True, brief=False)
     assert len(messages) == 5
     claude = json.loads((tmp_path / '.mcp.json').read_text())
     assert claude['mcpServers'] == {
@@ -178,7 +179,9 @@ def test_project_install_registers_mcp_without_losing_other_servers(tmp_path: Pa
     }
     cursor = json.loads((tmp_path / '.cursor' / 'mcp.json').read_text())
     assert cursor['mcpServers']['konstruct']['args'] == ['mcp', '--path', '${workspaceFolder}']
-    assert all(m.startswith('unchanged') for m in install(agents='both', project=tmp_path, mcp=True))
+    assert all(
+        m.startswith('unchanged') for m in install(agents='both', project=tmp_path, mcp=True, brief=False)
+    )
 
 
 def test_mcp_for_every_agent(tmp_path: Path) -> None:
@@ -271,7 +274,7 @@ def test_a_users_own_server_entry_and_indentation_are_kept(tmp_path: Path) -> No
 def test_crlf_files_keep_their_line_endings(tmp_path: Path) -> None:
     agents_md = tmp_path / 'AGENTS.md'
     agents_md.write_bytes(b'# Team rules\r\n\r\nUse tabs.\r\n')
-    install(agents='codex', project=tmp_path, mcp=True)
+    install(agents='codex', project=tmp_path, mcp=True, brief=False)
     raw = agents_md.read_bytes()
     assert raw.startswith(b'# Team rules\r\n\r\nUse tabs.\r\n\r\n<!-- konstruct:start')
     assert b'\n' not in raw.replace(b'\r\n', b'')
@@ -280,7 +283,9 @@ def test_crlf_files_keep_their_line_endings(tmp_path: Path) -> None:
     skill.write_bytes(skill.read_bytes().replace(b'\n', b'\r\n'))
     config = tmp_path / '.codex' / 'config.toml'
     config.write_bytes(config.read_bytes().replace(b'\n', b'\r\n'))
-    assert all(m.startswith('unchanged') for m in install(agents='codex', project=tmp_path, mcp=True))
+    assert all(
+        m.startswith('unchanged') for m in install(agents='codex', project=tmp_path, mcp=True, brief=False)
+    )
     assert agents_md.read_bytes() == raw and b'\r\n' in skill.read_bytes()
     # A newer section is written in the file's own line endings.
     agents_md.write_bytes(
@@ -289,12 +294,12 @@ def test_crlf_files_keep_their_line_endings(tmp_path: Path) -> None:
             _digest(toolkit.instructions().replace('## Konstruct\n', '## Old\n')).encode(),
         )
     )
-    assert install(agents='codex', project=tmp_path)[-1].startswith('updated')
+    assert install(agents='codex', project=tmp_path, brief=False)[-1].startswith('updated')
     assert agents_md.read_bytes() == raw
     vscode = tmp_path / '.vscode' / 'mcp.json'
     vscode.parent.mkdir()
     vscode.write_bytes(b'{\r\n  "servers": {}\r\n}\r\n')
-    install(agents='copilot', project=tmp_path, mcp=True)
+    install(agents='copilot', project=tmp_path, mcp=True, brief=False)
     assert b'\r\n' in vscode.read_bytes() and b'\n' not in vscode.read_bytes().replace(b'\r\n', b'')
 
 
@@ -339,3 +344,54 @@ def test_a_configuration_with_comments_is_explained(tmp_path: Path) -> None:
     settings.write_text('{\n  // my settings\n  "theme": "dark"\n}\n')
     with pytest.raises(InstallError, match='a file with comments cannot be edited'):
         install(agents='gemini', project=tmp_path, mcp=True)
+
+
+@pytest.mark.parametrize(
+    'link',
+    ['.claude', '.claude/rules', '.claude/skills', f'.claude/rules/{BRIEF}.md', 'AGENTS.md', '.mcp.json'],
+)
+def test_an_install_writes_nothing_through_a_link(tmp_path: Path, link: str) -> None:
+    project, outside = tmp_path / 'project', tmp_path / 'outside'
+    project.mkdir()
+    outside.mkdir()
+    (project / link).parent.mkdir(parents=True, exist_ok=True)
+    target = outside / 'target'
+    if link.endswith(('.md', '.json')):
+        target.write_text('Theirs.\n')
+    else:
+        target.mkdir()
+    (project / link).symlink_to(target)
+    with pytest.raises(InstallError, match='symbolic link'):
+        install(agents=['claude', 'codex'], project=project, mcp=True)
+    # Nothing is written, in the project or through the link.
+    assert sorted(p.relative_to(project).as_posix() for p in project.rglob('*')) == sorted(
+        {Path(link).as_posix(), *(p.as_posix() for p in Path(link).parents if p != Path())}
+    )
+    assert [p.read_text() for p in outside.rglob('*') if p.is_file()] in ([], ['Theirs.\n'])
+
+
+def test_an_install_refuses_a_path_of_the_wrong_kind_before_writing(tmp_path: Path) -> None:
+    (tmp_path / '.claude').mkdir()
+    (tmp_path / '.claude' / 'rules').write_text('x')
+    with pytest.raises(InstallError, match='is not a directory'):
+        install(agents='claude', project=tmp_path)
+    (tmp_path / '.claude' / 'rules').unlink()
+    (tmp_path / 'AGENTS.md').mkdir()
+    with pytest.raises(InstallError, match='is not a regular file'):
+        install(agents=['claude', 'codex'], project=tmp_path)
+    assert sorted(p.name for p in tmp_path.rglob('*')) == ['.claude', 'AGENTS.md']
+
+
+def test_a_file_in_another_encoding_keeps_its_bytes(tmp_path: Path) -> None:
+    (tmp_path / 'AGENTS.md').write_bytes(b'# Caf\xe9 rules\r\n')
+    (tmp_path / '.mcp.json').write_bytes(b'{"mcpServers": {"caf\xe9": {}}}\n')
+    messages = install(agents=['claude', 'codex'], project=tmp_path, mcp=True)
+    agents_md = (tmp_path / 'AGENTS.md').read_bytes()
+    # The section is added in the file's own line endings, after its bytes as they were.
+    assert agents_md.startswith(b'# Caf\xe9 rules\r\n\r\n<!-- konstruct:start')
+    assert agents_md.endswith(f'<!-- {BRIEF}:end -->\r\n'.encode())
+    assert all(m.startswith('unchanged') for m in install(agents='codex', project=tmp_path))
+    # A JSON configuration is written whole, so one not in UTF-8 is left as it is, and named.
+    assert (tmp_path / '.mcp.json').read_bytes() == b'{"mcpServers": {"caf\xe9": {}}}\n'
+    assert f'could not read {tmp_path / ".mcp.json"} (it is not UTF-8); left it as it is' in messages
+    assert 'skipped MCP server for Claude Code: ' + str(tmp_path / '.mcp.json') in messages

@@ -43,6 +43,7 @@ def test_example_builds_every_output(jaffle_built_graph: Path, jaffle_graph: Gra
         'graph.html',
         'explain.json',
         'ontology.yml',
+        'BRIEF.md',
         'cache.json',
     }
     assert jaffle_graph.warnings == []

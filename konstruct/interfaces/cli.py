@@ -1037,7 +1037,9 @@ def cmd_install(args: argparse.Namespace, console: Console) -> int:
 
     target = Path(args.target).resolve() if args.target else None
     agents = args.agent or DEFAULT_AGENTS
-    for line in install(agents=agents, project=target, mcp=args.mcp, force=args.force):
+    for line in install(
+        agents=agents, project=target, mcp=args.mcp, force=args.force, brief=not args.no_brief
+    ):
         console.print(f'konstruct: {line}')
     return 0
 
@@ -2320,6 +2322,11 @@ def parser() -> argparse.ArgumentParser:
     )
     install.add_argument(
         '--force', action='store_true', help='replace files and sections that were edited by hand'
+    )
+    install.add_argument(
+        '--no-brief',
+        action='store_true',
+        help="with --target, leave out the brief of the project's business terms from the last build",
     )
     install.set_defaults(func=cmd_install)
 
