@@ -543,6 +543,13 @@ fn filters_and_tests_of_jinja_behave_as_jinja_does() {
         render("{{ 4 is divisibleby 2 }}{{ none is none }}{{ 'a' is string }}{{ 3 is not even }}"),
         "TrueTrueTrueTrue"
     );
+    // Jinja2's `boolean` test, which a macro uses to check a var it is given is true or false.
+    assert_eq!(
+        render(
+            "{{ false is boolean }}{{ true is boolean }}{{ 0 is boolean }}{{ 'true' is not boolean }}"
+        ),
+        "TrueTrueFalseTrue"
+    );
     assert!(fails("{{ 1 | not_a_filter }}"));
 }
 

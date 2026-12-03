@@ -85,6 +85,7 @@ pub const FILTERS: &[&str] = &[
 ];
 
 pub const TESTS: &[&str] = &[
+    "boolean",
     "callable",
     "defined",
     "divisibleby",
@@ -2440,6 +2441,7 @@ fn test_plain(
         "escaped" => false,
         "even" => as_int(value)? % 2 == 0,
         "odd" => as_int(value)? % 2 != 0,
+        "boolean" => matches!(value, Value::Bool(_)),
         "false" => matches!(value, Value::Bool(false)),
         "true" => matches!(value, Value::Bool(true)),
         "float" => matches!(value, Value::Float(_)),
