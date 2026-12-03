@@ -124,6 +124,8 @@ class LayerTerm:
     raw: dict[str, Any] = field(default_factory=dict)
     """What dbt declares of it, for showing: its type and the measure, aggregation, expression,
     model and inputs it is made of."""
+    package: str | None = None
+    """The dbt package that declares it, which is another project's for an installed package."""
 
 
 @dataclass
@@ -146,6 +148,9 @@ class _Composed:
     """How deep the tree nests."""
     aggregates: int = 0
     """How many aggregates the tree has, outside other aggregates."""
+    time: dict[str, str] | None = None
+    """The time dimension it aggregates by (``agg_time_dimension``), its column and its
+    granularity; for a metric made of others, theirs when they all have one and the same."""
 
 
 @dataclass
@@ -562,6 +567,7 @@ class _Layer:
             tree = self.parse(metric['expr'])
             if tree is not None and not any(i['offset'] for i, _ in named.values()):
                 spots = list(tree.find_all(exp.Column))
+                divisions = list(tree.find_all(exp.Div))
                 found = [named.get(c.name.lower()) for c in spots]
                 if any(p is None or p[1].tree is None for p in found) or any(c.table for c in spots):
                     tree = None
@@ -572,6 +578,8 @@ class _Layer:
                     for column, part in zip(spots, found, strict=True):
                         assert part is not None and part[1].tree is not None
                         column.replace(exp.Paren(this=part[1].tree.copy()))
+                    for division in divisions:
+                        _by_nullif(division)
                 result.tree = tree
             else:
                 result.tree = None
@@ -585,7 +593,9 @@ class _Layer:
                 result = _Composed(None, reads=base.reads, rows=base.rows)
             elif source is not None:
                 base = self.composed(source['name'])
-                result = _Composed(None, reads=base.reads, rows=base.rows, joins=list(base.joins))
+                result = _Composed(
+                    None, reads=base.reads, rows=base.rows, joins=list(base.joins), time=base.time
+                )
             templates = metric['filters']
         if result.tree is not None and result.rows is None and any(_rowless(p) for p in parts):
             # An aggregate of no column (SUM(1), COUNT(*)) over the rows of one of several semantic
@@ -594,7 +604,24 @@ class _Layer:
         self.filters(templates, model, result, measure)
         if kind != 'simple' or metric.get('windowed'):
             result.holds = None
+        if model is not None:
+            result.time = self.time(model, measure)
+        elif parts:
+            times = [p.time for p in parts]
+            result.time = times[0] if all(t == times[0] for t in times) else None
         return self.bounded(result)
+
+    def time(self, model: dict[str, Any], measure: dict[str, Any] | None) -> dict[str, str] | None:
+        """The time dimension a measure of ``model`` aggregates by: its own, else its semantic
+        model's default; with its column and granularity."""
+        name = (measure or {}).get('agg_time_dimension') or model.get('agg_time_dimension')
+        dimension = next((d for d in model['dimensions'] if d['name'] == name), None) if name else None
+        if dimension is None:
+            return None
+        found = {'dimension': str(name), 'column': str(dimension['expr'])}
+        if dimension.get('granularity'):
+            found['granularity'] = str(dimension['granularity'])
+        return found
 
     def combined(self, parts: list[_Composed]) -> _Composed:
         """What a metric made of ``parts`` reads, joins and aggregates the rows of, with no tree
@@ -630,7 +657,7 @@ class _Layer:
         reads = _unique([*base.reads, *extra.reads])
         joins = [*base.joins, *(j for j in extra.joins if all(j != k for k in base.joins))]
         if base.tree is None or base.unread or extra.unread:
-            return _Composed(None, reads=reads, rows=base.rows, joins=joins)
+            return _Composed(None, reads=reads, rows=base.rows, joins=joins, time=base.time)
         written = sum(_extent(c)[0] for c in conditions) + 2 if conditions else 0
         if base.size + base.aggregates * written > MOST_NODES:
             return _Composed(
@@ -639,9 +666,12 @@ class _Layer:
                 rows=base.rows,
                 joins=joins,
                 note=_too_large(base.size + base.aggregates * written, 0),
+                time=base.time,
             )
         return self.bounded(
-            _Composed(_filtered(base.tree, conditions), reads=reads, rows=base.rows, joins=joins)
+            _Composed(
+                _filtered(base.tree, conditions), reads=reads, rows=base.rows, joins=joins, time=base.time
+            )
         )
 
     # Text
@@ -724,6 +754,17 @@ def _filtered(tree: exp.Expr, conditions: list[exp.Expr]) -> exp.Expr:
     return tree.copy().transform(write, copy=False)
 
 
+def _by_nullif(division: exp.Div) -> None:
+    """Divide by ``NULLIF(denominator, 0)``, as a ratio metric does: a group with none has no value,
+    rather than an infinity or a division error."""
+    divisor = division.expression
+    if isinstance(divisor, exp.Nullif) or (
+        isinstance(divisor, exp.Literal) and divisor.this not in ('0', '0.0')
+    ):
+        return
+    division.set('expression', exp.Nullif(this=divisor, expression=exp.Literal.number(0)))
+
+
 def _case(condition: exp.Expr, value: exp.Expr) -> exp.Expr:
     return exp.Case(ifs=[exp.If(this=condition.copy(), true=value.copy())])
 
@@ -754,8 +795,12 @@ def terms(
     read = _Layer(graph, layer, dialect, lambda text: Renderer.bare().render(text), complete)
     found: list[LayerTerm] = []
     for metric in layer['metrics']:
-        term = read.term(metric['name'], metric, metric['type'], read.composed(metric['name']))
+        composed = read.composed(metric['name'])
+        term = read.term(metric['name'], metric, metric['type'], composed)
         term.raw = _raw(metric, read)
+        if composed.time is not None:
+            term.raw['time'] = composed.time
+        term.package = metric.get('package')
         found.append(term)
     # Two labels of the layer that differ only in punctuation (Food Revenue and Food Revenue %):
     # the metric's own name, which dbt keeps unique, names each but the first.
@@ -883,6 +928,9 @@ def attach(
             'metric_rows': term.rows,
             'dbt_metric': {'name': term.metric, **term.raw},
         }
+        if term.package and term.package != project:
+            # An installed package's metric: dbt deps brought it in, not the project's own people.
+            attrs['dbt_metric']['package'] = term.package
         graph.add_node(
             Node(
                 node_id,

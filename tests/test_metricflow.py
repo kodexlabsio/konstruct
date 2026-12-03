@@ -272,7 +272,11 @@ def test_each_metric_and_unnamed_measure_is_a_term(shop: Project) -> None:
         'expr': 'amount',
         # The grains it can be asked for at: its semantic model's entities and dimensions.
         'dimensions': ['order_id', 'customer_id', 'status', 'ordered_at'],
+        # The time dimension it is aggregated by: its semantic model's default.
+        'time': {'dimension': 'ordered_at', 'column': 'ordered_at', 'granularity': 'day'},
     }
+    # A ratio or a derived metric is aggregated by the time dimension its inputs share.
+    assert terms['revenue_per_customer'].attrs['dbt_metric']['time']['dimension'] == 'ordered_at'
     assert terms['order_total'].path == 'models/semantic.yml'
     assert terms['order_total'].description == 'Every order, priced.'
 
@@ -287,8 +291,11 @@ def test_formulas_are_composed_to_the_model_columns(shop: Project) -> None:
         "(SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END)) / "
         "NULLIF((COUNT(DISTINCT CASE WHEN orders.status = 'completed' THEN orders.order_id END)), 0)"
     )
+    # A derived metric divides as a ratio does: by NULLIF(denominator, 0), so a group with none has
+    # no value rather than a division error.
     assert attrs(graph, 'revenue_per_customer')['formula'] == (
-        "(SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END)) / (COUNT(DISTINCT orders.customer_id))"
+        "(SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END)) / "
+        'NULLIF((COUNT(DISTINCT orders.customer_id)), 0)'
     )
     assert attrs(graph, 'big_orders')['formula'] == 'SUM(CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END)'
     # A cumulative metric has no formula the model alone states.
@@ -406,6 +413,25 @@ def test_a_term_of_definitions_yml_wins_over_the_semantic_layer(tmp_path: Path) 
     term = project.graph.nodes['term.revenue']
     assert term.origins == ['definitions']
     assert any("simple 'revenue' has the name of a term already defined" in w for w in project.graph.warnings)
+    # The metric is the term's, with none of the dbt metric's filters, nor its template unrendered.
+    assert all(m.source != 'dbt semantic layer' for m in project.metric('revenue').metrics)
+    compiled = project.compile_metric('revenue')
+    assert compiled.metric == 'Revenue' and compiled.filters == []
+    assert not any('{{' in r.reason or 'order__status' in r.reason for r in compiled.refused)
+
+
+def test_a_filter_still_a_template_refuses_the_sql(shop: Project) -> None:
+    compiled = shop.compile_metric('mystery')
+    assert compiled.sql is None
+    assert any('dbt template' in r.reason for r in compiled.refused)
+
+
+def test_a_metric_of_an_installed_package_is_marked_with_it(tmp_path: Path) -> None:
+    metrics = {**METRICS, 'their_revenue': {**METRICS['orders_placed'], 'package_name': 'metrics_package'}}
+    graph = make_project(tmp_path, metrics).graph
+    assert attrs(graph, 'their_revenue')['dbt_metric']['package'] == 'metrics_package'
+    # The project's own metrics carry no package.
+    assert 'package' not in attrs(graph, 'orders_placed')['dbt_metric']
 
 
 def test_entities_and_names_no_semantic_model_gives(tmp_path: Path) -> None:
@@ -2166,3 +2192,18 @@ def test_a_count_under_a_condition_on_the_metrics_column_is_held_to_the_metrics(
     assert "requires orders.status = 'completed', which the query does not apply" in finding.message
     assert finding.message.endswith(f'it filters the same column with {other}')
     assert finding.fix == f"{verb} under orders.status = 'completed' in place of {other}."
+
+
+def test_a_compiled_metric_has_its_rendered_filters_and_composed_formula(shop: Project) -> None:
+    revenue = shop.compile_metric('Revenue')
+    assert ' '.join((revenue.sql or '').split()) == (
+        'SELECT SUM(orders.amount) AS revenue FROM shop.main.orders AS orders '
+        "WHERE orders.status = 'completed'"
+    )
+    ratio = shop.compile_metric('average_order_value')
+    assert ratio.compiled and 'NULLIF' in (ratio.sql or '')
+    # A cumulative metric has no formula from the model alone, so no SQL claims to compute it.
+    running = shop.compile_metric('running_revenue')
+    assert not running.compiled and 'no formula' in running.refused[0].reason
+    # A filter the build could not render is no condition SQL can hold: refused, never written.
+    assert not shop.compile_metric('mystery').compiled
