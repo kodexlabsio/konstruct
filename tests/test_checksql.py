@@ -2741,42 +2741,61 @@ create table raw.cased_orders as select * from (values ('a', 10)) v(ref, amount)
 """
 
 
-@pytest.fixture(scope='module')
-def raw_shop(tmp_path_factory: pytest.TempPathFactory) -> Checker:
-    """A dbt project whose raw tables have no key of their own: staging views copy them under
-    tested keys, and order_items carries each product's price onto its items, where a definition
-    adds it up as revenue."""
+def dbt_shop(
+    root: Path, project: str, models: dict[str, str], rows: str, *, compiled: bool = True
+) -> Checker:
+    """A dbt project of ``models`` (its ``dbt_project.yml`` given after its name and paths) over a
+    DuckDB file of ``rows``, built from the manifest of ``dbt docs generate``, which compiles every
+    model, or of ``dbt parse`` alone, which compiles none."""
+    import subprocess
+
     from konstruct.engine.build import build
     from konstruct.engine.config import load_config
 
     dbt = dbt_executable()
     if dbt is None:
         pytest.skip('dbt is not installed')
-    root = tmp_path_factory.mktemp('raw_shop')
     (root / 'dbt_project.yml').write_text(
-        "name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: [models]\n"
-        'models:\n  shop:\n    pruned:\n      +materialized: table\n'
-        '      +post-hook: "delete from {{ this }} where pruned_id in '
-        '(select pruned_id from {{ this }} group by pruned_id having count(*) > 1)"\n'
+        "name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: [models]\n" + project
     )
     (root / 'profiles.yml').write_text(
         'shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: shop.duckdb\n'
     )
-    for name, text in RAW_SHOP_MODELS.items():
+    for name, text in models.items():
         (root / 'models' / name).parent.mkdir(parents=True, exist_ok=True)
         (root / 'models' / name).write_text(text)
-    (root / 'definitions.yml').write_text(
-        'version: 1\nterms:\n  - name: Revenue\n    kind: measure\n    status: approved\n'
-        '    approved: 2026-10-01\n    owner: {name: Ana Ruiz}\n    columns: [order_items.product_price]\n'
-    )
     con = duckdb.connect(str(root / 'shop.duckdb'))
-    con.execute(RAW_SHOP_ROWS)
+    con.execute(rows)
     con.close()
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv('PATH', f'{Path(dbt).parent}{os.pathsep}{os.environ.get("PATH", "")}')
         patch.setenv('DBT_SEND_ANONYMOUS_USAGE_STATS', 'false')
-        build(load_config(root, trusted=True))
+        config = load_config(root, trusted=True)
+        if not compiled:
+            subprocess.run([dbt, 'parse', '--profiles-dir', '.'], cwd=root, check=True, capture_output=True)
+            config.run_dbt = False
+        build(config)
     return Checker(Project(root).graph)
+
+
+@pytest.fixture(scope='module')
+def raw_shop(tmp_path_factory: pytest.TempPathFactory) -> Checker:
+    """A dbt project whose raw tables have no key of their own: staging views copy them under
+    tested keys, and order_items carries each product's price onto its items, where a definition
+    adds it up as revenue."""
+    root = tmp_path_factory.mktemp('raw_shop')
+    (root / 'definitions.yml').write_text(
+        'version: 1\nterms:\n  - name: Revenue\n    kind: measure\n    status: approved\n'
+        '    approved: 2026-10-01\n    owner: {name: Ana Ruiz}\n    columns: [order_items.product_price]\n'
+    )
+    return dbt_shop(
+        root,
+        'models:\n  shop:\n    pruned:\n      +materialized: table\n'
+        '      +post-hook: "delete from {{ this }} where pruned_id in '
+        '(select pruned_id from {{ this }} group by pruned_id having count(*) > 1)"\n',
+        RAW_SHOP_MODELS,
+        RAW_SHOP_ROWS,
+    )
 
 
 def test_a_key_a_view_copies_row_for_row_is_a_key_of_its_source(raw_shop: Checker) -> None:
@@ -2815,6 +2834,43 @@ def test_a_view_that_keeps_some_rows_or_a_table_a_hook_changes_shows_no_key_of_i
         )
         assert 'fan-out' in rules(raw_shop.check(sql)), sql
         assert con.execute(sql).fetchall() != con.execute(alone).fetchall(), sql
+    con.close()
+
+
+GUESSED_MODELS = {
+    'sources.yml': 'version: 2\nsources:\n  - name: raw\n    schema: raw\n    tables:\n      - {name: guarded}\n',
+    'stg_guarded.sql': (
+        "select id as guarded_id from {{ source('raw', 'guarded') }}\n"
+        '{% if execute %}qualify row_number() over (partition by id order by kind) = 1{% endif %}'
+    ),
+    'schema.yml': (
+        'version: 2\nmodels:\n  - name: stg_guarded\n    columns:\n      - name: guarded_id\n'
+        '        tests: [unique]\n'
+    ),
+}
+GUESSED_ROWS = """
+create schema raw;
+create table raw.guarded as select * from (values (1, 'a'), (1, 'b'), (2, 'a')) v(id, kind);
+create table raw.orders as select * from (values (1, 800), (2, 500)) v(id, order_total);
+"""
+
+
+def test_a_model_read_from_its_uncompiled_sql_shows_no_key_of_its_source(tmp_path: Path) -> None:
+    """Rendered without dbt, a model's SQL is a reading of its template: Jinja that runs only as
+    dbt executes it (``{% if execute %}``, ``run_query``, a macro the renderer cannot read) is left
+    out, so a query that keeps one row per key reads as one that copies every row. stg_guarded
+    passes its unique test, as dbt builds it with its QUALIFY, while raw.guarded repeats the key:
+    a join to it on that key is not known to keep the rows, and DuckDB shows it repeats an order."""
+    checker = dbt_shop(tmp_path, '', GUESSED_MODELS, GUESSED_ROWS, compiled=False)
+    [guarded] = [r for r in checker.graph.relations() if r.name == 'stg_guarded']
+    assert guarded.attrs.get('lineage') == 'from uncompiled SQL'
+    keys = {r.name: checker.relation_keys(r) for r in checker.graph.relations()}
+    assert keys['guarded'] == []
+    sql = 'select sum(o.order_total) from raw.orders o join raw.guarded t on t.id = o.id'
+    assert rules(checker.check(sql)) == ['unknown-join']
+    con = duckdb.connect()
+    con.execute(GUESSED_ROWS)
+    assert con.execute(sql).fetchall() == [(2100,)]
     con.close()
 
 
