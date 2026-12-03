@@ -93,6 +93,57 @@ def test_tests_attach_to_columns(loaded: tuple[Graph, dbt.DbtLoad]) -> None:
     }
 
 
+def test_a_source_s_relationships_test_tests_its_own_column(tmp_path: Path) -> None:
+    """dbt attaches a source's test to no node and lists both tables it reads, in no order: the
+    tested table is the one its ``model`` argument reads, and only the other is the target."""
+
+    def source(name: str) -> dict[str, Any]:
+        return {
+            'unique_id': f'source.shop.raw.{name}',
+            'resource_type': 'source',
+            'name': name,
+            'source_name': 'raw',
+            'package_name': 'shop',
+            'relation_name': f'"db"."raw"."{name}"',
+            'columns': {'id': {'name': 'id'}},
+        }
+
+    test = {
+        'unique_id': 'test.shop.source_relationships_raw_y_id__id__source_raw_x_.af77a48282',
+        'resource_type': 'test',
+        'name': 'source_relationships_raw_y_id__id__source_raw_x_',
+        'package_name': 'shop',
+        'attached_node': None,
+        'column_name': 'id',
+        'depends_on': {'nodes': ['source.shop.raw.x', 'source.shop.raw.y']},
+        'test_metadata': {
+            'name': 'relationships',
+            'kwargs': {
+                'to': "source('raw', 'x')",
+                'field': 'id',
+                'column_name': 'id',
+                'model': "{{ get_where_subquery(source('raw', 'y')) }}",
+            },
+        },
+        'config': {'severity': 'ERROR'},
+    }
+    (tmp_path / 'target').mkdir()
+    (tmp_path / 'target' / 'manifest.json').write_text(
+        json.dumps(
+            {
+                'metadata': {'adapter_type': 'duckdb'},
+                'nodes': {test['unique_id']: test},
+                'sources': {f'source.shop.raw.{n}': source(n) for n in ('x', 'y')},
+            }
+        )
+    )
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\n')
+    graph = Graph()
+    dbt.load(dbt.find_projects(tmp_path)[0], graph, dialect=None)
+    edges = {e.target: e.attrs.get('role') for e in graph.out_edges(str(test['unique_id']), 'tests')}
+    assert edges == {'source.shop.raw.y#id': None, 'source.shop.raw.x#id': 'relationship target'}
+
+
 def test_exposures(loaded: tuple[Graph, dbt.DbtLoad]) -> None:
     graph, _ = loaded
     exposure = graph.nodes['exposure.jaffle_shop.customer_dashboard']

@@ -670,6 +670,26 @@ fn relation_attrs<'py>(
     Ok(attrs)
 }
 
+/// The one of `targets` that a test's `model` argument (`{{ get_where_subquery(source('raw',
+/// 'orders')) }}`) reads as `source(...)`, by its id (`source.<package>.raw.orders`).
+fn source_read(model: &str, targets: &[String]) -> Option<String> {
+    let (_, call) = model.split_once("source(")?;
+    let (args, _) = call.split_once(')')?;
+    let names: Vec<&str> = args
+        .split(',')
+        .map(|a| a.trim().trim_matches(|c| c == '\'' || c == '"'))
+        .collect();
+    let [source, table] = names.as_slice() else {
+        return None;
+    };
+    let suffix = format!(".{source}.{table}");
+    let mut found = targets
+        .iter()
+        .filter(|t| t.starts_with("source.") && t.ends_with(&suffix));
+    let first = found.next()?;
+    found.next().is_none().then(|| first.clone())
+}
+
 /// A test node, and the edges that say what it tests.
 fn add_test<'py>(
     edit: &Edit<'_, 'py>,
@@ -741,7 +761,10 @@ fn add_test<'py>(
     let attached: Option<String> = match nonempty(doc, item, "attached_node") {
         Some(found) => Some(found.into_owned()),
         None if targets.len() == 1 => Some(targets[0].clone()),
-        None => None,
+        // dbt attaches a source's test to no node: the tested table is the one its model reads.
+        None => kwargs
+            .and_then(|k| nonempty(doc, k, "model"))
+            .and_then(|model| source_read(&model, &targets)),
     };
     let column = nonempty(doc, item, "column_name").map(Cow::into_owned);
     let find = |parent: &str, name: &str| -> PyResult<bool> {
