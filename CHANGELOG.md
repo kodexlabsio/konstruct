@@ -1,3 +1,80 @@
+## v0.13.30 (2026-12-03)
+
+### Feat
+
+- **cli**: Review a public pull request on GitHub by its URL
+- List a conflicting pair that shares only a name rather than fail the gate on it, when asked
+- Cut the pull request comment where its structure is known, and gate only on what is new
+- **dbt**: Read models for the target konstruct.toml, DBT_TARGET or the profile names
+- Lead the review with the numbers the project declares
+- Lead the pull request review with what the change does to business numbers
+
+### Fix
+
+- Tell a model's column read through a numbered reading of its source as the model's
+- Name several models unread at both sides in the plural in the diff's warning
+- Escape emphasis in the review's prose, and show a name a reading's label escapes
+- Take each number of a model whose grouping column is renamed as renamed
+- Read a left join to a CTE that moves into a model of its own as the same join
+- **dbt**: Call a macro by its package's name from inside another macro
+- Count two sums of one name as a conflict, and each conflicting pair once
+- Count a conflict the base has only when it is between the same two columns
+- Read a model renamed word for word as the same table in each number's rows
+- Leave a left join to one row per key out of each number's rows, added or taken away
+- Fail a check of breaking changes only on a model the change made unreadable
+- Read a left join to one row per key as no change of a model's row logic
+- Rewrite a flag around a compared label in the identity test, and name alike changes once
+- Name in the review's first line only what it can show exactly, and never clear changed rows
+- **dbt**: Read the project's own profiles.yml only as a regular file of the project
+- Say a long formula by the part of it that changed, and a cast in brackets as a cast
+- Name the likeliest numbers in the review's first line, and keep the comment short
+- Read a left join on keys cast to text, to a model whose QUALIFY keeps one row per key
+- Watch the seed data's disk while a statement runs, and give its reads one deadline
+- Leave out a proposed number no column holds, and escape a backslash in the comment
+- **sql**: Raise the reading limit to 16,384 and read a SQL file that fails as unread
+- Leave a left join to one row per key, and the joined side's filters, out of a number's rows
+- Count a cast to a decimal, and to text that is compared, as a change of formula
+- Name numbers not compared after those that may change in the review's first line
+- Size seeds before copying them, time their reads, and key the world cache by the Rust core
+- **sql**: Fail the column lineage of a statement that reads a relation more than 1,024 times
+- Keep proposals, division casts, self-join sides and dropped numbers out of the all clear
+- **sql**: Read a truncation written with its date part last as BigQuery writes it
+- Compare the numbers of a changed model unread at both sides
+- Compare a number computed from a model unread at both sides
+- Count an entity by its key spelt another way as the same count
+- Read a formula that is only a cast to a double as the value it casts
+- Leave out of the review a condition moved elsewhere and a number computed from an unread model
+- **dbt**: Give a project without a manifest a plain database name, and take seeds only as CSV
+- Say when a proposed number drops out, and leave out file names that are not UTF-8
+- Harden the review's comment: seeds from git, prose on one line, and a comment that fits
+- Lead the review with the number and what changed, and keep its detail short
+- Track the largest and smallest of a measure as business numbers
+- **dbt**: Render a source's schema, database or identifier written as Jinja
+- Leave out of the review the changes that leave a number's rows and formula alone
+- Name a changed model whose columns cannot be traced, and fail closed when the head is unread
+- **sql**: Read a name an alias shadows as the column the alias is computed from
+- Hold each condition of a world once, and tell a change past where a formula stops
+- Stop the data effect on the seeds at its limits, and compare its numbers by value
+- Keep a number whose columns the review cannot trace
+- Keep the worlds each version of Konstruct builds apart in the cache
+- Leave out of the review a number nothing of the change reaches
+- Compare a number's conditions by clause, not by where they stand against a window
+- Name a proposal outside an entity's relation with its relation, and read flags by name
+- Leave comments, and a proposal's description, out of what a number means
+- Compare a model whose star cannot be expanded, and take no label for a rate
+- Treat a formula that computes the same thing as unchanged in the review
+- Track rollups, rates and flags as business numbers in the review
+- Say first when a changed model cannot be read, and never count its columns removed
+- **dbt**: Render target.name as prod in the sandbox
+- **dbt**: Take a seed's CSV header as all its columns without a catalog
+- **dbt**: Read a dbt project's models from its files when it has no manifest
+- **lineage**: Bound formulas that double at each CTE, and name relations of four parts
+- Make the pull request review safe and right on the data, in its readers' words
+
+### Perf
+
+- Parse a column's SQL once for every test of what it computes
+
 ## v0.13.29 (2026-11-26)
 
 ### Fix
