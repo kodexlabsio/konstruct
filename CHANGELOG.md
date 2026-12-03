@@ -1,3 +1,28 @@
+## v0.13.42 (2026-12-03)
+
+### Feat
+
+- **cli**: Add --no-dbt and --no-warehouse to review
+- **dbt**: Take dbt vars from --vars and [dbt] vars
+
+### Fix
+
+- **dbt**: Read a manifest that links to itself as missing instead of failing the build
+- **config**: List the environment variables an env_var call reads when a space comes before it
+- **dbt**: Keep the record of dbt vars private under a umask that lets the group write
+- **dbt**: Drop the doubled prefix from the warning about recorded vars
+- **dbt**: Bound the text of vars as they are read, before aliases are written out
+- **dbt**: Record only the vars given in graph.json and read each commit's own
+- **dbt**: Leave a var given as a template out of what the sandbox knows
+- **dbt**: List the environment variables dbt vars read in konstruct trust
+- **dbt**: Record the vars dbt was run with by the manifest, in the user's cache
+- **dbt**: Give every repository a build lists the same vars at the head and the base
+- **dbt**: Bound the vars a committed graph.json records
+- **dbt**: Render enabled settings with list and mapping vars as dbt does
+- **dbt**: Refuse vars that graph.json cannot hold
+- **dbt**: Run dbt again when its manifest was made with other vars
+- **dbt**: Make [dbt] vars part of what a project is trusted for
+
 ## v0.13.41 (2026-12-03)
 
 ### Fix
