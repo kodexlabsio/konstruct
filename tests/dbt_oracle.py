@@ -156,7 +156,8 @@ def load(
         return None
     catalog = _read_json(project.catalog_path)
     metadata = manifest.get('metadata', {})
-    dialect = dialect or dialect_for(metadata.get('adapter_type'))
+    adapter = dialect_for(metadata.get('adapter_type'))
+    dialect = dialect or adapter
     root = project.root
     # The project's {% docs __overview__ %} block, which dbt's documentation site opens on.
     overview = manifest.get('docs', {}).get(f'doc.{project.name}.__overview__', {}).get('block_contents')
@@ -302,6 +303,7 @@ def load(
     return DbtLoad(
         project=project,
         dialect=dialect,
+        adapter=adapter,
         models=models,
         default_catalog=default_catalog,
         default_schema=default_schema,

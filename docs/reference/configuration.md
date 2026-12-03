@@ -3,7 +3,7 @@
 Configuration is optional. Put it in `konstruct.toml` at the project root, or under `[tool.konstruct]` in `pyproject.toml`. `${VAR}` and `${VAR:-default}` read the environment, so credentials stay out of the file. Warehouses, and paths that lead outside the project, are used only once the project is trusted, and Konstruct runs dbt only in a trusted project (see [Trusting a Project's Connections](#trusting-a-projects-connections)).
 
 ```toml
-dialect = "postgres"              # default: the dbt adapter, then the first warehouse
+dialect = "postgres"              # default: the dbt adapter, the profile, the warehouse, else inferred
 default_catalog = "analytics"     # for unqualified tables in Airflow and SQL files
 default_schema = "public"
 exclude = ["scratch/**"]

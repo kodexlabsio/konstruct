@@ -7,6 +7,7 @@ Built <root>
 
   graph        1 dag, 1 exposure, 6 models, 3 seeds, 1 table, 6 tasks, 6 terms, 26 tests; 48 columns
   lineage      36 of 36 columns of models and built tables (100%)
+  dialect      duckdb (the adapter of the dbt manifest)
   reused       8 of 8 cached analyses
   warnings     none
   wrote        graph.json, REPORT.md, graph.html, ontology.yml, BRIEF.md, explain.json to konstruct-out in <seconds>s

@@ -1849,9 +1849,11 @@ def build_lines(
     wrote: str,
     report: str,
     findings: TopFindings | None = None,
+    dialect: str | None = None,
 ) -> Lines:
-    """The summary `konstruct build` prints: what it read, what the graph holds, what it wrote,
-    and with ``findings``, what in it is most worth acting on."""
+    """The summary `konstruct build` prints: what it read, what the graph holds, the SQL
+    dialect it read the SQL in and why (``dialect``), what it wrote, and with ``findings``, what in
+    it is most worth acting on."""
     keys = [s.get('input', '') for s in sources] + ['warnings']
     width = max(width_of(k) for k in keys)
     lines = [header('Built', root), blank()]
@@ -1894,6 +1896,8 @@ def build_lines(
         if drawn:
             coverage = Text(drawn, '  ', coverage)
         facts.append(('lineage', coverage))
+    if dialect is not None:
+        facts.append(('dialect', dialect))
     if reused is not None:
         facts.append(('reused', f'{reused[0]} of {reused[1]} cached analyses'))
     facts.append(('warnings', Text((str(len(warnings)), 'warn')) if warnings else Text(('none', 'ok'))))

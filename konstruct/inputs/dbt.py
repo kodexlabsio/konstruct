@@ -109,6 +109,8 @@ class DbtLoad:
     declares one."""
     packages: frozenset[str] = frozenset()
     """The packages whose macros the sandbox renders: those installed, fetched or in the manifest."""
+    adapter: str | None = None
+    """The dialect of the adapter the manifest names, when it names one."""
 
 
 # The names of dbt's context a template calls a method of, which are not packages.
@@ -826,8 +828,10 @@ def load(
     target: str | None = None,
     packages: Sequence[Package] | None = None,
     vars: Mapping[str, Any] | None = None,
+    fallback: str | None = None,
 ) -> DbtLoad | None:
-    """Add a dbt project's nodes, columns, tests and exposures to ``graph``. ``keep`` chooses
+    """Add a dbt project's nodes, columns, tests and exposures to ``graph``, its SQL read in
+    ``dialect``, else that of the manifest's adapter, else ``fallback``. ``keep`` chooses
     which macro files may be read to render uncompiled models (by default, all); ``target`` is the
     target konstruct.toml names them to be read for (:func:`target_name`); ``packages`` are the
     packages Konstruct fetched for a project without ``dbt_packages/``
@@ -847,7 +851,8 @@ def load(
         graph.warn(f'dbt: {project.name}: no readable manifest at {project.manifest_path}')
         return None
     catalog = read_artefact(project.catalog_path)
-    dialect = dialect or dialect_for(manifest.adapter_type())
+    adapter = dialect_for(manifest.adapter_type())
+    dialect = dialect or adapter or fallback
     root = project.root
     graph_root = Path(str(graph.meta.get('root', root)))
     # The project's {% docs __overview__ %} block, which dbt's documentation site opens on.
@@ -912,6 +917,7 @@ def load(
         counts=found['counts'],
         semantic=layer if layer['models'] or layer['metrics'] else None,
         packages=frozenset(known),
+        adapter=adapter,
     )
 
 

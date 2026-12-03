@@ -64,6 +64,7 @@ from konstruct.engine.config import (
 from konstruct.engine.snapshot import LFS_POINTER
 from konstruct.engine.watch import seen_files, watched_files
 from konstruct.inputs import airflow, dagster, dbt
+from konstruct.inputs.dialect import Choice, choose
 from konstruct.inputs.warehouse import MissingDriver, RelationMeta
 from konstruct.plugins.api import briefly, json_problem, one_line
 from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
@@ -265,6 +266,12 @@ class Builder:
         self.workers = _Workers()
         self.index = RelationIndex(self.graph)
         self.dialect: str | None = config.dialect
+        # Where the dialect came from, once something names one (or the files point to several).
+        self.dialect_choice: Choice | None = (
+            Choice(config.dialect, 'option' if config.options.get('dialect') else 'configuration')
+            if config.dialect
+            else None
+        )
         self.default_catalog = config.default_catalog
         self.default_schema = config.default_schema
         self.inputs: dict[str, int] = {}
@@ -899,6 +906,9 @@ class Builder:
                 'run `konstruct trust` after reviewing it'
             )
         self.graph.meta['dialect'] = self.dialect
+        choice = self.dialect_choice or Choice(None, 'default')
+        self.graph.meta['dialect_source'] = choice.source
+        self.graph.meta['dialect_evidence'] = list(choice.evidence)
         self.graph.meta['default_catalog'] = self.default_catalog
         self.graph.meta['default_schema'] = self.default_schema
         self.graph.meta['inputs'] = self.inputs
@@ -953,6 +963,11 @@ class Builder:
                 project, run_dbt=run_dbt, graph=self.graph, why_not=why_not, vars=given
             )
             artefacts = [project.manifest_path, project.catalog_path]
+            # What a manifest without an adapter is read in: the profile's type, else what the
+            # project's files point to.
+            choice = (
+                None if self.config.dialect else choose(project, self.config.inside, self.config.dbt_target)
+            )
             with contextlib.ExitStack() as stack:
                 fetched = self.fetch_packages(project, stack)
                 if fetched is not None and fetched.packages:
@@ -965,6 +980,7 @@ class Builder:
                         project,
                         self.graph,
                         dialect=self.config.dialect,
+                        fallback=choice.dialect if choice else None,
                         keep=self.config.inside,
                         target=self.config.dbt_target,
                         packages=None if fetched is None else fetched.packages,
@@ -985,7 +1001,11 @@ class Builder:
             )
             self.loads.append(loaded)
             self.complete |= loaded.catalogued | dbt.headed_seeds(self.graph, project, self.config.inside)
-            self.dialect = self.dialect or loaded.dialect
+            if self.dialect is None and loaded.dialect:
+                self.dialect = loaded.dialect
+                self.dialect_choice = Choice(loaded.dialect, 'manifest') if loaded.adapter else choice
+            elif self.dialect is None and self.dialect_choice is None:
+                self.dialect_choice = choice
             self.default_catalog = self.default_catalog or loaded.default_catalog
             self.default_schema = self.default_schema or loaded.default_schema
         self.inputs['dbt_projects'] = len(self.loads)
@@ -1096,7 +1116,9 @@ class Builder:
                     'note': warehouse.source,
                 }
             )
-            self.dialect = self.dialect or connector.dialect
+            if self.dialect is None and connector.dialect:
+                self.dialect = connector.dialect
+                self.dialect_choice = Choice(connector.dialect, 'warehouse')
             if self.default_schema is None and connector.default_schema and relations:
                 # Unqualified tables in SQL files and DAGs then resolve inside this warehouse.
                 self.default_catalog = self.default_catalog or relations[0].parts[0]
