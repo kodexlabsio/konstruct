@@ -52,6 +52,7 @@ STAR_UNKNOWN = 'SELECT * over relations with unknown columns'
 LINEAGE_FAILED = 'column lineage failed'
 # Marks a select item added so that a star passes a column on by name.
 PASSED_ON = 'konstruct_passed_on'
+_WRITTEN = 'konstruct_written'
 PARTIAL_COLUMNS = (STAR_UNKNOWN, LINEAGE_FAILED)
 """How the errors of a statement whose columns may not be all its relation has begin."""
 
@@ -223,6 +224,10 @@ class StatementLineage:
     # The files the statement reads by a literal path, by the relation key it reads them as (see
     # :func:`files_as_relations`).
     files: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Every column of a relation a query of the statement names from the relation itself, wherever
+    # it does: one a CTE selects and nothing after it reads neither reaches an output nor decides a
+    # row, yet the statement fails without it. A star names none: it selects what the relation has.
+    columns_read: list[tuple[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -245,6 +250,7 @@ class StatementLineage:
             'read_before': self.read_before,
             'star_reads': self.star_reads,
             'files': self.files,
+            'columns_read': [list(r) for r in self.columns_read],
         }
 
     @classmethod
@@ -269,6 +275,7 @@ class StatementLineage:
             read_before={k: list(v) for k, v in data.get('read_before', {}).items()},
             star_reads={k: list(v) for k, v in data.get('star_reads', {}).items()},
             files={k: dict(v) for k, v in data.get('files', {}).items()},
+            columns_read=[(r, c) for r, c in data.get('columns_read', [])],
         )
 
 
@@ -758,6 +765,10 @@ def _column_lineage(
     out_names: list[str] | None,
     result: StatementLineage,
 ) -> None:
+    # The columns the SQL names itself, before qualify expands its stars into columns of the
+    # relations as the schema has them, which a changed relation no longer has.
+    for column in query.find_all(exp.Column):
+        column.meta[_WRITTEN] = True
     # Names match whatever their case, as in the schema: Snowflake would fold the query's unquoted
     # names to upper case and keep its quoted ones as written.
     dialect = case_insensitive(dialect)
@@ -860,9 +871,9 @@ def _column_lineage(
         result.errors.append(f'{STAR_UNKNOWN}: ' + ', '.join(sorted(set(star_tables))))
 
     tracer = _Tracer(dialect)
-    result.references = _references(
-        scope, _Sources(scope), tracer, dialect, schema, default_catalog, default_db
-    )
+    owners = _Sources(scope)
+    result.references = _references(scope, owners, tracer, dialect, schema, default_catalog, default_db)
+    result.columns_read = _columns_read(scope, owners, default_catalog, default_db)
     canon = Canonical(dialect, default_catalog, default_db)
     canon.tracer, canon.schema = tracer, schema
     canon.prepare(scope)
@@ -3206,6 +3217,23 @@ def _references(
                     if leaf_source:
                         add(leaf_source.relation, leaf_source.column)
     return found
+
+
+def _columns_read(
+    root: Scope, sources: _Sources, default_catalog: str | None, default_db: str | None
+) -> list[tuple[str, str]]:
+    """Every physical column a query of the statement names from its relation, with the fields it
+    reads of it; not those a star selects, which are whatever the relation has."""
+    found: set[tuple[str, str]] = set()
+    for scope in root.traverse():
+        for column in scope.columns:
+            if not column.meta.get(_WRITTEN):
+                continue
+            source = sources.of(column, scope)
+            if isinstance(source, exp.Table) and source.name:  # a table function's rows are of no relation
+                key = table_key(source, default_catalog, default_db)
+                found.add((key, '.'.join((column.name, *_fields_read(column))).lower()))
+    return sorted(found)
 
 
 # Filters in one form, so that two written differently compare equal
