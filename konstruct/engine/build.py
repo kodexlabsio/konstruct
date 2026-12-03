@@ -3243,7 +3243,10 @@ def merge_repository(
     except UntrustedConfig as error:
         # Name the repository: its konstruct.toml is not the one the user ran Konstruct on.
         raise UntrustedConfig(f'repositories: {os.path.relpath(path, config.root)}: {error}') from error
-    sub_config.override(**config.options)
+    # dbt's vars are one invocation's: those this build reads its own dbt projects with ([dbt]
+    # vars with --vars over them) go over the repository's own, as a base built from a commit,
+    # given the vars graph.json records, reads them (konstruct.inputs.dbt.built_vars).
+    sub_config.override(**{**config.options, 'vars': config.dbt_vars})
     builder = Builder(sub_config, update=update)
     other = builder.run()
     builder.cache.save()
