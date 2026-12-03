@@ -684,28 +684,46 @@ def analyse(
 
 
 _MISSING_KEYWORD = re.compile(r"^Required keyword: '\w+' missing for <class '[\w.]*?(\w+)'>$")
+_TOKENISING = re.compile(
+    r'^(?:Missing (?P<missing>\S+)|(?P<numeric>Numeric string)[^:]*) from \d+:(?P<at>\d+)$'
+)
+"""What sqlglot's tokenizer says stopped it, and where in the SQL, counted in characters."""
 
 
 def parse_problem(error: Exception, sql: str, dialect: str | None) -> str:
-    """Where ``sql`` fails to parse, in words: the line, the dialect and, where it names nothing of
-    the parser's own, the parser's reason (``at line 63 (dialect bigquery): Expected AS after
-    CAST``). Neither the parser's classes nor the SQL around the error are shown: the SQL can hold
-    a password, and its text would be written to REPORT.md."""
+    """Where ``sql`` fails to parse, in words: the line, the column, the dialect and, where it names
+    nothing of the parser's own, the reason (``at line 63, column 29 (dialect bigquery): Expected
+    AS after CAST``; ``could not tokenise it, as the ' there is never closed``). Neither the
+    parser's classes nor the SQL around the error are shown: the SQL can hold a password, and its
+    text would be written to REPORT.md."""
     line: int | None = None
+    column: int | None = None
     reason = ''
     if isinstance(error, TokenError):
-        if error.start is not None and error.end is not None and sql:
-            line = sql.count('\n', 0, (error.start + error.end) // 2) + 1
+        cause = _TOKENISING.match(str(error.__context__ or ''))
+        at: int | None = int(cause['at']) if cause else None
+        if at is None and error.start is not None and error.end is not None:
+            at = (error.start + error.end) // 2
+        if at is not None and sql:
+            at = min(at, len(sql))
+            line = sql.count('\n', 0, at) + 1
+            column = at - sql.rfind('\n', 0, at) if cause else None
+        reason = 'could not tokenise it'
+        if cause and cause['missing']:
+            reason += f', as the {cause["missing"]} there is never closed'
+        elif cause:
+            reason += ', as a number there holds a character its base does not allow'
     elif isinstance(error, ParseError) and error.errors:
         first = error.errors[0]
         line = first.get('line') if isinstance(first.get('line'), int) else None
+        column = first.get('col') if isinstance(first.get('col'), int) and line else None
         reason = str(first.get('description') or '').strip()
         missing = _MISSING_KEYWORD.match(reason)
         if missing:
             reason = f'{missing[1].upper()} is missing a required part'
         elif '<' in reason or 'sqlglot' in reason or '\n' in reason:
             reason = ''
-    where = f'at line {line} ' if line else ''
+    where = f'at line {line}{f", column {column}" if column else ""} ' if line else ''
     return f'{where}(dialect {dialect or "not set"})' + (f': {reason}' if reason else '')
 
 

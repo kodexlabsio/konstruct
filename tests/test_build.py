@@ -608,7 +608,7 @@ def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Pat
     config.dialect = 'bigquery'
     warnings = build(config).graph.warnings
     assert (
-        'dbt model broken: could not parse the SQL rendered from models/broken.sql at line 2 '
+        'dbt model broken: could not parse the SQL rendered from models/broken.sql at line 2, column 15 '
         '(dialect bigquery): CAST is missing a required part'
     ) in warnings
     assert not [w for w in warnings if 'sqlglot' in w or 'Required keyword' in w]

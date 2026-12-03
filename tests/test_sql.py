@@ -593,22 +593,38 @@ def test_unparseable_sql_is_reported_not_raised() -> None:
         (
             'select\n cast( as int) from t',
             'bigquery',
-            'could not parse the SQL at line 2 (dialect bigquery): CAST is missing a required part',
+            'could not parse the SQL at line 2, column 14 (dialect bigquery): CAST is missing a required part',
         ),
         (
             'select\n\n cast(x int) from t',
             'bigquery',
-            'could not parse the SQL at line 3 (dialect bigquery): Expected AS after CAST',
+            'could not parse the SQL at line 3, column 11 (dialect bigquery): Expected AS after CAST',
         ),
-        ("select 1;\nselect 'abc from t", 'duckdb', 'could not parse the SQL at line 2 (dialect duckdb)'),
-        ('select (1 from t', None, 'could not parse the SQL at line 1 (dialect not set): Expecting )'),
+        (
+            "select 1;\nselect 'abc from t",
+            'duckdb',
+            "could not parse the SQL at line 2, column 8 (dialect duckdb): could not tokenise it, as the ' "
+            'there is never closed',
+        ),
+        (
+            'select 1,\n  "abc from t',
+            None,
+            'could not parse the SQL at line 2, column 3 (dialect not set): could not tokenise it, as the " '
+            'there is never closed',
+        ),
+        (
+            'select (1 from t',
+            None,
+            'could not parse the SQL at line 1, column 14 (dialect not set): Expecting )',
+        ),
     ],
 )
 def test_a_parse_error_says_where_without_the_parser_s_notation(
     sql: str, dialect: str | None, error: str
 ) -> None:
-    """What the parser raises is said in words: the line and the dialect, and its reason where that
-    names no class of the parser's own, as a missing keyword does."""
+    """What the parser raises is said in words: the line, the column and the dialect, and its reason
+    where that names no class of the parser's own, as a missing keyword does, or what stopped the
+    tokenizer; never the SQL around it, which can hold a password."""
     [result] = analyse(sql, dialect=dialect)
     assert (result.kind, result.errors) == ('unparsed', [error])
 
