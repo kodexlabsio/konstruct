@@ -26,7 +26,8 @@ checks:
   in whole units, and a filter comparing such a column with the value a definition requires of it
   in whole units;
 * **joins**: a sum, count or average over a join that repeats the rows it aggregates (from the
-  keys, unique tests, composite and grouped keys and relationships of the derived ontology), unless
+  keys, unique tests, composite and grouped keys and relationships of the derived ontology, and
+  the keys of the relations a view copies row for row under a tested key), unless
   a measure's definition binds a copy of the value on rows of the grain it repeats on; a result that repeats a measure of a coarser grain on every row of a
   finer one; two related relations joined on columns their relationship does not use; a join
   nothing vouches for;
@@ -91,6 +92,7 @@ from konstruct.semantics.ontology import (
     name_matches,
     name_words,
 )
+from konstruct.semantics.rows import Rows
 
 if TYPE_CHECKING:
     from konstruct.interfaces.layout import Style
@@ -263,6 +265,17 @@ class SqlCheck:
 
 
 _PLURALS = {'query': 'queries', 'person': 'people'}
+
+
+def _rebuilt(relation: Node) -> bool:
+    """Whether ``relation`` holds the rows of its own query: a view, or a dbt model built whole as
+    a table, rather than one merged into the rows of its earlier runs."""
+    materialized = str(relation.attrs.get('materialized') or '').lower()
+    if materialized:
+        return materialized in ('view', 'table')
+    return str(relation.attrs.get('table_type') or '').lower() == 'view' and not relation.attrs.get(
+        'materialized_view'
+    )
 
 
 def _plural(count: int, word: str) -> str:
@@ -496,7 +509,9 @@ class Checker:
         # What a test, a key or an identifier field shows unique, and the identifiers a pack binds
         # as its source's own; never every entity key, which can be a referring column a definition
         # merely lists, shared by many rows.
-        self.unique: frozenset[str] = self.derived.unique | frozenset(self.derived.presumed)
+        self.unique: frozenset[str] = (
+            self.derived.unique | frozenset(self.derived.presumed) | self._copied(self.derived.unique)
+        )
         self.explainer = Explainer(graph)
         self.composer = Explainer(graph, qualified=True)
         self.relationships = self.ontology.relationships
@@ -542,6 +557,36 @@ class Checker:
             self.foreign.setdefault(self.origin(foreign), self.foreign[foreign])
 
     # The graph
+
+    def _copied(self, unique: frozenset[str]) -> frozenset[str]:
+        """The columns a relation that holds its query's rows copies as they are, row for row, under
+        a column of ``unique``: a view of raw items, tested unique on the item id it renames, shows
+        the raw id unique, as each raw row is one row of the view. A relation whose rows are not
+        its query's (an incremental model merged on its key, a snapshot, a table loaded some other
+        way) or whose query keeps, groups or joins its rows (:meth:`Rows.relation`) shows nothing
+        of what it reads."""
+        graph = self.graph
+        rows: Rows | None = None
+        found: set[str] = set()
+        stack = sorted(unique)
+        while stack:
+            column = graph.nodes.get(stack.pop())
+            relation = graph.parent_of(column) if column is not None else None
+            if column is None or relation is None or not _rebuilt(relation):
+                continue
+            edges = graph.out_edges(column.id, 'derived_from')
+            if len(edges) != 1 or edges[0].attrs.get('transform') != 'direct':
+                continue
+            source = graph.nodes.get(edges[0].target)
+            if source is None or source.parent is None or source.id in unique or source.id in found:
+                continue
+            if any(str(c).startswith('GROUP BY') for c in relation.attrs.get('conditions') or []):
+                continue
+            rows = rows or Rows(graph)
+            if rows.relation(relation, frozenset({source.parent})) is None:
+                found.add(source.id)
+                stack.append(source.id)
+        return frozenset(found)
 
     def _schema(self) -> dict[str, dict[str, str]]:
         schema: dict[str, dict[str, str]] = {}

@@ -2286,8 +2286,10 @@ def test_a_boolean_compared_with_true_is_the_boolean_where_it_is_a_type(
 
 
 def test_a_key_of_a_copy_is_no_key_of_what_it_copies(items: Checker) -> None:
-    """Uniqueness flows downstream only: a staging view tested unique on a key it renames may be
-    an incremental model merged on that key over a source that keeps every version of a row."""
+    """A table whose key renames a source's column may have been loaded by merging on that key over
+    a source that keeps every version of a row: its key says nothing of the source's. Only a view
+    or a dbt model built whole, whose rows are its query's, shows its source's key
+    (:func:`test_a_key_a_view_copies_row_for_row_is_a_key_of_its_source`)."""
     keys = {str(r.relation).split('.', 1)[1]: items.relation_keys(r) for r in items.graph.relations()}
     assert frozenset({'order_id'}) in keys['stg.stg_orders']
     assert keys['raw.orders'] == keys['raw.events'] == []
@@ -2633,6 +2635,150 @@ def test_an_aggregate_the_project_adds_up_at_the_grain_of_the_rows_it_is_joined_
         'select sum(t.subtotal) from stg.stg_items i join t on t.order_id = i.order_id'
     )
     assert only(items.check(subtotal), 'fan-out').severity == 'warning'
+
+
+RAW_SHOP_MODELS = {
+    'staging/sources.yml': (
+        'version: 2\nsources:\n  - name: raw\n    schema: raw\n    tables:\n'
+        '      - {name: items}\n      - {name: products}\n      - {name: orders}\n      - {name: events}\n'
+        '      - {name: supplies}\n      - {name: payments}\n      - {name: amounts}\n'
+    ),
+    'staging/stg_items.sql': "select id as item_id, order_id, sku as product_id from {{ source('raw', 'items') }}",
+    'staging/stg_products.sql': (
+        "select sku as product_id, price / 100 as product_price, weight from {{ source('raw', 'products') }}"
+    ),
+    'staging/stg_orders.sql': "select id as order_id, order_total from {{ source('raw', 'orders') }}",
+    # Each keeps one row per key of only some of its source's rows: a filter, a group, a merge.
+    'staging/stg_events.sql': "select id as event_id from {{ source('raw', 'events') }} where kind = 'click'",
+    'staging/stg_skus.sql': "select sku from {{ source('raw', 'supplies') }} group by sku",
+    'staging/stg_amounts.sql': (
+        "select id as amount_id, a from {{ source('raw', 'amounts') }} pivot (sum(v) for k in ('a', 'b'))"
+    ),
+    'staging/stg_payments.sql': (
+        "{{ config(materialized='incremental', unique_key='payment_id') }}\n"
+        "select id as payment_id from {{ source('raw', 'payments') }}"
+    ),
+    'staging/schema.yml': (
+        'version: 2\nmodels:\n'
+        + ''.join(
+            f'  - name: {model}\n    columns:\n      - name: {key}\n        tests: [unique, not_null]\n'
+            for model, key in (
+                ('stg_items', 'item_id'),
+                ('stg_products', 'product_id'),
+                ('stg_orders', 'order_id'),
+                ('stg_events', 'event_id'),
+                ('stg_skus', 'sku'),
+                ('stg_payments', 'payment_id'),
+                ('stg_amounts', 'amount_id'),
+            )
+        )
+    ),
+    'marts/order_items.sql': (
+        'select i.item_id, i.order_id, i.product_id, p.product_price '
+        "from {{ ref('stg_items') }} i left join {{ ref('stg_products') }} p on p.product_id = i.product_id"
+    ),
+    'marts/schema.yml': (
+        'version: 2\nmodels:\n  - name: order_items\n    columns:\n      - name: item_id\n'
+        '        tests: [unique, not_null]\n'
+    ),
+}
+RAW_SHOP_ROWS = """
+create schema raw;
+create table raw.items as select * from (values (1, 1, 'a'), (2, 1, 'b'), (3, 2, 'a')) v(id, order_id, sku);
+create table raw.products as select * from (values ('a', 500, 2), ('b', 300, 1)) v(sku, price, weight);
+create table raw.orders as select * from (values (1, 800), (2, 500)) v(id, order_total);
+create table raw.events as select * from (values (1, 'click'), (1, 'view'), (2, 'click')) v(id, kind);
+create table raw.supplies as select * from (values ('a', 40), ('a', 60), ('b', 10)) v(sku, cost);
+create table raw.payments as select * from (values (1), (1), (2)) v(id);
+create table raw.amounts as select * from (values (1, 'a', 5), (1, 'b', 7)) v(id, k, v);
+"""
+
+
+@pytest.fixture(scope='module')
+def raw_shop(tmp_path_factory: pytest.TempPathFactory) -> Checker:
+    """A dbt project whose raw tables have no key of their own: staging views copy them under
+    tested keys, and order_items carries each product's price onto its items, where a definition
+    adds it up as revenue."""
+    from konstruct.engine.build import build
+    from konstruct.engine.config import load_config
+
+    dbt = dbt_executable()
+    if dbt is None:
+        pytest.skip('dbt is not installed')
+    root = tmp_path_factory.mktemp('raw_shop')
+    (root / 'dbt_project.yml').write_text(
+        "name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: [models]\n"
+    )
+    (root / 'profiles.yml').write_text(
+        'shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: shop.duckdb\n'
+    )
+    for name, text in RAW_SHOP_MODELS.items():
+        (root / 'models' / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / 'models' / name).write_text(text)
+    (root / 'definitions.yml').write_text(
+        'version: 1\nterms:\n  - name: Revenue\n    kind: measure\n    status: approved\n'
+        '    approved: 2026-10-01\n    owner: {name: Ana Ruiz}\n    columns: [order_items.product_price]\n'
+    )
+    con = duckdb.connect(str(root / 'shop.duckdb'))
+    con.execute(RAW_SHOP_ROWS)
+    con.close()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv('PATH', f'{Path(dbt).parent}{os.pathsep}{os.environ.get("PATH", "")}')
+        patch.setenv('DBT_SEND_ANONYMOUS_USAGE_STATS', 'false')
+        build(load_config(root, trusted=True))
+    return Checker(Project(root).graph)
+
+
+def test_a_key_a_view_copies_row_for_row_is_a_key_of_its_source(raw_shop: Checker) -> None:
+    """A view that reads every row of its source once, with no filter, group or join that drops
+    rows, holds the source's values of a column it copies as they are: a unique test on the copy
+    holds on the source. A view that keeps some of the rows, groups them (GROUP BY, a PIVOT), or an
+    incremental model merged on the key, holds one row per key of only some of them."""
+    keys = {r.name: raw_shop.relation_keys(r) for r in raw_shop.graph.relations()}
+    assert frozenset({'sku'}) in keys['products']
+    assert frozenset({'id'}) in keys['items']
+    assert frozenset({'id'}) in keys['orders']
+    assert keys['events'] == keys['supplies'] == keys['payments'] == keys['amounts'] == []
+
+
+def test_a_raw_value_the_project_adds_up_at_the_grain_of_the_rows_it_is_joined_to_is_not_a_fan_out(
+    raw_shop: Checker,
+) -> None:
+    """Each item's product price, read from the raw tables, is what order_items repeats on every
+    item and revenue adds up: joined many to one on the product's key, it counts once per item.
+    A value no measure adds up at that grain, an order's total repeated on each of its items, and
+    a join to rows of which a filtered or grouped view keeps one per key, still repeat; DuckDB
+    shows that each does."""
+    revenue = 'select sum(p.price) / 100.0 from raw.items i join raw.products p on p.sku = i.sku'
+    assert loud(raw_shop.check(revenue)) == []
+    con = duckdb.connect()
+    con.execute(RAW_SHOP_ROWS)
+    assert con.execute(revenue).fetchall() == [(13.0,)]
+    for sql, alone in (
+        (
+            'select sum(p.weight) from raw.items i join raw.products p on p.sku = i.sku',
+            'select sum(weight) from raw.products',
+        ),
+        (
+            'select sum(o.order_total) from raw.orders o join raw.items i on i.order_id = o.id',
+            'select sum(order_total) from raw.orders',
+        ),
+        (
+            'select sum(o.order_total) from raw.orders o join raw.events e on e.id = o.id',
+            'select sum(order_total) from raw.orders',
+        ),
+        (
+            'select sum(p.price) from raw.products p join raw.supplies s on s.sku = p.sku',
+            'select sum(price) from raw.products',
+        ),
+        (
+            'select sum(o.order_total) from raw.orders o join raw.payments y on y.id = o.id',
+            'select sum(order_total) from raw.orders',
+        ),
+    ):
+        assert 'fan-out' in rules(raw_shop.check(sql)), sql
+        assert con.execute(sql).fetchall() != con.execute(alone).fetchall(), sql
+    con.close()
 
 
 @pytest.mark.parametrize(
