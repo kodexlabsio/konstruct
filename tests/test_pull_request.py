@@ -401,6 +401,35 @@ def test_the_base_branch_comes_from_the_api(
     assert json.loads(capsys.readouterr().out)['base'] == develop
 
 
+@pytest.mark.parametrize(
+    ('ref', 'sha'),
+    [
+        ('main', '--upload-pack=touch {marker};git-upload-pack'),
+        ('--upload-pack=touch {marker};git-upload-pack', '--upload-pack=touch {marker};git-upload-pack'),
+        ('main', 'main'),
+    ],
+)
+def test_the_api_cannot_pass_options_to_git(
+    tmp_path: Path,
+    github: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    ref: str,
+    sha: str,
+) -> None:
+    """The base's commit is used only as a full hash, and its branch only after ``origin/``, so
+    an answer that is not one cannot become an option to git, here one that runs a command."""
+    _, fork = _served(tmp_path, github)
+    marker = tmp_path / 'ran'
+    answer = {'base': {'ref': ref.format(marker=marker), 'sha': sha.format(marker=marker)}}
+    monkeypatch.setattr(pull_request, '_api', lambda path: answer)
+    main(['-q', 'review', PULL, '--json'])
+    out = capsys.readouterr().out
+    assert not marker.exists()
+    if ref == 'main':
+        assert json.loads(out)['base'] == fork
+
+
 def test_the_api_is_asked_with_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[Any] = []
 
@@ -412,7 +441,7 @@ def test_the_api_is_asked_with_the_token(monkeypatch: pytest.MonkeyPatch) -> Non
             return None
 
         def read(self, *args: object) -> bytes:
-            return b'{"base": {"ref": "main", "sha": "abc"}}'
+            return b'{"base": {"ref": "main", "sha": "%s"}}' % (b'a' * 40)
 
     def urlopen(request: Any, timeout: float) -> Response:
         seen.append(request)
@@ -420,12 +449,12 @@ def test_the_api_is_asked_with_the_token(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(urllib.request, 'urlopen', urlopen)
     monkeypatch.setenv('GITHUB_TOKEN', 'secret')
-    assert pull_request._base_branch(PullRequest('acme', 'shop', 7)) == ('main', 'abc')
+    assert pull_request._base_branch(PullRequest('acme', 'shop', 7)) == ('main', 'a' * 40)
     (request,) = seen
     assert request.full_url == 'https://api.github.com/repos/acme/shop/pulls/7'
     assert request.get_header('Authorization') == 'Bearer secret'
     monkeypatch.delenv('GITHUB_TOKEN')
-    assert pull_request._base_branch(PullRequest('acme', 'shop', 7)) == ('main', 'abc')
+    assert pull_request._base_branch(PullRequest('acme', 'shop', 7)) == ('main', 'a' * 40)
     assert seen[1].get_header('Authorization') is None
 
 
