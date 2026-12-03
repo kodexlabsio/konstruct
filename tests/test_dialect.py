@@ -188,20 +188,15 @@ def test_models_are_rendered_for_the_profiles_adapter(tmp_path: Path, kind: str)
     assert not [w for w in graph.warnings if 'checks' in w]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the renderer writes dbt's cross-database macros in one form whatever the adapter, which "
-        "BigQuery (date_trunc's arguments) and Redshift (dateadd) read otherwise, and leaves "
-        'api.Column.translate_type unknown, which Snowflake does not parse as a type'
-    ),
-)
 @pytest.mark.parametrize(
     ('kind', 'expression'),
     [
         ('bigquery', "{{ dbt.date_trunc('month', 'created_at') }}"),
         ('redshift', "{{ dbt.dateadd('day', 1, 'created_at') }}"),
         ('snowflake', "{{ dbt.cast('amount', api.Column.translate_type('string')) }}"),
+        ('snowflake', 'cast(amount as {{ type_string() }})'),
+        ('bigquery', 'cast(amount as {{ dbt.type_int() }})'),
+        ('postgres', "{{ dbt.dateadd('day', 1, 'created_at') }}"),
     ],
 )
 def test_cross_database_macros_are_written_for_the_adapter(
