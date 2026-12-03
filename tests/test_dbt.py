@@ -392,6 +392,54 @@ def test_a_deleted_or_moved_model_makes_the_manifest_stale(tmp_path: Path) -> No
     assert dbt.artefacts_stale(project)
 
 
+def test_the_vars_record_is_carried_into_a_scratch_build_and_not_followed_through_a_link(
+    tmp_path: Path,
+) -> None:
+    """A build into a scratch directory (the gate's copy) reads the vars Konstruct last ran dbt
+    with from the project's own record; a record that is a symbolic link is not read."""
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\n')
+    project = dbt.find_projects(tmp_path)[0]
+    project.manifest_path.parent.mkdir()
+    project.manifest_path.write_text('{}')
+    out, scratch = tmp_path / 'out', tmp_path / 'out' / 'gate'
+    scratch.mkdir(parents=True)
+    record = dbt.VarsRecord.read(out, tmp_path)
+    record.ran(project, {'claims_enabled': True})
+    record.save()
+    dbt.VarsRecord.carry(out, scratch)
+    assert dbt.VarsRecord.read(scratch, tmp_path).made_with(project) == {'claims_enabled': True}
+    assert dbt.VarsRecord.read(out, tmp_path / 'elsewhere').made_with(project) == {}
+    (out / dbt.VARS_RECORD).rename(tmp_path / 'record.json')
+    (out / dbt.VARS_RECORD).symlink_to(tmp_path / 'record.json')
+    assert dbt.VarsRecord.read(out, tmp_path).made_with(project) == {}
+    dbt.VarsRecord.carry(out, scratch)
+    assert not (scratch / dbt.VARS_RECORD).exists()
+    # dbt run since, by hand: the manifest's vars are not known, so read as none.
+    (out / dbt.VARS_RECORD).unlink()
+    (tmp_path / 'record.json').rename(out / dbt.VARS_RECORD)
+    project.manifest_path.write_text('{"nodes": {}}')
+    assert dbt.VarsRecord.read(out, tmp_path).made_with(project) == {}
+    assert not dbt.same_vars({'a': 1}, {'a': True}) and dbt.same_vars({'a': 1, 'b': 2}, {'b': 2, 'a': 1})
+
+
+def test_a_manifest_made_with_other_vars_is_a_warning_without_dbt_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\n')
+    project = dbt.find_projects(tmp_path)[0]
+    project.manifest_path.parent.mkdir()
+    project.manifest_path.write_text('{}')
+    monkeypatch.setenv('PATH', str(tmp_path))
+    record = dbt.VarsRecord.read(tmp_path / 'out', tmp_path)
+    graph = Graph()
+    assert dbt.ensure_artefacts(project, run_dbt=True, graph=graph, record=record) == 'artefacts up to date'
+    note = dbt.ensure_artefacts(project, run_dbt=True, graph=graph, vars={'a': 1}, record=record)
+    assert note == 'manifest was made with other vars and dbt is not on PATH'
+    [warning] = graph.warnings
+    assert 'was not made with the vars this build is given' in warning and 'dbt is not on PATH' in warning
+    assert not record.changed
+
+
 def test_missing_manifest_without_dbt_is_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / 'dbt_project.yml').write_text('name: nothing\n')
     project = dbt.find_projects(tmp_path)[0]
