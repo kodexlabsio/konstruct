@@ -598,6 +598,38 @@ def test_no_hidden_folder_is_a_folder_of_macros(tmp_path: Path, github: Path, hu
     assert packages._macro_folders(work) == ['macros']
 
 
+def test_a_folder_of_macros_is_no_pattern_of_what_to_fetch(
+    tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each folder of macros is a pattern of the sparse checkout, so a name with a newline or a
+    wildcard (``"macros\\n/*"``, ``*``) would fetch the whole repository rather than its macros:
+    no such name is one of macros."""
+    work = tmp_path / 'wild'
+    for folder in ('macros', 'seeds', 'mxcros'):
+        (work / folder).mkdir(parents=True)
+        (work / folder / 'a.sql').write_text('{% macro a() %}A{% endmacro %}')
+    git(work, 'init', '-q', '-b', 'main')
+    (work / 'dbt_project.yml').write_text(
+        'name: wild\nmacro-paths: [macros, "*", "seeds\\n/*", "m?cros", "[m]xcros", "\\\\!a", "GIT~1"]\n'
+    )
+    commit(work, 'One', 'Ada', '2026-01-05T10:00:00+00:00')
+    _publish(work, github, 'acme/wild')
+    checked_out: list[list[str]] = []
+    sparse = packages._Resolver._sparse
+
+    def spy(self: Any, git_: Any, repository: Path, patterns: list[str]) -> None:
+        sparse(self, git_, repository, patterns)
+        checked_out.append(sorted(p.name for p in repository.iterdir() if p.name != '.git'))
+
+    monkeypatch.setattr(packages._Resolver, '_sparse', spy)
+    root = _project(tmp_path / 'shop', 'packages:\n  - git: https://github.com/acme/wild\n')
+    with packages.fetch(root, boundary=root) as found:
+        [package] = found.packages
+    assert checked_out[-1] == ['dbt_project.yml', 'macros']
+    assert package.macros == (package.root / 'macros',)
+    assert packages._macro_folders(work) == ['macros']
+
+
 def test_the_packages_of_a_build_are_bounded_and_the_cache_evicted(
     tmp_path: Path, github: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
