@@ -3465,3 +3465,46 @@ def test_a_set_returning_function_selected_or_not_changes_the_rows(tmp_path: Pat
     assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
+
+
+CODED = 'code,day,present\na,2026-01-01,1\nA,2026-01-02,0\nb,2026-01-02,1\n1,2026-01-03,1\n01,2026-01-04,1\n'
+NUMBERED_GROUPS = 'id,code,active,w\n1,a,yes,10\n2,b,yes,20\n3,c,no,30\n'
+# Each case: the ON of a left join the change adds to a query grouped by ``code``, and whether the
+# numbers over it move in DuckDB.
+JOINED_BY: dict[str, tuple[str, bool]] = {
+    'as_they_are': ('l.code = g.code', False),
+    'both_as_text': ('cast(l.code as varchar) = cast(g.code as varchar)', False),
+    'collated': ('l.code = g.code collate nocase', True),
+    'cast_to_a_number': ("cast(l.code as int) = g.id and l.code not in ('a', 'A', 'b')", True),
+}
+
+
+@pytest.mark.parametrize('case', list(JOINED_BY))
+def test_a_left_join_to_a_grouping_compared_otherwise_can_repeat_rows(tmp_path: Path, case: str) -> None:
+    """A left join the change adds to a query grouped by the column its ON reads keeps every row
+    when the ON compares that column as it is, or cast to text on both sides; under a collation
+    (``a`` and ``A``) or cast to a number (``1`` and ``01``) two keys of the grouping can match one
+    row, and every number over the join moves."""
+    on, moves = JOINED_BY[case]
+    base = "select g.id, g.code, g.active, g.w from {{ ref('raw_groups') }} g\n"
+    head = (
+        "with last_days as (select code, max(day) as last_day from {{ ref('raw_att') }} group by code)\n"
+        "select g.id, g.code, g.active, g.w, l.last_day from {{ ref('raw_groups') }} g "
+        f'left join last_days l on {on}\n'
+    )
+    seeds = {'raw_groups': NUMBERED_GROUPS, 'raw_att': CODED}
+    fct = GROUP_COUNTS + 'group by active\n'
+    before = _duck(tmp_path, seeds, {'base_groups': base}, fct)
+    after = _duck(tmp_path, seeds, {'base_groups': head}, fct)
+    moved = {
+        name
+        for i, name in COUNTED
+        if sorted((r[0], r[i]) for r in before) != sorted((r[0], r[i]) for r in after)
+    }
+    assert bool(moved) == moves, moved
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()}
+    files |= {'models/base_groups.sql': base, 'models/fct.sql': fct}
+    result = _shop(tmp_path / 'shop', files, {'models/base_groups.sql': head}).review('main')
+    assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
