@@ -2933,6 +2933,36 @@ def test_a_table_of_a_project_with_run_hooks_shows_no_key_of_its_source(tmp_path
     con.close()
 
 
+def test_a_model_of_a_project_that_replaces_how_views_are_made_shows_no_key_of_its_source(
+    tmp_path: Path,
+) -> None:
+    """A project's own ``create_view_as`` macro decides what each view holds: this one keeps one
+    row per key of every view, so stg_viewed passes its unique test, as dbt builds it, while
+    raw.viewed repeats the key and the join to it on that key repeats an order, as DuckDB shows."""
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'views.sql').write_text(
+        '{% macro duckdb__create_view_as(relation, sql) -%}\n'
+        'create view {{ relation }} as (select * from ({{ sql }}) q '
+        'qualify row_number() over (partition by viewed_id) = 1);\n'
+        '{%- endmacro %}\n'
+    )
+    rows = RUN_HOOK_ROWS.replace('(values (1), (2)) v(id)', '(values (1), (1), (2)) v(id)')
+    models = {k: v for k, v in RUN_HOOK_MODELS.items() if 'ended' not in k}
+    models['schema.yml'] = (
+        'version: 2\nmodels:\n  - name: stg_viewed\n    columns:\n      - name: viewed_id\n        tests: [unique]\n'
+    )
+    checker = dbt_shop(tmp_path, '', models, rows)
+    assert checker.graph.meta.get('dbt_build_macros') == {'shop': ['macro.shop.duckdb__create_view_as']}
+    keys = {r.name: checker.relation_keys(r) for r in checker.graph.relations()}
+    assert keys['viewed'] == []
+    sql = 'select sum(o.order_total) from raw.orders o join raw.viewed t on t.id = o.id'
+    assert rules(checker.check(sql)) == ['unknown-join']
+    con = duckdb.connect()
+    con.execute(rows)
+    assert con.execute(sql).fetchall() == [(2100,)]
+    con.close()
+
+
 def test_a_raw_value_the_project_adds_up_at_the_grain_of_the_rows_it_is_joined_to_is_not_a_fan_out(
     raw_shop: Checker,
 ) -> None:
