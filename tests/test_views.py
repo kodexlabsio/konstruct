@@ -25,6 +25,10 @@ pytestmark = pytest.mark.browser
 
 RESULTS = Path(__file__).resolve().parents[1] / 'viewer' / 'tests' / 'results'
 
+# Where the host page is served from: Playwright answers the request, so nothing goes to the network.
+# Plain http, so the view is not in a secure context and copies by selecting, as the tests expect.
+HOST_URL = 'http://host.test/'
+
 # A host as small as the extension allows: it answers ui/initialize, hands over the tool's input and
 # result once the view says it is ready, and sizes the frame to what the view asks for.
 HOST = """<!doctype html>
@@ -70,12 +74,16 @@ def host(browser: Any) -> Iterator[Any]:
         page.problems = []
         page.on('pageerror', lambda error: page.problems.append(str(error)))
         page.on('console', lambda m: page.problems.append(m.text) if m.type in ('error', 'warning') else None)
+        # The host is loaded from an origin, as a real host is, not written into the page's first
+        # about:blank: Chrome places a sandboxed srcdoc frame by its parent's site, and an
+        # about:blank parent may have none, which fails a CHECK that kills the whole browser.
+        page.route(HOST_URL, lambda route: route.fulfill(body=HOST, content_type='text/html'))
+        page.goto(HOST_URL)
         # The view connects nowhere: any request at all, even for an image, is a problem.
         page.on(
             'request',
             lambda r: page.problems.append(f'request {r.url}') if not r.url.startswith('data:') else None,
         )
-        page.set_content(HOST)
         notifications = [
             {'method': 'ui/notifications/tool-input', 'params': {'arguments': call.get('arguments', {})}},
             {'method': 'ui/notifications/tool-result', 'params': call['result']},
