@@ -85,6 +85,9 @@ _CONSTRAINT = re.compile(r'\s*(>=|<=|==|=|>|<)?\s*(\S+)\s*')
 _IN_USE = 3600
 """An entry of the cache used within this many seconds is not removed to bring the cache within
 its size, as a review may still be reading it."""
+_URL = re.compile(r"'[^']*://[^']*'|[A-Za-z][A-Za-z0-9+.-]{0,31}://\S*")
+"""A URL in a message: in quotes, as git quotes one, whatever spaces it holds, else to the next
+space. The scheme is bounded so that text without one is read in linear time."""
 _SHOWN = 300
 """The most characters of a value from a packages file or from git that a message quotes."""
 
@@ -409,10 +412,22 @@ def _shown(url: str) -> str:
     return f'{scheme}{separator}{host}{slash}{path}'
 
 
+def _shown_url(match: re.Match[str]) -> str:
+    """The URL ``match`` found, as :func:`_shown` shows it, with the punctuation that closes it
+    in the message (a quote, a colon) kept."""
+    url = match[0]
+    if url.startswith("'"):
+        return f"'{_shown(url[1:-1])}'"
+    kept = url.rstrip('\'"`),.:;]>')
+    return _shown(kept) + url[len(kept) :]
+
+
 def _plain(text: str) -> str:
-    """``text`` on one line, as a message quotes it: each control or formatting character (a
-    newline, an escape) as a space, so that it cannot start a line of REPORT.md or move the
-    cursor, and at most :data:`_SHOWN` characters of it."""
+    """``text`` on one line, as a message quotes it: each URL in it as :func:`_shown` shows one,
+    each control or formatting character (a newline, an escape) as a space, so that it cannot
+    start a line of REPORT.md or move the cursor, and at most :data:`_SHOWN` characters of it.
+    git quotes the URL it was given when it fails, so its messages are read for URLs too."""
+    text = _URL.sub(_shown_url, text)
     text = ''.join(c if c.isprintable() else ' ' for c in text)
     return text if len(text) <= _SHOWN else text[:_SHOWN] + '...'
 
@@ -744,7 +759,8 @@ def _github(owner: str, repo: str) -> str:
 
 def _located(url: str, hosts: tuple[str, ...]) -> str:
     """The URL git fetches a git package from: an HTTPS URL of one of :data:`HOSTS` or ``hosts``,
-    without a user name or password, and one on GitHub from where Konstruct reads GitHub."""
+    without a user name, a password, a query or a fragment, and one on GitHub from where Konstruct
+    reads GitHub."""
     try:
         parts = urlsplit(url)
         host = parts.hostname or ''
@@ -752,8 +768,10 @@ def _located(url: str, hosts: tuple[str, ...]) -> str:
         raise _Problem('it is not a URL') from None
     if parts.scheme != 'https' or not _HOST.fullmatch(host):
         raise _Problem('only a package at an https:// URL of a named host is fetched')
-    if parts.username is not None or parts.password is not None:
-        raise _Problem('a URL with a user name or password is not fetched')
+    # A user name, a query or a fragment can hold a token, which git would send and quote when
+    # it fails; no package's URL needs one.
+    if '@' in parts.netloc or '?' in url or '#' in url:
+        raise _Problem('a URL with a user name, a password, a query or a fragment is not fetched')
     if host not in (*HOSTS, 'www.github.com', *hosts):
         raise _Problem(
             f'{host} is not a host dbt packages are fetched from; '
