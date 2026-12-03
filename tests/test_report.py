@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from konstruct.analysis.findings import Finding, TopFindings
 from konstruct.core.graph import Graph, Node
 from konstruct.outputs.report import LISTED_WARNINGS, analyse, render, write_report
 
@@ -216,7 +219,7 @@ def test_the_report_opens_with_the_findings_and_shows_only_what_was_read() -> No
     head, rest = text.split('\n## Summary\n')
     assert '\n## Findings\n' in head
     assert (
-        '- **read**: tested.id is read directly by 1 column, as much as any other column; see what reads '
+        '- **read**: `tested.id` is read directly by 1 column, as much as any other column; see what reads '
         'it: `konstruct impact tested.id --depth 1`'
     ) in head
     assert '| dbt projects | 1 |' in rest and '| 0 |' not in rest
@@ -231,4 +234,42 @@ def test_a_name_in_the_findings_cannot_start_a_line_of_the_report() -> None:
     for name in ('one', 'two'):
         g.add_edge(g.add_column(g.nodes['model.p.untested'], name).id, planted.id, 'derived_from')
     head = render(g).split('\n## Summary\n')[0]
-    assert '\n## Planted' not in head and '- **reach**: a change to tested.x ## Planted reaches' in head
+    assert '\n## Planted' not in head and '- **reach**: a change to `tested.x ## Planted` reaches' in head
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['[link](https://evil.example)', '<img src=x onerror=alert(1)>', 'a`b', '``', '*bold* _it_ & | #'],
+)
+def test_a_name_in_the_findings_is_text_in_the_report(name: str) -> None:
+    """A name in a finding is in a code span, however many backticks it holds, and the rest of the
+    line has its Markdown and HTML escaped: no name makes a link, an image, a tag or emphasis, or
+    ends the span around it."""
+    from markdown_it import MarkdownIt
+
+    g = graph()
+    planted = g.add_column(g.nodes['model.p.tested'], name)
+    for reader in ('one', 'two'):
+        g.add_edge(g.add_column(g.nodes['model.p.untested'], reader).id, planted.id, 'derived_from')
+    leads = TopFindings(
+        [
+            Finding(
+                'reach',
+                f'a change to tested.{name} reaches it',
+                'see',
+                f'konstruct impact tested.{name}',
+                [f'tested.{name}'],
+            ),
+            Finding('claim', f'the exposure {name} is unchecked', 'check', 'konstruct verify', []),
+        ]
+    )
+    head = render(g, leads).split('\n## Summary\n')[0]
+    tokens = MarkdownIt('commonmark').parseInline(
+        '\n'.join(line for line in head.splitlines() if line.startswith('- **'))
+    )
+    inline = [t for block in tokens for t in block.children or []]
+    assert not {'link_open', 'image', 'html_inline', 'em_open'} & {t.type for t in inline}
+    codes = [t.content for t in inline if t.type == 'code_inline']
+    assert codes == [f'tested.{name}', f'konstruct impact tested.{name}', 'konstruct verify']
+    text = ''.join(t.content for t in inline if t.type == 'text')
+    assert f'the exposure {name} is unchecked' in text

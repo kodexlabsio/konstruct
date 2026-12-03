@@ -489,7 +489,12 @@ def test_a_first_build_with_no_terms_shows_what_the_lineage_holds(
     report = (jaffle / 'konstruct-out' / 'REPORT.md').read_text()
     head = report.split('\n## Summary\n')[0]
     assert '\n## Findings\n' in head
-    assert all(f'- **{kind}**: {line}' in head for kind, line in found.items())
+    # The same lines, with the names they are about in code spans.
+    assert '- **read**: `stg_payments.amount` is read directly by 7 columns' in head
+    listed = [line.split('**')[1] for line in head.splitlines() if line.startswith('- **')]
+    assert listed == list(found)
+    commands = re.findall(r'`(konstruct [^`]+)`', '\n'.join(found.values()))
+    assert all(f'`{command}`' in head for command in commands)
     assert '| 0 |' not in report
     assert main(['build', str(jaffle), '--json']) == 0
     data = json.loads(capsys.readouterr().out)
