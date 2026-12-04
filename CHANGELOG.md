@@ -1,3 +1,50 @@
+## v0.13.50 (2026-12-04)
+
+### Feat
+
+- **dbt**: Render models for the dialect given, and read the adapter a repository names
+- **dbt**: List each macro path above the build, and where it leads, in konstruct trust
+
+### Fix
+
+- **dbt**: Find snapshot blocks by the rules of dbt's block extractor
+- **dbt**: Read a config() inside another's brackets as part of it
+- **dbt**: Read a config() given a dict, and config.set(), as dbt does
+- **dbt**: Read whether a set statement opens a block from its tokens
+- **dbt**: Read a model's Jinja in one pass as Jinja's lexer does, and warn where it fails
+- **dbt**: Read a model's Jinja once, so a config() inside a string is no call of its own
+- **dbt**: Read a config() call up to the bracket that closes it
+- **cli**: Report a dbt test turned off as removed in a diff
+- **dbt**: Give a test's config precedence over the configs beside it as dbt does
+- **dbt**: Read every config dbt allows beside a test's arguments as config
+- **dbt**: Read the configs under a test's arguments as its config
+- **dbt**: Keep the ids of tests read from files as they were
+- **dbt**: Leave out a test its enabled config turns off, as dbt does
+- **dbt**: Choose the adapter from the main requirements over the development ones and profiles
+- **dbt**: Read a TOML file Python cannot convert as naming nothing, and fail clearly on one's own
+- **build**: Watch every file the adapter was read from, and check out the workflows above
+- **dbt**: Read the base and each commit for the adapters the head's build took
+- **report**: Escape the names of the files the dialect was read from
+- **dbt**: Read only the requirements a repository installs, and choose its adapter by dialect
+- **dbt**: Read the adapter only from the repository's own files, never through a link
+- **dbt**: Leave out any path of a dbt project with a NUL byte as outside the project
+- **dbt**: Leave out a macro path with a NUL byte as outside the project
+- **cli**: Read the macro paths elsewhere in the repository when a review tells disabled models
+- **dbt**: Say why calls of an override of ref or source resolve as dbt's own
+- **dbt**: Follow the calls one override of ref or source makes of the other as its own
+- **cli**: Name the macro paths above the build among what konstruct status says trust covers
+- **config**: Keep the fields of Trust in their first order, with macro paths last
+- **build**: Record the first links an untrusted build leaves out, in order, past the limit
+- **dbt**: Read no file linked out of an untrusted project in diff and review
+- **dbt**: Follow an override's calls of itself only a few deep, with few plain arguments
+- **dbt**: Read macro paths above the build in diff and review once trusted, and trust them
+- **build**: Keep a link an untrusted build leaves out from marking the graph out of date
+- **dbt**: Count each name a model calls once, and follow an override's calls with other arguments
+- **dbt**: Read macro paths above the folder built only in a trusted project
+- **dbt**: Read a macro file of many unended tags in linear time, and count each call once
+- **dbt**: Read macro paths that lead elsewhere in the project's repository
+- **dbt**: Read a macro file block by block and follow overrides of ref and source
+
 ## v0.13.49 (2026-12-04)
 
 ### Fix
