@@ -1,3 +1,46 @@
+## v0.13.46 (2026-12-04)
+
+### Feat
+
+- **mcp**: Let the gate tool and the hook count only what a change brings
+- **build**: Lead a first build with what its lineage holds
+
+### Fix
+
+- **query**: Leave copies, placeholders and labels out of conflicting definitions
+- **skill**: Name only options each command takes, and run the gate once per edit
+- **sql**: Shape a value that reads no column by the rows its query reads
+- **build**: Clip the names and placeholder a lineage warning holds
+- **lineage**: Count a model that asks the warehouse for its columns as a gap
+- **lineage**: Name only the projects of the gap whose packages are missing
+- **lineage**: Name the macro Konstruct does not know in its warning
+- **build**: Offer verify for a conflict only where verify can rerun both sides
+- **lineage**: Count a macro in a CTE that leaves columns unresolved as a gap
+- **dbt**: Decide whether dbt enables a model by its enabled argument alone
+- **lineage**: Count a model that renders an unknown macro as a gap
+- **build**: Open graph.html next only when this build wrote it
+- **cli**: Name the graph in the findings unless it is the current directory's
+- **lineage**: Tell a gap by its models, and say why in explain
+- **build**: Never start the read or reach finding at a column only its readers name
+- **query**: Name the count of joining relations apart from the set of them
+- **build**: Mark a column documented only when the model's columns are certainly all listed
+- **query**: Keep an impact's summary as it was and say the joins in the text
+- **build**: Count a column a model's SQL builds as one the read finding can name
+- **query**: Say the relations that join or filter on a column read it there
+- **build**: Leave a column only inferred from its readers out of the gap
+- **build**: Keep the names in REPORT.md's findings from becoming Markdown
+- **build**: Quote the column a finding's command names for the shell
+- **build**: Name the graph in the findings' commands wherever it was written
+- **build**: Never name a phantom column as the column read most
+- **build**: Name as a gap only a column whose lineage could not be followed
+- **query**: Count what a column's change reaches alike on every surface
+
+### Perf
+
+- **build**: Find the macros a model's warning names in one pass over its file
+- **query**: Resolve the default schema once for every table verify can rerun
+- **build**: Look for conflicts only where konstruct build prints them
+
 ## v0.13.45 (2026-12-04)
 
 ### Fix
