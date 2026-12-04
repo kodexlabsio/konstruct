@@ -979,6 +979,7 @@ EMPTY: dict[str, str] = {
     'json status .plugins': 'only an installed plugin distribution fills it',
     'json status .missing_plugins': 'only a [plugins] enabled name that is not installed fills it',
     'json status .trust.variables': "the projects' konstruct.toml and profiles.yml read no environment variable",
+    'json status .trust.macro_paths': 'no dbt project names a macro path above the folder built',
     'json status .ingestion_files': 'the projects have no loader configuration files',
     'json status .repositories[].inputs.ingestion_files': 'the projects have no loader configuration files',
     'json sensitivity .unmasked': 'only a warehouse that reads masking policies (Snowflake, Databricks, BigQuery) fills it',
