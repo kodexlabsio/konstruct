@@ -3570,6 +3570,44 @@ def test_a_left_join_to_a_grouping_compared_otherwise_can_repeat_rows(tmp_path: 
     ]
 
 
+STAGED_NOCASE = "select id, code collate nocase as code, active, w from {{ ref('raw_groups') }}\n"
+CODE_DAYS = "select code, max(day) as last_day from {{ ref('raw_att') }} WHERE group by code"
+
+
+@pytest.mark.parametrize('inside', [False, True])
+def test_a_left_join_on_a_key_collated_upstream_can_repeat_rows(tmp_path: Path, inside: bool) -> None:
+    """A model upstream that selects its key under a collation (``code collate nocase``) makes a
+    join on it, written plainly, match ``a`` and ``A`` of a grouping by code: a left join to the
+    grouping the change adds, or a filter it adds inside one, moves every number over the join."""
+    joined = (
+        f'with last_days as ({CODE_DAYS})\n'
+        "select g.id, g.code, g.active, g.w, l.last_day from {{ ref('stg_groups') }} g "
+        'left join last_days l on l.code = g.code\n'
+    )
+    base = (
+        joined.replace('WHERE', '')
+        if inside
+        else "select g.id, g.code, g.active, g.w from {{ ref('stg_groups') }} g\n"
+    )
+    head = joined.replace('WHERE', 'where present = 1' if inside else '')
+    seeds = {'raw_groups': NUMBERED_GROUPS, 'raw_att': CODED}
+    fct = GROUP_COUNTS + 'group by active\n'
+    before = _duck(tmp_path, seeds, {'stg_groups': STAGED_NOCASE, 'base_groups': base}, fct)
+    after = _duck(tmp_path, seeds, {'stg_groups': STAGED_NOCASE, 'base_groups': head}, fct)
+    moved = {
+        name
+        for i, name in COUNTED
+        if sorted((r[0], r[i]) for r in before) != sorted((r[0], r[i]) for r in after)
+    }
+    assert moved == {name for _, name in COUNTED}, moved
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()}
+    files |= {'models/stg_groups.sql': STAGED_NOCASE, 'models/base_groups.sql': base, 'models/fct.sql': fct}
+    result = _shop(tmp_path / 'shop', files, {'models/base_groups.sql': head}).review('main')
+    assert {c.name for c in result.changes if c.name.endswith('(fct)')} == moved, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
+
+
 _MID_COUNTS = (
     "select active, count(*) as group_count, sum(w) as total_w from {{ ref('mid') }} group by active\n"
 )

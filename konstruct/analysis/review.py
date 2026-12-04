@@ -2474,6 +2474,9 @@ def _kept_inside(graph: Graph, added: set[str], old: set[str], held: list[str], 
             if not mine & added:
                 continue
             keying = {i: composed(owner, conditions[i]) for i in join['keys']}
+            if any(_COLLATE.search(k) for keys in keying.values() for k in keys):
+                # Composed to source, a key under a collation upstream matches keys that differ.
+                continue
             on = {k for i, keys in keying.items() if conditions[i].startswith('LEFT JOIN') for k in keys}
             names = {str(c).lower() for c in join['columns']}
             columns = {c.id for c in graph.columns_of(owner.id) if c.name.lower() in names}
@@ -2617,6 +2620,8 @@ def _grouped_join(graph: Graph, relation: str, keys: set[str]) -> tuple[set[str]
         if len(ons) != 1 or not groups:
             continue
         pairs = _pairs(conditions[ons[0]].partition(': ')[2])
+        if any(_collated(graph, side) for pair in pairs for side in pair):
+            continue
         joined = {side.lower() for pair in pairs for side in pair if _reads(side, name)}
         columns = graph.columns_of(owner.id)
         theirs = [c for c in columns if c.attrs.get('row_reading') == name]
@@ -2748,6 +2753,23 @@ _FIRST_ROW = re.compile(
 _CAST = re.compile(r'^\(*CAST\((?P<inner>.+) AS (?:VARCHAR|TEXT|STRING|NVARCHAR)\)\)*$', re.IGNORECASE)
 """A cast to text of no set length, which keeps distinct values apart."""
 _COLLATE = re.compile(r'\bCOLLATE\b', re.IGNORECASE)
+
+
+def _collated(graph: Graph, side: str) -> bool:
+    """Whether the column ``side`` names is computed under a collation anywhere upstream: a model
+    that selects ``code COLLATE NOCASE AS code`` makes a plain ``l.code = g.code`` on it compare
+    under the collation, so ``a`` and ``A`` of a grouping by code match one row."""
+    found = _column_id(graph, side)
+    pending, seen = ([found] if found else []), set()
+    while pending:
+        node = graph.nodes.get(pending.pop())
+        if node is None or node.id in seen:
+            continue
+        seen.add(node.id)
+        if _COLLATE.search(str(node.attrs.get('expression') or '')):
+            return True
+        pending.extend(e.target for e in graph.out_edges(node.id, 'derived_from'))
+    return False
 
 
 def _pairs(on: str) -> list[list[str]]:
