@@ -548,8 +548,8 @@ def enabled_plugins(text: str, *, pyproject: bool = False) -> list[str]:
     """
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise ConfigError(f'not TOML: {error}') from error
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError) as error:
+        raise ConfigError(f'not TOML: {_toml_error(error)}') from error
     if pyproject:
         tool = data.get('tool', {}).get('konstruct')
         data = tool if isinstance(tool, dict) else {}
@@ -939,8 +939,18 @@ def _read_toml(path: Path) -> dict[str, Any]:
     try:
         with path.open('rb') as handle:
             return tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError) as error:
-        raise ConfigError(f'cannot read {path}: {error}') from error
+    # A file of the repository may hold an integer longer than Python converts (ValueError) or
+    # arrays nested deeper than the stack (RecursionError): an error, as text that is not TOML is.
+    except (OSError, tomllib.TOMLDecodeError, ValueError, RecursionError) as error:
+        raise ConfigError(f'cannot read {path}: {_toml_error(error)}') from error
+
+
+def _toml_error(error: BaseException) -> str:
+    """What is wrong with a TOML file, without the advice Python gives a program about its own
+    limit on an integer's digits."""
+    if isinstance(error, RecursionError):
+        return 'arrays or tables nested too deeply'
+    return str(error) if isinstance(error, tomllib.TOMLDecodeError) else str(error).partition(';')[0]
 
 
 # Discovery
