@@ -62,11 +62,19 @@ def _project(args: argparse.Namespace) -> Project:
     return Project(args.project, plugins=not args.no_plugins)
 
 
+class UsageError(Exception):
+    """A command line that does not say enough to be run: exit status 2, as argparse gives."""
+
+
 def _ready(
     project: Project, args: argparse.Namespace, console: Console, *, warn_stale: bool = True
 ) -> Project:
     """Make sure a query command has a graph: build one if there is none, and refresh or warn
-    when inputs changed since the last build."""
+    when inputs changed since the last build. A directory with nothing to build and no graph of
+    its own reads the graph of a repository built from GitHub into its konstruct-out instead
+    (see :func:`_fetched`)."""
+    if not project.has_graph() and not getattr(args, 'graph', None):
+        project = _fetched(project, args, console)
     if not project.has_graph():
         if args.no_build:
             from konstruct.analysis.query import QueryError
@@ -89,6 +97,37 @@ def _ready(
                 'results may be out of date: add --refresh, or run `konstruct build --update`',
             )
     return project
+
+
+def _fetched(project: Project, args: argparse.Namespace, console: Console) -> Project:
+    """The project whose graph a query command reads when ``project`` has none: for a directory
+    with nothing to build (no ``konstruct.toml`` and no input discovery finds), the graph
+    ``konstruct build OWNER/REPO`` wrote into its konstruct-out, read as ``--graph`` reads it and
+    named in a warning; otherwise ``project``, which the command builds. Several such graphs are
+    a usage error, as the command cannot tell which was meant."""
+    from konstruct.interfaces.status import fetched_graphs, inspect
+
+    found = fetched_graphs(project.out_dir)
+    if not found or inspect(project.path, follow=False, plugins=False).has_inputs:
+        return project
+    if len(found) > 1:
+        raise UsageError(
+            '; '.join(
+                [
+                    f'{project.path} has nothing to build, and {_relative(project.out_dir)} holds the '
+                    f'graphs of {len(found)} repositories',
+                    'name the one to read with --graph:',
+                    *(f'`--graph {_relative(f.path)}` for {f.repository}, built {f.age}' for f in found),
+                ]
+            )
+        )
+    graph = found[0]
+    console.warn(
+        f'reading {_relative(graph.path)}, the graph of {graph.repository} built {graph.age}: '
+        f'{project.path} has nothing to build',
+        '--graph reads another graph',
+    )
+    return Project(graph.path.parent.parent, out_dir=graph.path.parent, plugins=not args.no_plugins)
 
 
 def _emit(console: Console, result: Any, as_json: bool) -> None:
@@ -2727,6 +2766,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if isinstance(error, QueryError):
             console.error(str(error), hint=error.hint, suggestions=error.suggestions)
             return 1
+        if isinstance(error, UsageError):
+            console.error(str(error))
+            return 2
         if isinstance(error, (ConfigError, InstallError, ExportError, FormatError)):
             console.error(str(error))
             return 1

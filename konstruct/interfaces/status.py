@@ -98,6 +98,12 @@ class Status:
             'trust': self.trust,
         }
 
+    @property
+    def has_inputs(self) -> bool:
+        """Whether a build here has anything to read: a ``konstruct.toml``, or an input of any
+        kind discovery finds."""
+        return self.config_file is not None or any(getattr(self, key) for key in _INPUT_KEYS)
+
     def lines(self) -> list[tuple[str, str]]:
         """Each finding as a label and a sentence."""
         return [(key, value) for key, value, _ in self.rows()]
@@ -179,13 +185,29 @@ class Status:
             rows.append(('graph', f'{graph["path"]}, built {graph["age"]}; {state}'))
             states[len(rows) - 1] = 'attention' if graph['changed'] else 'ok'
         else:
-            rows.append(('graph', 'not built yet; run `konstruct build`'))
+            rows.append(('graph', 'not built yet; run `konstruct build`' + self._fetched_graphs()))
             states[len(rows) - 1] = 'attention'
         rows.append(
             ('skills', ', '.join(self.skills) if self.skills else 'not installed; run `konstruct install`')
         )
         states[len(rows) - 1] = '' if self.skills else 'attention'
         return [(key, value, states.get(index, '')) for index, (key, value) in enumerate(rows)]
+
+    def _fetched_graphs(self) -> str:
+        """What the graph row adds about the graphs of repositories built from GitHub in the
+        output directory (``graph.repositories``): which the commands here read, for a directory
+        with nothing to build."""
+        fetched = self.graph.get('repositories') or []
+        if not fetched or self.has_inputs:
+            return ''
+        if len(fetched) == 1:
+            return (
+                f'; commands here read {fetched[0]["path"]}, '
+                f'built from {fetched[0]["repository"]} {fetched[0]["age"]}'
+            )
+        return '; commands here need --graph: ' + ', '.join(
+            f'{g["path"]} ({g["repository"]}, built {g["age"]})' for g in fetched
+        )
 
     def text(self, style: Style | None = None) -> str:
         """The result as the CLI prints it: plain text, as ``str()`` gives, or drawn for a
@@ -239,6 +261,48 @@ def _relative(path: Path, root: Path) -> str:
         return str(path.resolve().relative_to(root))
     except ValueError:
         return str(path)
+
+
+@dataclass(frozen=True)
+class FetchedGraph:
+    """A graph ``konstruct build OWNER/REPO`` wrote: its ``graph.json``, the repository it was
+    built from (``OWNER/REPO``) and when it was written (a timestamp)."""
+
+    path: Path
+    repository: str
+    built: float
+
+    @property
+    def age(self) -> str:
+        """How long ago it was built, as status says it (``5 minutes ago``)."""
+        return _age(self.built)
+
+
+def fetched_graphs(out: Path) -> list[FetchedGraph]:
+    """The graphs of repositories on GitHub built into ``out`` (``konstruct-out/OWNER-REPO``,
+    where ``konstruct build OWNER/REPO`` writes), by path: each ``graph.json`` in a directory
+    directly inside ``out`` whose ``meta.repository`` names the repository. A directory whose name
+    starts with a dot (the scratch graphs of the hook and the gate), a symbolic link and the graph
+    of a build of a local directory are not one."""
+    from konstruct.core import jsonio
+
+    found: list[FetchedGraph] = []
+    try:
+        directories = sorted(d for d in out.iterdir() if not d.name.startswith('.'))
+    except OSError:
+        return []
+    for directory in directories:
+        path = directory / 'graph.json'
+        try:
+            if directory.is_symlink() or path.is_symlink() or not path.is_file():
+                continue
+            repository = jsonio.loads(path.read_bytes()).get('meta', {}).get('repository')
+            built = path.stat().st_mtime
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(repository, dict) and isinstance(repository.get('name'), str):
+            found.append(FetchedGraph(path, repository['name'], built))
+    return found
 
 
 def _sql_used_by(dag_files: list[Path]) -> set[Path]:
@@ -393,6 +457,17 @@ def inspect(
         ]
     else:
         status.graph = {'exists': False, 'path': _relative(graph_path, root)}
+        fetched = fetched_graphs(out)
+        if fetched:
+            status.graph['repositories'] = [
+                {
+                    'path': _relative(f.path, root),
+                    'repository': f.repository,
+                    'built_at': datetime.fromtimestamp(f.built).isoformat(timespec='seconds'),
+                    'age': _age(f.built),
+                }
+                for f in fetched
+            ]
 
     home = home or Path.home()
     for scope, base in (('project', root), ('user', home)):

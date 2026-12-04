@@ -1140,6 +1140,14 @@ def test_json_documents(
     graph = json.loads((small / 'konstruct-out' / 'graph.json').read_text())
     (newer / 'konstruct-out' / 'graph.json').write_text(json.dumps({**graph, 'format_version': 99}))
     add('status', '-C', str(newer), 'status', '--json')
+    # A directory with nothing to build but the graph of a repository built from GitHub.
+    fetched = tmp_path / 'fetched' / 'konstruct-out' / 'acme-shop'
+    fetched.mkdir(parents=True)
+    repository = {'url': 'https://github.com/acme/shop', 'name': 'acme/shop', 'ref': None, 'commit': 'c0'}
+    (fetched / 'graph.json').write_text(
+        json.dumps({**graph, 'meta': {**graph['meta'], 'repository': repository}})
+    )
+    add('status', '-C', str(fetched.parent.parent), 'status', '--json')
     for args in (['define', 'revenue'], ['define', 'gross', 'revenue'], ['query', 'what is revenue']):
         add(args[0], '-C', str(revenue), *args, '--json')
     copy = tmp_path / 'jaffle_shop'
