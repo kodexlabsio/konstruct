@@ -805,15 +805,27 @@ def test_with_no_declared_number_the_first_line_names_the_likeliest_changes() ->
     set_aside = [
         'revenue (fct) is computed from c0 at the head, which could not be read, so it was not checked'
     ]
-    past = '1 number computed past a model that could not be read was not fully checked'
-    unread = Review('main', 'working tree', unchecked=set_aside, unread_unchecked=1, command='c')
+    past = '1 number computed past a model that could not be read was not checked'
+    aside = [('revenue (fct)', 'c0 at the head', False)]
+    unread = Review('main', 'working tree', unchecked=set_aside, command='c', past_unread=aside)
     assert unread.title() == past[:1].upper() + past[1:] and not unread.quiet
     assert unread.summary() == f'No business number changes meaning; {past}.'
     declared = MeaningChange('revenue', 'changed', ['formula'], term=True, headline='is now b', plain=['b'])
     headed = Review(
-        'main', 'working tree', changes=[declared], unchecked=set_aside, unread_unchecked=1, command='c'
+        'main', 'working tree', changes=[declared], unchecked=set_aside, command='c', past_unread=aside
     )
     assert headed.title() == f'revenue is now b; {past}', headed.title()
+    rows = Review(
+        'main',
+        'working tree',
+        changes=[declared],
+        unchecked=[
+            'the rows of revenue come through c0 at the head, which could not be read, so they were not checked'
+        ],
+        command='c',
+        past_unread=[('revenue', 'c0 at the head', True)],
+    )
+    assert rows.title() == 'revenue is now b; the rows of 1 number were not checked', rows.title()
     assert Review('main', 'working tree', command='c').title() == 'No business number changes meaning'
 
 
@@ -3994,6 +4006,7 @@ def test_a_grouping_unique_under_its_own_collation_keeps_every_row(tmp_path: Pat
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
 
+
 RANKED = 'row_number() over (partition by customer_id order by id desc) as rn'
 # Each case: the models before the counts as they were and the change, which moves a filter out of
 # the query of the window that decides the counts' rows into a later one that adds a window they do
@@ -4044,3 +4057,53 @@ def test_a_filter_moved_past_the_window_that_decides_the_rows_is_said_beside_ano
         'revenue (fct)',
     ], [(c.name, c.rows_removed, c.rows_added) for c in result.changes]
 
+
+def test_many_numbers_past_a_model_unread_leave_the_declared_number_in_the_comment(tmp_path: Path) -> None:
+    """Every number computed past a model that could not be read is named, by model, after the
+    declared numbers, so a pull request comment still shows the declared number that changes."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/stg.sql': "select * from {{ ref('raw_orders') }}\n",
+        'models/fct_revenue.sql': "select customer_id, sum(amount) as revenue from {{ ref('raw_orders') }} "
+        'group by customer_id\n',
+        'definitions.yml': 'version: 1\nterms:\n  - name: Revenue\n    definition: Total of order amounts.\n'
+        '    status: approved\n    approved: 2026-10-30\n    columns: [fct_revenue.revenue]\n',
+    }
+    for i in range(60):
+        files[f'models/m{i}.sql'] = (
+            f'select customer_id, sum(amount) as rev_{i}, count(*) as cnt_{i} '
+            f"from {{{{ ref('stg') }}}} where status = 's{i}' group by customer_id\n"
+        )
+    change = {
+        'models/stg.sql': "select * from {{ ref('raw_orders') }} where (\n",
+        'models/fct_revenue.sql': files['models/fct_revenue.sql'].replace('sum(amount)', 'sum(amount * 2)'),
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert len(result.unchecked) == 120, len(result.unchecked)
+    comment = result.comment()
+    assert '**Revenue**' in comment and 'The rest is in the job summary' not in comment, comment[-600:]
+    assert comment.index('**Revenue**') < comment.index('120 numbers computed from stg at the head'), comment
+    assert comment.count('**Not checked:**') == 2, comment
+    assert '120 numbers computed past a model that could not be read were not checked' in result.title()
+
+
+def test_what_the_review_holds_keeps_its_order() -> None:
+    """A field added to the review comes last, so a review built by position is built alike."""
+    import dataclasses
+
+    names = [f.name for f in dataclasses.fields(Review)]
+    assert names[: names.index('head_commit') + 1] == [
+        'base',
+        'head',
+        'changes',
+        'breaking',
+        'unread',
+        'notes',
+        'unreadable',
+        'unchecked',
+        'rows',
+        'warehouse',
+        'command',
+        'base_commit',
+        'head_commit',
+    ], names
