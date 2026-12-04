@@ -965,6 +965,7 @@ models:
           - 7
           - {}
           - unique: {enabled: false, severity: warn, error_if: '>5', config: {severity: error}}
+          - accepted_values: {arguments: {values: [a], where: x > 0, severity: warn, limit: 3}}
 sources:
   - name: raw
     tables:
@@ -1020,6 +1021,17 @@ seeds: [{name: codes, columns: [{name: code, data_tests: [unique]}]}, not-a-mode
             None,
             {},
             {'enabled': False, 'severity': 'error', 'error_if': '>5'},
+        ),
+        # dbt reads the arguments under ``arguments:`` as if beside them, configs among them.
+        (
+            'model',
+            'orders',
+            'order_id',
+            'accepted_values',
+            'accepted_values',
+            None,
+            {'values': ['a']},
+            {'where': 'x > 0', 'severity': 'warn', 'limit': 3},
         ),
         ('seed', 'codes', 'code', 'unique', 'unique', None, {}, {}),
         ('source', 'raw.payments', None, 'unique_payment', 'unique_payment', None, {}, {}),
