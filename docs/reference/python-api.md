@@ -218,7 +218,8 @@ print([(e.commit.by, [c.headline() for c in e.changes]) for e in timeline.entrie
 print(project.timeline_effect('v1.4').release_notes())
 
 review = project.review_effect('origin/main', seeds=True)  # the pull request comment, with its data effect
-review = project.review_effect('origin/main', synthesise=True)  # each column proved unchanged or shown to change, on data Konstruct makes
+# each column proved unchanged or shown to change, on data Konstruct makes
+review = project.review_effect('origin/main', synthesise=True)
 print([(c.name, c.what(), c.departs) for c in review.changes])
 print(review.markdown())
 
