@@ -57,6 +57,11 @@ PASSED_ON = 'konstruct_passed_on'
 _WRITTEN = 'konstruct_written'
 PARTIAL_COLUMNS = (STAR_UNKNOWN, LINEAGE_FAILED)
 """How the errors of a statement whose columns may not be all its relation has begin."""
+UNRESOLVED = '?'
+"""The expression of an output column whose lineage reaches nothing: the query it is read from
+has no such column, as where a macro Konstruct could not render stands for that query's columns."""
+MACRO = 'KONSTRUCT_MACRO'
+"""The function the sandbox renders a call of a macro it does not know as, with its arguments."""
 
 # dbt adapter types (and common aliases) to sqlglot dialect names.
 DIALECTS: dict[str, str] = {
@@ -240,6 +245,9 @@ class StatementLineage:
     # it does: one a CTE selects and nothing after it reads neither reaches an output nor decides a
     # row, yet the statement fails without it. A star names none: it selects what the relation has.
     columns_read: list[tuple[str, str]] = field(default_factory=list)
+    # The select items with no name, in any query of the statement, that call a macro the sandbox
+    # did not know (:data:`MACRO`), as SQL: like a star, each may stand for any columns.
+    macros: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -265,6 +273,7 @@ class StatementLineage:
             'star_reads': self.star_reads,
             'files': self.files,
             'columns_read': [list(r) for r in self.columns_read],
+            'macros': self.macros,
         }
 
     @classmethod
@@ -292,6 +301,7 @@ class StatementLineage:
             star_reads={k: list(v) for k, v in data.get('star_reads', {}).items()},
             files={k: dict(v) for k, v in data.get('files', {}).items()},
             columns_read=[(r, c) for r, c in data.get('columns_read', [])],
+            macros=list(data.get('macros', [])),
         )
 
 
@@ -943,6 +953,7 @@ def _column_lineage(
     for inner in scope.traverse():
         _spell_out_group_by_all(inner.expression)
         _select_through_laterals(inner)
+    result.macros = _unnamed_macros(scope, dialect)
     counts = Readings(scope, Canonical(dialect, default_catalog, default_db).key).counts()
     most = max(counts.items(), key=lambda item: (item[1], item[0]), default=None)
     if most is not None and most[1] > MAX_READINGS:
@@ -1003,6 +1014,24 @@ def _column_lineage(
     _claims(canon, nodes, out_names, result)
     _keyed_joins(canon, scope, nodes, out_names, result)
     result.makes_rows = any(made.values())
+
+
+UNNAMED = re.compile(r'_col_\d+')
+"""The name sqlglot gives a selected expression the SQL leaves unnamed."""
+
+
+def _unnamed_macros(root: Scope, dialect: DialectType) -> list[str]:
+    """The select items of every query under ``root`` that the SQL leaves unnamed and that call
+    :data:`MACRO` (see :attr:`StatementLineage.macros`)."""
+    return [
+        item.this.sql(dialect=dialect, comments=False)
+        for inner in root.traverse()
+        if isinstance(inner.expression, exp.Select)
+        for item in inner.expression.selects
+        if isinstance(item, exp.Alias)
+        and UNNAMED.fullmatch(item.alias)
+        and any(call.name.upper() == MACRO for call in item.find_all(exp.Anonymous))
+    ]
 
 
 def _made_rows(root: Scope) -> dict[int, list[exp.Expr]]:

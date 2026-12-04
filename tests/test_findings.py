@@ -746,6 +746,104 @@ def test_a_gap_counts_each_reason(tmp_path: Path) -> None:
     )
 
 
+FIVETRAN_SCHEMA = """\
+version: 2
+sources:
+  - name: raw
+    tables:
+      - name: accounts
+models:
+  - name: stg_accounts
+    columns: [{name: account_id}, {name: account_name}]
+"""
+# Fivetran's staging models: a CTE selects everything from the source, a second fills the columns
+# the package expects with a macro of fivetran_utils, and the final query names them.
+FIVETRAN_STAGING = """\
+with base as (
+    select * from {{ ref('stg_accounts_tmp') }}
+),
+fields as (
+    select
+        {{
+            fivetran_utils.fill_staging_columns(
+                source_columns=adapter.get_columns_in_relation(ref('stg_accounts_tmp')),
+                staging_columns=get_accounts_columns()
+            )
+        }}
+    from base
+),
+final as (
+    select account_id, name as account_name
+    from fields
+)
+select * from final
+"""
+
+
+def fivetran_project(root: Path) -> Project:
+    """A dbt project in the shape of Fivetran's staging models, read from its files with its
+    packages not installed."""
+    (root / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (root / 'packages.yml').write_text(
+        'packages:\n  - package: fivetran/fivetran_utils\n    version: [">=0.4.0", "<0.5.0"]\n'
+    )
+    models = root / 'models'
+    models.mkdir()
+    (models / 'schema.yml').write_text(FIVETRAN_SCHEMA)
+    (models / 'stg_accounts_tmp.sql').write_text("select * from {{ source('raw', 'accounts') }}")
+    (models / 'stg_accounts.sql').write_text(FIVETRAN_STAGING)
+    project = Project(root)
+    project.build()
+    return project
+
+
+def test_a_macro_in_a_cte_that_leaves_columns_unresolved_is_a_gap(tmp_path: Path) -> None:
+    """A macro Konstruct could not render in a CTE may build the columns the final query names:
+    they have no upstream column, which the gap says, with the packages that are not installed,
+    and explain says so too, never that their formula is complete."""
+    project = fivetran_project(tmp_path)
+    staging = project.graph.nodes['model.shop.stg_accounts']
+    assert staging.attrs['partial_lineage'] == 'macro'
+    assert 'KONSTRUCT_MACRO(' in staging.attrs['lineage_warning']
+    gap = {f.kind: f for f in findings(project).findings}['gap']
+    assert gap.text == (
+        'the SQL of 1 model renders a macro Konstruct does not know, so 2 of its columns have no upstream '
+        'column: stg_accounts.account_id and stg_accounts.account_name; the dbt packages of shop are not '
+        'installed, so their macros are not rendered: run dbt deps, or set [dbt] fetch_packages = true '
+        'in konstruct.toml'
+    )
+    explained = project.explain('stg_accounts.account_id')
+    data = explained.to_dict()
+    assert data['expression'] is None and data['complete'] is False
+    assert data['partial_lineage'] == 'macro'
+    text = ' '.join(str(explained).split())
+    assert '= ?' not in text
+    assert 'No expression recorded: the SQL that builds it renders a macro Konstruct does not know.' in text
+
+
+def test_a_gap_below_sql_that_could_not_be_analysed_says_when_the_packages_are_not_installed(
+    tmp_path: Path,
+) -> None:
+    """A model that selects * from one whose SQL could not be analysed, most often for a package's
+    macro, has columns of unknown origin because of it: the gap says to install the packages."""
+    (tmp_path / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (tmp_path / 'packages.yml').write_text(PACKAGES)
+    models = tmp_path / 'models'
+    models.mkdir()
+    (models / 'schema.yml').write_text(STAR_SCHEMA)
+    (models / 'broken.sql').write_text('select sum( as total from')
+    (models / 'wide.sql').write_text("select * from {{ ref('broken') }}")
+    project = Project(tmp_path)
+    project.build()
+    assert project.graph.nodes['model.shop.wide'].attrs['partial_lineage'] == 'star'
+    gap = {f.kind: f for f in findings(project).findings}['gap']
+    assert gap.text.startswith('the SQL of 1 model selects * from relations whose columns are unknown')
+    assert gap.text.endswith(
+        '; the dbt packages of shop are not installed, so their macros are not rendered: run dbt deps, '
+        'or set [dbt] fetch_packages = true in konstruct.toml'
+    )
+
+
 def test_explain_says_why_a_column_has_no_upstream_column(tmp_path: Path) -> None:
     """explain says why a column of a model whose SQL could not be followed has no expression,
     with the warning the build gave for the model."""
