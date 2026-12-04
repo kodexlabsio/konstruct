@@ -23,7 +23,7 @@ from konstruct.inputs.dbt import (
     semantic_layer,
     semantic_metrics,
 )
-from konstruct.inputs.jinja import Renderer, render_model
+from konstruct.inputs.jinja import Renderer, known_packages, render_model
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -320,6 +320,16 @@ def load(
             )
         },
         semantic=layer if layer['models'] or layer['metrics'] else None,
+        packages=frozenset(
+            known_packages(
+                root,
+                (
+                    str(m.get('package_name'))
+                    for m in (manifest.get('macros') or {}).values()
+                    if isinstance(m, dict)
+                ),
+            )
+        ),
     )
 
 
