@@ -8,12 +8,12 @@ Each project below is built at the commit named, in its dbt project's directory,
 
 | Project | Models | Columns | Business terms | Columns with lineage | Build |
 |---------|-------:|--------:|---------------:|---------------------:|------:|
-| [Cal-ITP Data Infrastructure](#cal-itp-data-infrastructure) | 628 | 22,897 | 0 | 86% | 43.5 s |
-| [Fivetran Shopify](#fivetran-shopify) | 115 | 4,356 | 123 | 23% | 3.6 s |
-| [Fivetran HubSpot](#fivetran-hubspot) | 176 | 2,716 | 37 | 29% | 2.1 s |
-| [Fivetran Stripe](#fivetran-stripe) | 65 | 2,262 | 58 | 46% | 1.2 s |
-| [Fivetran NetSuite](#fivetran-netsuite) | 41 | 1,553 | 20 | 49% | 1.0 s |
-| [dbt Labs Jaffle Shop](#dbt-labs-jaffle-shop) | 13 | 138 | 23 | 99% | 0.7 s |
+| [Cal-ITP Data Infrastructure](#cal-itp-data-infrastructure) | 628 | 22,897 | 0 | 86% | 20.2 s |
+| [Fivetran Shopify](#fivetran-shopify) | 117 | 4,382 | 123 | 23% | 3.7 s |
+| [Fivetran HubSpot](#fivetran-hubspot) | 182 | 2,729 | 37 | 29% | 1.1 s |
+| [Fivetran Stripe](#fivetran-stripe) | 65 | 2,262 | 58 | 46% | 1.0 s |
+| [Fivetran NetSuite](#fivetran-netsuite) | 44 | 1,858 | 20 | 59% | 1.2 s |
+| [dbt Labs Jaffle Shop](#dbt-labs-jaffle-shop) | 13 | 138 | 23 | 99% | 0.5 s |
 
 ## Cal-ITP Data Infrastructure
 
@@ -21,14 +21,14 @@ Each project below is built at the commit named, in its dbt project's directory,
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 628 | 22,897 | 48,905 | 0 | 16,263 of 18,968 (86%) | 43.5 s |
+| 628 | 22,897 | 48,905 | 0 | 16,263 of 18,956 (86%) | 20.2 s |
 
 The build leads with:
 
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stg_gtfs_schedule__download_outcomes.base64_url reaches 3 exposures (california_open_data, calitp_map_tile_server, calitp_reports_site), 796 columns and 121 relations
+reach  a change to stg_gtfs_schedule__download_outcomes.base64_url reaches 3 exposures (california_open_data, calitp_map_tile_server, calitp_reports_site), 796 columns and 137 relations
 ```
 
 `base64_url` is each feed's URL as URL-safe base64 (`to_url_safe_base64(config.url)`), the key that identifies a feed across the GTFS schedule and real-time models, which is why a change to it reaches most of them and three exposures.
@@ -71,7 +71,7 @@ Konstruct: 15 numbers computed in the SQL may change meaning (check each)
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 115 | 4,356 | 5,285 | 123 | 329 of 1,424 (23%) | 3.6 s |
+| 117 | 4,382 | 5,317 | 123 | 329 of 1,450 (23%) | 3.7 s |
 
 The build leads with:
 
@@ -98,14 +98,14 @@ Reviews of merged pull requests, the first line of each:
 
 ```text
 $ konstruct review https://github.com/fivetran/dbt_shopify/pull/190
-Konstruct: 1 changed model could not be read, so its numbers were not checked
+Konstruct: Row logic changed in shopify__calendar: the condition on its rows has DATE_ADD(CURRENT_DATE, INTERVAL (0) DAY, 'DAY') where it had CURRENT_DATE, which reaches 25 columns; check the numbers computed over its rows
 ```
 
 [fivetran/dbt_shopify#183](https://github.com/fivetran/dbt_shopify/pull/183): Removes the deprecated `created_by_description` and `created_by_title` from the discount redeem code staging models and their macro, and sets `file_format='delta'` on the cohort models; Konstruct cannot read the three changed REST models, which call `dbt_utils` and `fivetran_utils` macros that are not installed.
 
 ```text
 $ konstruct review https://github.com/fivetran/dbt_shopify/pull/183
-Konstruct: 3 changed models could not be read, so their numbers were not checked
+Konstruct: no business number changes meaning (2 columns removed: stg_shopify__discount_redeem_code.created_by_description, stg_shopify__discount_redeem_code.created_by_title).
 ```
 
 [fivetran/dbt_shopify#178](https://github.com/fivetran/dbt_shopify/pull/178): Takes the GraphQL shop staging model's `shop_address_*` columns with the `billing_address_*` columns as a fallback; the GraphQL models are disabled at the REST default, so no business number changes, as Konstruct says.
@@ -121,7 +121,7 @@ Konstruct: no business number changes meaning.
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 176 | 2,716 | 3,976 | 37 | 401 of 1,390 (29%) | 2.1 s |
+| 182 | 2,729 | 3,998 | 37 | 401 of 1,403 (29%) | 1.1 s |
 
 The build leads with:
 
@@ -162,7 +162,7 @@ Konstruct: 9 numbers computed in the SQL may change meaning (check each)
 
 ```text
 $ konstruct review https://github.com/fivetran/dbt_hubspot/pull/214
-Konstruct: 1 changed model could not be read, so its numbers were not checked; count engagement calls and count engagement emails: the rows it joins now need NOT COALESCE(hubspot_owner_team.is_deleted, FALSE); 21 more numbers computed in the SQL, in 3 models, may change meaning (check each)
+Konstruct: Count engagement calls and count engagement emails: the rows it joins now need NOT COALESCE(hubspot_owner_team.is_deleted, FALSE); 21 more numbers computed in the SQL, in 3 models, may change meaning (check each)
 ```
 
 ## Fivetran Stripe
@@ -171,7 +171,7 @@ Konstruct: 1 changed model could not be read, so its numbers were not checked; c
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 65 | 2,262 | 3,224 | 58 | 494 of 1,069 (46%) | 1.2 s |
+| 65 | 2,262 | 3,224 | 58 | 494 of 1,069 (46%) | 1.0 s |
 
 The build leads with:
 
@@ -205,7 +205,7 @@ Konstruct: 1 number computed in the SQL may change meaning (check each)
 
 ```text
 $ konstruct review https://github.com/fivetran/dbt_stripe/pull/153
-Konstruct: 1 changed model could not be read, so its numbers were not checked
+Konstruct: Row logic changed in stripe__subscription_item_mrr_report, which reaches 16 columns; check the numbers computed over its rows
 ```
 
 [fivetran/dbt_stripe#157](https://github.com/fivetran/dbt_stripe/pull/157): Adds a `duckdb__date_timezone` macro for DuckDB; the build is not on DuckDB, so no business number changes, as Konstruct says.
@@ -221,21 +221,21 @@ Konstruct: no business number changes meaning.
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 41 | 1,553 | 1,910 | 20 | 109 of 221 (49%) | 1.0 s |
+| 44 | 1,858 | 2,495 | 20 | 230 of 389 (59%) | 1.2 s |
 
 The build leads with:
 
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stg_netsuite__accounts.type_name reaches 14 columns and 4 relations
+reach  a change to stg_netsuite2__transactions.transaction_type reaches 16 columns and 1 relation
 ```
 
 An account's `type_name` decides whether its transactions are on the income statement, which category (asset, expense, income, liability or equity) they fall in and the balance sheet's ordering, which is why a change to it reaches 14 columns.
 
 ```text
 $ konstruct conflicts
-No likely conflicting definitions among 101 computed columns; 73 more pairs share only a name (--all lists them).
+No likely conflicting definitions among 131 computed columns; 99 more pairs share only a name (--all lists them).
 ```
 
 There are no likely pairs; the first that share only a name are the `type_name` and `name` columns of different staging tables (accounts, items, accounting periods, subsidiaries, currencies), which only their names relate.
@@ -271,7 +271,7 @@ Konstruct: no business number changes meaning (1 dbt test removed).
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 13 | 138 | 309 | 23 | 85 of 86 (99%) | 0.7 s |
+| 13 | 138 | 309 | 23 | 85 of 86 (99%) | 0.5 s |
 
 The build leads with:
 
