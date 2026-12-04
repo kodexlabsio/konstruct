@@ -642,6 +642,18 @@ def test_every_cross_database_macro_parses_for_each_adapter(tmp_path: Path, kind
     _macro_lineage(tmp_path, kind, [b for b in BUILTINS if not (misread and 'dbt.datediff' in b[0])])
 
 
+# dbt gives its own macros by their plain names too, through its global macro namespace: a model that
+# calls ``safe_cast('amount', type_int())`` reads as one that calls ``dbt.safe_cast``, with no column
+# named for the type.
+BARE = [(expression.replace('dbt.', ''), read) for expression, read in BUILTINS if 'dbt.' in expression]
+
+
+@pytest.mark.parametrize('kind', sorted(set(DIALECTS) - {'postgresql'}))
+def test_every_cross_database_macro_reads_the_same_without_the_dbt_prefix(tmp_path: Path, kind: str) -> None:
+    misread = kind in DATEDIFF_MISREAD
+    _macro_lineage(tmp_path, kind, [b for b in BARE if not (misread and 'datediff' in b[0])])
+
+
 @pytest.mark.xfail(
     strict=True, reason="these adapters are given DuckDB's datediff, which their dialects misread"
 )

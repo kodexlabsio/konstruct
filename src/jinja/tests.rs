@@ -950,6 +950,72 @@ fn the_type_macros_give_the_adapters_type_names_with_or_without_the_dbt_prefix()
 }
 
 #[test]
+fn each_of_dbts_macros_renders_the_same_by_its_plain_name() {
+    let calls = [
+        "date_trunc('month', 'c')",
+        "dateadd('day', 1, 'c')",
+        "datediff('a', 'b', 'week')",
+        "last_day('c', 'month')",
+        "cast('c', type_int())",
+        "safe_cast('c', type_int())",
+        "concat(['a', 'b'])",
+        "hash('c')",
+        "split_part('c', \"','\", 1)",
+        "replace('c', \"'x'\", \"'y'\")",
+        "length('c')",
+        "right('c', 2)",
+        "position(\"'x'\", 'c')",
+        "any_value('c')",
+        "bool_or('c')",
+        "listagg('c', \"','\")",
+        "string_literal('c')",
+        "escape_single_quotes(\"it's\")",
+        "date_spine('day', \"'2026-01-01'\", \"'2026-02-01'\")",
+        "current_timestamp()",
+        "type_string()",
+        "type_bigint()",
+        "type_numeric()",
+        "type_float()",
+        "type_boolean()",
+        "type_timestamp()",
+    ];
+    for adapter in [
+        "postgres",
+        "redshift",
+        "snowflake",
+        "bigquery",
+        "databricks",
+        "spark",
+        "trino",
+        "athena",
+        "teradata",
+        "sqlserver",
+        "duckdb",
+        "default",
+    ] {
+        for call in calls {
+            let bare = rendered_for(adapter, &format!("{{{{ {call} }}}}"));
+            let prefixed = rendered_for(
+                adapter,
+                &format!(
+                    "{{{{ dbt.{} }}}}",
+                    call.replace("type_int()", "dbt.type_int()")
+                ),
+            );
+            assert_eq!(bare, prefixed, "{adapter}: {call}");
+            assert!(
+                !bare.is_empty() || call == "escape_single_quotes(\"it's\")",
+                "{adapter}: {call}"
+            );
+            assert!(
+                !bare.contains("konstruct_macro"),
+                "{adapter}: {call}: {bare}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_project_macro_named_like_a_type_macro_replaces_it() {
     let renderer = dispatching(
         "{% macro type_string() %}mine{% endmacro %}",
