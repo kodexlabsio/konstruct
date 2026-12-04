@@ -1536,7 +1536,7 @@ def _test(
             targets.append(found)
     title = '_'.join(p for p in (test.short, test.owner.replace('.', '_'), test.column) if p)
     digest = hashlib.sha256(
-        jsonio.dumps([path, test.label, test.kwargs], sort_keys=True, default=str).encode()
+        jsonio.dumps([path, test.label, test.id_kwargs], sort_keys=True, default=str).encode()
     ).hexdigest()
     unique_id = f'test.{own}.{title}.{digest[:10]}'
     nodes[unique_id] = {

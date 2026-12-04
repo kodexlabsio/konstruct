@@ -605,6 +605,10 @@ class TestDeclaration:
     config: dict[str, Any] = field(default_factory=dict)
     """Its configuration, with :data:`TEST_CONFIG` written beside its arguments, which its own
     ``config`` overrides."""
+    id_kwargs: dict[str, Any] = field(default_factory=dict)
+    """What the test's id in a manifest made from the project's files hashes: its arguments as
+    Konstruct read them before it read the configs dbt allows beside them as config, so that the
+    ids in a graph stay as they were."""
 
     @property
     def short(self) -> str:
@@ -678,13 +682,16 @@ def _test_declaration(resource: str, owner: str, column: str | None, entry: Any)
         test = str(key)
         args = dict(value) if isinstance(value, dict) else {}
         custom = args.pop('name', None)
+    arguments = args.pop('arguments', None)
+    arguments = arguments if isinstance(arguments, dict) else {}
+    id_kwargs = {**{k: v for k, v in args.items() if k not in ('severity', 'where', 'config')}, **arguments}
     # dbt reads these as the test's config when written beside its arguments, and its ``config``
     # wins over them; each changes what passing the test says of the rows.
     lifted = {key: args.pop(key) for key in TEST_CONFIG if key in args}
     config = {**lifted, **dict(args.pop('config', None) or {})}
-    arguments = args.pop('arguments', None)
-    kwargs = {**args, **(arguments if isinstance(arguments, dict) else {})}
-    return TestDeclaration(resource, owner, column, test, str(custom) if custom else None, kwargs, config)
+    kwargs = {**args, **arguments}
+    name = str(custom) if custom else None
+    return TestDeclaration(resource, owner, column, test, name, kwargs, config, id_kwargs)
 
 
 def _newest_source_mtime(project: DbtProject) -> float:
