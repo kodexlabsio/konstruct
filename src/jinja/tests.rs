@@ -902,7 +902,7 @@ fn translate_type_gives_the_adapters_type_name() {
     );
     assert_eq!(
         rendered_for("bigquery", sql),
-        "STRING|INT64|Decimal|numeric(10,2)"
+        "STRING|INT64|Decimal|numeric"
     );
     assert_eq!(
         rendered_for("duckdb", sql),
@@ -915,5 +915,22 @@ fn translate_type_gives_the_adapters_type_name() {
             "{{ api.Relation.create(schema='s', identifier='i') }}"
         ),
         "konstruct_macro(s, i)"
+    );
+}
+
+#[test]
+fn column_types_of_the_api_follow_dbt_adapters() {
+    let sql = "{{ api.Column.string_type(255) }}|{{ api.Column.numeric_type('numeric', none, none) }}|{{ api.Column.numeric_type('numeric', 12, 4) }}";
+    assert_eq!(
+        rendered_for("snowflake", sql),
+        "character varying(255)|numeric|numeric(12,4)"
+    );
+    assert_eq!(
+        rendered_for("bigquery", sql),
+        "character varying(255)|numeric|numeric"
+    );
+    assert_eq!(
+        rendered_for("databricks", sql),
+        "character varying(255)|decimal|decimal(12,4)"
     );
 }

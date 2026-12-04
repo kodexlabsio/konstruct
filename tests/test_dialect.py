@@ -207,6 +207,23 @@ def test_cross_database_macros_are_written_for_the_adapter(
     assert traced(built(tmp_path), 'model.transit.checks') == (1, 1)
 
 
+@pytest.mark.parametrize('kind', ['snowflake', 'bigquery', 'redshift', 'databricks', 'postgres', 'duckdb'])
+@pytest.mark.parametrize(
+    'expression',
+    [
+        'cast(amount as {{ api.Column.string_type(255) }})',
+        "cast(amount as {{ api.Column.numeric_type('numeric', none, none) }})",
+        "cast(amount as {{ api.Column.numeric_type('numeric', 12, 4) }})",
+    ],
+)
+def test_the_api_columns_types_are_written_for_the_adapter(
+    tmp_path: Path, kind: str, expression: str
+) -> None:
+    cross_database(tmp_path, f"select {expression} as a, created_at from {{{{ source('raw', 'orders') }}}}\n")
+    typed(tmp_path, kind)
+    assert traced(built(tmp_path), 'model.transit.checks') == (2, 2)
+
+
 @pytest.mark.parametrize('kind', ['glue', 'vertica', 'firebolt', 'impala', 'no_such_engine'])
 def test_a_profile_type_konstruct_cannot_read_keeps_the_default(tmp_path: Path, kind: str) -> None:
     transit(tmp_path, QUOTED)
@@ -395,6 +412,25 @@ def test_a_type_that_is_not_plain_text_names_nothing(tmp_path: Path, kind: str) 
     assert meta(graph) == (None, 'default', [])
     assert not [w for w in graph.warnings if 'adapter type' in w]
     assert all(w.isprintable() for w in graph.warnings)
+
+
+@pytest.mark.parametrize(
+    'kind', ['"BigQuery "', '"x' + 'y' * 64 + '"', '"big-query"', '"big query"', '"bigquery;drop"', '"a.b"']
+)
+def test_a_type_outside_the_adapter_alphabet_or_too_long_is_an_unknown_adapter(
+    tmp_path: Path, kind: str
+) -> None:
+    """Only lower-case letters, digits and underscores, up to 64, are an adapter's name: nothing
+    else of a repository's profile reaches a warning, REPORT.md or graph.json."""
+    transit(tmp_path, QUOTED)
+    typed(tmp_path, kind)
+    graph = built(tmp_path)
+    if kind == '"BigQuery "':  # lower-cased and trimmed, then a name
+        assert meta(graph)[:2] == ('bigquery', 'profile')
+        return
+    assert meta(graph) == (None, 'default', [])
+    assert not [w for w in graph.warnings if 'adapter type' in w]
+    assert kind.strip('"') not in json.dumps(graph.meta)
 
 
 def test_each_projects_models_are_compared_in_its_own_dialect(tmp_path: Path) -> None:
