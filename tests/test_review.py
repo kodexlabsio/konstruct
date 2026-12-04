@@ -1326,6 +1326,22 @@ def test_a_changed_or_deleted_model_of_a_package_wherever_it_is_installed_is_not
     assert not result.quiet
 
 
+def test_a_snapshot_not_read_is_named_by_its_snapshot(tmp_path: Path) -> None:
+    """An entry for a file no model or snapshot was read from names the relation it builds, as the
+    other entries do: a model by its file, a snapshot by its block, each block of a file that
+    holds several."""
+    path = 'dbt_packages/totals/snapshots/history.sql'
+    blocks = '{% snapshot kept %}select N as n{% endsnapshot %}\n{% snapshot also_kept %}select 1 as n{% endsnapshot %}\n'
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'dbt_packages/totals/dbt_project.yml': "name: totals\nversion: '1.0'\nconfig-version: 2\n",
+        path: blocks.replace('N', '3'),
+    }
+    result = _shop(tmp_path / 'shop', files, {path: blocks.replace('N', '4')}).review('main')
+    assert [(u['path'], u['relation']) for u in result.unreadable] == [(path, 'kept'), (path, 'also_kept')]
+
+
 def test_the_changed_models_of_an_installed_package_are_one_line_for_each_package(tmp_path: Path) -> None:
     """An upgraded package changes many of its models at once: the comment names each package once,
     with how many of its files changed, rather than a line for each file."""

@@ -1565,14 +1565,15 @@ def _unread_files(
     could not be read are: a change Konstruct did not read is no all clear. A file of the project is
     named for each side, of the commits ``base`` and ``head`` (None for the working tree), where it
     is and dbt does not disable it there; one dbt disables at both is no model to read."""
-    from konstruct.analysis.diff import _configured, run_git
+    from konstruct.analysis.diff import _configured, file_at, run_git
     from konstruct.inputs import dbt
+    from konstruct.inputs.dbt_commit import _snapshots
 
     here = root.resolve()
-    bases: list[tuple[Path, str, DbtProject | None, Path | None]] = []
+    bases: list[tuple[Path, str, DbtProject | None, Path | None, str]] = []
     for project in dbt.find_projects(root):
         bases += [
-            (b.resolve(), _NOT_READ, project, None)
+            (b.resolve(), _NOT_READ, project, None, k)
             for k in ('model', 'snapshot')
             for b in project.paths.get(k, [])
         ]
@@ -1581,7 +1582,7 @@ def _unread_files(
                 read_in = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
                 if read_in is not None:
                     bases += [
-                        (b.resolve(), _PACKAGE_NOT_READ, None, folder.resolve())
+                        (b.resolve(), _PACKAGE_NOT_READ, None, folder.resolve(), k)
                         for k in ('model', 'snapshot')
                         for b in read_in.paths.get(k, [])
                     ]
@@ -1597,31 +1598,31 @@ def _unread_files(
             continue
         where = next(
             (
-                (why, project, package)
-                for b, why, project, package in bases
+                (why, project, package, kind)
+                for b, why, project, package, kind in bases
                 if (here / relative).is_relative_to(b)
             ),
             None,
         )
         if where is not None:
-            candidates.append((relative, status, *where))
+            candidates.append((relative, status, *where, path))
     disabled: set[tuple[str, str]] = set()
     # The target and vars the build read, from the konstruct.toml at the root, as a diff reads them.
     settings = _configured(root)
     target = settings.dbt_target if settings is not None else None
     given = {**(settings.dbt_vars if settings is not None else {}), **dbt.built_vars(graph)}
-    for project in {id(p): p for _, _, _, p, _ in candidates if p is not None}.values():
+    for project in {id(c[3]): c[3] for c in candidates if c[3] is not None}.values():
         own = [
-            (here / r).relative_to(project.root.resolve()).as_posix()
-            for r, _, _, p, _ in candidates
-            if p is project
+            (here / c[0]).relative_to(project.root.resolve()).as_posix()
+            for c in candidates
+            if c[3] is project
         ]
         at = project.root.resolve().relative_to(here)
         for side, ref in (('base', base), ('head', head)):
             for path in _disabled_at(project, top, ref, own, target, given):
                 disabled.add((side, (at / path).as_posix()))
     found = []
-    for relative, status, reason, _, package in candidates:
+    for relative, status, reason, _, package, kind, path in candidates:
         sides = [
             side
             for side in ('base', 'head')
@@ -1630,10 +1631,16 @@ def _unread_files(
             and not (side == 'head' and status == 'D')
             and (side, relative) not in disabled
         ]
-        if sides:
+        if not sides:
+            continue
+        # The relation a file builds: a model is named for its file, a snapshot by its block, one
+        # entry for each block of a file that holds several, as the snapshots read are.
+        text = file_at(top, base if status == 'D' else head, path) if kind == 'snapshot' else None
+        names = [name for name, _ in _snapshots(text or '')] or [Path(relative).stem]
+        for name in names:
             entry = {
                 'path': relative,
-                'relation': Path(relative).stem,
+                'relation': name,
                 'side': ' and '.join(sides),
                 'reason': reason,
                 'new': status == 'A',
