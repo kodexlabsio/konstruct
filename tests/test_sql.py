@@ -1172,6 +1172,219 @@ def test_the_filters_that_shape_a_columns_rows_are_those_on_its_way() -> None:
     assert StatementLineage.from_dict(statement.to_dict()).shaped_by == statement.shaped_by
 
 
+ROWS_SHAPED = """
+    attach ':memory:' as db;
+    use db;
+    create table orders as select * from (values
+        (1, 1, 5, 'paid', date '2024-01-01'), (2, 1, 1, 'paid', date '2024-01-02'),
+        (3, 2, 7, 'placed', date '2024-01-03'), (4, 3, 2, 'paid', date '2024-01-04'),
+        (5, 3, 9, 'returned', date '2024-01-05'), (6, 4, 3, 'placed', date '2024-01-06')
+    ) as t(id, customer_id, amount, status, ordered_at);
+    create table payments as select * from (values (1, 1, 5, 'card'), (2, 1, -1, 'card'), (3, 2, 1, 'cash'))
+        as t(id, order_id, amount, method);
+    create table customers as select * from (values (1, 'a', 'b'), (2, 'c', 'd')) as t(id, first_name, last_name);
+"""
+"""Orders, payments and customers on which each clause the cases below name changes ``n``."""
+
+PAID = "with t as (select * from orders where status = 'paid') "
+UNPAID = 'with t as (select * from orders) '
+NO_INPUT: list[tuple[str, dict[str, str], dict[str, str]]] = [
+    # (the statement, for a word of each condition that shapes ``n`` the statement without that
+    # clause or with another, and the same for each condition that does not)
+    (PAID + 'select count(*) as n from t', {"'paid'": UNPAID + 'select count(*) as n from t'}, {}),
+    (PAID + 'select count(1) as n from t', {"'paid'": UNPAID + 'select count(1) as n from t'}, {}),
+    (PAID + 'select 1 as n from t', {"'paid'": UNPAID + 'select 1 as n from t'}, {}),
+    (PAID + 'select sum(1) as n from t', {"'paid'": UNPAID + 'select sum(1) as n from t'}, {}),
+    (
+        PAID + 'select row_number() over () as n from t',
+        {"'paid'": UNPAID + 'select row_number() over () as n from t'},
+        {},
+    ),
+    (
+        PAID + ', u as (select * from t where amount > 1) select count(*) as n from u',
+        {
+            "'paid'": UNPAID + ', u as (select * from t where amount > 1) select count(*) as n from u',
+            '> 1': PAID + ', u as (select * from t) select count(*) as n from u',
+        },
+        {},
+    ),
+    (
+        "select count(*) as n from (select * from orders where status = 'paid') s",
+        {"'paid'": 'select count(*) as n from (select * from orders) s'},
+        {},
+    ),
+    (
+        "select count(*) as n from (select id from orders where status = 'paid' "
+        'union all select id from orders where amount > 5) u',
+        {
+            "'paid'": 'select count(*) as n from (select id from orders '
+            'union all select id from orders where amount > 5) u',
+            '> 5': "select count(*) as n from (select id from orders where status = 'paid' "
+            'union all select id from orders) u',
+        },
+        {},
+    ),
+    (
+        "select count(*) as n from (select customer_id from orders where status = 'paid' "
+        'union select customer_id from orders where amount > 5) u',
+        {
+            "'paid'": 'select count(*) as n from (select customer_id from orders '
+            'union select customer_id from orders where amount > 5) u',
+            '> 5': "select count(*) as n from (select customer_id from orders where status = 'paid' "
+            'union select customer_id from orders) u',
+            'DISTINCT': "select count(*) as n from (select customer_id from orders where status = 'paid' "
+            'union all select customer_id from orders where amount > 5) u',
+        },
+        {},
+    ),
+    (
+        PAID + 'select count(*) as n from t where amount > 1',
+        {
+            "'paid'": UNPAID + 'select count(*) as n from t where amount > 1',
+            '> 1': PAID + 'select count(*) as n from t',
+        },
+        {},
+    ),
+    (
+        'with t as (select o.id from orders o join payments p on p.order_id = o.id) select count(*) as n from t',
+        {'JOIN ON': 'with t as (select o.id from orders o) select count(*) as n from t'},
+        {},
+    ),
+    (
+        'with p as (select * from payments where amount > 0) '
+        'select count(*) as n from orders o left join p on p.order_id = o.id',
+        {
+            'LEFT JOIN ON': 'with p as (select * from payments) '
+            'select count(*) as n from orders o left join p on p.order_id = o.id'
+        },
+        {},
+    ),
+    (
+        'with p as (select * from payments where amount > 0) '
+        'select o.id, count(*) over () as n from orders o join p on p.order_id = o.id',
+        {
+            'JOIN ON': 'with p as (select * from payments where amount > 0) '
+            'select o.id, count(*) over () as n from orders o, p',
+            '> 0': 'with p as (select * from payments) '
+            'select o.id, count(*) over () as n from orders o join p on p.order_id = o.id',
+        },
+        {},
+    ),
+    (
+        PAID + 'select count(*) as n from t a join t b on a.customer_id = b.customer_id',
+        {
+            "'paid'": UNPAID + 'select count(*) as n from t a join t b on a.customer_id = b.customer_id',
+            'JOIN ON': PAID + 'select count(*) as n from t a, t b',
+        },
+        {},
+    ),
+    (
+        'with t as (select customer_id from orders group by customer_id) select count(*) as n from t',
+        {'GROUP BY': 'with t as (select customer_id from orders) select count(*) as n from t'},
+        {},
+    ),
+    (
+        'with t as (select customer_id from orders group by customer_id having count(*) > 1) '
+        'select count(*) as n from t',
+        {
+            'HAVING': 'with t as (select customer_id from orders group by customer_id) select count(*) as n from t',
+            'GROUP BY': 'with t as (select customer_id from orders group by customer_id, id '
+            'having count(*) > 1) select count(*) as n from t',
+        },
+        {},
+    ),
+    (
+        'with t as (select * from orders qualify row_number() over (partition by customer_id order by id) = 1) '
+        'select count(*) as n from t',
+        {'QUALIFY': 'with t as (select * from orders) select count(*) as n from t'},
+        {},
+    ),
+    (
+        'with t as (select distinct customer_id from orders) select count(*) as n from t',
+        {'DISTINCT': 'with t as (select customer_id from orders) select count(*) as n from t'},
+        {},
+    ),
+    (
+        # How many rows a LIMIT leaves is the same whichever it picks: its ORDER BY does not shape a count.
+        'with t as (select * from orders order by amount limit 2) select count(*) as n from t',
+        {'LIMIT': 'with t as (select * from orders order by amount) select count(*) as n from t'},
+        {
+            'ORDER BY': 'with t as (select * from orders order by amount desc limit 2) select count(*) as n from t'
+        },
+    ),
+    (
+        # Which rows it picks are filtered above, so its ORDER BY shapes the count.
+        "with t as (select * from orders order by amount limit 3) select count(*) as n from t where status = 'paid'",
+        {
+            'LIMIT': "with t as (select * from orders order by amount) select count(*) as n from t where status = 'paid'",
+            'ORDER BY': 'with t as (select * from orders order by amount desc limit 3) '
+            "select count(*) as n from t where status = 'paid'",
+            "'paid'": 'with t as (select * from orders order by amount limit 3) select count(*) as n from t',
+        },
+        {},
+    ),
+    (
+        # An aggregate with no GROUP BY makes one row, however many it reads.
+        "select count(*) as n from (select max(amount) as m from orders where status = 'paid') s",
+        {},
+        {"'paid'": 'select count(*) as n from (select max(amount) as m from orders) s'},
+    ),
+]
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping'), NO_INPUT)
+def test_a_value_that_reads_no_column_is_shaped_by_the_rows_its_query_reads(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str]
+) -> None:
+    """A value that reads no column (``COUNT(*)``, ``COUNT(1)``, a constant, ``SUM(1)``,
+    ``ROW_NUMBER() OVER ()``) is shaped by each clause that changes how many rows its query reads,
+    in that query or in a CTE, subquery or UNION branch it reads rows from, and below a clause
+    that picks some rows over others by each clause that picks them, as for a value that reads
+    their columns. Each clause it is shaped by changes its value on some data, and each other
+    clause does not on the same data."""
+    statement = one(sql)
+    words = {**shaping, **not_shaping}
+
+    def word(condition: str) -> str:
+        [found] = [w for w in words if w in condition]
+        return found
+
+    shaped = {word(statement.conditions[i]) for i in statement.shaped_by['n']}
+    assert shaped == set(shaping)
+    assert {word(c) for c in statement.conditions} == set(words)
+    connection = duckdb.connect()
+    connection.execute(ROWS_SHAPED)
+
+    def values(query: str) -> list[Any]:
+        return sorted(connection.execute(f'select n from ({query}) as q').fetchall())
+
+    assert all(values(other) != values(sql) for other in shaping.values())
+    assert all(values(other) == values(sql) for other in not_shaping.values())
+
+
+def test_a_value_that_reads_columns_keeps_the_clauses_on_its_way() -> None:
+    """Beside a value that reads no column, which is shaped by a CTE joined to its query, a value
+    that reads columns is shaped only by the clauses on its own way to them."""
+    statement = one(
+        'with p as (select * from payments where amount > 0), '
+        "c as (select * from customers where first_name = 'a') "
+        'select o.id, count(*) over () as n from orders o join p on p.order_id = o.id '
+        'left join c on c.id = o.customer_id'
+    )
+
+    def shaped(name: str) -> list[str]:
+        return [_unread(statement.conditions[i]) for i in statement.shaped_by[name]]
+
+    join = 'JOIN ON BEFORE WINDOW: db.main.payments.order_id = db.main.orders.id'
+    left = (
+        'LEFT JOIN ON BEFORE WINDOW: db.main.customers.id = db.main.orders.customer_id '
+        "AND db.main.customers.first_name = 'a'"
+    )
+    paid = 'WHERE BEFORE WINDOW: db.main.payments.amount > 0'
+    assert shaped('id') == [join]
+    assert sorted(shaped('n')) == sorted([join, left, paid])
+
+
 def _unread(condition: str) -> str:
     """A condition with each reading named by its relation."""
     label, _, text = condition.partition(': ')
