@@ -33,6 +33,10 @@ pub struct Macros {
     /// What `target.name` gives: the target Konstruct reads the models as (`prod` unless the
     /// configuration, `DBT_TARGET` or the profile names another).
     pub target_name: String,
+    /// What `target.schema` and `target.database` give, as the profile's output for the target
+    /// says; `None` where no profile gives it, when it renders as nothing and is a guess.
+    pub target_schema: Option<String>,
+    pub target_database: Option<String>,
     /// The packages `adapter.dispatch` searches for a macro namespace, in order, as
     /// `dispatch` in dbt_project.yml lists them (`search_order`).
     pub dispatch: Vec<(String, Vec<String>)>,
@@ -126,10 +130,13 @@ impl Object for Config {
 /// `target`: what a model reads of the profile's target, which no model may change, so that one
 /// model's `target.update(...)` is not another's. Its name is the one Konstruct is given: by
 /// default `prod`, as the numbers the business reads are built by production, so a model is read
-/// as a production target builds it, not as a developer's `dev` target samples it.
+/// as a production target builds it, not as a developer's `dev` target samples it. Its schema and
+/// database are the profile's where one gives them; otherwise what they render as is a guess.
 struct Target {
     kind: String,
     name: String,
+    schema: Option<String>,
+    database: Option<String>,
 }
 
 impl Target {
@@ -137,8 +144,11 @@ impl Target {
         [
             ("type", Value::from(self.kind.as_str())),
             ("name", Value::from(self.name.as_str())),
-            ("schema", Value::from("")),
-            ("database", Value::from("")),
+            ("schema", Value::from(self.schema.as_deref().unwrap_or(""))),
+            (
+                "database",
+                Value::from(self.database.as_deref().unwrap_or("")),
+            ),
         ]
     }
 }
@@ -153,7 +163,12 @@ impl Object for Target {
     }
 
     fn unknown(&self, name: &str) -> bool {
-        name == "type" && self.kind == UNKNOWN_ADAPTER
+        match name {
+            "type" => self.kind == UNKNOWN_ADAPTER,
+            "schema" => self.schema.is_none(),
+            "database" => self.database.is_none(),
+            _ => false,
+        }
     }
 
     fn attr(&self, name: &str) -> Option<Value> {
@@ -1126,6 +1141,8 @@ impl Renderer {
             Value::Object(Rc::new(Target {
                 kind: adapter_type.to_string(),
                 name: macros.target_name.clone(),
+                schema: macros.target_schema.clone(),
+                database: macros.target_database.clone(),
             })),
         );
         add("execute", Value::Bool(false));

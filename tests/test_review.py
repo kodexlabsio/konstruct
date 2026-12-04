@@ -1357,6 +1357,33 @@ def test_a_changed_model_dbt_disables_is_not_counted_as_not_read(
     assert result.quiet is not bool(sides)
 
 
+@pytest.mark.parametrize(
+    ('schema', 'quiet'),
+    [
+        # No profile gives the schema: whether dbt builds the model is not known, so it is compared.
+        ('"{{ env_var(\'DBT_SCHEMA\') }}"', False),
+        ('analytics', False),
+        ('staging', True),
+    ],
+)
+def test_a_model_enabled_by_the_target_schema_is_disabled_only_by_a_schema_a_profile_gives(
+    tmp_path: Path, schema: str, quiet: bool
+) -> None:
+    """A model whose ``enabled`` reads ``target.schema`` is disabled only where the profile gives a
+    schema that disables it; where none gives it, the change to the model is not an all clear."""
+    by_schema = "{{ config(enabled=target.schema == 'analytics') }}\n" + READABLE
+    profile = f'shop:\n  target: prod\n  outputs:\n    prod: {{type: postgres, host: db, schema: {schema}}}\n'
+    shop = {
+        'seeds/raw_orders.csv': ORDERS,
+        'profiles.yml': profile,
+        'models/customers.sql': READABLE,
+        'models/by_schema.sql': by_schema,
+    }
+    change = {'models/by_schema.sql': by_schema.replace('group by', "where status = 'paid' group by")}
+    result = _shop(tmp_path / 'shop', shop, change).review('main')
+    assert result.quiet is quiet
+
+
 def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

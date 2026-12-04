@@ -126,7 +126,9 @@ class Renderer:
     """Renders models of one dbt project, with its macros and its packages' macros, for the target
     ``target_name`` (``prod`` by default: :func:`konstruct.inputs.dbt.target_name`): the packages
     installed in ``dbt_packages/``, or those Konstruct fetched (``packages``,
-    :mod:`konstruct.inputs.packages`)."""
+    :mod:`konstruct.inputs.packages`). ``target.schema`` and ``target.database`` are
+    ``target_schema`` and ``target_database``; where one is not given it renders as nothing, and
+    a render that reads it does not know every value it used (:meth:`render_known`)."""
 
     def __init__(
         self,
@@ -139,6 +141,8 @@ class Renderer:
         target_name: str | None = None,
         packages: Sequence[Package] | None = None,
         vars: Mapping[str, Any] | None = None,
+        target_schema: str | None = None,
+        target_database: str | None = None,
     ) -> None:
         macros = manifest.get('macros') or {}
         known = known_packages(
@@ -155,6 +159,8 @@ class Renderer:
             target_name=target_name,
             packages=None if packages is None else [p.spec() for p in packages],
             dispatch=dispatch_order(project_root),
+            target_schema=target_schema,
+            target_database=target_database,
         )
         self.adapter_type: str = self._core.adapter_type
 
