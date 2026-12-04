@@ -3573,6 +3573,17 @@ def build(config: Config, *, update: bool = False, conflicts: bool = False) -> B
     log.info('writing graph.json, REPORT.md, graph.html, ontology.yml, BRIEF.md and explain.json')
     graph.write(graph_path)
     outputs = [graph_path]
+    # An output this build does not write, left by an earlier one, would describe another graph,
+    # and the findings would point at it.
+    for name, written in (
+        ('REPORT.md', config.report),
+        ('ontology.yml', config.report),
+        ('BRIEF.md', config.report),
+        ('graph.html', config.html),
+        ('explain.json', config.html),
+    ):
+        if not written:
+            (config.out_dir / name).unlink(missing_ok=True)
     # graph.html first: the findings end by opening it, once it is there.
     page = write_html(graph, config.out_dir / 'graph.html', data=data) if data is not None else None
     leads = None
@@ -3593,16 +3604,6 @@ def build(config: Config, *, update: bool = False, conflicts: bool = False) -> B
         outputs.append(config.out_dir / BRIEF)
     if explain_path is not None:
         outputs.append(explain_path)
-    # An output this build does not write, left by an earlier one, would describe another graph.
-    for name, written in (
-        ('REPORT.md', config.report),
-        ('ontology.yml', config.report),
-        ('BRIEF.md', config.report),
-        ('graph.html', config.html),
-        ('explain.json', config.html),
-    ):
-        if not written:
-            (config.out_dir / name).unlink(missing_ok=True)
     builder.cache.save()
     return BuildResult(
         graph=graph,
