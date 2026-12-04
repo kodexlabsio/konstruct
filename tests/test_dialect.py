@@ -910,7 +910,7 @@ def unprofiled(root: Path) -> Path:
             'transit:\n  target: ci\n  outputs:\n    ci: {type: bigquery, method: oauth}\n',
         ),
         ('ci/profiles.yml', 'other:\n  outputs:\n    ci: {type: bigquery}\n'),
-        ('.github/profiles.yml', 'transit:\n  outputs:\n    ci: {type: BigQuery}\n'),
+        ('profiles/sample_profiles.yaml', 'transit:\n  outputs:\n    ci: {type: BigQuery}\n'),
         (
             '.github/workflows/ci.yml',
             'jobs:\n  t:\n    steps:\n      - run: pip install "dbt-bigquery==1.9"\n',
@@ -1142,3 +1142,67 @@ def test_review_and_diff_read_both_sides_in_the_dialect_given(
     assert 'could not' not in printed
     assert ('checks.revenue' if command == 'review' else 'transit.raw.orders.amount * 100') in printed
     assert meta(Graph.read(root / 'konstruct-out' / 'graph.json'))[:2] == ('bigquery', 'option')
+
+
+# What the repository's files are: its own, never a folder a link leads to, a hidden folder, an
+# installed package or another project's profile.
+
+
+def test_a_linked_folder_above_a_file_is_not_followed(tmp_path: Path) -> None:
+    """A ``.github`` or ``.github/workflows`` that links elsewhere on the machine (to the reader's
+    ``~/.dbt``, in a pull request reviewed by URL) is not read, though each file in it is a regular
+    file: what a link leads to is not the repository's."""
+    repo = tmp_path / 'repo'
+    root = unprofiled(repo / 'transform')
+    (repo / '.git').mkdir()
+    outside = tmp_path / 'outside'
+    (outside / 'workflows').mkdir(parents=True)
+    (outside / 'workflows' / 'ci.yml').write_text(
+        'jobs:\n  t:\n    steps:\n      - run: pip install dbt-bigquery\n'
+    )
+    (repo / '.github').mkdir()
+    (repo / '.github' / 'workflows').symlink_to(outside / 'workflows', target_is_directory=True)
+    (root / '.github').symlink_to(outside, target_is_directory=True)
+    assert meta(built(root)) == (None, 'default', [])
+    # Nor is a regular folder above a link to the project read as the repository's top.
+    (repo / '.github' / 'workflows').unlink()
+    (repo / 'requirements.txt').write_text('dbt-snowflake\n')
+    elsewhere = tmp_path / 'elsewhere'
+    (elsewhere / '.git').mkdir(parents=True)
+    (elsewhere / 'requirements.txt').write_text('dbt-bigquery\n')
+    (elsewhere / 'transform').symlink_to(root, target_is_directory=True)
+    assert meta(built(elsewhere / 'transform')) == ('snowflake', 'repository', ['requirements.txt'])
+
+
+def test_hidden_installed_and_virtual_environment_folders_are_not_read(tmp_path: Path) -> None:
+    """The files are found as discovery finds a project's (no hidden folder), and not in a virtual
+    environment (a folder holding ``pyvenv.cfg``), ``site-packages`` or ``node_modules``, where
+    each installed adapter ships a ``sample_profiles.yml``."""
+    root = unprofiled(tmp_path / 'repo')
+    sample = 'default:\n  outputs:\n    dev: {type: postgres}\n'
+    for folder in (
+        '.github',
+        '.tox/py312/lib/python3.12/site-packages/dbt/include/postgres',
+        'env/lib/python3.12/dbt/include/postgres',
+        'lib/python3.12/site-packages/dbt/include/postgres',
+        'node_modules/dbt/include/postgres',
+    ):
+        (root / folder).mkdir(parents=True)
+        (root / folder / 'sample_profiles.yml').write_text(sample)
+    (root / 'env' / 'pyvenv.cfg').write_text('home = /usr/bin\n')
+    (root / 'env' / 'requirements.txt').write_text('dbt-postgres\n')
+    assert meta(built(root)) == (None, 'default', [])
+
+
+def test_a_parent_projects_own_profile_is_not_read_for_a_nested_project(tmp_path: Path) -> None:
+    """The ``profiles.yml`` beside a ``dbt_project.yml`` in a folder above names that project's
+    adapter alone, as one beside a project under the root does."""
+    repo = tmp_path / 'repo'
+    root = unprofiled(repo / 'nested')
+    (repo / '.git').mkdir()
+    (repo / 'dbt_project.yml').write_text('name: outer\nprofile: outer\n')
+    (repo / 'profiles.yml').write_text('outer:\n  target: dev\n  outputs:\n    dev: {type: snowflake}\n')
+    assert meta(built(root)) == (None, 'default', [])
+    # A profiles file in a folder above that holds no project still counts.
+    (repo / 'dbt_project.yml').unlink()
+    assert meta(built(root)) == ('snowflake', 'repository', ['profiles.yml'])
