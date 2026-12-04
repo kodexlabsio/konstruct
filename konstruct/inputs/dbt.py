@@ -664,9 +664,25 @@ def yaml_tests(data: Any) -> list[TestDeclaration]:
     return found
 
 
-TEST_CONFIG = ('enabled', 'severity', 'where', 'error_if', 'warn_if', 'fail_calc', 'limit')
+TEST_CONFIG = (
+    'severity',
+    'tags',
+    'enabled',
+    'where',
+    'limit',
+    'warn_if',
+    'error_if',
+    'fail_calc',
+    'store_failures',
+    'store_failures_as',
+    'sql_header',
+    'meta',
+    'database',
+    'schema',
+    'alias',
+)
 """The configs a generic test may give beside its arguments or under ``arguments:``, as dbt reads
-them."""
+them (its ``CONFIG_ARGS``)."""
 
 
 def _test_declaration(resource: str, owner: str, column: str | None, entry: Any) -> TestDeclaration | None:
