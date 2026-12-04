@@ -192,11 +192,13 @@ def find_projects(root: Path, tree: Tree | None = None) -> list[DbtProject]:
     return [p for p in projects if not any(p.root.resolve().is_relative_to(i) for i in installed)]
 
 
-def read_project(root: Path, repository: Path | None = None) -> DbtProject | None:
-    """The dbt project at ``root``, in the repository at ``repository`` (by default, ``root``)."""
+def read_project(root: Path, repository: Path | None = None, text: str | None = None) -> DbtProject | None:
+    """The dbt project at ``root``, in the repository at ``repository`` (by default, ``root``), read
+    from its dbt_project.yml, or from ``text``, the file as a commit holds it, where the project is
+    not in the working tree."""
     found = identity(root / 'dbt_project.yml')
     try:
-        config = yamlio.read(root / 'dbt_project.yml') or {}
+        config = (yamlio.load(text) if text is not None else yamlio.read(root / 'dbt_project.yml')) or {}
     except (OSError, yaml.YAMLError) as error:
         log.warning('cannot read %s: %s', root / 'dbt_project.yml', error)
         return None

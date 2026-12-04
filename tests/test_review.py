@@ -1333,6 +1333,26 @@ def test_a_changed_or_deleted_model_of_a_package_wherever_it_is_installed_is_not
     assert not result.quiet
 
 
+def test_a_package_the_change_removes_whole_is_not_read(tmp_path: Path) -> None:
+    """A package installed in the repository that the change removes whole, its dbt_project.yml
+    with it, is read from the base, where dbt built its models: they are named as not read there."""
+    path = 'dbt_packages/totals/models/two_up.sql'
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'dbt_packages/totals/dbt_project.yml': "name: totals\nversion: '1.0'\nconfig-version: 2\nmodel-paths: [sums]\n",
+        'dbt_packages/totals/sums/two_up.sql': 'select 3 as n\n',
+        path: 'select 3 as n\n',
+    }
+    change = dict.fromkeys(f for f in files if f.startswith('dbt_packages/'))
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    # Its model paths are those its dbt_project.yml named at the base.
+    assert [(u['path'], u['side'], u.get('package')) for u in result.unreadable] == [
+        ('dbt_packages/totals/sums/two_up.sql', 'base', 'dbt_packages/totals')
+    ]
+    assert not result.quiet
+
+
 def test_a_snapshot_not_read_is_named_by_its_snapshot(tmp_path: Path) -> None:
     """An entry for a file no model or snapshot was read from names the relation it builds, as the
     other entries do: a model by its file, a snapshot by its block, each block of a file that

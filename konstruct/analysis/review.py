@@ -1575,6 +1575,7 @@ def _unread_files(
     from konstruct.inputs.dbt_commit import _snapshots
 
     here = root.resolve()
+    top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
     bases: list[tuple[Path, str, DbtProject | None, Path | None, str]] = []
     for project in dbt.find_projects(root):
         bases += [
@@ -1582,9 +1583,20 @@ def _unread_files(
             for k in ('model', 'snapshot')
             for b in project.paths.get(k, [])
         ]
-        for installed in project.installs:
-            for folder in sorted(installed.iterdir()) if installed.is_dir() else []:
-                read_in = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
+        for installed in (i.resolve() for i in project.installs):
+            # The packages installed at either side: those in the tree, and those of changed files,
+            # which the change may have removed whole.
+            folders = set(installed.iterdir()) if installed.is_dir() else set()
+            for path in changed.files:
+                if (top / path).is_relative_to(installed) and (top / path) != installed:
+                    folders.add(installed / (top / path).relative_to(installed).parts[0])
+            for folder in sorted(folders):
+                written = folder / 'dbt_project.yml'
+                # A package the change removed is read from its dbt_project.yml at the base.
+                text = None if written.is_file() else file_at(top, base, written.relative_to(top).as_posix())
+                read_in = (
+                    dbt.read_project(folder, text=text) if written.is_file() or text is not None else None
+                )
                 if read_in is not None:
                     bases += [
                         (b.resolve(), _PACKAGE_NOT_READ, None, folder.resolve(), k)
@@ -1592,7 +1604,6 @@ def _unread_files(
                         for b in read_in.paths.get(k, [])
                     ]
     read = {str(r.path) for r in changed.relations}
-    top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
     candidates = []
     for path, status in sorted(changed.files.items()):
         try:
