@@ -4283,6 +4283,92 @@ def test_a_left_join_keeps_the_rows_only_when_the_joined_side_is_unique(tmp_path
     ]
 
 
+# Each case: the ON of a left join the change adds to a model unique on customer_id, and whether
+# it changes the rows of the model that joins it in DuckDB.
+CASE_JOINED: dict[str, tuple[str, bool]] = {
+    'a key and a filter': ('c.id = o.customer_id and o.ltv > 25', False),
+    # Filters SQL other than DuckDB's does not read: the key is still the ON's own.
+    'an integer division': ('c.id = o.customer_id and o.ltv // 1 > 25', False),
+    'a list that contains': ('c.id = o.customer_id and [o.ltv] @> [30]', False),
+    'lists that overlap': ('c.id = o.customer_id and [o.ltv] && [30, 40]', False),
+    # Every row of cust_ltv but the customer's own, where its ltv is over 25: each customer twice.
+    'a case holding and': ('case when c.id = o.customer_id and o.ltv > 25 then 0 else 1 end = 1', True),
+}
+
+
+@pytest.mark.parametrize('case', list(CASE_JOINED))
+def test_a_left_join_on_a_case_holding_and_is_not_read_as_its_parts(tmp_path: Path, case: str) -> None:
+    """The AND inside a CASE is part of one condition: a left join on a CASE that compares the
+    columns of a unique key is not a join by that key, and can repeat rows. The ON was split at
+    each AND of its text, so ``CASE WHEN c.id = o.customer_id`` read as the key the join sets
+    equal, and the review said the join kept every row and changed no row logic, while DuckDB
+    returns each customer twice."""
+    on, moves = CASE_JOINED[case]
+    seeds = {'raw_customers': CUSTOMERS, 'raw_orders': CUSTOMER_ORDERS}
+    ltv = "select customer_id, sum(amount) as ltv from {{ ref('raw_orders') }} group by 1"
+    base = "select c.id, c.region from {{ ref('raw_customers') }} c\n"
+    head = (
+        "select c.id, c.region, o.ltv from {{ ref('raw_customers') }} c\n"
+        f"left join {{{{ ref('cust_ltv') }}}} o on {on}\n"
+    )
+    before = _duck(tmp_path, seeds, {'cust_ltv': ltv}, base)
+    after = _duck(tmp_path, seeds, {'cust_ltv': ltv}, head)
+    assert ([r[:2] for r in after] != before) is moves
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()} | {
+        'models/cust_ltv.sql': ltv,
+        'models/schema.yml': _tested('models', 'cust_ltv', 'customer_id'),
+        'models/report.sql': base,
+    }
+    result = _shop(tmp_path / 'shop', files, {'models/report.sql': head}).review('main')
+    assert [r['relation'] for r in result.rows] == (['report'] if moves else []), result.rows
+    assert result.quiet is not moves
+
+
+# Each case: a dialect, and a filter on the joined side written as only that dialect reads it.
+DIALECT_FILTERS = {
+    'postgres': "o.name ~ '^a.b'",
+    'bigquery': 'o.`ltv value` > 25',
+    'duckdb': '[o.customer_id] && [1, 2]',
+}
+
+
+@pytest.mark.parametrize('dialect', list(DIALECT_FILTERS))
+def test_the_on_of_a_join_is_read_in_the_dialect_it_is_printed_in(dialect: str) -> None:
+    """An ON is printed in its model's dialect, and read in it: a filter beside the key that only
+    that dialect reads (PostgreSQL's ``~``, a name BigQuery quotes in backticks, DuckDB's ``&&``
+    on lists) leaves the key the ON sets equal, as a split at each AND of its text did. Read in
+    sqlglot's own dialect, the ON could not be read and was one condition, which set nothing equal.
+    A CASE holding AND in that dialect is one condition."""
+    from konstruct.analysis.review import _condition_key, _conjuncts, _pairs
+    from konstruct.core.sql import analyse
+
+    schema = {
+        'db.main.customers': {'id': 'int'},
+        'db.main.cust_ltv': {'customer_id': 'int', 'name': 'text', 'ltv value': 'int'},
+    }
+
+    def on(condition: str) -> str:
+        [statement] = analyse(
+            f'select c.id from customers c left join cust_ltv o on {condition}',
+            dialect=dialect,
+            schema=schema,
+            default_catalog='db',
+            default_db='main',
+        )
+        return next(c for c in statement.conditions if c.startswith('LEFT JOIN ON: ')).partition(': ')[2]
+
+    filtered = DIALECT_FILTERS[dialect]
+    plain = on(f'o.customer_id = c.id and {filtered}')
+    assert _conjuncts(plain) == tuple(plain.split(' AND ')) and len(plain.split(' AND ')) == 2
+    assert _pairs(plain) == [['db.main.cust_ltv.customer_id', 'db.main.customers.id']]
+    # The same join with its conditions, and the sides of its key, the other way round.
+    key, other = plain.split(' AND ')
+    turned = ' = '.join(reversed(key.split(' = ')))
+    assert _condition_key(f'LEFT JOIN ON: {plain}') == _condition_key(f'LEFT JOIN ON: {other} AND {turned}')
+    cased = on(f'case when c.id = o.customer_id and {filtered} then 0 else 1 end = 1')
+    assert _conjuncts(cased) == (cased,) and _pairs(cased) == []
+
+
 PLAIN_GROUPS = "select id, active, w from {{ ref('raw_groups') }}"
 UNNESTED_GROUPS = "select id, active, w, unnest([1, 2]) as k from {{ ref('raw_groups') }}"
 # Each case: the models as they were and as they are, and the number model. A set-returning
