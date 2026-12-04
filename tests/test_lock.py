@@ -20,6 +20,7 @@ from sqlglot.tokens import Tokenizer
 from konstruct import Project
 from konstruct.analysis.lock import (
     CANONICAL,
+    CANONICAL_FORM,
     FILE_NAME,
     LockCheck,
     LockError,
@@ -1892,6 +1893,46 @@ def test_a_condition_the_canonical_form_adds_fails_once_and_changes_nothing(
     result = check(graph, marketing, history=False)
     assert result.changes == [] and result.relock == 2
     assert 'written with canonical form konstruct-2/sqlglot-30.30' in result.summary()
+    assert lock(graph, marketing, update=True).lockfile.canonical == CANONICAL
+    assert check(graph, marketing, history=False).passed
+
+
+RIGHT_JOINED = """create table main.ltv as
+with paid as (select * from raw.orders where status <> 'returned')
+select c.customer_id, sum(p.amount) as total from paid p right join raw.customers c
+on p.customer_id = c.customer_id group by c.customer_id
+"""
+
+
+def test_a_right_join_whose_on_the_canonical_form_folds_a_filter_into_fails_once_and_changes_nothing(
+    repositories: tuple[Path, Path],
+) -> None:
+    """Canonical form 8 folds the WHERE of a CTE read FROM before a first RIGHT JOIN into the
+    join's ON, as it did for a LEFT JOIN's: a pin locked in form 7, which printed it as a WHERE of
+    its own, reads differently only in how it is printed, so the check asks once for a re-lock and
+    reports no change to it, nor a commit that changed it."""
+    finance, marketing = repositories
+    (finance / 'ltv.sql').write_text(RIGHT_JOINED)
+    graph = build(marketing)
+    lock(graph, marketing)
+    text = (marketing / FILE_NAME).read_text()
+    on = '  "LEFT JOIN ON: raw.customers.customer_id = raw.orders.customer_id'
+    filtered = "raw.orders.status <> 'returned'"
+    assert f'{on} AND {filtered}",\n' in text
+    form_seven = text.replace(f'{on} AND {filtered}",\n', f'{on}",\n  "LEFT JOIN WHERE: {filtered}",\n')
+    # Had the form stayed the same, the pin locked with the filter apart would read as changed.
+    (marketing / FILE_NAME).write_text(form_seven)
+    same_form = check(graph, marketing, history=False)
+    assert [(c.column, c.reasons) for c in same_form.changes] == [
+        ('main.ltv.customer_id', ['conditions']),
+        ('main.ltv.total', ['conditions']),
+    ]
+    seven = CANONICAL.replace(f'konstruct-{CANONICAL_FORM}/', 'konstruct-7/')
+    assert seven != CANONICAL
+    (marketing / FILE_NAME).write_text(form_seven.replace(CANONICAL, seven))
+    result = check(graph, marketing, history=False)
+    assert result.changes == [] and result.relock == 2 and not result.passed
+    assert f'written with canonical form {seven}' in result.summary()
     assert lock(graph, marketing, update=True).lockfile.canonical == CANONICAL
     assert check(graph, marketing, history=False).passed
 

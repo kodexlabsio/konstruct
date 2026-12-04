@@ -1014,16 +1014,16 @@ def test_an_inner_join_on_the_nullable_side_stays_an_inner_join() -> None:
 
 
 def test_the_nullable_sides_of_right_and_full_joins_and_a_relation_read_twice() -> None:
-    """A filter under a RIGHT or FULL JOIN is that side's. Under a FULL JOIN it is not the same as
-    a condition in the ON, which keeps the unmatched rows of both sides."""
+    """A filter of the one query on the side of a RIGHT JOIN that may find no row is part of its
+    ON, as it is of the LEFT JOIN of its sides the other way round. Under a FULL JOIN it is that
+    side's, and not the same as a condition in the ON, which keeps the unmatched rows of both sides."""
     right = one(
         'select c.id from (select * from db.main.orders where amount > 0) o '
         'right join db.main.customers c on c.id = o.customer_id group by c.id'
     )
     assert right.conditions == [
         'GROUP BY: db.main.customers.id',
-        'RIGHT JOIN ON: db.main.customers.id = db.main.orders.customer_id',
-        'RIGHT JOIN WHERE: db.main.orders.amount > 0',
+        'RIGHT JOIN ON: db.main.customers.id = db.main.orders.customer_id AND db.main.orders.amount > 0',
     ]
     assert right.nullable == {'db.main.orders': 'RIGHT'}
     full = one(
@@ -1450,6 +1450,183 @@ def test_a_condition_above_a_window_or_an_aggregate_does_not_hold_on_its_inputs(
     )
     assert "WHERE: db.main.orders.status = 'x'" in _held(grouped, 'a')
     assert 'WHERE: (SUM(db.main.orders.amount)) > 0' not in _held(grouped, 'a')
+
+
+MIRRORED_TABLES = {
+    'db.main.a': {'id': 'int', 'x': 'int'},
+    'db.main.b': {'id': 'int', 'y': 'int'},
+    'db.main.c': {'id': 'int', 'z': 'int'},
+    'db.main.d': {'id': 'int', 'w': 'int'},
+}
+MIRRORED_ROWS = (
+    'create table a as select * from (values (1, 5), (2, -3), (3, 7), (4, 8), (5, 9)) v(id, x); '
+    'create table b as select * from (values (1, 10), (2, 20), (3, 0), (5, 50)) v(id, y); '
+    'create table c as select * from (values (1, 100), (2, -1), (3, 300), (4, 400), (6, 600)) v(id, z); '
+)
+# Two contents of d: one some rows of each other relation match, and one none does, under which an
+# inner join of d empties every row the query makes, whatever the relations around it hold.
+MIRRORED_DATA = (
+    MIRRORED_ROWS + 'create table d as select * from (values (1, 1), (3, -2), (4, 4), (7, 70)) v(id, w)',
+    MIRRORED_ROWS + 'create table d as select * from (values (9, -1)) v(id, w)',
+)
+# Each RIGHT JOIN, as a template of the conditions it is written with, those conditions, and the
+# LEFT JOIN with its sides the other way round, which keeps the same rows.
+MIRRORED: dict[str, tuple[str, tuple[str, ...], str]] = {
+    'right join': (
+        'select a.x, b.y from a right join b on {0}',
+        ('a.id = b.id and a.x > 0',),
+        'select a.x, b.y from b left join a on a.id = b.id and a.x > 0',
+    ),
+    'right outer join': (
+        'select a.x, b.y from a right outer join b on {0} where {1}',
+        ('a.id = b.id', 'b.y > 1'),
+        'select a.x, b.y from b left outer join a on a.id = b.id where b.y > 1',
+    ),
+    'after an inner join': (
+        'select a.x, c.z, b.y from a join c on {0} right join b on {1}',
+        ('a.id = c.id', 'a.id = b.id'),
+        'select s.x, s.z, b.y from b left join (select a.id, a.x, c.z from a join c on a.id = c.id) s '
+        'on s.id = b.id',
+    ),
+    'after a left join': (
+        'select a.x, c.z, b.y from a left join c on {0} right join b on {1}',
+        ('a.id = c.id and c.z > 0', 'a.id = b.id'),
+        'select s.x, s.z, b.y from b left join '
+        '(select a.id, a.x, c.z from a left join c on a.id = c.id and c.z > 0) s on s.id = b.id',
+    ),
+    'of a filtered subquery': (
+        'select s.x, b.y from (select * from a where {0}) s right join b on {1}',
+        ('a.x > 0', 's.id = b.id'),
+        'select s.x, b.y from b left join (select * from a where a.x > 0) s on s.id = b.id',
+    ),
+    'after a comma': (
+        'select a.x, c.z, b.y from a, c right join b on {0}',
+        ('c.id = b.id and c.z > 0',),
+        'select a.x, c.z, b.y from a, b left join c on c.id = b.id and c.z > 0',
+    ),
+}
+
+
+def _as_left(condition: str) -> str:
+    """A condition with its label as the LEFT JOIN of the sides the other way round says it."""
+    label, sep, text = condition.partition(': ')
+    words = [w for w in label.split() if w != 'OUTER']
+    if words[:1] == ['RIGHT']:
+        words[0] = 'LEFT'
+    return f'{" ".join(words)}{sep}{text}'
+
+
+def _recorded(statement: StatementLineage) -> dict[str, Any]:
+    """What a statement records of each column's rows, its join labels as a LEFT JOIN says them."""
+
+    def named(positions: list[int]) -> list[str]:
+        return sorted(_as_left(statement.conditions[i]) for i in positions)
+
+    return {
+        'conditions': sorted(_as_left(c) for c in statement.conditions),
+        'row_conditions': {k: named(v) for k, v in statement.row_conditions.items()},
+        'shaped_by': {k: named(v) for k, v in statement.shaped_by.items()},
+        'nullable': {k: 'LEFT' if v == 'RIGHT' else v for k, v in statement.nullable.items()},
+    }
+
+
+@pytest.mark.parametrize('dialect', ['duckdb', 'snowflake', 'bigquery', 'postgres', 'spark'])
+@pytest.mark.parametrize('case', list(MIRRORED))
+def test_a_right_join_records_what_the_left_join_of_its_sides_the_other_way_round_does(
+    case: str, dialect: str
+) -> None:
+    """``a RIGHT JOIN b ON q`` is ``b LEFT JOIN a ON q``: its ON holds on the rows of what it joins
+    to, the side that may find no row, and a join before it does not hold on the rows of ``b``,
+    which it keeps whatever the earlier joins found. A RIGHT JOIN recorded no condition on any
+    column's rows, and the ON of a join before it on the rows of ``b`` too."""
+    template, terms, mirrored = MIRRORED[case]
+    if (
+        ',' in template.partition(' from ')[2]
+        and Dialect.get_or_raise(dialect).parser_class.JOINS_HAVE_EQUAL_PRECEDENCE
+    ):
+        pytest.skip('a comma binds as a CROSS JOIN does here, so the LEFT JOIN joins another relation')
+    right = one(template.format(*terms), schema=MIRRORED_TABLES, dialect=dialect)
+    left = one(mirrored, schema=MIRRORED_TABLES, dialect=dialect)
+    assert _recorded(right) == _recorded(left)
+
+
+# The joins whose conditions DuckDB checks: each RIGHT JOIN above, and a FULL JOIN after an inner
+# join, which keeps every row of what it joins as a RIGHT JOIN does.
+DECIDED: dict[str, tuple[str, tuple[str, ...]]] = {
+    **{case: (template, terms) for case, (template, terms, _) in MIRRORED.items()},
+    'a full join after an inner join': (
+        'select a.x, c.z, b.y from a join c on {0} full join b on {1}',
+        ('a.id = c.id', 'a.id = b.id'),
+    ),
+    # A comma binds looser than a JOIN: `a, c RIGHT JOIN b ON q` is `a` with every row of
+    # `c RIGHT JOIN b ON q`, which keeps every row of a, and `a CROSS JOIN c RIGHT JOIN b ON q` is
+    # `(a CROSS JOIN c) RIGHT JOIN b ON q`. An inner join's ON on either side of a comma may leave
+    # no row at all.
+    'a left join after a right join after a comma': (
+        'select a.x, c.z, b.y from a, c right join b on {0} left join d on {1}',
+        ('c.id = b.id and c.z > 0', 'd.id = c.id'),
+    ),
+    'a join after a right join after a comma': (
+        'select a.x, c.z, b.y from a, c right join b on {0} join d on {1}',
+        ('c.id = b.id and c.z > 0', 'd.id = b.id'),
+    ),
+    'a right join after a comma after a join': (
+        'select a.x, d.w, c.z, b.y from a join d on {0}, c right join b on {1}',
+        ('a.id = d.id and d.w > 0', 'c.id = b.id'),
+    ),
+    'a left join after a comma': (
+        'select a.x, c.z, b.y from a, b left join c on {0}',
+        ('c.id = b.id and c.z > 0',),
+    ),
+    'a right join after a cross join': (
+        'select a.x, c.z, b.y from a cross join c right join b on {0}',
+        ('a.id = b.id and c.z > 0',),
+    ),
+}
+
+
+def _distinct(connection: duckdb.DuckDBPyConnection, sql: str) -> dict[str, set[Any]]:
+    cursor = connection.execute(sql)
+    names = [d[0] for d in cursor.description]
+    rows = cursor.fetchall()
+    return {name: {row[i] for row in rows if row[i] is not None} for i, name in enumerate(names)}
+
+
+@pytest.mark.parametrize('case', list(DECIDED))
+def test_the_conditions_a_right_join_records_on_a_columns_rows_are_those_that_decide_its_values(
+    case: str,
+) -> None:
+    """On DuckDB, a condition is recorded on a column's rows exactly where taking it away, or
+    negating it, changes which values the column has in some contents of the relations."""
+    template, terms = DECIDED[case]
+    connections = [duckdb.connect() for _ in MIRRORED_DATA]
+    for connection, rows in zip(connections, MIRRORED_DATA, strict=True):
+        connection.execute(rows)
+    sql = template.format(*terms)
+    statement = one(sql, schema=MIRRORED_TABLES)
+    values = [_distinct(connection, sql) for connection in connections]
+    for column in values[0]:
+        recorded: set[int] = set()
+        decided: set[int] = set()
+        for index in range(len(terms)):
+            for altered in ('TRUE', f'NOT ({terms[index]})'):
+                changed = template.format(*(altered if i == index else t for i, t in enumerate(terms)))
+                for connection, before in zip(connections, values, strict=True):
+                    if _distinct(connection, changed)[column] != before[column]:
+                        decided.add(index)
+            # The condition the term is part of: the one taking it away rewrites.
+            gone = set(statement.conditions) - set(
+                one(
+                    template.format(*('TRUE' if i == index else t for i, t in enumerate(terms))),
+                    schema=MIRRORED_TABLES,
+                ).conditions
+            )
+            held = {statement.conditions[i] for i in statement.row_conditions[column]}
+            shaping = {statement.conditions[i] for i in statement.shaped_by[column]}
+            assert bool(gone & held) == bool(gone & shaping), (column, terms[index])
+            if gone & held:
+                recorded.add(index)
+        assert recorded == decided, (column, [terms[i] for i in recorded], [terms[i] for i in decided])
 
 
 SHOP = {
