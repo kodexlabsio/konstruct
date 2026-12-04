@@ -490,7 +490,9 @@ _INTERVAL_FUNCTIONS = frozenset({'AGE', 'MAKE_INTERVAL', 'JUSTIFY_DAYS', 'JUSTIF
 def _may_be_interval(node: exp.Expr) -> bool:
     """Whether ``node`` may be an interval: one written as one, cast to one or given by a function
     that makes one, a time minus a time, or a difference of two values neither of which is a
-    number (two timestamps, as far as the SQL says), or arithmetic on any of these."""
+    number (two timestamps, as far as the SQL says), or arithmetic, a function or a scalar
+    subquery of any of these. An interval the SQL does not show (a column) is found when the
+    query runs (:func:`_run`)."""
     from sqlglot import exp
 
     if isinstance(node, exp.Interval):
@@ -500,8 +502,16 @@ def _may_be_interval(node: exp.Expr) -> bool:
     if isinstance(node, (exp.Cast, exp.TryCast)):
         return node.to.is_type(exp.DataType.Type.INTERVAL)
     if isinstance(node, exp.Func):
+        # An aggregate or a coalesce of an interval is one too.
         name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
-        return name.upper() in _INTERVAL_FUNCTIONS
+        return name.upper() in _INTERVAL_FUNCTIONS or any(
+            _may_be_interval(argument) for argument in node.iter_expressions()
+        )
+    if isinstance(node, exp.Subquery):
+        select = node.unnest()
+        return isinstance(select, exp.Select) and any(_may_be_interval(e) for e in select.expressions)
+    if isinstance(node, exp.Alias):
+        return _may_be_interval(node.this)
     if isinstance(node, exp.Sub):
         sides = (node.left, node.right)
         return any(_may_be_interval(side) for side in sides) or not any(_number(side) for side in sides)
@@ -532,10 +542,30 @@ def _run(con: Any, sql: str, *, limit: int | None = None) -> tuple[list[str], li
     # The warehouse is attached read-only, but a statement could DETACH it and ATTACH its file
     # again with writes, which the sandbox allows: whatever built it, only one query that reads
     # is ever run on the connection.
+    import duckdb
+
     _read_only(sql)
-    cursor = con.execute(sql)
+    try:
+        cursor = con.execute(sql)
+    except duckdb.BinderException as error:
+        # `//`, which a dialect's integer division is written as (:func:`integer_division`), on
+        # an interval the SQL did not show to be one: DuckDB divides an interval only with `/`.
+        if '//' not in str(error):
+            raise
+        cursor = con.execute(_slash(sql))
     names = [d[0].lower() for d in cursor.description]
     return names, cursor.fetchall() if limit is None else cursor.fetchmany(limit + 1)
+
+
+@lru_cache(maxsize=256)
+def _slash(sql: str) -> str:
+    """DuckDB ``sql`` with each ``//`` written as ``/``, which DuckDB also takes for an interval."""
+    from sqlglot import exp
+
+    tree = read_only_query(sql, 'duckdb')
+    for division in list(tree.find_all(exp.IntDiv)):
+        division.replace(exp.Div(this=division.left, expression=division.right))
+    return tree.sql(dialect='duckdb')
 
 
 @lru_cache(maxsize=256)
