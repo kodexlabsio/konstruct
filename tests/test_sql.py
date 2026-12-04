@@ -1335,16 +1335,12 @@ NO_INPUT: list[tuple[str, dict[str, str], dict[str, str]]] = [
 ]
 
 
-@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping'), NO_INPUT)
-def test_a_value_that_reads_no_column_is_shaped_by_the_rows_its_query_reads(
-    sql: str, shaping: dict[str, str], not_shaping: dict[str, str]
-) -> None:
-    """A value that reads no column (``COUNT(*)``, ``COUNT(1)``, a constant, ``SUM(1)``,
-    ``ROW_NUMBER() OVER ()``) is shaped by each clause that changes how many rows its query reads,
-    in that query or in a CTE, subquery or UNION branch it reads rows from, and below a clause
-    that picks some rows over others by each clause that picks them, as for a value that reads
-    their columns. Each clause it is shaped by changes its value on some data, and each other
-    clause does not on the same data."""
+def _check_shaping(sql: str, shaping: dict[str, str], not_shaping: dict[str, str], key: str = '') -> None:
+    """``n`` of ``sql`` is shaped by the conditions ``shaping`` names, each by a word of it, and by
+    no other: on :data:`ROWS_SHAPED`, the statement each maps to, without that clause or with
+    another, gives another ``n``, and each statement ``not_shaping`` maps to gives the same. With a
+    ``key``, a column of each statement, ``n`` is compared by the values it takes for each key,
+    however many rows have them."""
     statement = one(sql)
     words = {**shaping, **not_shaping}
 
@@ -1359,10 +1355,314 @@ def test_a_value_that_reads_no_column_is_shaped_by_the_rows_its_query_reads(
     connection.execute(ROWS_SHAPED)
 
     def values(query: str) -> list[Any]:
-        return sorted(connection.execute(f'select n from ({query}) as q').fetchall())
+        selected = f'distinct {key}, n' if key else 'n'
+        return sorted(connection.execute(f'select {selected} from ({query}) as q').fetchall())
 
     assert all(values(other) != values(sql) for other in shaping.values())
     assert all(values(other) == values(sql) for other in not_shaping.values())
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping'), NO_INPUT)
+def test_a_value_that_reads_no_column_is_shaped_by_the_rows_its_query_reads(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str]
+) -> None:
+    """A value that reads no column (``COUNT(*)``, ``COUNT(1)``, a constant, ``SUM(1)``,
+    ``ROW_NUMBER() OVER ()``) is shaped by each clause that changes how many rows its query reads,
+    in that query or in a CTE, subquery or UNION branch it reads rows from, and below a clause
+    that picks some rows over others by each clause that picks them, as for a value that reads
+    their columns. Each clause it is shaped by changes its value on some data, and each other
+    clause does not on the same data."""
+    _check_shaping(sql, shaping, not_shaping)
+
+
+CASH = "with c as (select * from payments where method = 'cash') "
+ANY_METHOD = 'with c as (select * from payments) '
+IN_A_FILTER: list[tuple[str, dict[str, str], dict[str, str]]] = [
+    (
+        CASH + 'select count(*) as n from orders where id in (select order_id from c)',
+        {
+            "'cash'": ANY_METHOD + 'select count(*) as n from orders where id in (select order_id from c)',
+            'IN (': CASH + 'select count(*) as n from orders',
+        },
+        {},
+    ),
+    (
+        CASH + 'select o.id as n from orders o where o.id in (select order_id from c)',
+        {
+            "'cash'": ANY_METHOD + 'select o.id as n from orders o where o.id in (select order_id from c)',
+            'IN (': CASH + 'select o.id as n from orders o',
+        },
+        {},
+    ),
+    (
+        CASH + 'select count(*) as n from orders o where exists (select 1 from c where c.order_id = o.id)',
+        {
+            "'cash'": ANY_METHOD
+            + 'select count(*) as n from orders o where exists (select 1 from c where c.order_id = o.id)',
+            'EXISTS': CASH + 'select count(*) as n from orders o',
+            'WHERE: db.main.payments.order_id': CASH
+            + 'select count(*) as n from orders o where exists (select 1 from c)',
+        },
+        {},
+    ),
+    (
+        CASH + 'select count(*) as n from orders where amount > (select max(amount) from c)',
+        {
+            "'cash'": ANY_METHOD
+            + 'select count(*) as n from orders where amount > (select max(amount) from c)',
+            '> (': CASH + 'select count(*) as n from orders',
+        },
+        {},
+    ),
+    (
+        CASH
+        + ', t as (select * from orders where id in (select order_id from c)) select count(*) as n from t',
+        {
+            "'cash'": ANY_METHOD
+            + ', t as (select * from orders where id in (select order_id from c)) select count(*) as n from t',
+            'IN (': CASH + ', t as (select * from orders) select count(*) as n from t',
+        },
+        {},
+    ),
+    (
+        # Whether a row exists follows how many the subquery gives, which its ORDER BY never changes.
+        CASH
+        + 'select count(*) as n from orders where exists (select 1 from c where amount > 0 order by id limit 1)',
+        {
+            "'cash'": "with c as (select * from payments where method = 'cheque') "
+            'select count(*) as n from orders where exists (select 1 from c where amount > 0 order by id limit 1)',
+            'LIMIT: db.main.payments.amount': CASH
+            + 'select count(*) as n from orders where exists (select 1 from c where amount > 1 order by id limit 1)',
+            'LIMIT: 1': CASH
+            + 'select count(*) as n from orders where exists (select 1 from c where amount > 0 order by id limit 0)',
+            'EXISTS': CASH + 'select count(*) as n from orders where false',
+        },
+        {
+            'ORDER BY:': CASH + 'select count(*) as n from orders '
+            'where exists (select 1 from c where amount > 0 order by id desc limit 1)'
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping'), IN_A_FILTER)
+def test_a_value_is_shaped_by_the_rows_a_subquery_in_its_filters_reads(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str]
+) -> None:
+    """A filter that reads a subquery (``IN``, ``EXISTS``, a comparison with a scalar subquery)
+    decides its rows by what the subquery gives, so a value it shapes is shaped by the conditions
+    of that subquery and of the CTEs and subqueries it reads rows from: by every one of them, or for
+    an ``EXISTS``, by those that can change whether it gives a row."""
+    _check_shaping(sql, shaping, not_shaping)
+
+
+PAID_PAYMENTS = 'with p as (select * from payments where amount > 0) '
+EVERY_PAYMENT = 'with p as (select * from payments) '
+JOINED = ' from orders o join p on p.order_id = o.id'
+COUNTING: list[tuple[str, dict[str, str], dict[str, str]]] = [
+    (
+        PAID_PAYMENTS + 'select count(*) filter (where o.amount > 1) as n' + JOINED,
+        {
+            '> 0': EVERY_PAYMENT + 'select count(*) filter (where o.amount > 1) as n' + JOINED,
+            'JOIN ON': PAID_PAYMENTS + 'select count(*) filter (where o.amount > 1) as n from orders o, p',
+        },
+        {},
+    ),
+    (
+        PAID_PAYMENTS + 'select count(*) over (partition by o.customer_id) as n' + JOINED,
+        {
+            '> 0': EVERY_PAYMENT + 'select count(*) over (partition by o.customer_id) as n' + JOINED,
+            'JOIN ON': PAID_PAYMENTS
+            + 'select count(*) over (partition by o.customer_id) as n from orders o, p',
+        },
+        {},
+    ),
+    (
+        PAID_PAYMENTS + 'select row_number() over (order by o.id) as n' + JOINED,
+        {
+            '> 0': EVERY_PAYMENT + 'select row_number() over (order by o.id) as n' + JOINED,
+            'JOIN ON': PAID_PAYMENTS + 'select row_number() over (order by o.id) as n from orders o, p',
+        },
+        {},
+    ),
+    (
+        PAID_PAYMENTS + 'select sum(o.amount) as n' + JOINED,
+        {
+            '> 0': EVERY_PAYMENT + 'select sum(o.amount) as n' + JOINED,
+            'JOIN ON': PAID_PAYMENTS + 'select sum(o.amount) as n from orders o, p',
+        },
+        {},
+    ),
+    (
+        # A left join keeps each order, and a filter folded into its ON decides how many times.
+        PAID_PAYMENTS + 'select sum(o.amount) as n from orders o left join p on p.order_id = o.id',
+        {
+            'LEFT JOIN ON': EVERY_PAYMENT
+            + 'select sum(o.amount) as n from orders o left join p on p.order_id = o.id'
+        },
+        {},
+    ),
+    (
+        # The largest amount is the same however many times an order is read.
+        PAID_PAYMENTS + 'select max(o.amount) as n from orders o left join p on p.order_id = o.id',
+        {},
+        {'LEFT JOIN ON': EVERY_PAYMENT + 'select max(o.amount) as n from orders o left join p on true'},
+    ),
+    (
+        PAID_PAYMENTS + 'select count(distinct o.id) as n from orders o left join p on p.order_id = o.id',
+        {},
+        {
+            'LEFT JOIN ON': EVERY_PAYMENT
+            + 'select count(distinct o.id) as n from orders o left join p on true'
+        },
+    ),
+    (
+        # A join to a query grouped by the key it is joined on reads each order once, whichever
+        # rows that query keeps.
+        'with p as (select order_id, sum(amount) as paid from payments where amount < 6 group by order_id) '
+        'select sum(o.amount) as n from orders o left join p on p.order_id = o.id',
+        {
+            'LEFT JOIN ON': 'with p as (select order_id, sum(amount) as paid from payments '
+            'where amount < 6 group by order_id) select sum(o.amount) as n from orders o left join p on true',
+            'GROUP BY': 'with p as (select order_id, amount as paid from payments where amount < 6) '
+            'select sum(o.amount) as n from orders o left join p on p.order_id = o.id',
+        },
+        {
+            '< 6': 'with p as (select order_id, sum(amount) as paid from payments where amount < 1 '
+            'group by order_id) select sum(o.amount) as n from orders o left join p on p.order_id = o.id'
+        },
+    ),
+    (
+        'with p as (select order_id, sum(amount) as paid from payments where amount < 6 group by order_id) '
+        'select count(*) as n from orders o left join p on p.order_id = o.id',
+        {
+            'LEFT JOIN ON': 'with p as (select order_id, sum(amount) as paid from payments '
+            'where amount < 6 group by order_id) select count(*) as n from orders o left join p on true',
+            'GROUP BY': 'with p as (select order_id, amount as paid from payments where amount < 6) '
+            'select count(*) as n from orders o left join p on p.order_id = o.id',
+        },
+        {
+            '< 6': 'with p as (select order_id, sum(amount) as paid from payments where amount < 1 '
+            'group by order_id) select count(*) as n from orders o left join p on p.order_id = o.id'
+        },
+    ),
+    (
+        # A filter on another reading of orders decides how many times each order is summed.
+        "select sum(a.amount) as n from orders a join orders b on a.customer_id = b.customer_id where b.status = 'paid'",
+        {
+            "'paid'": 'select sum(a.amount) as n from orders a join orders b on a.customer_id = b.customer_id',
+            'JOIN ON': "select sum(a.amount) as n from orders a, orders b where b.status = 'paid'",
+        },
+        {},
+    ),
+]
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping'), COUNTING)
+def test_a_value_that_counts_rows_is_shaped_by_the_rows_its_query_reads(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str]
+) -> None:
+    """An aggregate or window whose value follows how many times each row is read (``COUNT``,
+    ``SUM``, ``ROW_NUMBER``), unlike ``MAX`` or a ``COUNT(DISTINCT ...)``, is shaped like
+    ``COUNT(*)`` by the rows its query reads: by the conditions of a CTE or subquery joined to the
+    one it reads, which decide how many rows match. A left join to a query grouped by the key it
+    is joined on reads each row once, so that query's filters shape none of the values beside it."""
+    _check_shaping(sql, shaping, not_shaping)
+
+
+INNER_CASH = ' from orders o join c on c.order_id = o.id'
+LEFT_CASH = ' from orders o left join c on c.order_id = o.id'
+SPARED: list[tuple[str, dict[str, str], dict[str, str], str]] = [
+    # (as for COUNTING, and the key ``n`` is compared by, if any)
+    *(
+        (
+            CASH + f'select {value} as n' + INNER_CASH,
+            {
+                "'cash'": ANY_METHOD + f'select {value} as n' + INNER_CASH,
+                'JOIN ON': CASH + f'select {value} as n from orders o, c',
+            },
+            {},
+            '',
+        )
+        for value in (
+            'max(o.amount)',
+            'count(distinct o.amount)',
+            'dense_rank() over (order by o.amount)',
+            'first_value(o.amount) over (order by o.id)',
+            'arg_max(o.id, o.amount)',
+            'bool_and(o.amount < 2)',
+            'approx_count_distinct(o.amount)',
+        )
+    ),
+    *(
+        (
+            # Over a ROWS frame, an order read twice pushes another out of the frame.
+            CASH + f'select o.id, {value} over (order by o.id desc rows between 1 preceding and current row) '
+            'as n' + LEFT_CASH,
+            {
+                'LEFT JOIN ON': ANY_METHOD
+                + f'select o.id, {value} over (order by o.id desc rows between 1 preceding and current row) '
+                'as n' + LEFT_CASH
+            },
+            {},
+            'id',
+        )
+        for value in ('min(o.amount)', 'first_value(o.amount)')
+    ),
+    *(
+        (
+            # A RANGE or GROUPS frame holds an order read twice twice, and no other order.
+            CASH + f'select o.id, min(o.amount) over (order by o.id desc {frame} between 1 preceding and '
+            'current row) as n' + LEFT_CASH,
+            {},
+            {
+                'LEFT JOIN ON': ANY_METHOD
+                + f'select o.id, min(o.amount) over (order by o.id desc {frame} between 1 preceding and '
+                'current row) as n' + LEFT_CASH
+            },
+            'id',
+        )
+        for frame in ('range', 'groups')
+    ),
+    (
+        # A filter on the side of a left join that can find no row decides which orders are read.
+        CASH + 'select max(o.amount) as n' + LEFT_CASH + ' where c.id is not null',
+        {
+            'LEFT JOIN ON': ANY_METHOD + 'select max(o.amount) as n' + LEFT_CASH + ' where c.id is not null',
+            'IS NULL': CASH + 'select max(o.amount) as n' + LEFT_CASH,
+        },
+        {},
+        '',
+    ),
+    (
+        CASH + 'select max(o.amount) as n' + LEFT_CASH + ' group by c.method',
+        {
+            'LEFT JOIN ON': ANY_METHOD + 'select max(o.amount) as n' + LEFT_CASH + ' group by c.method',
+            'GROUP BY': CASH + 'select max(o.amount) as n' + LEFT_CASH,
+        },
+        {},
+        '',
+    ),
+    (
+        # DuckDB's PRODUCT, as SUM, follows how many times each order is read.
+        CASH + 'select product(o.amount) as n' + LEFT_CASH,
+        {'LEFT JOIN ON': ANY_METHOD + 'select product(o.amount) as n' + LEFT_CASH},
+        {},
+        '',
+    ),
+]
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping', 'key'), SPARED)
+def test_a_value_the_same_however_many_times_a_row_is_read_is_shaped_by_which_rows_are(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str], key: str
+) -> None:
+    """``MAX``, ``COUNT(DISTINCT ...)``, ``DENSE_RANK`` and the like give the same value however
+    many times each row is read, but not whichever rows are: an inner join and the filters of the
+    query it joins decide whether a row is read at all, and so does the ON of a left join where a
+    filter or the grouping reads the side that can find no row. Over a ROWS frame, how many times
+    matters too."""
+    _check_shaping(sql, shaping, not_shaping, key)
 
 
 def test_a_value_that_reads_columns_keeps_the_clauses_on_its_way() -> None:
@@ -2775,7 +3075,7 @@ def _joined(sql: str) -> tuple[list[tuple[Any, ...]], tuple[Any, ...]]:
     on the side of an outer join that may find no row."""
     connection = duckdb.connect()
     connection.execute(JOINED_ROWS)
-    rows = sorted(connection.execute(sql).fetchall(), key=repr)
+    rows = sorted(connection.execute(sql).fetchall())
     result = one(sql, schema=JOINED_TABLES)
     conditions = sorted(canonical_condition(c, 'duckdb') for c in result.conditions)
     return rows, (conditions, result.expressions, result.nullable)
