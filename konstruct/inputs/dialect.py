@@ -450,11 +450,14 @@ def _requirements(text: str) -> list[str]:
 
 
 def _toml(text: str) -> dict[str, Any]:
+    """The TOML ``text``, or nothing where it is not TOML Python reads: an integer of more digits
+    than ``int`` converts (``ValueError``), arrays or tables nested deeper than the stack
+    (``RecursionError``)."""
     import tomllib
 
     try:
         return tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
         return {}
 
 
