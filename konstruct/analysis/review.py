@@ -1061,6 +1061,12 @@ class Review:
                 )
             else:
                 found.append(f'{proposals} number{plural} Konstruct proposed could not be compared')
+        return [*found, *self._past()]
+
+    def _past(self) -> list[str]:
+        """The numbers computed past a model that could not be read, counted: those not checked,
+        then those whose rows alone were not."""
+        found = []
         whole = sum(1 for _, _, rows in self.past_unread if not rows)
         if whole:
             found.append(
@@ -1074,8 +1080,8 @@ class Review:
 
     def _past_unread(self) -> list[str]:
         """The numbers computed past a model that could not be read at one side, as the comment
-        lists them: by the models and the side, and by whether their rows alone were not checked,
-        each named up to :data:`LISTED`."""
+        lists them: one line counting them, then collapsed by the models and the side, and by
+        whether their rows alone were not checked, each named up to :data:`LISTED`."""
         groups: dict[tuple[str, bool], list[str]] = {}
         for name, sides, rows in self.past_unread:
             groups.setdefault((sides, rows), []).append(name)
@@ -1093,8 +1099,17 @@ class Review:
                 else f'{numbers} computed from {prose(sides)}, which could not be read, '
                 f'{"were" if count != 1 else "was"} not checked'
             )
-            lines.append(f'- **Not checked:** {said}: {listed}.')
-        return lines
+            lines.append(f'- {said[:1].upper()}{said[1:]}: {listed}.')
+        return [
+            f'**Not checked:** {"; ".join(self._past())}.',
+            '',
+            '<details><summary>The numbers not checked, by the models that could not be read</summary>',
+            '',
+            *lines,
+            '',
+            '</details>',
+            '',
+        ]
 
     def _rows(self) -> str:
         """The models whose row logic changed, as the first line says it: what changed, where it
@@ -1138,7 +1153,8 @@ class Review:
         """The review as markdown, for a pull request comment: one line when there is nothing for
         a reviewer; else first the numbers the project declares, most consequential first, then
         collapsed the numbers Konstruct proposes from the SQL that may change meaning, one line
-        each."""
+        each; and last, counted in one line and collapsed beneath it, the numbers computed past a
+        model that could not be read."""
         detail = self.diff.summary() if self.diff is not None else ''
         if self.quiet:
             listed = _listed(self.diff) if self.diff is not None else ''
@@ -1196,10 +1212,6 @@ class Review:
             ]
             lines += [f'- {self._short(c)}' for c in unmoved]
             lines += ['', '</details>', '']
-        # After the declared numbers, so that many numbers computed past a model that could not be
-        # read leave them in a comment cut to its length.
-        if self.past_unread:
-            lines += [*self._past_unread(), '']
         possible = [c for c in self.changes if not c.declared and all(c is not u for u in unmoved)]
         if possible:
             lines += self._possible(possible, bool(declared), max(LISTED - len(shown), 0))
@@ -1210,6 +1222,10 @@ class Review:
                 '',
             ]
             lines += [*engineers, '', '</details>', '']
+        # Last, after every number that changes and the engineers' details, so that a comment cut
+        # to its length drops the numbers that were not checked before any that change.
+        if self.past_unread:
+            lines += self._past_unread()
         if self.warehouse:
             ran = f'the data effect ran on {prose(self.warehouse)}, read only'
         else:
