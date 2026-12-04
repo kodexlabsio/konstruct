@@ -32,7 +32,7 @@ from sqlglot.dialects.dialect import Dialect
 
 from konstruct.core import jsonio
 from konstruct.core.graph import RELATION_KINDS, Graph, Node, reading_key, split_reading
-from konstruct.core.sql import PARSE_ERRORS, needs_quotes
+from konstruct.core.sql import PARSE_ERRORS, UNRESOLVED, needs_quotes
 
 if TYPE_CHECKING:
     from konstruct.interfaces.layout import Style
@@ -48,6 +48,20 @@ _TERM_LISTS = {
 # that makes rows, or a sample of them.
 _LITERAL_CLAUSES = ('UNION', 'INTERSECT', 'EXCEPT', 'LIMIT', 'OFFSET', 'ROWS FROM', 'SAMPLE')
 _QUALIFIED_COLUMN = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){1,3}')
+
+
+def recorded(column: Node) -> str | None:
+    """The expression the build recorded for ``column``: None where it recorded none, or one that
+    reaches no column (:data:`~konstruct.core.sql.UNRESOLVED`), which says nothing of the column."""
+    expression = column.attrs.get('expression')
+    return expression if isinstance(expression, str) and expression != UNRESOLVED else None
+
+
+def _partial(graph: Graph, column: Node) -> bool:
+    """Whether ``column``'s relation is one whose SQL Konstruct could not follow in full (its
+    ``partial_lineage``): a column of it with no expression is a gap, not a source."""
+    owner = graph.parent_of(column)
+    return owner is not None and bool(owner.attrs.get('partial_lineage'))
 
 
 @functools.lru_cache(maxsize=16)
@@ -761,10 +775,14 @@ class Explainer:
             found = self.compose_text(builder, depth + 1)
             self.writing.discard(node.id)
             return self._keep_text(node, depth, found)
-        expression = node.attrs.get('expression')
+        expression = recorded(node)
         upstream = composed_from(graph, node)
-        if not isinstance(expression, str):
-            leaf = _Text(None, frozenset() if upstream else frozenset({node.id}), not upstream)
+        if expression is None:
+            leaf = _Text(
+                None,
+                frozenset() if upstream else frozenset({node.id}),
+                not upstream and not _partial(graph, node),
+            )
             self.texts[node.id] = leaf
             return leaf
         parsed = self.namer.parse(expression)
@@ -936,10 +954,14 @@ class Explainer:
             found = self.compose(builder, depth + 1)
             self.active.discard(node.id)
             return self._keep(node, depth, found)
-        expression = node.attrs.get('expression')
+        expression = recorded(node)
         upstream = composed_from(graph, node)
-        if not isinstance(expression, str):
-            leaf = _Composed(None, frozenset() if upstream else frozenset({node.id}), not upstream)
+        if expression is None:
+            leaf = _Composed(
+                None,
+                frozenset() if upstream else frozenset({node.id}),
+                not upstream and not _partial(graph, node),
+            )
             self.memo[node.id] = leaf
             return leaf
         parsed = self.namer.parse(expression)
@@ -1144,7 +1166,7 @@ class Explainer:
         steps = []
         while queue:
             node = queue.pop(0)
-            expression = node.attrs.get('expression')
+            expression = recorded(node)
             owner = graph.parent_of(node)
             edges = graph.out_edges(node.id, 'derived_from')
             steps.append(
@@ -1168,18 +1190,18 @@ class Explainer:
 
     def explain(self, column: Node) -> Explanation:
         """The formula behind ``column`` and how it composes down to sources (see :func:`explain`)."""
-        raw = column.attrs.get('expression')
+        raw = recorded(column)
         result = Explanation(
             column=column.id,
             label=self.graph.label(column),
             data_type=column.data_type,
             description=column.description,
-            expression=self.namer.text(raw) if isinstance(raw, str) else None,
+            expression=self.namer.text(raw) if raw is not None else None,
             composed=None,
             terms=self.terms(column),
             documented_only=bool(column.attrs.get('documented_only')),
         )
-        if not isinstance(raw, str):
+        if raw is None:
             owner = self.graph.parent_of(column)
             if owner is not None and not result.documented_only:
                 reason, warning = owner.attrs.get('partial_lineage'), owner.attrs.get('lineage_warning')
@@ -1187,6 +1209,8 @@ class Explainer:
                 result.lineage_warning = (
                     warning if result.partial_lineage and isinstance(warning, str) else None
                 )
+                # The lineage stops at a column its SQL builds from what Konstruct could not follow.
+                result.complete = not result.partial_lineage
             return result
         composed = self.compose(column)
         result.composed = self.composed_text(column)
@@ -1279,7 +1303,7 @@ class Explainer:
             else ''
         )
         for node in self.graph.nodes.values():
-            if node.kind == 'column' and isinstance(node.attrs.get('expression'), str):
+            if node.kind == 'column' and recorded(node) is not None:
                 if len(columns) >= limit:
                     continue
                 if cache is None:

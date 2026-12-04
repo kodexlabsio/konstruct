@@ -28,7 +28,9 @@ from konstruct.core.sql import (
     PARTIAL_COLUMNS,
     PLACEHOLDER,
     STAR_UNKNOWN,
+    UNNAMED,
     UNPARSED,
+    UNRESOLVED,
     StatementLineage,
     analyse,
     dialect_for,
@@ -75,7 +77,7 @@ log = logging.getLogger(__name__)
 progress = logging.getLogger('konstruct.progress')
 """Counts within a stage (``12 of 40 models``), for the CLI's spinner; quieter than ``log``."""
 
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 BUILTIN_COUNTS = frozenset(
     {
@@ -721,16 +723,16 @@ class Builder:
         if target is None:
             return
         # Why the relation's columns may be more than the lineage follows: its SQL could not be
-        # analysed, renders a macro the sandbox did not know in its select list (which may build
-        # any columns, as a star does), or selects * from relations whose columns are unknown,
-        # with what says so, for explain to give.
+        # analysed, selects a macro the sandbox did not know with no name (which may build any
+        # columns, as a star does) where a column it builds is unnamed or reaches no column, or
+        # selects * from relations whose columns are unknown, with what says so, for explain to give.
         failed = [e for e in statement.errors if statement.kind == 'unparsed' or e.startswith(LINEAGE_FAILED)]
-        macro = [
-            placeholder
+        open_ended = any(
+            (UNNAMED.fullmatch(name) and _UNRENDERED.search(statement.expressions.get(name) or ''))
+            or statement.expressions.get(name) == UNRESOLVED
             for name in statement.columns
-            if _UNNAMED.fullmatch(name)
-            and _UNRENDERED.search(placeholder := statement.expressions.get(name) or '')
-        ]
+        )
+        macro = statement.macros if open_ended else []
         star = [e for e in statement.errors if e.startswith(STAR_UNKNOWN)]
         if failed or statement.kind == 'unparsed':
             target.attrs['partial_lineage'] = 'failed'
@@ -738,8 +740,8 @@ class Builder:
         elif (macro or star) and 'partial_lineage' not in target.attrs:
             target.attrs['partial_lineage'] = 'macro' if macro else 'star'
             target.attrs['lineage_warning'] = (
-                f'The select list holds {macro[0]} in place of a macro Konstruct does not know, which may '
-                'build columns the SQL does not name'
+                f'A select list of the SQL holds {macro[0]} in place of a macro Konstruct does not know, '
+                'which may build columns the SQL does not name'
                 if macro
                 else star[0]
             )
@@ -1626,7 +1628,7 @@ class Builder:
             return
         for name in statement.columns:
             expression = statement.expressions.get(name) or ''
-            if _UNNAMED.fullmatch(name) or _UNRENDERED.search(expression) or expression.endswith('*'):
+            if UNNAMED.fullmatch(name) or _UNRENDERED.search(expression) or expression.endswith('*'):
                 return
         built = {c.id for name in statement.columns if (c := self.graph.column(node.id, name)) is not None}
         for column in self.graph.columns_of(node.id):
@@ -2983,8 +2985,6 @@ class Builder:
 WRITES_ALL = ('select', 'create_table', 'create_view')
 """The kinds of statement whose output columns are all the relation they write has."""
 
-_UNNAMED = re.compile(r'_col_\d+')
-"""The name sqlglot gives a selected expression the SQL leaves unnamed."""
 _UNRENDERED = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
 """The placeholder the sandbox renders a macro it does not know as."""
 

@@ -23,6 +23,7 @@ from konstruct.core.sql import (
     DIALECTS,
     LINEAGE_FAILED,
     PARSE_ERRORS,
+    UNRESOLVED,
     ColumnSource,
     StatementLineage,
     analyse,
@@ -98,6 +99,22 @@ def test_ctes_chain_back_to_physical_columns() -> None:
         'order_id': [src(ORDERS, 'id')],
         'total': [src(ORDERS, 'amount', 'transformed')],
     }
+
+
+def test_a_macro_with_no_name_in_a_cte_is_recorded_and_the_columns_it_stands_for_reach_none() -> None:
+    """A macro the sandbox did not know, unnamed in a CTE, may stand for the columns the final
+    query names from it: the statement records it, and those columns reach no column."""
+    sql = """
+    with base as (select * from orders),
+    fields as (select konstruct_macro(id, /* the columns */ 'list') from base),
+    final as (select order_id, amount as total, konstruct_macro(id) as named from fields)
+    select * from final
+    """
+    result = one(sql)
+    assert result.macros == ["KONSTRUCT_MACRO(base.id, 'list')"]
+    assert result.expressions['order_id'] == result.expressions['total'] == UNRESOLVED
+    assert StatementLineage.from_dict(result.to_dict()).macros == result.macros
+    assert one('select konstruct_macro(id) as named, id from orders').macros == []
 
 
 def test_joins_resolve_each_column_to_its_own_table() -> None:
