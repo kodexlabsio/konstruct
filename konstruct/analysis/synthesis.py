@@ -49,6 +49,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -432,14 +433,14 @@ def _literal(node: exp.Expr) -> Any:
 
 def _usage(
     trees: Sequence[exp.Expr],
-) -> tuple[dict[str, Counter[str]], dict[str, list[Any]], dict[str, set[str]], set[str]]:
+) -> tuple[dict[str, Counter[str]], dict[str, list[Any]], dict[str, set[str]], set[tuple[str, str]]]:
     """How the SQL uses each column name: type hints, the constants it is compared with, the names
     it is renamed to (``x AS y``) and the names compared for equality with another column (a join
     key)."""
     hints: dict[str, Counter[str]] = {}
     literals: dict[str, list[Any]] = {}
     renamed: dict[str, set[str]] = {}
-    keys: set[str] = set()
+    keys: set[tuple[str, str]] = set()
 
     def hint(name: str, kind: str, weight: int = 1) -> None:
         hints.setdefault(name, Counter())[kind] += weight
@@ -491,8 +492,7 @@ def _usage(
                 other = parent.expression if parent.this is column else parent.this
                 value = _literal(other)
                 if isinstance(other, exp.Column) and isinstance(parent, exp.EQ):
-                    keys.add(name)
-                    keys.add(other.name.lower())
+                    keys.add((name, other.name.lower()))
                 if isinstance(value, bool):
                     hint(name, BOOLEAN, 3)
                 elif isinstance(value, (int, float)):
@@ -766,8 +766,13 @@ def _differences(
 
 
 def _rounded(value: Any) -> Any:
-    if isinstance(value, float) and value == value and abs(value) != float('inf'):
-        return ('double', round(value, 9))
+    """``value`` as a key equal for the same number however it is held (an integer, a double, a
+    decimal), to the ninth decimal place, so arithmetic in doubles that rounds in the last place
+    is no difference."""
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        number = float(value)
+        if number == number and abs(number) != float('inf'):
+            return ('double', round(number, 9))
     return _value(value)
 
 
@@ -1066,7 +1071,8 @@ def synthesise_queries(
     for table, given in (tables or {}).items():
         for name, kind in given.items():
             columns.setdefault(table, {}).setdefault(name.lower(), _Column(name.lower())).type = kind.upper()
-    hints, literals, renamed, keys = _usage(trees)
+    hints, literals, renamed, pairs = _usage(trees)
+    keys = {name for pair in pairs for name in pair}
 
     # A name's uses count for the names it was renamed from, as far back as the source.
     def back(name: str, seen: frozenset[str] = frozenset()) -> set[str]:
@@ -1091,6 +1097,7 @@ def synthesise_queries(
                 column.type = known or (
                     column.hints.most_common(1)[0][0] if column.hints else _by_name(column.name)
                 )
+    _join_types(columns, pairs, back, types or {})
     result.notes += _repair(columns, [t.sql(dialect='duckdb') for t in trees])
     result.tables = {t: {c.name: c.type for c in cs.values()} for t, cs in columns.items()}
     try:
@@ -1217,6 +1224,58 @@ def _example(
     return Example(tables, shown_key, _plain(before), _plain(after))
 
 
+def _join_types(
+    columns: Mapping[str, Mapping[str, _Column]],
+    pairs: Iterable[tuple[str, str]],
+    back: Callable[[str], set[str]],
+    known: Mapping[str, Mapping[str, str]],
+) -> None:
+    """Give the source columns a join compares for equality one type, so their values can meet:
+    a type known from a seed file first, else one the SQL hints at, else the first."""
+    names = {(t, c.name): back(c.name) for t, cs in columns.items() for c in cs.values()}
+    group = {k: k for k in names}
+
+    def find(k: tuple[str, str]) -> tuple[str, str]:
+        while group[k] != k:
+            group[k] = group[group[k]]
+            k = group[k]
+        return k
+
+    for a, b in pairs:
+        left = [k for k, n in names.items() if a in n]
+        right = [k for k, n in names.items() if b in n]
+        for x in left:
+            for y in right:
+                if x[0] != y[0]:
+                    group[find(x)] = find(y)
+    classes: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for k in names:
+        classes.setdefault(find(k), []).append(k)
+    for members in classes.values():
+        if len(members) < 2:
+            continue
+        found = [columns[t][c] for t, c in members]
+        chosen = next(
+            (known[t][c] for t, c in members if c in known.get(t, {})),
+            next((col.type for col in found if col.hints), found[0].type),
+        )
+        for t, c in members:
+            if c not in known.get(t, {}):
+                columns[t][c].type = chosen
+            columns[t][c].key = True
+
+
+def _blamed(error: str) -> str:
+    """The part of the SQL a DuckDB error points at with its carets, with a few characters either
+    side, or the whole error where it points at none."""
+    lines = error.splitlines()
+    for index, line in enumerate(lines[:-1]):
+        marks = [i for i, c in enumerate(lines[index + 1]) if c == '^']
+        if line.startswith('LINE ') and marks:
+            return line[max(marks[0] - 8, 0) : marks[-1] + 8]
+    return error
+
+
 def _repair(columns: Mapping[str, dict[str, _Column]], queries: Sequence[str]) -> list[str]:
     """Change the types guessed for the source columns until both queries bind on empty tables:
     a column the error names first, then any, each to the other types in turn."""
@@ -1239,12 +1298,13 @@ def _repair(columns: Mapping[str, dict[str, _Column]], queries: Sequence[str]) -
 
     current = error()
     attempts = 0
-    while current is not None and attempts < 60:
+    while current is not None and attempts < 120:
+        blamed = _blamed(current)
         mentioned = [
             c
             for cs in columns.values()
             for c in cs.values()
-            if re.search(rf'\b{re.escape(c.name)}\b', current)
+            if re.search(rf'\b{re.escape(c.name)}\b', blamed, re.IGNORECASE)
         ]
         others = [c for cs in columns.values() for c in cs.values() if c not in mentioned]
         progressed = False
@@ -1260,7 +1320,7 @@ def _repair(columns: Mapping[str, dict[str, _Column]], queries: Sequence[str]) -
                     current, progressed = found, True
                     break
                 column.type = original
-            if progressed or attempts >= 60:
+            if progressed or attempts >= 120:
                 break
         if not progressed:
             break
@@ -1490,6 +1550,11 @@ def _compose(
             if not pending:
                 break
         assert tree is not None
+        # Python's None where Jinja rendered a value it did not have reads as a column named None.
+        if any(c.name == 'None' and not c.table for c in tree.find_all(exp.Column)):
+            raise LookupError(
+                f'{graph.label(model)} renders None at the {side} where a dbt var or call has no value here'
+            )
         tree = _safe_calls(tree)
         index = {f'__kp_src{i}': key for key, i in composer.sources.items()}
         for table in list(tree.find_all(exp.Table)):
