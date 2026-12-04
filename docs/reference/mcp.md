@@ -60,7 +60,7 @@ Each prompt is the workflow of one of the [skills](../guide/agents.md#the-skills
 
 | Resource | Type | What it holds |
 |----------|------|---------------|
-| konstruct://report | `text/markdown` | `REPORT.md`: inputs and counts, the most used columns, business terms, orphans, untested models, columns with no lineage and warnings |
+| konstruct://report | `text/markdown` | `REPORT.md`: the findings to look at first, inputs and counts, the most used columns, business terms, orphans, untested models, columns with no lineage, documented columns missing from the warehouse (when one was read) and warnings |
 | konstruct://ontology | `application/yaml` | The ontology as `ontology.yml`: entities and keys, measures with their formulas composed to source, relationships and broken rules |
 | konstruct://brief | `text/markdown` | `BRIEF.md`: the project's business terms, each with the SQL that computes it, its required filters, grain and unit, the columns that hold it and those that must not be used for it |
 | konstruct://summary | `application/json` | What the graph holds: its inputs, nodes and edges by kind, lineage coverage and warnings, as `konstruct build --json` reports them, and the inputs changed since the build |
