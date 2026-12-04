@@ -1370,6 +1370,9 @@ def test_a_model_whose_enabled_needs_a_var_given_is_kept_without_it(
         ("{{ config(post_hook='{{ expose(chains = \\'[\"a\"]\\') }}') }}\n", True),
         # An enabled after such a string is the call's own.
         ('{{ config(post_hook="{{ no_such_macro() }}", enabled=false) }}\n', False),
+        # A config() in the string of another call, or of a statement, is text, not a call.
+        ('{{ config(post_hook="{{ config(enabled=false) }}") }}\n', True),
+        ('{% set note = "{{ config(enabled=false) }}" %}\n', True),
     ],
 )
 def test_a_template_in_a_config_string_does_not_end_the_call(
@@ -1389,6 +1392,41 @@ def test_a_template_in_a_config_string_does_not_end_the_call(
     nodes = files_manifest(project, list, unsure=kept)['nodes']
     assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
     assert kept == []
+
+
+@pytest.mark.parametrize(
+    'unit',
+    [
+        # Each call opens a string that the next one's escaped quote closes and reopens.
+        "{{ config('\\'",
+        '{{ config(materialized="table",\n',
+        '{% if x %}{{ config(materialized="table") }}{# a comment #}',
+        '{% x {{ {# ',
+    ],
+)
+def test_config_calls_are_read_in_time_linear_in_the_text(unit: str) -> None:
+    """Reading the config() calls of a file reads it once: each call, comment, raw block and tag
+    is read from where the one before it ends, however many of them do not close. Across eight
+    times the text, linear is 8 and quadratic 64: the bound sits between them."""
+    import time
+
+    from konstruct.inputs.dbt_commit import _config_calls
+
+    def best(copies: int) -> float:
+        timings = []
+        for _ in range(3):
+            began = time.process_time()
+            _config_calls(unit * copies)
+            timings.append(time.process_time() - began)
+        return min(timings)
+
+    # The smaller text is made large enough to take 20 ms, so that its reading is a measurement
+    # rather than noise.
+    copies = 1_000
+    while copies < 256_000 and best(copies) < 0.02:
+        copies *= 2
+    small, large = best(copies), best(8 * copies)
+    assert large < 24 * small, (unit, copies, small, large)
 
 
 def test_a_var_given_as_a_template_is_not_known(tmp_path: Path) -> None:
