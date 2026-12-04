@@ -754,3 +754,30 @@ fn a_render_says_when_it_stood_in_for_what_it_does_not_know() {
     assert!(guesses(&unnamed, "{{ adapter.type() == 'duckdb' }}") > 0);
     assert_eq!(guesses(&unnamed, "{{ target.name }}"), 0);
 }
+
+#[test]
+fn a_render_says_which_relations_it_asked_the_warehouse_for_the_columns_of() {
+    // No warehouse answers adapter.get_columns_in_relation here, so what a template builds from
+    // the columns (Fivetran's staging models write a NULL for each one it does not find) is not
+    // what dbt builds: the render names the relations it asked for, in a macro too, once each.
+    let own = "{% macro fill(relation) %}{% set found = adapter.get_columns_in_relation(relation) %}\
+               {% for c in found %}{{ c.name }}{% endfor %}null{% endmacro %}";
+    let shop = renderer(own, &[]);
+    let asked = |sql: &str| shop.render_asking(sql).unwrap().1;
+    assert_eq!(
+        asked(
+            "select {{ fill(ref('orders')) }}, {{ fill(ref('orders')) }} from {{ ref('orders') }}"
+        ),
+        vec!["\"db\".\"main\".\"orders\"".to_string()]
+    );
+    assert_eq!(
+        asked("{{ adapter.get_columns_in_relation(relation=source('app', 'events')) }}"),
+        vec!["\"db\".\"raw\".\"events\"".to_string()]
+    );
+    assert!(asked("select id from {{ ref('orders') }}").is_empty());
+    // The text is what it was before the call was noted.
+    assert_eq!(
+        shop.render_asking("{{ fill(ref('orders')) }}").unwrap().0,
+        shop.render("{{ fill(ref('orders')) }}").unwrap()
+    );
+}
