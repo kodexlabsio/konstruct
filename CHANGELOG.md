@@ -1,3 +1,11 @@
+## v0.13.49 (2026-12-04)
+
+### Fix
+
+- **cli**: Read the graph a repository's build wrote from a directory with nothing to build
+- **cli**: Refuse to write konstruct.lock where a removed clone of a repository was
+- **lineage**: Leave unknown every column built from a NULL a template wrote for a missing column
+
 ## v0.13.48 (2026-12-04)
 
 ### Fix
