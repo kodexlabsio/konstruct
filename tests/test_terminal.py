@@ -361,7 +361,12 @@ def test_a_mistyped_command_is_corrected_whether_python_quotes_the_choices(
     assert capsys.readouterr().err.splitlines()[1] == '  did you mean impact?'
 
 
-def test_help_groups_the_commands_and_each_command_has_examples(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_groups_the_commands_and_each_command_has_examples(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # main() sets the style help is drawn in for the stream it writes to, so a test before this one
+    # that ran main() on a terminal would leave help coloured; the help here is drawn plain.
+    monkeypatch.setattr(cli, '_help_style', Style())
     help_text = cli.parser().format_help()
     for title, names in cli.GROUPS:
         assert f'\n{title}\n' in help_text
