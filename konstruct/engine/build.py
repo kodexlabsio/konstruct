@@ -317,7 +317,7 @@ class Builder:
 
     # Shared helpers
 
-    def watch(self, *paths: Path, found: Found | None = None) -> None:
+    def watch(self, *paths: Path, found: Found | None = None, repository: Path | None = None) -> None:
         """Note inputs the build is about to read, files or directories, and each file in them as
         it is now. Called just before a path is read, so a change after that (an editor saving
         the file while the build runs, or a file caught half-written) is one the graph does not
@@ -335,10 +335,12 @@ class Builder:
         While the project is untrusted, a path that leads outside it (through a symbolic link, or
         named outright) is not watched: walking it would record the names, sizes and times of
         files elsewhere on the machine in graph.json. A trusted project watches the files outside
-        it that it reads, such as a package installed as a link."""
+        it that it reads, such as a package installed as a link. ``repository`` is the top of the
+        repository the paths are read from, where they may lead outside the project (a dbt
+        project's macro paths): one in it is watched."""
         root = None if self.config.trusted else self.config.root.resolve()
         for path in paths:
-            if root is not None and not within(path, root):
+            if root is not None and not within(path, root) and not (repository and within(path, repository)):
                 continue
             if path.is_dir():
                 name = self.rel_path(path)
@@ -961,7 +963,7 @@ class Builder:
             self.watch_read(project.root / 'dbt_project.yml', project.found)
             for warning in project.warnings:
                 self.graph.warn(warning)
-            self.watch(*project.source_paths)
+            self.watch(*project.source_paths, repository=project.repository_root)
             self.watch(*repository_profiles(self.config, [project]))
             packages = project.root / 'dbt_packages'
             if packages.is_dir():

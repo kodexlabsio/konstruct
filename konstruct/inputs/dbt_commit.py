@@ -984,7 +984,7 @@ class _TemplateRenderer:
                 {'metadata': {'project_name': self.project.name}},
                 macro_paths=self.project.macro_paths,
                 adapter_type=self.adapter,
-                keep=self.keep,
+                keep=dbt.macro_keep(self.project, self.keep),
                 target_name=self.target,
                 packages=self.packages,
                 vars=self.vars,
