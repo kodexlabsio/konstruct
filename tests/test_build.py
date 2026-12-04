@@ -550,6 +550,93 @@ def test_dbt_project_without_artefacts_or_dbt(tmp_path: Path, monkeypatch: pytes
     }
 
 
+# fivetran_utils.fill_staging_columns, as the project's own macro: a NULL of its type for each
+# column the relation lacks, which is every column when the warehouse gives none.
+FILL_STAGING = """\
+{% macro fill_staging_columns(source_columns, staging_columns) -%}
+{%- set names = source_columns|map(attribute='name')|list -%}
+{%- for column in staging_columns %}
+    {% if column.name in names %}{{ column.name }}{% else %}{{ column.null }}{% endif %}
+    as {{ column.name }}{% if not loop.last %},{% endif %}
+{%- endfor %}
+{%- endmacro %}
+"""
+FILLED_STAGING = """\
+with fields as (
+    select
+        {{
+            fill_staging_columns(
+                source_columns=adapter.get_columns_in_relation(source('raw', 'accounts')),
+                staging_columns=[
+                    {'name': 'id', 'null': 'cast(null as varchar(255))'},
+                    {'name': 'amount', 'null': 'cast(null as decimal(28, 6))'},
+                    {'name': 'synced', 'null': 'cast(null as ' ~ dbt.type_timestamp() ~ ')'},
+                    {'name': 'note', 'null': 'null::text'},
+                    {'name': 'tags', 'null': 'cast((null) as text[])'},
+                    {'name': 'deleted', 'null': 'try_cast(cast(null as int) as boolean)'},
+                    {'name': 'first_name', 'null': 'cast(null as text)'},
+                    {'name': 'last_name', 'null': 'null'},
+                    {'name': 'middle_name', 'null': '(null)'},
+                ]
+            )
+        }}
+    from {{ source('raw', 'accounts') }}
+)
+select
+    id,
+    amount,
+    cast(synced as timestamp) as synced,
+    note,
+    tags,
+    coalesce(deleted, false) as deleted,
+    trim(first_name || ' ' || last_name) as full_name,
+    middle_name,
+    'raw' as source_relation,
+    coalesce(null, 5) as fallback,
+    'x' is null as checked,
+    case when true then 1 else null end as chosen,
+    cast(null as int) + 1 as summed
+from fields
+"""
+
+
+def test_no_null_a_template_wrote_for_a_column_it_could_not_find_is_a_known_expression(
+    tmp_path: Path,
+) -> None:
+    """A template that asks the warehouse for a relation's columns gets none from the sandbox, so
+    Fivetran's fill_staging_columns writes a NULL of each column's type, in whatever shape the
+    type and the dialect give it: a column built from those NULLs, through casts and parentheses,
+    or a coalesce, trim or concatenation of them, has no expression, as its value is unknown,
+    while a constant the SQL writes keeps its own, NULL in it or not."""
+    (tmp_path / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'fill.sql').write_text(FILL_STAGING)
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'models' / 'sources.yml').write_text(
+        'version: 2\nsources:\n  - name: raw\n    tables: [{name: accounts}]\n'
+    )
+    (tmp_path / 'models' / 'stg_accounts.sql').write_text(FILLED_STAGING)
+    config = load_config(tmp_path)
+    config.run_dbt = False
+    graph = build(config).graph
+    staging = graph.nodes['model.shop.stg_accounts']
+    assert staging.attrs['partial_lineage'] == 'columns_unknown'
+    expressions = {
+        name: graph.nodes[f'model.shop.stg_accounts#{name}'].attrs.get('expression')
+        for name in (
+            *('id', 'amount', 'synced', 'note', 'tags', 'deleted', 'full_name', 'middle_name'),
+            *('source_relation', 'fallback', 'checked', 'chosen', 'summed'),
+        )
+    }
+    assert expressions == dict.fromkeys(expressions, None) | {
+        'source_relation': "'raw'",
+        'fallback': 'COALESCE(NULL, 5)',
+        'checked': "'x' IS NULL",
+        'chosen': 'CASE WHEN TRUE THEN 1 ELSE NULL END',
+        'summed': 'CAST(NULL AS INT) + 1',
+    }
+
+
 def test_a_seed_header_lists_all_its_columns_without_a_catalog(tmp_path: Path) -> None:
     """With no catalog, a seed's CSV header is every column it has, so ``select *`` over it, and
     over the models reading it, expands to known columns, and lifetime value composes down to the
