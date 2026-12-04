@@ -345,14 +345,12 @@ def profile_target(
     expand: Callable[[Path], bool] | None = None,
 ) -> ProfileTarget | None:
     """The target of the project's dbt profile, the one reader of it: from the first profiles.yml
-    (:func:`profile_paths`) whose profile has the chosen target, else the first that has the
-    profile. The target is ``configured`` (``[dbt] target``), else ``DBT_TARGET``, else the
-    profile's ``target``, else :data:`DBT_DEFAULT_TARGET`. ``expand`` says of each file whether
+    (:func:`profile_paths`) that has the profile, as dbt reads them. The target is ``configured``
+    (``[dbt] target``), else ``DBT_TARGET``, else the profile's ``target``, else :data:`DBT_DEFAULT_TARGET`. ``expand`` says of each file whether
     its ``env_var()`` calls may read the environment (by default none may): an unexpanded value
     is kept as written, and a target's name written as a template names none."""
     if not project.profile:
         return None
-    first = None
     for path in profile_paths(project):
         if path not in project.profiles:
             project.profiles[path] = _profiles(path)
@@ -377,10 +375,8 @@ def profile_target(
             None if output is None else {k: render_profile_value(v, expanded) for k, v in output.items()},
             outputs,
         )
-        if found.output is not None:
-            return found
-        first = first or found
-    return first
+        return found
+    return None
 
 
 def _templated(value: str) -> bool:
