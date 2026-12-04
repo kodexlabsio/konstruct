@@ -821,6 +821,26 @@ def test_a_macro_in_a_cte_that_leaves_columns_unresolved_is_a_gap(tmp_path: Path
     assert 'No expression recorded: the SQL that builds it renders a macro Konstruct does not know.' in text
 
 
+def test_the_warning_of_a_macro_konstruct_does_not_know_names_it(tmp_path: Path) -> None:
+    """The placeholder a macro Konstruct does not know is rendered as has no name: the warning, and
+    so explain, names the macro the model's file calls of a package Konstruct does not know, and
+    not dbt's own objects nor the project's macros."""
+    project = fivetran_project(tmp_path)
+    warning = project.graph.nodes['model.shop.stg_accounts'].attrs['lineage_warning']
+    assert warning.startswith('A select list of the SQL holds KONSTRUCT_MACRO(')
+    assert warning.endswith(
+        ' in place of fivetran_utils.fill_staging_columns, a macro Konstruct does not know, which may '
+        'build columns the SQL does not name'
+    )
+    assert 'fivetran_utils.fill_staging_columns' in str(project.explain('stg_accounts.account_id'))
+    (tmp_path / 'models' / 'stg_accounts.sql').write_text(
+        FIVETRAN_STAGING.replace('fivetran_utils.fill_staging_columns', 'shop.fill_staging_columns')
+    )
+    project.build()
+    warning = project.graph.nodes['model.shop.stg_accounts'].attrs['lineage_warning']
+    assert ' in place of a macro Konstruct does not know, ' in warning
+
+
 def test_a_gap_below_sql_that_could_not_be_analysed_says_when_the_packages_are_not_installed(
     tmp_path: Path,
 ) -> None:

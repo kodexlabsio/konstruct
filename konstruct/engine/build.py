@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import logging
 import os
@@ -709,8 +710,10 @@ class Builder:
         origin: str,
         label: str,
         via: str | None = None,
+        macros: Callable[[], list[str]] | None = None,
     ) -> None:
-        """Turn one statement's lineage into feeds and derived_from edges."""
+        """Turn one statement's lineage into feeds and derived_from edges. ``macros`` gives the
+        names of the macros the SQL may hold the placeholder of (:func:`dbt.unknown_macros`)."""
         attrs: dict[str, Any] = {'origin': origin}
         if via:
             attrs['via'] = via
@@ -740,10 +743,7 @@ class Builder:
         elif (macro or star) and 'partial_lineage' not in target.attrs:
             target.attrs['partial_lineage'] = 'macro' if macro else 'star'
             target.attrs['lineage_warning'] = (
-                f'A select list of the SQL holds {macro[0]} in place of a macro Konstruct does not know, '
-                'which may build columns the SQL does not name'
-                if macro
-                else star[0]
+                _macro_warning(macro[0], macros() if macros else []) if macro else star[0]
             )
 
         def record(edge: Edge | None) -> None:
@@ -1606,7 +1606,13 @@ class Builder:
                                 else e
                                 for e in statement.errors
                             ]
-                        self.apply(statement, target=node, origin='dbt', label=f'dbt model {node.name}')
+                        self.apply(
+                            statement,
+                            target=node,
+                            origin='dbt',
+                            label=f'dbt model {node.name}',
+                            macros=functools.partial(self.unknown_macros, node, loaded),
+                        )
                         self.documented_only(node, statement, loaded)
                     applied.add(model.node_id)
                     count += 1
@@ -1615,6 +1621,19 @@ class Builder:
             # Also when the build fails, so no worker outlives it.
             self.workers.close()
         self.inputs['dbt_models'] = count
+
+    def unknown_macros(self, node: Node, loaded: dbt.DbtLoad) -> list[str]:
+        """The macros of packages Konstruct does not know that the file of the model ``node``
+        calls (:func:`dbt.unknown_macros`), read only from a regular file inside the project."""
+        root = self.config.root.resolve()
+        path = (root / node.path).resolve() if node.path else None
+        if path is None or not path.is_relative_to(root) or not path.is_file():
+            return []
+        try:
+            template = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            return []
+        return dbt.unknown_macros(template, loaded.project.name, loaded.packages)
 
     def documented_only(self, node: Node, statement: StatementLineage, loaded: dbt.DbtLoad) -> None:
         """Mark the columns of a model that only its YAML documents: where its SQL lists all the
@@ -2987,6 +3006,22 @@ WRITES_ALL = ('select', 'create_table', 'create_view')
 
 _UNRENDERED = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
 """The placeholder the sandbox renders a macro it does not know as."""
+
+
+def _macro_warning(placeholder: str, names: list[str]) -> str:
+    """What says a select list holds ``placeholder`` for a macro Konstruct does not know, named
+    when the model's file calls one of ``names``."""
+    known = (
+        f'{names[0]}, a macro Konstruct does not know'
+        if len(names) == 1
+        else f'a macro Konstruct does not know ({", ".join(names[:-1])} or {names[-1]})'
+        if names
+        else 'a macro Konstruct does not know'
+    )
+    return (
+        f'A select list of the SQL holds {placeholder} in place of {known}, which may build columns the SQL '
+        'does not name'
+    )
 
 
 def _bind(graph: Graph, ref: str) -> tuple[Node | None, str | None]:

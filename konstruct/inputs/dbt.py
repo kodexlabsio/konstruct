@@ -102,6 +102,34 @@ class DbtLoad:
     semantic: dict[str, Any] | None = None
     """The project's semantic layer (MetricFlow), as :func:`semantic_layer` reads it, when it
     declares one."""
+    packages: frozenset[str] = frozenset()
+    """The packages whose macros the sandbox renders: those installed, fetched or in the manifest."""
+
+
+# The names of dbt's context a template calls a method of, which are not packages.
+_CONTEXT = frozenset(
+    {
+        'adapter', 'api', 'builtins', 'caller', 'config', 'context', 'dbt', 'exceptions', 'flags',
+        'graph', 'invocation_args_dict', 'loop', 'model', 'modules', 'project', 'selected_resources',
+        'self', 'target', 'this',
+    }
+)  # fmt: skip
+_TAG = re.compile(r'\{\{.*?\}\}|\{%.*?%\}', re.DOTALL)
+_CALL = re.compile(r'(?<![\w.\'"])([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(')
+_LOCAL = re.compile(r'^\{%-?\s*(?:set|for|macro\s+\w+\s*\()\s*([\w\s,]*)')
+
+
+def unknown_macros(template: str, project: str, packages: Iterable[str]) -> list[str]:
+    """The macros of packages Konstruct does not know that ``template``, a model's file, calls
+    (``fivetran_utils.fill_staging_columns``), in the order it first calls them: a call of a name
+    that is neither ``project``, one of ``packages``, a name of dbt's context nor one the template
+    sets. The sandbox renders each as a placeholder with no name."""
+    tags = _TAG.findall(template)
+    local = {name for tag in tags if (m := _LOCAL.match(tag)) for name in re.findall(r'\w+', m[1])}
+    known = {project, *packages, *_CONTEXT, *local}
+    return list(
+        dict.fromkeys(f'{ns}.{name}' for tag in tags for ns, name in _CALL.findall(tag) if ns not in known)
+    )
 
 
 def find_projects(root: Path, tree: Tree | None = None) -> list[DbtProject]:
@@ -854,6 +882,7 @@ def load(
         catalogued=found['catalogued'],
         counts=found['counts'],
         semantic=layer if layer['models'] or layer['metrics'] else None,
+        packages=frozenset(known),
     )
 
 
