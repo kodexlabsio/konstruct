@@ -1287,6 +1287,20 @@ def test_a_changed_file_no_model_is_read_from_is_never_an_all_clear(
     assert f'Konstruct could not read `{path}` at the base and head' in result.markdown()
 
 
+def test_a_changed_file_whose_name_git_quotes_is_reviewed(tmp_path: Path) -> None:
+    """git quotes a path with a byte outside ASCII unless told not to: a changed model whose file
+    is named so, committed or not yet tracked, is compared all the same."""
+    from konstruct.analysis.diff import changed_files
+
+    change = {'models/café.sql': READABLE.replace('group by', "where status = 'paid' group by")}
+    project = _shop(tmp_path / 'shop', {'seeds/raw_orders.csv': ORDERS, 'models/café.sql': READABLE}, change)
+    (project.root / 'models' / 'thé.sql').write_text('select 1 as id\n')
+    assert changed_files(project.root, 'main', None) == {'models/café.sql': 'M', 'models/thé.sql': 'A'}
+    result = project.review('main', head='HEAD')
+    assert result.diff is not None and [r.path for r in result.diff.relations] == ['models/café.sql']
+    assert not result.quiet
+
+
 DEV_ONLY = (
     'select customer_id, sum(amount) as lifetime_value from {{ ref("raw_orders") }}\n'
     "{% if target.name == 'dev' %}where order_date >= date '2026-01-01'{% endif %}\n"
