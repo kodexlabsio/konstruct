@@ -139,7 +139,8 @@ class Explanation:
     unknown (the relation's ``partial_lineage``)."""
     lineage_warning: str | None = None
     """What says why, with :attr:`partial_lineage`: the build's warning, or for ``macro`` the
-    placeholder Konstruct renders the macro as, with its arguments."""
+    placeholder Konstruct renders the macro as, with its arguments, and the macro's name where the
+    model's file calls a package's macro Konstruct does not know."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
