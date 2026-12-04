@@ -1,3 +1,18 @@
+## v0.13.51 (2026-12-04)
+
+### Feat
+
+- **cli**: Show what a pull request changes on data Konstruct makes, with verify --synthesise
+- **sql**: Synthesise the smallest data on which two versions of a model differ
+
+### Fix
+
+- **sql**: Divide an interval the SQL does not show as one with DuckDB's slash
+- **sql**: Prove nothing from seed types, and keep interval and safe divisions in DuckDB
+- **sql**: Prove nothing from guessed types, keep integer division and bound each model's queries
+- **sql**: Add the synthesised examples as the last field of the review
+- **sql**: Give join keys one type, and refuse SQL that renders None, when synthesising
+
 ## v0.13.50 (2026-12-04)
 
 ### Feat
