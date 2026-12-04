@@ -7,7 +7,7 @@ A relation's conditions are the clauses that decide which rows it has. Each name
 | Label | Where the condition applies |
 |-------|-----------------------------|
 | `WHERE`, `JOIN ON`, `GROUP BY`, `HAVING`, `QUALIFY` | The rows of the query, wherever in its CTEs and subqueries it is written. A join is labelled with its kind, as written (`INNER JOIN ON`, `SEMI JOIN ON`). `GROUP BY ALL` is listed as the keys it groups by: the select items without an aggregate, a window function or a function sqlglot does not know, which may aggregate |
-| `LEFT JOIN ON`, `RIGHT JOIN ON`, `FULL JOIN ON` | Which rows an outer join joins. A CTE or subquery that the join reads and that only selects and filters has its `WHERE` here, as the same condition in the `ON` would |
+| `LEFT JOIN ON`, `RIGHT JOIN ON`, `FULL JOIN ON` | Which rows an outer join joins. A CTE or subquery that only selects and filters, alone on the side of the join that may find no row (the one a `LEFT JOIN` joins, or the one read `FROM` or after a comma before a first `RIGHT JOIN`, as a `JOIN` binds tighter than a comma), has its `WHERE` here, as the same condition in the `ON` would |
 | `LEFT JOIN WHERE`, `RIGHT JOIN WHERE`, `FULL JOIN WHERE` | Any other filter on the side of an outer join that may find no row: it decides which rows join, where the same filter outside the join removes rows |
 | `DISTINCT`, `DISTINCT ON` | The rows a `SELECT DISTINCT` keeps, by the columns it selects, or the one row for each key a `DISTINCT ON` keeps |
 | `LIMIT`, `OFFSET`, `ORDER BY` | How many rows a query keeps or skips, and the order it picks them in. An `ORDER BY` is listed only where a `LIMIT`, an `OFFSET` or a `DISTINCT ON` picks rows by it |

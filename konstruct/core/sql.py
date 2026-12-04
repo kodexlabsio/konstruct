@@ -2212,21 +2212,73 @@ def _filtered_columns(clause: _Clause) -> list[exp.Column]:
     return found
 
 
-def _only(clause: _Clause) -> frozenset[str] | None:
-    """The aliases a clause's condition holds on the values of: the ON of an outer join holds only
-    on the side that can find no row, a LEFT JOIN's own alias, and on no side of a RIGHT or FULL
-    one. None for every alias."""
-    join = clause.join
-    if join is None:
-        return None
+def _join_groups(query: exp.Expr) -> list[tuple[exp.Expr, list[exp.Join]]]:
+    """The FROM of ``query`` and each comma of it, with the joins that join to the relation it
+    reads. A JOIN binds tighter than a comma: ``a, c RIGHT JOIN b ON q`` is ``a`` with every row of
+    ``c RIGHT JOIN b ON q``. A comma is a join of no kind, side or method, with no ON or USING;
+    where a comma binds as a JOIN does, sqlglot reads it as a CROSS JOIN, which joins to the
+    relations before it."""
+    start = query.args.get('from_')
+    groups: list[tuple[exp.Expr, list[exp.Join]]] = [(start, [])] if start else []
+    for join in query.args.get('joins') or []:
+        if not groups or not any(join.args.get(k) for k in ('kind', 'side', 'method', 'on', 'using')):
+            groups.append((join, []))
+        else:
+            groups[-1][1].append(join)
+    return groups
+
+
+def _first_relation(start: exp.Expr, joins: list[exp.Join]) -> str:
+    """The alias of the relation a group of :func:`_join_groups` starts from once its RIGHT JOINs
+    are written as LEFT JOINs: the one read FROM or after the comma, or the last a RIGHT JOIN
+    joins."""
+    kept = start.this.alias_or_name
+    for join in joins:
+        if (join.side or '').upper() == 'RIGHT':
+            kept = join.this.alias_or_name
+    return str(kept)
+
+
+def _ons_hold(query: exp.Expr) -> dict[int, frozenset[str] | None]:
+    """For each join of ``query`` (by id), the aliases whose values its ON holds on, None for every
+    alias. Joins nest to the left: ``a JOIN c ON p RIGHT JOIN b ON q`` is ``b LEFT JOIN (a JOIN c
+    ON p) ON q``. An outer join's ON holds only on its side that may find no row: the relation a
+    LEFT JOIN joins, those before a RIGHT JOIN, and neither side of a FULL JOIN. Any other ON holds
+    on every row the joins before it make, and so on those a later LEFT JOIN joins to them; a
+    RIGHT or FULL JOIN keeps every row of the relation it joins whatever held before it since the
+    last comma (:func:`_join_groups`). An inner join's ON may leave no row at all, so it holds on
+    the relations across a comma too."""
+    found: dict[int, frozenset[str] | None] = {}
+    for start, joins in _join_groups(query):
+        before = [start.this.alias_or_name]
+        made: dict[int, frozenset[str] | None] = {}
+        for join in joins:
+            side = (join.side or '').upper()
+            if side in ('RIGHT', 'FULL'):
+                made = {k: frozenset(before) if v is None else v for k, v in made.items()}
+            made[id(join)] = {
+                'LEFT': frozenset({join.this.alias_or_name}),
+                'RIGHT': frozenset(before),
+                'FULL': frozenset(),
+            }.get(side)
+            before.append(join.this.alias_or_name)
+        found |= made
+    return found
+
+
+def _nullable_alias(select: exp.Expr, join: exp.Join) -> str | None:
+    """The alias of the one relation on the side of ``join`` that may find no row: the one a LEFT
+    JOIN joins, or the one read FROM or after a comma when a RIGHT JOIN is the first join to it
+    (:func:`_join_groups`). None for another join."""
     side = (join.side or '').upper()
-    return (
-        frozenset({join.this.alias_or_name})
-        if side == 'LEFT'
-        else frozenset()
-        if side in ('RIGHT', 'FULL')
-        else None
-    )
+    if side == 'LEFT':
+        return str(join.this.alias_or_name)
+    if side == 'RIGHT':
+        groups = _join_groups(select)
+        return next(
+            (str(start.this.alias_or_name) for start, joins in groups if joins and joins[0] is join), None
+        )
+    return None
 
 
 _FILTERED = ('WHERE', 'HAVING', 'QUALIFY')
@@ -2828,8 +2880,9 @@ class _Scopes:
     read_before: dict[str, list[str]] = field(default_factory=dict)
     """Tables read before a window function, QUALIFY or LIMIT, with those steps, keyed so too."""
     folded: dict[int, Scope] = field(default_factory=dict)
-    """For a LEFT JOIN (by id) of a CTE or subquery that only selects and filters, that scope:
-    its WHERE is part of the join's ON, as it decides the same rows."""
+    """For an outer join (by id) whose side that may find no row is one CTE or subquery that only
+    selects and filters (:func:`_nullable_alias`), that scope: its WHERE is part of the join's ON,
+    as it decides the same rows."""
     stars: dict[str, list[str]] = field(default_factory=dict)
     """Tables whose every column reaches the output through a ``SELECT *`` that could not be
     expanded, with the columns the star leaves out."""
@@ -2881,9 +2934,9 @@ def _scopes(
             if isinstance(source, Scope):
                 references[id(source)] += 1
         for join in select.args.get('joins') or []:
-            joined = scope.selected_sources.get(join.this.alias_or_name)
+            joined = scope.selected_sources.get(_nullable_alias(select, join) or '')
             target = joined[1] if joined else None
-            if (join.side or '').upper() == 'LEFT' and isinstance(target, Scope) and _filters_only(target):
+            if isinstance(target, Scope) and _filters_only(target):
                 found.folded[id(join)] = target
     for table, table_read in table_reads.items():
         if all(r[0] for r in table_read):
@@ -2947,18 +3000,26 @@ def _star_reads(
 
 def _nullable_names(select: exp.Select, names: list[str]) -> dict[str, str]:
     """The relations ``select`` reads, by name, that an outer join may find no row of: the one a
-    LEFT JOIN joins, those before a RIGHT JOIN, and both sides of a FULL JOIN."""
-    joined = [j.this.alias_or_name for j in select.args.get('joins') or []]
-    earlier = [n for n in names if n not in joined]
+    LEFT JOIN joins, those before a RIGHT JOIN since the last comma (:func:`_join_groups`), and both
+    sides of a FULL JOIN."""
+    joined = {j.this.alias_or_name for j in select.args.get('joins') or []}
     found: dict[str, str] = {}
-    for join, name in zip(select.args.get('joins') or [], joined, strict=True):
-        side = (join.side or '').upper()
-        if side in ('LEFT', 'FULL'):
-            found.setdefault(name, side)
-        if side in ('RIGHT', 'FULL'):
-            for other in earlier:
-                found.setdefault(other, side)
-        earlier.append(name)
+    for start, joins in _join_groups(select):
+        # Before the first comma, any relation the joins do not join, as the FROM.
+        earlier = (
+            [start.this.alias_or_name]
+            if isinstance(start, exp.Join)
+            else [n for n in names if n not in joined]
+        )
+        for join in joins:
+            name = join.this.alias_or_name
+            side = (join.side or '').upper()
+            if side in ('LEFT', 'FULL'):
+                found.setdefault(name, side)
+            if side in ('RIGHT', 'FULL'):
+                for other in earlier:
+                    found.setdefault(other, side)
+            earlier.append(name)
     return found
 
 
@@ -3535,6 +3596,7 @@ class Canonical:
                 continue
             side, before = scopes.sides.get(id(scope)), scopes.before.get(id(scope), [])
             commuting = _inner_joins(query)
+            holds = _ons_hold(query)
             inner_on: list[str] = []  # what the ONs of those joins say
 
             for clause in _row_clauses(query, scope, made, folded):
@@ -3585,26 +3647,34 @@ class Canonical:
                 # A filter folded into the join that reads its query is that query's own as well,
                 # and in the query that joins it, it filters the rows read through that join.
                 if inner is not None and clause.join is not None:
-                    through_join = self.reference(scope, clause.join.this.alias_or_name)
+                    through_join = self.reference(scope, _nullable_alias(query, clause.join))
                     filtered |= {
                         r
                         for c in inner.expression.args['where'].find_all(exp.Column)
                         for r in self.column_readings(c, inner, schema, through_join)
                     }
                     held.setdefault(id(inner.expression), []).append(_Where(None, frozenset()))
-                held.setdefault(id(query), []).append(_Where(_only(clause), frozenset(filtered)))
+                only = holds.get(id(clause.join)) if clause.join is not None else None
+                held.setdefault(id(query), []).append(_Where(only, frozenset(filtered)))
             # The relations an inner join brings together are a set, whichever side each is
-            # written on: one that none of their ONs names is listed as joined.
+            # written on: one that none of their ONs names is listed as joined. Across a comma,
+            # each side is named by the relation it starts from written as LEFT JOINs.
             joined_together = [
                 query.args.get('from_'),
                 *(j for j in query.args.get('joins') or [] if id(j) in commuting),
             ]
+            groups = _join_groups(query)
+            kept = (
+                {id(start): _first_relation(start, joins) for start, joins in groups}
+                if len(groups) > 1
+                else {}
+            )
             members = []
             for part in joined_together:
                 if part is not None and not isinstance(
                     part.this, (exp.Unnest, exp.Lateral, exp.TableFromRows)
                 ):
-                    joined = scope.selected_sources.get(part.this.alias_or_name)
+                    joined = scope.selected_sources.get(kept.get(id(part), part.this.alias_or_name))
                     if joined and (readings := self._readings_in(joined[1], self.segment(joined[0]))):
                         members.append(readings)
             if len(members) > 1:
