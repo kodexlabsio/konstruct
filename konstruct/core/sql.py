@@ -1720,7 +1720,7 @@ def _shaped_by(
         found |= rows.whether | rows.times if counts else rows.whether
     for child in node.downstream:
         if query is not None:
-            held = canon.held(id(query), child)
+            held = canon.held(id(query), child, shaping=True)
             found |= held | canon.beneath(id(query), held)
         found |= _shaped_by(child, canon, memo, seen | {id(node)})
     memo[id(node)] = frozenset(found)
@@ -2359,10 +2359,13 @@ for a relation the statement reads once. Two readings of one relation read diffe
 class _Where(NamedTuple):
     """Where a condition of a query holds: on its values read through the aliases ``only`` (every
     alias when None), and not on one read from another reading of a table than one of ``readings``,
-    those its filters' columns are read from, row for row."""
+    those its filters' columns are read from, row for row. It shapes the values read through the
+    aliases ``shapes`` (every alias when None), those of ``only`` and those found through them
+    (:func:`_ons_hold`)."""
 
     only: frozenset[str] | None
     readings: frozenset[Reading]
+    shapes: frozenset[str] | None
 
 
 def _filtered_columns(clause: _Clause) -> list[exp.Column]:
@@ -2465,30 +2468,43 @@ def _first_relation(start: exp.Expr, joins: list[exp.Join]) -> str:
     return str(kept)
 
 
-def _ons_hold(query: exp.Expr) -> dict[int, frozenset[str] | None]:
-    """For each join of ``query`` (by id), the aliases whose values its ON holds on, None for every
-    alias. Joins nest to the left: ``a JOIN c ON p RIGHT JOIN b ON q`` is ``b LEFT JOIN (a JOIN c
-    ON p) ON q``. An outer join's ON holds only on its side that may find no row: the relation a
-    LEFT JOIN joins, those before a RIGHT JOIN, and neither side of a FULL JOIN. Any other ON holds
-    on every row the joins before it make, and so on those a later LEFT JOIN joins to them; a
-    RIGHT or FULL JOIN keeps every row of the relation it joins whatever held before it since the
-    last comma (:func:`_join_groups`). An inner join's ON may leave no row at all, so it holds on
-    the relations across a comma too."""
-    found: dict[int, frozenset[str] | None] = {}
+def _ons_hold(query: exp.Expr) -> dict[int, tuple[frozenset[str] | None, frozenset[str] | None]]:
+    """For each join of ``query`` (by id), the aliases whose values its ON holds on, and those whose
+    values it shapes, None for every alias. Joins nest to the left: ``a JOIN c ON p RIGHT JOIN b ON
+    q`` is ``b LEFT JOIN (a JOIN c ON p) ON q``. An outer join's ON holds only on its side that may
+    find no row: the relation a LEFT JOIN joins, those before a RIGHT JOIN, and neither side of a
+    FULL JOIN. Any other ON holds on every row the joins before it make, and so on those a later
+    LEFT JOIN joins to them; a RIGHT or FULL JOIN keeps every row of the relation it joins whatever
+    held before it since the last comma (:func:`_join_groups`). An inner join's ON may leave no row
+    at all, so it holds on the relations across a comma too. An ON shapes the values it holds on,
+    and those of the relation a later LEFT or inner join joins by an ON that reads one of them,
+    which finds its rows by what that side holds, NULL where the ON found none. It is not taken to
+    hold there: the later ON can find a row for a NULL, as ``COALESCE`` can."""
+    found: dict[int, tuple[frozenset[str] | None, frozenset[str] | None]] = {}
     for start, joins in _join_groups(query):
         before = [start.this.alias_or_name]
         made: dict[int, frozenset[str] | None] = {}
+        shapes: dict[int, set[str]] = {}  # of the joins whose ON holds on some aliases only
         for join in joins:
             side = (join.side or '').upper()
+            alias = join.this.alias_or_name
             if side in ('RIGHT', 'FULL'):
+                shapes |= {k: set(before) for k, v in made.items() if v is None}
                 made = {k: frozenset(before) if v is None else v for k, v in made.items()}
+            else:
+                read = {column.table for column in (join.args.get('on') or exp.true()).find_all(exp.Column)}
+                for aliases in shapes.values():
+                    if not aliases.isdisjoint(read):
+                        aliases.add(alias)
             made[id(join)] = {
-                'LEFT': frozenset({join.this.alias_or_name}),
+                'LEFT': frozenset({alias}),
                 'RIGHT': frozenset(before),
                 'FULL': frozenset(),
             }.get(side)
-            before.append(join.this.alias_or_name)
-        found |= made
+            if (holds := made[id(join)]) is not None:
+                shapes[id(join)] = set(holds)
+            before.append(alias)
+        found |= {k: (v, None if v is None else frozenset(shapes[k])) for k, v in made.items()}
     return found
 
 
@@ -3371,10 +3387,12 @@ class Canonical:
         self._beneath: dict[tuple[int, str], frozenset[str]] = {}
         self._rows: dict[int, Rows] = {}
 
-    def held(self, query: int, child: LineageNode | None) -> frozenset[str]:
+    def held(self, query: int, child: LineageNode | None, shaping: bool = False) -> frozenset[str]:
         """The conditions of ``query`` that hold on the rows of ``child``, an input of one of its
         values (None for a value with none, as ``COUNT(*)``): those on the alias it is read through,
-        whose filters read no other reading of a relation it is read from (:func:`_apart`)."""
+        whose filters read no other reading of a relation it is read from (:func:`_apart`). With
+        ``shaping``, those that shape its values there, as the ON of a left join does the side of
+        another whose ON reads it (:class:`_Where`)."""
         wheres = self._wheres.get(query)
         if not wheres:
             return frozenset()
@@ -3382,7 +3400,8 @@ class Canonical:
         mine: frozenset[Reading] | None = None
         found: set[str] = set()
         for text, where in wheres:
-            if where.only is not None and alias not in where.only:
+            aliases = where.shapes if shaping else where.only
+            if aliases is not None and alias not in aliases:
                 continue
             if where.readings and child is not None:
                 if mine is None:
@@ -3969,9 +3988,11 @@ class Canonical:
                         for c in inner.expression.args['where'].find_all(exp.Column)
                         for r in self.column_readings(c, inner, schema, through_join)
                     }
-                    held.setdefault(id(inner.expression), []).append(_Where(None, frozenset()))
-                only = holds.get(id(clause.join)) if clause.join is not None else None
-                held.setdefault(id(query), []).append(_Where(only, frozenset(filtered)))
+                    held.setdefault(id(inner.expression), []).append(_Where(None, frozenset(), None))
+                only, shapes = (
+                    holds.get(id(clause.join), (None, None)) if clause.join is not None else (None, None)
+                )
+                held.setdefault(id(query), []).append(_Where(only, frozenset(filtered), shapes))
             # The relations an inner join brings together are a set, whichever side each is
             # written on: one that none of their ONs names is listed as joined. Across a comma,
             # each side is named by the relation it starts from written as LEFT JOINs.
