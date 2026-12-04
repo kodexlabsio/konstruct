@@ -1353,6 +1353,40 @@ def test_a_package_the_change_removes_whole_is_not_read(tmp_path: Path) -> None:
     assert not result.quiet
 
 
+def _projects_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, str | None]]:
+    """Each dbt project read from here on, by its folder and the text of its dbt_project.yml as a
+    commit holds it (None where it is read from the folder)."""
+    from konstruct.inputs import dbt
+
+    read: list[tuple[Path, str | None]] = []
+    reader = dbt.read_project
+
+    def spied(root: Path, repository: Path | None = None, text: str | None = None) -> Any:
+        read.append((root, text))
+        return reader(root, repository, text=text)
+
+    monkeypatch.setattr(dbt, 'read_project', spied)
+    return read
+
+
+def test_a_packages_folder_that_leads_outside_the_repository_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dbt_packages may be a link to a folder outside the repository: nothing in it is listed or
+    read, a package nor a stray file, and the change is reviewed."""
+    outside = tmp_path / 'outside'
+    (outside / 'totals').mkdir(parents=True)
+    (outside / 'totals' / 'dbt_project.yml').write_text("name: totals\nversion: '1.0'\nconfig-version: 2\n")
+    (outside / 'profiles.yml').write_text('stray: true\n')
+    shop = {'seeds/raw_orders.csv': ORDERS, 'models/customers.sql': READABLE}
+    project = _shop(tmp_path / 'shop', shop, {'models/customers.sql': PAID_ONLY})
+    (project.root / 'dbt_packages').symlink_to(outside, target_is_directory=True)
+    read = _projects_read(monkeypatch)
+    result = project.review('main', head='HEAD')
+    assert result.unreadable == [] and result.changes
+    assert not [root for root, _ in read if root.resolve().is_relative_to(outside)]
+
+
 def test_a_snapshot_not_read_is_named_by_its_snapshot(tmp_path: Path) -> None:
     """An entry for a file no model or snapshot was read from names the relation it builds, as the
     other entries do: a model by its file, a snapshot by its block, each block of a file that
