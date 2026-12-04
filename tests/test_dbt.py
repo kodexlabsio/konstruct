@@ -1238,6 +1238,41 @@ def test_a_model_its_config_disables_is_not_read_from_its_files(
     assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
 
 
+_TWO_MODELS = """\
+{%- set using_incremental = var('shop__incremental', false) -%}
+{{
+    config(
+        enabled=var('data_model', 'v1') == var('data_model_override', 'v2'),
+        materialized='incremental' if using_incremental else 'table',
+        partition_by={'field': 'day', 'data_type': 'date'}
+            if target.type not in ('spark', 'databricks') else ['day'],
+        cluster_by=['id'],
+        incremental_strategy='merge' if target.type in ('bigquery', 'spark') else 'delete+insert'
+    )
+}}
+select 1 as id
+"""
+
+
+@pytest.mark.parametrize(('given', 'built'), [({}, False), ({'data_model': 'v2'}, True)])
+def test_enabled_is_decided_by_its_own_argument(tmp_path: Path, given: dict[str, Any], built: bool) -> None:
+    """dbt enables a model by the value of config()'s ``enabled`` argument: the other arguments,
+    which may read the adapter or a name the file sets before the call (as Fivetran's packages
+    do, enabling one of two versions of a model by a var), do not make it unknown."""
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'orders_v2.sql').write_text(_TWO_MODELS)
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    kept: list[str] = []
+    nodes = files_manifest(project, unsure=kept, vars=given)['nodes']
+    assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['orders', 'orders_v2'] if built else ['orders'])
+    assert kept == []
+
+
 @pytest.mark.parametrize(
     ('config_call', 'given', 'read', 'unsure'),
     [

@@ -382,17 +382,66 @@ def _config_enabled(raw: str) -> str | None:
     if not calls:
         return None
     # The last call that gives enabled wins, as each call of dbt's config() updates the one before.
+    # Only its enabled argument is rendered: the others may read the adapter or a name the file
+    # sets before the call, which do not decide whether dbt enables the model. A call that passes
+    # **kwargs may give enabled in them, so all of it is.
     return (
         _ENABLED
         + ''.join(
-            '{%- set given = konstruct_'
-            + call
+            '{%- set given = '
+            + (enabled if (enabled := _enabled_argument(call)) is not None else 'konstruct_' + call)
             + ' -%}{%- if given is not none %}{% set found.value = given %}'
             '{% endif -%}'
             for call in calls
         )
         + '{{ found.value }}'
     )
+
+
+def _enabled_argument(call: str) -> str | None:
+    """The expression of the ``enabled`` argument of the ``config(...)`` call ``call``, in
+    parentheses, ``none`` when the call gives none; None when the call cannot be split into its
+    arguments or passes ``**kwargs``."""
+    opening = call.find('(')
+    if opening < 0 or not call.endswith(')'):
+        return None
+    arguments, depth, quote, start, at = [], 0, '', opening + 1, opening + 1
+    body_end = len(call) - 1
+    while at < body_end:
+        char = call[at]
+        if quote:
+            if char == '\\':
+                at += 1
+            elif char == quote:
+                quote = ''
+        elif char in '\'"':
+            quote = char
+        elif char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+            if depth < 0:
+                return None
+        elif char == ',' and depth == 0:
+            arguments.append(call[start:at])
+            start = at + 1
+        at += 1
+    if quote or depth:
+        return None
+    arguments.append(call[start:body_end])
+    found = 'none'
+    for argument in arguments:
+        if argument.strip().startswith('**'):
+            return None
+        match = _ENABLED_ARGUMENT.match(argument)
+        if match:
+            if not argument[match.end() :].strip():
+                return None  # no value: left to the whole call, which cannot be rendered
+            found = f'({argument[match.end() :]})'
+    return found
+
+
+_ENABLED_ARGUMENT = re.compile(r'\s*enabled\s*=(?!=)')
 
 
 # Keeps the enabled argument of a config() call, the template's own value, apart from its text.
