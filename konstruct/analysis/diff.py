@@ -986,7 +986,6 @@ class Context:
         packages: Mapping[Path, Sequence[Package]] | None = None,
         user_settings: bool = True,
     ) -> None:
-
         self.graph = graph
         self.root = root
         self.dialect = graph.meta.get('dialect')
