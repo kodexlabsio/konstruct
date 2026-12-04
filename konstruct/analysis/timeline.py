@@ -35,7 +35,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from sqlglot.dialects.dialect import Dialect
 
@@ -569,6 +569,32 @@ def compare(
         konstruct.analysis.diff.DiffError: The project is not in a git repository, a ref names no
             commit, or the world at either could not be built.
     """
+    found = compare_worlds(root, base, head, graph=graph, cache=cache)
+    return found.changes, found.notes
+
+
+class Compared(NamedTuple):
+    """Two worlds compared (:func:`compare_worlds`)."""
+
+    changes: list[WorldChange]
+    """What changed in the business's meaning, worded."""
+    notes: list[str]
+    """What could not be read."""
+    before: World
+    """The world at the base."""
+    after: World
+    """The world at the head."""
+
+
+def compare_worlds(
+    root: Path, base: str, head: str = 'HEAD', *, graph: Graph | None = None, cache: bool = True
+) -> Compared:
+    """:func:`compare`, with the world at each side, which hold the numbers that did not change.
+
+    Raises:
+        konstruct.analysis.diff.DiffError: The project is not in a git repository, a ref names no
+            commit, or the world at either could not be built.
+    """
     root = Path(root)
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip())
     prefix = root.resolve().relative_to(top.resolve())
@@ -593,7 +619,7 @@ def compare(
     finally:
         worlds.close()
     notes += list(dict.fromkeys(n for world in built for n in world.notes))
-    return changes, notes
+    return Compared(changes, notes, before, after)
 
 
 def _parent(repository: Repository, sha: str) -> str | None:
