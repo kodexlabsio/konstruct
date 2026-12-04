@@ -819,6 +819,31 @@ def test_macro_paths_may_lead_elsewhere_in_the_built_repository_but_never_out_of
     assert not [p for p in watched if 'outside' in p or 'secret' in p or 'linked' in p], watched
 
 
+def test_a_link_an_untrusted_build_leaves_out_of_a_folder_is_no_changed_input(tmp_path: Path) -> None:
+    """A macro file that is a link leading outside an untrusted project is neither read nor
+    watched, and the graph is not out of date for it: it is a changed input only once it no
+    longer leads outside."""
+    from konstruct import Project
+    from konstruct.engine.watch import changed_inputs
+
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'shared.sql').write_text('{% macro secret(c) %}{{ c }} as secret{% endmacro %}')
+    root = _labelled_shop(tmp_path / 'shop', '[macros]')
+    (root / 'macros').mkdir(exist_ok=True)
+    (root / 'macros' / 'shared.sql').symlink_to(outside / 'shared.sql')
+    config = load_config(root, trusted=False)
+    config.run_dbt = False
+    graph = build(config).graph
+    assert 'secret' not in {c.name for c in graph.columns_of('model.shop.told')}
+    assert graph.meta['watched_links_outside'] == ['macros/shared.sql']
+    assert 'shared.sql' not in json.dumps(graph.meta['watched_files'])
+    assert Project(root).changed_inputs() == []
+    (root / 'macros' / 'shared.sql').unlink()
+    (root / 'macros' / 'shared.sql').write_text('{% macro secret(c) %}{{ c }}{% endmacro %}')
+    assert changed_inputs(root / 'konstruct-out' / 'graph.json', graph) == ['macros/shared.sql']
+
+
 @pytest.mark.parametrize('trusted', [False, True])
 def test_only_a_trusted_project_reads_macro_paths_above_the_folder_built(
     tmp_path: Path, trusted: bool
