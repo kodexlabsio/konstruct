@@ -425,8 +425,17 @@ impl Family {
     }
 
     /// `api.Column.numeric_type(name, precision, scale)`.
-    fn numeric_type(self, name: &str, precision: &str, scale: &str) -> String {
+    ///
+    /// Without both precision and scale dbt gives the bare type, and BigQuery never writes them.
+    fn numeric_type(self, name: &str, precision: Option<&str>, scale: Option<&str>) -> String {
+        let (Some(precision), Some(scale)) = (precision, scale) else {
+            return match self {
+                Family::Spark => "decimal".to_string(),
+                _ => name.to_string(),
+            };
+        };
         match self {
+            Family::BigQuery => name.to_string(),
             Family::Spark => format!("decimal({precision},{scale})"),
             _ => format!("{name}({precision},{scale})"),
         }
@@ -443,7 +452,7 @@ impl Family {
             "type_bigint" => "bigint".to_string(),
             "type_numeric" => match self {
                 Family::Plain | Family::BigQuery => "numeric".to_string(),
-                _ => self.numeric_type("numeric", "28", "6"),
+                _ => self.numeric_type("numeric", Some("28"), Some("6")),
             },
             _ => return None,
         })
@@ -534,8 +543,23 @@ impl Object for ApiColumn {
                 kwargs,
             )
             .map(|bound| {
-                let text = |at: usize| bound[at].map(Value::text).unwrap_or_default();
-                Value::from(self.0.numeric_type(&text(0), &text(1), &text(2)))
+                let given = |at: usize| {
+                    bound[at]
+                        .filter(|value| !matches!(value, Value::None))
+                        .map(Value::text)
+                };
+                Value::from(self.0.numeric_type(
+                    &given(0).unwrap_or_default(),
+                    given(1).as_deref(),
+                    given(2).as_deref(),
+                ))
+            }),
+            // dbt-adapters' base Column.string_type, which no adapter overrides.
+            "string_type" => bind("string_type", &["size"], 1, args, kwargs).map(|bound| {
+                Value::from(format!(
+                    "character varying({})",
+                    bound[0].map(Value::text).unwrap_or_default()
+                ))
             }),
             _ => return None,
         })
