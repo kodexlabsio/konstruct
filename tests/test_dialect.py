@@ -686,6 +686,39 @@ def test_a_datediff_part_unknown_or_refused_keeps_the_models_lineage(tmp_path: P
     }
 
 
+# dbt's own macros dispatch through ``adapter.dispatch(name, 'dbt')``, which searches the project (or
+# the packages ``dispatch`` lists for the ``dbt`` namespace) before dbt: the project's
+# ``postgres__datediff`` writes the model's datediff, by its plain name, with the prefix and through
+# ``adapter.dispatch`` alike, so the column reads only what the override reads.
+OVERRIDDEN = """select
+    {{ datediff('created_at', 'updated_at', 'day') }} as bare,
+    {{ dbt.datediff('created_at', 'updated_at', 'day') }} as prefixed,
+    {{ adapter.dispatch('datediff', 'dbt')('created_at', 'updated_at', 'day') }} as dispatched,
+    cast(amount as {{ type_string() }}) as label
+from {{ source('raw', 'orders') }}
+"""
+
+
+def test_a_projects_override_of_dbts_macro_writes_the_model(tmp_path: Path) -> None:
+    cross_database(tmp_path, OVERRIDDEN)
+    (tmp_path / 'macros' / 'overrides.sql').write_text(
+        '{% macro postgres__datediff(first_date, second_date, datepart) %}'
+        'my_pg_dd({{ second_date }}){% endmacro %}\n'
+        '{% macro default__type_string() %}varchar(7){% endmacro %}\n'
+    )
+    typed(tmp_path, 'postgres')
+    graph = built(tmp_path)
+    assert upstreams(graph, 'model.transit.checks') == {
+        'bare': {'updated_at'},
+        'prefixed': {'updated_at'},
+        'dispatched': {'updated_at'},
+        'label': {'amount'},
+    }
+    expressions = {c.name: c.attrs.get('expression') for c in graph.columns_of('model.transit.checks')}
+    assert 'MY_PG_DD' in str(expressions['bare']).upper()
+    assert 'VARCHAR(7)' in str(expressions['label']).upper()
+
+
 def _repository(root: Path, kind: str, model: str) -> Path:
     """A git repository of two commits of the cross-database project, whose profile is ``kind``."""
     from tests.test_history import commit, git
