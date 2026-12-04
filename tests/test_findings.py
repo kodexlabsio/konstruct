@@ -562,6 +562,11 @@ def test_the_column_read_most_is_one_the_project_has(tmp_path: Path) -> None:
     index.attrs['columns_guessed'] = True
     finding = _most_read(graph, set())
     assert finding is not None and finding.subjects == ['index.land']
+    # A column the model's SQL builds that its YAML does not document is inferred too, and real.
+    del index.attrs['columns_guessed']
+    land.attrs['expression'] = 'SPLIT(raw.path)[1]'
+    finding = _most_read(graph, set())
+    assert finding is not None and finding.subjects == ['index.land']
 
 
 GAP_SCHEMA = """\
