@@ -211,7 +211,9 @@ def manifest_at(
     refs = _Resolver(nodes, sources, own)
     for node_id in rewritten:
         item = nodes[node_id]
-        item['depends_on'] = _depends_on(item['raw_code'], refs, item.get('depends_on'))
+        # A model in another folder is new to the commit's files, but not to dbt: today's macros.
+        today = item.get('depends_on') or (gone.get(node_id) or {}).get('depends_on')
+        item['depends_on'] = _depends_on(item['raw_code'], refs, today)
     result.unsure_enabled = sorted(enabled.unsure)
     for node_id in gone.keys() & nodes.keys():
         # The same model in another folder: still the model dbt configured today.
