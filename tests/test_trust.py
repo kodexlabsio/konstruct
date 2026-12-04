@@ -11,6 +11,7 @@ import stat
 import subprocess
 import threading
 from collections.abc import Iterator
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -498,6 +499,16 @@ def test_trust_covers_the_macro_paths_above_the_folder_built(tmp_path: Path) -> 
         "name: shop\nmacro-paths: [macros, '../../private/macros', other]\n"
     )
     assert trust.check(root).trusted
+
+
+def test_trust_takes_its_fields_in_their_first_order() -> None:
+    """``Trust`` is part of the Python API: a field added later comes last, with a default, so a
+    call that passes the earlier fields by position keeps its meaning."""
+    record = Path('record.json')
+    result = trust.Trust(Path('p'), 'trusted', 'abc', ['konstruct.toml'], ['X'], ['shop'], record, 'recorded')
+    assert (result.record, result.action, result.macro_paths) == (record, 'recorded', [])
+    names = [f.name for f in fields(trust.Trust)]
+    assert names[:8] == ['root', 'state', 'sha256', 'files', 'variables', 'dbt_projects', 'record', 'action']
 
 
 def test_a_listed_repositorys_connections_are_in_the_fingerprint(
