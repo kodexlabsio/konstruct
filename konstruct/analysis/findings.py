@@ -191,17 +191,18 @@ def top_findings(
     return result
 
 
-def point_at(leads: TopFindings, graph: Path, root: Path, remote: bool) -> None:
+def point_at(leads: TopFindings, graph: Path, remote: bool) -> None:
     """Add ``--graph`` to each command of ``leads`` that takes it, the findings' and the one to run
-    next, when the commands would not find the graph from the project's root: ``remote``, the
-    project was fetched from a repository on GitHub, or ``graph`` is not in ``root``'s
-    konstruct-out. The path is as the build was run, from the current directory."""
+    next, unless the commands would find the graph themselves: it is the current directory's
+    konstruct-out, and the project was not fetched from a repository on GitHub (``remote``). A
+    build of another directory, or one written elsewhere with ``--out``, is named. The path is as
+    the build was run, from the current directory."""
     import argparse
 
     from konstruct.interfaces.cli import _relative, parser
     from konstruct.interfaces.project import OUT_DIR
 
-    if not remote and graph.parent.resolve() == (root / OUT_DIR).resolve():
+    if not remote and graph.parent.resolve() == (Path.cwd() / OUT_DIR).resolve():
         return
     commands = next(a for a in parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
     option = f' --graph {shlex.quote(_relative(graph))}'

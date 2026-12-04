@@ -3580,7 +3580,7 @@ def build(config: Config, *, update: bool = False, conflicts: bool = False) -> B
         from konstruct.analysis.findings import point_at, top_findings
 
         leads = top_findings(graph, config.out_dir, config.root, conflicts=conflicts)
-        point_at(leads, graph_path, config.root, config.repository is not None)
+        point_at(leads, graph_path, config.repository is not None)
         outputs.append(write_report(graph, config.out_dir / 'REPORT.md', leads))
     if page is not None:
         outputs.append(page)
