@@ -4229,3 +4229,25 @@ def test_numbers_past_many_unread_models_leave_a_changed_number_in_the_comment(t
     assert result.markdown().index('- **fx revenue**') < result.markdown().index(said)
     folded = result.markdown().split(said, 1)[1]
     assert folded.lstrip('.\n').startswith('<details><summary>'), folded[:300]
+
+
+def test_a_number_past_many_unread_models_names_five_of_them() -> None:
+    """The models a number is computed past are named up to five, then counted, so the line that
+    says it was not checked stays short enough for a comment to keep."""
+    from konstruct.analysis.review import _set_aside, _sides
+
+    unread = [{'relation': f'stg_{i}', 'side': 'head'} for i in range(3000)]
+    assert _sides(unread) == (
+        'stg_0 at the head, stg_1 at the head, stg_2 at the head, stg_3 at the head, stg_4 at the head '
+        'and 2995 more'
+    )
+    assert _sides(unread[:2]) == 'stg_0 at the head and stg_1 at the head'
+    sides = _sides(unread)
+    review = Review(
+        'main',
+        'working tree',
+        unchecked=[_set_aside('revenue (fct)', sides)],
+        command='c',
+        past_unread=[('revenue (fct)', sides, False)],
+    )
+    assert 'stg_4 at the head and 2995 more' in review.comment(), review.comment()
