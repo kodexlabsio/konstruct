@@ -640,6 +640,48 @@ def test_a_single_gap_says_why(tmp_path: Path, star: bool, text: str) -> None:
     assert found['gap'].text == text
 
 
+STAR_SCHEMA = """\
+version: 2
+sources:
+  - name: raw
+    tables:
+      - name: orders
+models:
+  - name: wide
+    columns: [{name: id}, {name: amount}]
+"""
+
+
+@pytest.mark.parametrize(
+    'select',
+    [
+        "{{ dbt_utils.star(from=ref('stg'), except=['status']) }}",
+        '*',
+        "stg.*, 'x' as label",
+        'id, amount + 1',
+    ],
+)
+def test_a_column_list_that_may_not_be_whole_marks_no_column_documented_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], select: str
+) -> None:
+    """A column is documented only when the model's SQL certainly lists every column it builds:
+    a macro Konstruct could not render (dbt_utils.star of a package not installed), a star or a
+    column with no name may build the ones the YAML documents."""
+    (tmp_path / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (tmp_path / 'packages.yml').write_text('packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.3.0\n')
+    models = tmp_path / 'models'
+    models.mkdir()
+    (models / 'schema.yml').write_text(STAR_SCHEMA)
+    (models / 'stg.sql').write_text("select id, amount, status from {{ source('raw', 'orders') }}")
+    (models / 'wide.sql').write_text(f"select {select} from {{{{ ref('stg') }}}} as stg")
+    assert main(['--no-color', 'build', str(tmp_path), '--no-dbt', '--no-packages']) == 0
+    capsys.readouterr()
+    graph = Project(tmp_path).graph
+    for name in ('id', 'amount'):
+        column = graph.column('model.shop.wide', name)
+        assert column is not None and 'documented_only' not in column.attrs, name
+
+
 def test_constants_and_documented_columns_are_no_gap(tmp_path: Path) -> None:
     """Without SQL Konstruct could not follow there is no gap, and a column the YAML documents but
     the model's SQL, which lists all its columns, does not build is documented only, as explain
