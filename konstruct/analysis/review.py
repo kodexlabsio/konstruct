@@ -33,6 +33,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -1174,10 +1175,11 @@ class Review:
         lines = [f'### Konstruct: {self.title()}', '']
         if self.unread and self.changes:
             lines += [f'**Not checked:** {self._unread()}.', '']
-        packages: dict[str, list[str]] = {}
+        # Each changed file of a package once, though a file of snapshots holds several.
+        packages: dict[str, dict[str, None]] = {}
         for item in self.unreadable:
             if 'package' in item:
-                packages.setdefault(item['package'], []).append(item['path'])
+                packages.setdefault(item['package'], {})[item['path']] = None
         for package, paths in sorted(packages.items()):
             named = [code(Path(p).relative_to(package).as_posix()) for p in paths]
             more = f' and {len(named) - 3} more' if len(named) > 3 else ''
@@ -1190,14 +1192,16 @@ class Review:
                 f'- **Not checked:** Konstruct does not compare the models of the installed package '
                 f'{code(package)}, so the numbers of its {files} were not checked.'
             )
-        for item in self.unreadable:
-            if 'package' in item:
-                continue
-            what = (
-                f'the new model {code(item["path"])}'
-                if item.get('new')
-                else f'{code(item["path"])} at the {item["side"]}'
+        own = [item for item in self.unreadable if 'package' not in item]
+        entries = Counter(item['path'] for item in own)
+        for item in own:
+            # A file that builds several relations, as one of several snapshots does, names each.
+            label = (
+                f'{code(item["relation"])} in {code(item["path"])}'
+                if entries[item['path']] > 1
+                else code(item['path'])
             )
+            what = f'the new model {label}' if item.get('new') else f'{label} at the {item["side"]}'
             lines.append(
                 f'- **Not checked:** Konstruct could not read {what} '
                 f'({prose(item["reason"])}), so {"the numbers it computes were" if item.get("new") else "its numbers were"} not checked.'
