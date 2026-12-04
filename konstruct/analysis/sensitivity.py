@@ -1713,7 +1713,8 @@ def base_graph(
     the project is written as that file; any other link, and a submodule, is left out. With
     ``cache``, the graph is kept there, by repository, work tree, commit, the project's directory
     in it, the versions :func:`konstruct.engine.snapshot.cache_name` covers and the ``vars`` its
-    dbt projects are read with (:func:`konstruct.inputs.dbt.built_vars`), and read back instead of
+    dbt projects are read with (:func:`konstruct.inputs.dbt.built_vars`), and the target environment
+    (:func:`konstruct.inputs.dbt.target_environment`), and read back instead of
     built again; where the files do not name the repository as git does, it is built every time."""
     import tempfile
 
@@ -1764,10 +1765,17 @@ def _located(
     """The repository's top, the commit ``ref`` names, the project's directory in the repository
     and the file of the commit's graph in the cache (:func:`konstruct.engine.snapshot.cache_name`),
     None where it is not cached, or None when git cannot tell."""
-    # The vars only where there are any, so a base built without them keeps its name.
+    # The vars only where there are any, so a base built without them keeps its name. The target
+    # environment always: it chooses the target the models are read for.
     from konstruct.core import jsonio
+    from konstruct.inputs import dbt
 
-    found = snapshot.cache_name(root, ref, *([jsonio.dumps(vars, sort_keys=True)] if vars else []))
+    found = snapshot.cache_name(
+        root,
+        ref,
+        jsonio.dumps(dbt.target_environment(root), sort_keys=True),
+        *([jsonio.dumps(vars, sort_keys=True)] if vars else []),
+    )
     if found is None:
         return None
     return (*found[:3], f'{found[3]}.json' if found[3] is not None else None)
