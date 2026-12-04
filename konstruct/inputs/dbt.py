@@ -392,6 +392,46 @@ def target_name(project: DbtProject, configured: str | None = None) -> str:
     return (chosen.name if chosen else None) or configured or _environment_target(project) or DEFAULT_TARGET
 
 
+def target_location(project: DbtProject, target: str) -> tuple[str | None, str | None]:
+    """What ``target.schema`` and ``target.database`` give in the project's models for the target
+    ``target`` (:func:`target_name`): the schema and database of that output of the project's
+    profile in the first profiles.yml that has the profile (:func:`profile_paths`), by the names
+    each adapter gives them (a BigQuery ``dataset`` and ``project``, a Postgres ``dbname``), or
+    DuckDB's own defaults. Each is None where no profile gives it, or gives it as a template, which
+    rendering would read from the environment. Only read, as data."""
+    for path in profile_paths(project) if project.profile else []:
+        try:
+            profiles = yamlio.read(path) if path.is_file() else None
+        except (OSError, yaml.YAMLError):
+            continue
+        profile = profiles.get(project.profile) if isinstance(profiles, dict) else None
+        if not isinstance(profile, dict):
+            continue
+        outputs = profile.get('outputs')
+        output = outputs.get(target) if isinstance(outputs, dict) else None
+        if not isinstance(output, dict):
+            return None, None
+        schema, database = (
+            _plain(output, 'schema', 'dataset'),
+            _plain(output, 'database', 'project', 'dbname'),
+        )
+        if str(output.get('type', '')).lower() == 'duckdb':
+            # dbt-duckdb's schema is main unless set, and its database is the file's name.
+            file = output.get('path')
+            named = _plain(output, 'path')
+            stem = 'memory' if file in (None, ':memory:') else Path(named).stem if named else None
+            schema, database = schema or 'main', database or stem
+        return schema, database
+    return None, None
+
+
+def _plain(output: dict[str, Any], *keys: str) -> str | None:
+    """The first of ``keys`` a profile's output gives, as written; None for a template."""
+    value = next((output[k] for k in keys if output.get(k) is not None), None)
+    text = str(value).strip() if isinstance(value, (str, int)) else ''
+    return text if text and '{{' not in text and '{%' not in text else None
+
+
 def built_vars(graph: Graph | None) -> dict[str, Any]:
     """The vars a graph's build was given (``meta.dbt_vars``: ``--vars``, not ``[dbt] vars``),
     which a reading of the project at another commit puts over that commit's own ``[dbt] vars``,

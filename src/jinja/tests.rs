@@ -40,6 +40,8 @@ fn dispatching(
         project_name: Some("shop".into()),
         variables: vec![("region".into(), "eu".into())],
         target_name: target.into(),
+        target_schema: None,
+        target_database: None,
         dispatch: dispatch
             .iter()
             .map(|(namespace, order)| {
@@ -747,12 +749,38 @@ fn a_render_says_when_it_stood_in_for_what_it_does_not_know() {
         project_name: Some("shop".into()),
         variables: Vec::new(),
         target_name: "prod".into(),
+        target_schema: None,
+        target_database: None,
         dispatch: Vec::new(),
     };
     let unnamed = Renderer::new(tables(), "default", macros);
     assert!(guesses(&unnamed, "{{ target.type == 'duckdb' }}") > 0);
     assert!(guesses(&unnamed, "{{ adapter.type() == 'duckdb' }}") > 0);
     assert_eq!(guesses(&unnamed, "{{ target.name }}"), 0);
+    // No profile gives the schema or the database: what they render as is a guess.
+    assert!(guesses(&unnamed, "{{ target.schema == 'analytics' }}") > 0);
+    assert!(guesses(&unnamed, "{{ target.database == 'shop' }}") > 0);
+}
+
+#[test]
+fn the_target_schema_and_database_are_the_profiles() {
+    let macros = Macros {
+        packages: Vec::new(),
+        own: String::new(),
+        project_name: Some("shop".into()),
+        variables: Vec::new(),
+        target_name: "prod".into(),
+        target_schema: Some("analytics".into()),
+        target_database: Some("warehouse".into()),
+        dispatch: Vec::new(),
+    };
+    let given = Renderer::new(tables(), "duckdb", macros);
+    let (text, guessed) = given
+        .render_guessed(
+            "{{ target.schema }}.{{ target.database }}|{{ target.schema == 'analytics' }}",
+        )
+        .unwrap();
+    assert_eq!((text.as_str(), guessed), ("analytics.warehouse|True", 0));
 }
 
 #[test]

@@ -1298,6 +1298,8 @@ impl Artefact {
             project_name: from_metadata("project_name"),
             variables: variables_of(variables)?,
             target_name: target_or_prod(target_name),
+            target_schema: None,
+            target_database: None,
             dispatch: dispatch.unwrap_or_default(),
         };
         Ok(Renderer::new(self.tables_of(doc), &adapter, macros))

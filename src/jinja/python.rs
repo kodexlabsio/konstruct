@@ -304,7 +304,7 @@ pub struct Renderer {
 #[pymethods]
 impl Renderer {
     #[new]
-    #[pyo3(signature = (project_root, manifest, *, adapter_type=None, macro_paths=None, keep=None, variables=None, target_name=None, packages=None, dispatch=None))]
+    #[pyo3(signature = (project_root, manifest, *, adapter_type=None, macro_paths=None, keep=None, variables=None, target_name=None, packages=None, dispatch=None, target_schema=None, target_database=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -317,6 +317,8 @@ impl Renderer {
         target_name: Option<String>,
         packages: Option<Vec<Fetched>>,
         dispatch: Option<Vec<(String, Vec<String>)>>,
+        target_schema: Option<String>,
+        target_database: Option<String>,
     ) -> PyResult<Self> {
         guarded(|| {
             let metadata = manifest
@@ -341,6 +343,8 @@ impl Renderer {
                 project_name: from_metadata("project_name"),
                 variables: variables_of(variables.as_ref())?,
                 target_name: target_or_prod(target_name),
+                target_schema,
+                target_database,
                 dispatch: dispatch.unwrap_or_default(),
             };
             let engine = Engine::new(tables(manifest)?, &adapter_type, macros);
