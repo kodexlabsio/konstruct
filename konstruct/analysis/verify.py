@@ -272,6 +272,9 @@ def candidates(graph: Graph, root: Path) -> list[Candidate]:
         manifests.update(
             {k: v for k, v in data.get('nodes', {}).items() if v.get('resource_type') == 'model'}
         )
+    # The names every SQL file's unqualified tables resolve to, which walk every relation: found
+    # once, when a table a SQL file builds first needs them.
+    resolved: tuple[str | None, str | None] | None = None
     for node in sorted(graph.relations(), key=lambda n: n.id):
         item = manifests.get(node.id)
         if item and item.get('compiled_code') and node.kind == 'model':
@@ -282,10 +285,10 @@ def candidates(graph: Graph, root: Path) -> list[Candidate]:
         sql_file = defining_sql_file(graph, node, root)
         if sql_file is None:
             continue
-        query = query_for(sql_file.read_text(encoding='utf-8'), node.relation, graph)
+        resolved = resolved or defaults(graph)
+        query = query_for(sql_file.read_text(encoding='utf-8'), node.relation, graph, resolved)
         if query is not None:
-            catalog, schema = defaults(graph)
-            found.append(Candidate(node, query, catalog, schema))
+            found.append(Candidate(node, query, *resolved))
     return found
 
 
@@ -323,14 +326,18 @@ def defining_sql_file(graph: Graph, node: Node, root: Path) -> Path | None:
     return None
 
 
-def query_for(text: str, relation: str, graph: Graph) -> str | None:
-    """The query of the statement in the SQL file ``text`` that builds ``relation``, if one does."""
+def query_for(
+    text: str, relation: str, graph: Graph, resolved: tuple[str | None, str | None] | None = None
+) -> str | None:
+    """The query of the statement in the SQL file ``text`` that builds ``relation``, if one does;
+    ``resolved`` is the catalog and schema its unqualified names resolve to, :func:`defaults` of
+    ``graph`` when not given."""
     import sqlglot
     from sqlglot import exp
 
     from konstruct.core.sql import PARSE_ERRORS, strip_templating, table_key
 
-    catalog, schema = defaults(graph)
+    catalog, schema = resolved or defaults(graph)
     try:
         statements = sqlglot.parse(strip_templating(text), dialect='duckdb')
     except PARSE_ERRORS:
