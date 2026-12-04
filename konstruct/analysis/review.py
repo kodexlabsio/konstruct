@@ -1760,9 +1760,9 @@ def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[
             if c not in joins
         ]
         renumbered = _renumbered(relation.conditions_removed, kept)
-        # Where a condition stands against a QUALIFY or a LIMIT of the model is compared when the
-        # model has it at both sides: its conditions at the head, and at the base those less what
-        # the change adds, with what it removes.
+        # Where a condition stands against a QUALIFY or a LIMIT of the model is compared: its
+        # conditions at the head, and at the base those less what the change adds, with what it
+        # removes.
         node = graph.nodes.get(str(relation.node_id)) if relation.node_id else None
         now = [str(c) for c in node.attrs.get('conditions') or []] if node is not None else list(kept)
         was = [c for c in now if c not in relation.conditions_added] + list(relation.conditions_removed)
@@ -2426,19 +2426,19 @@ def _renumbered(was: Any, now: Any) -> frozenset[str]:
 
 
 def _condition_key(
-    condition: str, renumbered: Collection[str] = frozenset(), steps: tuple[int, int] = (0, 0)
+    condition: str, renumbered: Collection[str] = frozenset(), steps: _Deciding | None = None
 ) -> str:
     """A condition on a number's rows as the review compares it: without comments; with its clause
     alone, not where it stands against a window or a limit (``DISTINCT BEFORE WINDOW`` is
     ``DISTINCT``), as adding a window to a query keeps the rows its other clauses keep, save the
-    windows and limits ``steps`` counts (:func:`_deciding`), which decide the number at both
-    sides, so a filter moved from before one to after it keeps other rows; with each relation of
+    windows and limits that decide the number (``steps``, :class:`_Deciding`), so a filter moved
+    from before one to after it keeps other rows; with each relation of
     ``renumbered`` (:func:`_renumbered`) by its name, not by which reading of it a query makes
     (``"orders#1/2"`` is ``orders``); and with the columns a join sets equal in one order. Empty for
     what is not a condition on rows: how dbt materialises the model."""
     label, colon, body = _uncommented(condition).partition(': ')
     clause, _, after = label.partition(' BEFORE ')
-    kept = _kept_steps(after.split(', ') if after else [], *steps)
+    kept = _kept_steps(after.split(', ') if after else [], steps or _Deciding())
     label = f'{clause} BEFORE {", ".join(kept)}' if kept else clause
     if not colon:
         return label
@@ -3089,39 +3089,80 @@ def _unique_on(graph: Graph, relation: str, pairs: list[list[str]], unique: set[
     return bool(pairs) and all(any(theirs(side) & unique for side in pair) for pair in pairs)
 
 
-def _read_steps(facts: Mapping[str, Any]) -> tuple[int, int]:
-    """How many windows and how many limits decide the number of ``facts`` (its ``rows`` and
-    ``formula``): a QUALIFY, a condition or a formula that reads a window function, and a LIMIT or
-    OFFSET on its rows. A window that only computes a column the number does not read is none."""
-    rows = [str(r) for r in dict.fromkeys(facts.get('rows') or [])]
-    clauses = [r.partition(': ')[0].partition(' BEFORE ')[0] for r in rows]
-    windows = sum(max(r.upper().count('OVER ('), c == 'QUALIFY') for r, c in zip(rows, clauses, strict=True))
-    windows += str(facts.get('formula') or '').upper().count('OVER (')
-    return windows, sum(c in ('LIMIT', 'OFFSET') for c in clauses)
+class _Deciding(NamedTuple):
+    """Where the windows and limits that decide a number stand on its way to source, each by how
+    many steps come after it (as a condition before it counts them, nearest first): a filter that
+    lists a step at one of these places stands before it."""
+
+    windows: frozenset[int] | None = frozenset()
+    """Of the windows: a QUALIFY's, by the steps its own label lists. None when a window decides it
+    whose place is not recorded (a condition or a formula that reads a window function), so where a
+    filter stands is compared against every window."""
+    limits: frozenset[int] = frozenset()
+    """Of the limits: a LIMIT's or an OFFSET's, by the steps its own label lists."""
 
 
-def _deciding(was: Mapping[str, Any], now: Mapping[str, Any]) -> tuple[int, int]:
-    """How many windows and limits decide the number at both sides (:func:`_read_steps`): where a
-    condition stands against so many of them is compared, and against any others is not."""
+def _read_steps(facts: Mapping[str, Any]) -> _Deciding:
+    """Where the windows and limits that decide the number of ``facts`` (its ``rows`` and
+    ``formula``) stand (:class:`_Deciding`). A window that only computes a column the number does
+    not read decides nothing."""
+    windows: set[int] | None = set()
+    limits: set[int] = set()
+    if 'OVER (' in str(facts.get('formula') or '').upper():
+        windows = None
+    for row in dict.fromkeys(str(r) for r in facts.get('rows') or []):
+        clause, _, after = row.partition(': ')[0].partition(' BEFORE ')
+        place = len(after.split(', ')) if after else 0
+        if clause in ('LIMIT', 'OFFSET'):
+            limits.add(place)
+        elif clause == 'QUALIFY':
+            if windows is not None:
+                windows.add(place)
+        elif 'OVER (' in row.upper():
+            windows = None
+    return _Deciding(None if windows is None else frozenset(windows), frozenset(limits))
+
+
+def _deciding(was: Mapping[str, Any], now: Mapping[str, Any]) -> _Deciding:
+    """Where the windows and limits that decide the number stand at either side
+    (:func:`_read_steps`): where a condition stands against those is compared, and against any
+    others is not."""
     before, after = _read_steps(was), _read_steps(now)
-    return min(before[0], after[0]), min(before[1], after[1])
+    if not (_windowed(was) and _windowed(now)):
+        # A window added to the query keeps the rows the filters before it keep.
+        return _Deciding(frozenset(), before.limits | after.limits)
+    windows = None if before.windows is None or after.windows is None else before.windows | after.windows
+    return _Deciding(windows, before.limits | after.limits)
 
 
-def _kept_steps(steps: list[str], windows: int, limits: int) -> list[str]:
-    """``steps`` (``WINDOW`` and ``LIMIT``, nearest first) as many of each kind as decide the
-    number, the furthest kept: a window a query adds beside its rows comes before those of the
-    queries that read it, and a QUALIFY or a LIMIT that decides the number's rows sees them all."""
-    budget = {'WINDOW': windows, 'LIMIT': limits}
+def _windowed(facts: Mapping[str, Any]) -> bool:
+    """Whether the way of the number of ``facts`` has a window: a condition stands against one,
+    or reads one, or its formula does."""
+    rows = [str(r) for r in facts.get('rows') or []]
+    return 'OVER (' in str(facts.get('formula') or '').upper() or any(
+        'WINDOW' in row.partition(': ')[0].partition(' BEFORE ')[2].split(', ')
+        or row.startswith('QUALIFY')
+        or 'OVER (' in row.upper()
+        for row in rows
+    )
+
+
+def _kept_steps(steps: list[str], deciding: _Deciding) -> list[str]:
+    """``steps`` (``WINDOW`` and ``LIMIT``, nearest first, as a condition's label lists them) that
+    decide the number (:class:`_Deciding`): each at a place, counted from the last, where one of
+    its kind decides it."""
     kept = []
-    for step in reversed(steps):
-        if budget.get(step, 0) > 0:
-            budget[step] -= 1
+    for at, step in enumerate(steps):
+        place = len(steps) - 1 - at
+        if (step == 'WINDOW' and (deciding.windows is None or place in deciding.windows)) or (
+            step == 'LIMIT' and place in deciding.limits
+        ):
             kept.append(step)
-    return kept[::-1]
+    return kept
 
 
 def _condition_keys(
-    rows: Any, renumbered: Collection[str] = frozenset(), steps: tuple[int, int] = (0, 0)
+    rows: Any, renumbered: Collection[str] = frozenset(), steps: _Deciding | None = None
 ) -> list[str]:
     """The conditions of ``rows`` as :func:`_condition_key` gives them, each once, in order."""
     return [k for k in dict.fromkeys(_condition_key(str(r), renumbered, steps) for r in rows or []) if k]
