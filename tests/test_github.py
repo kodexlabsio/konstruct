@@ -132,6 +132,27 @@ def test_the_commands_of_the_findings_name_the_graph_in_the_terminal_and_the_rep
     assert graphed and all(c.endswith(' --graph konstruct-out/acme-shop/graph.json') for c in graphed)
 
 
+def test_lock_writes_nothing_where_the_removed_clone_was(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The graph's root is the temporary clone, removed once it is built: ``konstruct lock``
+    refuses to write konstruct.lock there, which would make the directory again, and says why;
+    ``--no-write`` still shows the pins."""
+    _served(tmp_path, github)
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    graph = here / 'konstruct-out' / 'acme-shop' / 'graph.json'
+    root = Path(json.loads(graph.read_text())['meta']['root'])
+    capsys.readouterr()
+    assert main(['--no-color', '-q', 'lock', '--graph', str(graph)]) == 1
+    error = ' '.join(capsys.readouterr().err.split())
+    assert f'{root}, where the graph was built from acme/shop, no longer exists' in error
+    assert 'lock in a clone of the project, or add --no-write' in error
+    assert not root.exists() and list((tmp_path / 'tmp').iterdir()) == []
+    assert main(['--no-color', '-q', 'lock', '--no-write', '--graph', str(graph)]) == 0
+    assert 'shop.raw.orders.amount' in capsys.readouterr().out
+    assert not root.exists()
+
+
 def test_the_summary_as_json_names_the_commit_and_the_graph(
     tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
