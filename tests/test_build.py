@@ -772,6 +772,51 @@ def test_an_override_of_source_konstruct_cannot_follow_resolves_as_dbt_s_own(tmp
     ) in graph.warnings
 
 
+def _overriding_shop(root: Path, macros: str) -> Graph:
+    """:func:`small_shop` with the source ``s.legacy``, models ``mid`` and ``orders`` over the
+    shop's source and ``b`` over ``s.legacy``, and ``macros`` as the project's macros: the graph a
+    build of its files gives."""
+    small_shop(root)
+    (root / 'models' / 'legacy.yml').write_text(
+        'version: 2\nsources:\n  - name: s\n    schema: old\n    tables:\n      - name: legacy\n'
+        '        columns:\n          - name: id\n'
+    )
+    for name in ('mid', 'orders'):
+        (root / 'models' / f'{name}.sql').write_text("select id from {{ source('ecom', 'raw_customers') }}\n")
+    (root / 'models' / 'b.sql').write_text("select id from {{ source('s', 'legacy') }}\n")
+    (root / 'macros').mkdir()
+    (root / 'macros' / 'overrides.sql').write_text(macros)
+    config = load_config(root)
+    config.run_dbt = False
+    return build(config).graph
+
+
+def test_an_override_s_call_of_the_other_override_is_followed_with_the_template_s_call(
+    tmp_path: Path,
+) -> None:
+    """An override of ``source`` that sends a name on to the project's ``ref``, whose override
+    reads what the sandbox does not have, is not followed as a whole: the model reads the source
+    it named, as dbt's own ``source()`` gives it, with one warning naming ``source()``, not the
+    model ``ref('mid')`` resolves to alone."""
+    graph = _overriding_shop(
+        tmp_path,
+        "{% macro source(a, b) %}{% if b == 'legacy' %}{{ return(ref('mid')) }}{% endif %}"
+        '{{ return(builtins.source(a, b)) }}{% endmacro %}\n'
+        "{% macro ref(m) %}{% if m == 'mid' %}"
+        "{{ return(builtins.ref('orders').include(database=false)) }}{% endif %}"
+        '{{ return(builtins.ref(m)) }}{% endmacro %}\n',
+    )
+    model = 'model.shop.b'
+    assert [e.source for e in graph.in_edges(model, 'feeds')] == ['source.shop.s.legacy']
+    assert sorted(e.target for e in graph.out_edges(f'{model}#id', 'derived_from')) == [
+        'source.shop.s.legacy#id'
+    ]
+    assert [w for w in graph.warnings if 'resolve' in w] == [
+        "dbt: shop: the project's macro source() reads what Konstruct cannot know, so 1 call of it "
+        "resolves as dbt's own source()"
+    ]
+
+
 def _labelled_shop(root: Path, macro_paths: str) -> Path:
     """:func:`small_shop` with ``macro-paths`` as given, and models that call the macros ``label``
     and ``secret``."""
