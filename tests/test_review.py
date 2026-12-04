@@ -3882,3 +3882,77 @@ def test_where_a_filter_stands_against_a_window_counts_only_with_one_at_both_sid
     plain = {'rows': ['WHERE: t.s = 1'], 'formula': 'SUM(t.a)'}
     windowed = {'rows': ['WHERE BEFORE WINDOW: t.s = 1'], 'formula': 'SUM(SUM(t.a) OVER (PARTITION BY t.c))'}
     assert _kept('rows', plain, windowed, 'duckdb', True)
+    # A window or a limit the number does not read leaves where the filter stands out of it: a
+    # column computed over a window beside the rows, one more window before the one it reads, or a
+    # limit in a query that reads other rows.
+    lagged = 'WHERE BEFORE WINDOW, WINDOW: t.s = 1'
+    assert _kept('rows', before, {**before, 'rows': [lagged, ranked]}, 'duckdb', True)
+    assert _kept(
+        'rows',
+        {'rows': ['WHERE BEFORE LIMIT: t.s = 1', 'LIMIT: 2'], 'formula': 'SUM(t.a)'},
+        {'rows': ['WHERE BEFORE WINDOW, LIMIT: t.s = 1', 'LIMIT: 2'], 'formula': 'SUM(t.a)'},
+        'duckdb',
+        True,
+    )
+    assert _kept(
+        'rows',
+        {'rows': ['WHERE: t.s = 1', 'LIMIT: 1'], 'formula': 'SUM(t.a)'},
+        {'rows': ['WHERE BEFORE WINDOW: t.s = 1', 'LIMIT: 1'], 'formula': 'SUM(t.a)'},
+        'duckdb',
+        True,
+    )
+
+
+LAGGED = 'lag(order_date) over (partition by customer_id order by id) as prev_day, '
+PAID = "select * from {{ ref('raw_orders') }} where status = 'paid'"
+LAGGED_PAID = PAID.replace('select *', 'select ' + LAGGED + '*')
+LATEST_OF = 'select * from {{{{ ref({!r}) }}}} ' + LATEST_ORDER
+# Each case: the models before the counts (``fct``, last) as they were and the one the change adds
+# a column computed over a window to, which moves no number.
+WINDOW_COLUMN_ADDED: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    'upstream_of_a_qualify': (
+        {'stg': PAID, 'latest': LATEST_OF.format('stg'), 'fct': TOP_COUNTED.replace("'top'", "'latest'")},
+        {'stg': LAGGED_PAID},
+    ),
+    'in_a_cte_before_a_qualify': (
+        {
+            'latest': f'with s as ({PAID}) select * from s {LATEST_ORDER}',
+            'fct': TOP_COUNTED.replace("'top'", "'latest'"),
+        },
+        {'latest': f'with s as ({LAGGED_PAID}) select * from s {LATEST_ORDER}'},
+    ),
+    'beside_a_limit_read_elsewhere': (
+        {
+            'stg': PAID,
+            'fct': "with top as (select amount from {{ ref('raw_orders') }} order by amount desc limit 1)\n"
+            'select count(*) as order_count, sum(amount) as revenue, (select max(amount) from top) as top_amount '
+            "from {{ ref('stg') }}",
+        },
+        {'stg': LAGGED_PAID},
+    ),
+    'before_a_limit': (
+        {'top': PAID + ' order by amount desc limit 2', 'fct': TOP_COUNTED},
+        {'top': LAGGED_PAID + ' order by amount desc limit 2'},
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(WINDOW_COLUMN_ADDED))
+def test_a_column_computed_over_a_window_moves_no_filter_across_what_decides_the_rows(
+    tmp_path: Path, case: str
+) -> None:
+    """A filter stands before a window that only computes a column the numbers do not read, which
+    decides none of their rows: added beside a QUALIFY or a LIMIT they do read, it moves none of
+    them."""
+    models, change = WINDOW_COLUMN_ADDED[case]
+    seeds = {'raw_orders': ORDERS}
+    fct = models['fct']
+    views = {name: sql for name, sql in models.items() if name != 'fct'}
+    assert _duck(tmp_path, seeds, views, fct) == _duck(tmp_path, seeds, views | change, fct)
+    files = {'seeds/raw_orders.csv': ORDERS} | {f'models/{n}.sql': s + '\n' for n, s in models.items()}
+    result = _shop(tmp_path / 'shop', files, {f'models/{n}.sql': s + '\n' for n, s in change.items()}).review(
+        'main'
+    )
+    assert [c.name for c in result.changes if c.name.endswith('(fct)')] == [], [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
