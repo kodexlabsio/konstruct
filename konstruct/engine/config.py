@@ -5,7 +5,7 @@ files, SQL files, DuckDB files and the warehouse each dbt profile points at.
 
 Example ``konstruct.toml``::
 
-    dialect = "postgres"                  # default: the dbt adapter, the warehouse, the dbt profile
+    dialect = "postgres"                  # default: dbt manifest, warehouse, profile, repository's files
     default_catalog = "analytics"         # for unqualified tables in Airflow and SQL files
     default_schema = "public"
     exclude = ["scratch/**"]
@@ -75,6 +75,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 if TYPE_CHECKING:
+    from konstruct.inputs.dialect import Inference
     from konstruct.inputs.usage import UsageSettings
 
 from konstruct._core import Tree, name_accepts
@@ -321,6 +322,10 @@ class Config:
     (:attr:`~konstruct.inputs.dbt.DbtProject.user_settings`). False for a pull request fetched to
     be reviewed, as for a repository built from GitHub (:attr:`repository`), whose build depends
     on the repository alone."""
+    inferred: Inference | None = None
+    """The dbt adapter the repository's files name (:func:`konstruct.inputs.dialect.infer`) as
+    another build took it, for a build of a commit's files that reads them as that build did;
+    None to read the files."""
     usage: UsageSettings = field(default_factory=lambda: _usage_settings({}))
     plugins: list[str] = field(default_factory=list)
     """The installed plugins this project runs, by distribution name (``[plugins] enabled``)."""

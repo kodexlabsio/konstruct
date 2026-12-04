@@ -40,6 +40,7 @@ Built dbt-labs/jaffle-shop at 5beb145
 
   graph               13 models, 6 seeds, 6 sources, 23 terms, 27 tests; 138 columns
   lineage             85 of 86 columns of models and built tables (99%)
+  dialect             sqlglot default (none found; pass --dialect)
   warnings            2
                       - dbt: jaffle_shop: target/manifest.json is missing and dbt does not run on a repository fetched from GitHub; the models are read from their files, rendered by Konstruct's own sandbox
                       - dbt: jaffle_shop: built from files, without a catalog or a warehouse, so the column types of 25 dbt node(s) are unknown
@@ -57,6 +58,7 @@ Konstruct clones the repository into a temporary directory with one commit and w
 
 - **The commit.** `@REF` builds a branch, a tag or a commit given by its full hash, as in `dbt-labs/jaffle-shop@main`; without it, the default branch.
 - **The dbt project** is the one with the most SQL files, the one nearest the top on a tie, and the build also reads the projects inside its directory. `--project-dir DIR` picks another, by its directory in the repository, and Konstruct names the others.
+- **The dialect** line says which SQL dialect the models were read in and why: the type the project's own `profiles.yml` names, else the one dbt adapter the repository's requirements, CI workflows or example profiles name, as in `clickhouse (from requirements.txt)`. Where they name none, as jaffle-shop's do, or several, pass `--dialect`, which also sets the adapter the models are rendered for (`target.type` and `adapter.dispatch`).
 - **Outputs.** `--out DIR` writes them elsewhere. graph.json records the repository, the commit and the project under `meta.repository`, and queries do not call it out of date, as its inputs are gone.
 - **Limits.** `--max-size MB` (default 500) bounds the temporary clone on disk and `--timeout SECONDS` (default 600) the time fetching and building take together; reaching either stops the build with a message naming the option to raise. The build records at most 100,000 of the repository's files for its check that the graph is up to date, with a warning when it reaches that.
 - **A directory comes first.** When the current directory has a directory named like `OWNER/REPO`, that directory is built.
@@ -111,6 +113,7 @@ Built /src/jaffle_shop
 
   graph        1 dag, 1 exposure, 6 models, 3 seeds, 1 table, 6 tasks, 6 terms, 26 tests; 48 columns
   lineage      36 of 36 columns of models and built tables (100%)
+  dialect      duckdb (the adapter of the dbt manifest)
   warnings     none
   wrote        graph.json, REPORT.md, graph.html, ontology.yml, explain.json to konstruct-out in 0.7s
 

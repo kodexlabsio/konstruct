@@ -1,6 +1,7 @@
 """The SQL dialect a build reads a dbt project's SQL in when no option, configuration or manifest
 names one: that of the warehouse it connects to, else the type of the project's dbt profile, else
-sqlglot's default; and what the build says of where its dialect came from."""
+the one adapter the repository's own files name, else sqlglot's default; the adapter its models
+are rendered for; and what the build says of where its dialect came from."""
 
 from __future__ import annotations
 
@@ -870,3 +871,274 @@ def test_a_kept_base_graph_is_named_for_the_target_environment(
     assert named is not None
     assert plain[3] is not None
     assert named[3] != plain[3]
+
+
+# The adapter a repository's own files name, when no option, configuration, manifest, warehouse
+# or profile names a dialect, and the adapter a model is rendered for when only a dialect is given.
+
+
+def test_what_the_repository_says() -> None:
+    assert describe('clickhouse', 'repository', ['requirements.txt']) == 'clickhouse (from requirements.txt)'
+    assert (
+        describe('bigquery', 'repository', ['a.txt', 'b.yml', 'c.toml', 'd.cfg'])
+        == 'bigquery (from a.txt, b.yml, c.toml and 1 more)'
+    )
+    assert (
+        describe(None, 'default', ['bigquery', 'duckdb'])
+        == 'sqlglot default (the repository names bigquery and duckdb; pass --dialect)'
+    )
+
+
+def unprofiled(root: Path) -> Path:
+    """A repository whose dbt project, in ``root``, has no profile and one model in which a
+    double-quoted name is a string only in BigQuery."""
+    transit(root, QUOTED)
+    return root
+
+
+@pytest.mark.parametrize(
+    ('path', 'text'),
+    [
+        ('requirements.txt', 'dbt-core==1.9.0\ndbt-bigquery>=1.9,<2\n'),
+        ('requirements-dev.txt', 'sqlfluff\ndbt-bigquery[ci]==1.9.0  # the warehouse\n'),
+        ('pyproject.toml', '[project]\nname = "x"\ndependencies = ["dbt-core", "dbt-bigquery>=1.8"]\n'),
+        ('setup.cfg', '[options]\ninstall_requires =\n    dbt-bigquery~=1.8\n'),
+        ('Pipfile', '[packages]\ndbt-core = "*"\ndbt-bigquery = "==1.9.0"\n'),
+        ('environment.yml', 'dependencies:\n  - pip\n  - pip:\n      - dbt-bigquery==1.9.0\n'),
+        (
+            'sample_profiles.yml',
+            'transit:\n  target: ci\n  outputs:\n    ci: {type: bigquery, method: oauth}\n',
+        ),
+        ('ci/profiles.yml', 'other:\n  outputs:\n    ci: {type: bigquery}\n'),
+        ('.github/profiles.yml', 'transit:\n  outputs:\n    ci: {type: BigQuery}\n'),
+        (
+            '.github/workflows/ci.yml',
+            'jobs:\n  t:\n    steps:\n      - run: pip install "dbt-bigquery==1.9"\n',
+        ),
+    ],
+)
+def test_the_repositorys_files_name_its_adapter(tmp_path: Path, path: str, text: str) -> None:
+    root = unprofiled(tmp_path / 'repo')
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text)
+    graph = built(root)
+    assert meta(graph) == ('bigquery', 'repository', [path])
+    assert read_as_string(graph, node(graph, 'model', 'checks'))
+    # The option, and the configuration, come first.
+    assert meta(built(root, dialect='duckdb'))[:2] == ('duckdb', 'option')
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'dbt-core==1.9\ndbt-utils\ndbt-prql\ndbt-osmosis\n',
+        'git+https://github.com/dbt-labs/dbt-bigquery.git\n',
+        'my-dbt-bigquery-tools\n',
+        'dbt-glue==1.0\n',
+    ],
+)
+def test_what_is_not_an_adapter_names_none(tmp_path: Path, text: str) -> None:
+    """dbt's own packages and its plugins, a package within a URL or another name, and an adapter
+    whose dialect Konstruct does not read name no adapter."""
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'requirements.txt').write_text(text)
+    assert meta(built(root)) == (None, 'default', [])
+
+
+def test_a_dispatch_to_a_shim_names_no_adapter(tmp_path: Path) -> None:
+    """A package that runs on many adapters dispatches to ``spark_utils`` for Spark, which it is
+    not therefore built on."""
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'dbt_project.yml').write_text(
+        'name: transit\nprofile: transit\ndispatch:\n'
+        '  - macro_namespace: dbt_utils\n    search_order: [spark_utils, dbt_utils]\n'
+    )
+    assert meta(built(root)) == (None, 'default', [])
+
+
+def test_several_adapters_name_none_unless_one_has_a_profile(tmp_path: Path) -> None:
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'requirements.txt').write_text('dbt-bigquery\ndbt-duckdb\n')
+    graph = built(root)
+    assert meta(graph) == (None, 'default', ['bigquery', 'duckdb'])
+    assert not read_as_string(graph, node(graph, 'model', 'checks'))
+    # A profiles file that names one of them chooses it.
+    (root / 'ci').mkdir()
+    (root / 'ci' / 'profiles.yml').write_text('transit:\n  outputs:\n    ci: {type: bigquery}\n')
+    assert meta(built(root)) == ('bigquery', 'repository', ['requirements.txt', 'ci/profiles.yml'])
+    # And one that names both chooses neither.
+    (root / 'ci' / 'profiles.yml').write_text(
+        'transit:\n  outputs:\n    ci: {type: bigquery}\n    local: {type: duckdb}\n'
+    )
+    assert meta(built(root)) == (None, 'default', ['bigquery', 'duckdb'])
+
+
+def test_the_build_says_where_the_dialect_came_from(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'requirements.txt').write_text('dbt-clickhouse==1.8\n')
+    assert main(['--no-color', '-C', str(root), 'build']) == 0
+    assert 'clickhouse (from requirements.txt)' in capsys.readouterr().out
+    (root / 'requirements.txt').write_text('dbt-bigquery\ndbt-duckdb\n')
+    assert main(['--no-color', '-C', str(root), 'build']) == 0
+    assert (
+        'sqlglot default (the repository names bigquery and duckdb; pass --dialect)'
+        in capsys.readouterr().out
+    )
+
+
+def test_a_profile_comes_before_the_repositorys_files(tmp_path: Path) -> None:
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'requirements.txt').write_text('dbt-bigquery\n')
+    typed(root, 'snowflake')
+    assert meta(built(root)) == ('snowflake', 'profile', ['transit'])
+    # A profile whose type is a template names none, and its project is not given another's.
+    (root / 'profiles.yml').write_text(
+        'transit:\n  target: dev\n  outputs:\n    dev: {type: "{{ env_var(\'DBT_TYPE\') }}"}\n'
+    )
+    assert meta(built(root)) == (None, 'default', [])
+
+
+def test_the_files_above_the_project_are_read_up_to_its_repositorys_top(tmp_path: Path) -> None:
+    """A project in a folder of a git repository (as ``konstruct build OWNER/REPO`` checks one out)
+    reads the files directly in each folder above it, up to the repository's top, where its
+    requirements and workflows are; above a folder that is no repository's, nothing."""
+    repo = tmp_path / 'repo'
+    root = unprofiled(repo / 'transform')
+    (repo / 'requirements.txt').write_text('dbt-snowflake\n')
+    (repo / 'elsewhere').mkdir()
+    (repo / 'elsewhere' / 'requirements.txt').write_text('dbt-bigquery\n')
+    assert meta(built(root)) == (None, 'default', [])
+    (repo / '.git').mkdir()
+    assert meta(built(root)) == ('snowflake', 'repository', ['requirements.txt'])
+    (repo / '.github' / 'workflows').mkdir(parents=True)
+    (repo / '.github' / 'workflows' / 'dbt.yaml').write_text('steps:\n  - run: pip install dbt-snowflake\n')
+    assert meta(built(root)) == (
+        'snowflake',
+        'repository',
+        ['requirements.txt', '.github/workflows/dbt.yaml'],
+    )
+
+
+def test_a_linked_or_installed_file_is_not_read(tmp_path: Path) -> None:
+    root = unprofiled(tmp_path / 'repo')
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('dbt-bigquery\n')
+    (root / 'requirements.txt').symlink_to(outside)
+    (root / 'dbt_packages' / 'utils').mkdir(parents=True)
+    (root / 'dbt_packages' / 'utils' / 'requirements.txt').write_text('dbt-bigquery\n')
+    assert meta(built(root)) == (None, 'default', [])
+
+
+REVENUE = """select
+    id,
+    {% if target.type == 'bigquery' %}cast(date_trunc(created_at, month) as date)
+    {% elif target.type == 'duckdb' %}date_trunc('month', created_at){% endif %} as revenue_month,
+    {{ dbt.datediff('created_at', 'updated_at', 'minute') }} as minutes,
+    cast(amount as {{ type_amount() }}) as amount_value
+from {{ source('raw', 'orders') }}
+"""
+
+
+def expressions(graph: Graph, model: str) -> dict[str, str]:
+    return {c.name: str(c.attrs.get('expression')) for c in graph.columns_of(model)}
+
+
+@pytest.mark.parametrize('how', ['option', 'configuration', 'repository'])
+def test_models_are_rendered_for_the_dialect_given_or_inferred(tmp_path: Path, how: str) -> None:
+    """Without a profile, ``target.type`` and ``adapter.dispatch`` (dbt's cross-database macros and
+    the project's own) are rendered for the adapter of the dialect given, or of the one the
+    repository names, as they are for a profile's."""
+    cross_database(tmp_path, REVENUE)
+    (tmp_path / 'macros' / 'types.sql').write_text(
+        DISPATCHED.replace(
+            '{% macro default__type_amount() %}float64', '{% macro default__type_amount() %}x y z'
+        )
+        + '{% macro bigquery__type_amount() %}float64{% endmacro %}\n'
+    )
+    graph = built(tmp_path)
+    assert any('checks' in w for w in graph.warnings)  # no branch is taken, nor a type written
+    if how == 'option':
+        graph = built(tmp_path, dialect='bigquery')
+    elif how == 'configuration':
+        (tmp_path / 'konstruct.toml').write_text('dialect = "bigquery"\n')
+        graph = built(tmp_path)
+    else:
+        (tmp_path / 'requirements.txt').write_text('dbt-bigquery\n')
+        graph = built(tmp_path)
+    assert graph.meta['dialect'] == 'bigquery'
+    assert not [w for w in graph.warnings if 'checks' in w]
+    assert traced(graph, 'model.transit.checks') == (4, 4)
+    found = expressions(graph, 'model.transit.checks')
+    assert 'KONSTRUCT_MACRO' not in found['minutes'].upper()
+    assert 'DATE_TRUNC' in found['revenue_month'].upper()
+    assert 'FLOAT64' in found['amount_value'].upper()
+
+
+def test_a_profiles_adapter_is_rendered_for_whatever_dialect_is_given(tmp_path: Path) -> None:
+    cross_database(
+        tmp_path,
+        "select {% if target.type == 'duckdb' %}id{% endif %} as n from {{ source('raw', 'orders') }}\n",
+    )
+    typed(tmp_path, 'duckdb')
+    graph = built(tmp_path, dialect='bigquery')
+    assert traced(graph, 'model.transit.checks') == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'adapter'),
+    [
+        ('tsql', 'sqlserver'),
+        ('spark2', 'spark'),
+        ('databricks', 'databricks'),
+        ('postgres', 'postgres'),
+        (None, None),
+    ],
+)
+def test_the_adapter_of_each_dialect(dialect: str | None, adapter: str | None) -> None:
+    from konstruct.inputs.dialect import adapter_of
+
+    assert adapter_of(dialect) == adapter
+
+
+MONTHLY = """select
+    id,
+    {% if target.type == 'bigquery' %}cast(date_trunc(created_at, month) as date)
+    {% elif target.type == 'duckdb' %}date_trunc('month', created_at){% endif %} as revenue_month,
+    amount as revenue
+from {{ source('raw', 'orders') }}
+"""
+
+
+def _review_repository(root: Path) -> Path:
+    """A git repository whose model renders only for BigQuery or DuckDB, changed on a branch."""
+    from tests.test_history import commit, git
+
+    cross_database(root, MONTHLY)
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the project', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(root, 'checkout', '-q', '-b', 'change')
+    (root / 'models' / 'checks.sql').write_text(
+        MONTHLY.replace('amount as revenue', 'amount * 100 as revenue')
+    )
+    commit(root, 'Count in cents', 'Sam', '2026-01-06T10:00:00+00:00')
+    return root
+
+
+@pytest.mark.parametrize('command', ['review', 'diff'])
+def test_review_and_diff_read_both_sides_in_the_dialect_given(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    """``--dialect`` builds the graph in it, so both sides of the change are rendered for its
+    adapter and read in it, as ``build --dialect`` reads the project."""
+    root = _review_repository(tmp_path / 'repo')
+    given = ['--no-color', '-q', '-C', str(root), command, '--base', 'main']
+    assert main(given) == 0
+    assert 'could not parse the SQL at line 3' in capsys.readouterr().out
+    assert main([*given, '--dialect', 'bigquery']) == 0
+    printed = capsys.readouterr().out
+    assert 'could not' not in printed
+    assert ('checks.revenue' if command == 'review' else 'transit.raw.orders.amount * 100') in printed
+    assert meta(Graph.read(root / 'konstruct-out' / 'graph.json'))[:2] == ('bigquery', 'option')
