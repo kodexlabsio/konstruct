@@ -3993,3 +3993,54 @@ def test_a_grouping_unique_under_its_own_collation_keeps_every_row(tmp_path: Pat
     assert [c.name for c in result.changes if c.name.endswith('(fct)')] == [], [
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
+
+RANKED = 'row_number() over (partition by customer_id order by id desc) as rn'
+# Each case: the models before the counts as they were and the change, which moves a filter out of
+# the query of the window that decides the counts' rows into a later one that adds a window they do
+# not read: the window that decides them sees other rows.
+PAST_THE_DECIDING_WINDOW: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    'read_by_a_later_filter': (
+        {
+            'ranked': f"select *, {RANKED} from {{{{ ref('raw_orders') }}}} where status = 'paid'",
+            'totals': "select *, sum(amount) over () as grand from {{ ref('ranked') }}",
+            'fct': TOP_COUNTED.replace("'top'", "'totals'") + ' where rn = 1',
+        },
+        {
+            'ranked': f"select *, {RANKED} from {{{{ ref('raw_orders') }}}}",
+            'totals': "select *, sum(amount) over () as grand from {{ ref('ranked') }} where status = 'paid'",
+        },
+    ),
+    'a_qualify': (
+        {
+            'latest': PAID + ' ' + LATEST_ORDER,
+            'w': "select *, avg(amount) over () as average from {{ ref('latest') }}",
+            'fct': TOP_COUNTED.replace("'top'", "'w'"),
+        },
+        {
+            'latest': "select * from {{ ref('raw_orders') }} " + LATEST_ORDER,
+            'w': "select *, avg(amount) over () as average from {{ ref('latest') }} where status = 'paid'",
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(PAST_THE_DECIDING_WINDOW))
+def test_a_filter_moved_past_the_window_that_decides_the_rows_is_said_beside_another(
+    tmp_path: Path, case: str
+) -> None:
+    """A window the counts do not read, after the one that decides their rows, does not hide a
+    filter moved from before the deciding window to after it: both numbers are named."""
+    models, change = PAST_THE_DECIDING_WINDOW[case]
+    seeds = {'raw_orders': ORDERS}
+    fct = models['fct']
+    views = {name: sql for name, sql in models.items() if name != 'fct'}
+    assert _duck(tmp_path, seeds, views, fct) != _duck(tmp_path, seeds, views | change, fct)
+    files = {'seeds/raw_orders.csv': ORDERS} | {f'models/{n}.sql': s + '\n' for n, s in models.items()}
+    result = _shop(tmp_path / 'shop', files, {f'models/{n}.sql': s + '\n' for n, s in change.items()}).review(
+        'main'
+    )
+    assert sorted(c.name for c in result.changes if c.name.endswith('(fct)')) == [
+        'order count (fct)',
+        'revenue (fct)',
+    ], [(c.name, c.rows_removed, c.rows_added) for c in result.changes]
+
