@@ -338,6 +338,21 @@ def macro_keep(
     return kept
 
 
+def kept_files(project: DbtProject, trusted: bool) -> Callable[[Iterable[Path]], list[Path]]:
+    """What chooses which of the project's files are read where no build's configuration does (a
+    diff, a review): all of them once the project is trusted, and until then only those in the
+    folder the build reads (:attr:`DbtProject.boundary`) once their links are followed, as an
+    untrusted build reads them."""
+    if trusted:
+        return list
+    top = project.boundary
+
+    def kept(files: Iterable[Path]) -> list[Path]:
+        return [f for f in files if _resolves_within(f, top)]
+
+    return kept
+
+
 DEFAULT_TARGET = 'prod'
 """The target a model is read for when nothing names one: the numbers the business reads are
 built by production, so a model is read as a production target builds it, not as a developer's
@@ -1058,7 +1073,13 @@ def _from_files(
 
     unsure: list[str] = []
     made = files_manifest(
-        project, keep or list, target=target, unsure=unsure, packages=packages, vars=vars, adapter=adapter
+        project,
+        keep or kept_files(project, False),
+        target=target,
+        unsure=unsure,
+        packages=packages,
+        vars=vars,
+        adapter=adapter,
     )
     if unsure:
         graph.warn(f'dbt: {project.name}: {unsure_enabled(unsure)}')
@@ -1081,7 +1102,8 @@ def load(
 ) -> DbtLoad | None:
     """Add a dbt project's nodes, columns, tests and exposures to ``graph``, its SQL read in
     ``dialect``, else that of the manifest's adapter, when sqlglot has one. ``keep`` chooses
-    which macro files may be read to render uncompiled models (by default, all); ``target`` is the
+    which files may be read to render uncompiled models (by default, those an untrusted project
+    may read, :func:`kept_files`); ``target`` is the
     target konstruct.toml names them to be read for (:func:`target_name`); ``packages`` are the
     packages Konstruct fetched for a project without ``dbt_packages/``
     (:mod:`konstruct.inputs.packages`), whose macros the models are rendered with; ``vars`` go

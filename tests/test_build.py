@@ -692,7 +692,7 @@ def test_a_model_read_from_its_files_depends_on_the_source_it_reads(tmp_path: Pa
 
     project = dbt.read_project(small_shop(tmp_path))
     assert project is not None
-    manifest = files_manifest(project)
+    manifest = files_manifest(project, list)
     model = manifest['nodes']['model.shop.stg_customers']
     assert model['depends_on']['nodes'] == ['source.shop.ecom.raw_customers']
     assert tmp_path / 'models' / 'staging' / '__sources.yml' in dbt.files_behind(tmp_path, manifest, model)

@@ -1239,7 +1239,7 @@ def test_a_model_keeps_its_lineage_through_a_source_and_a_model_its_change_adds(
     read = dbt.read_project(project.root)
     assert read is not None
     read.manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    jsonio.write_text(read.manifest_path, jsonio.dumps(files_manifest(read)))
+    jsonio.write_text(read.manifest_path, jsonio.dumps(files_manifest(read, list)))
     git(project.root, 'checkout', '-q', 'change')
     [amount] = [c for c in project.review('main').changes if c.name == 'customer amount']
     assert (amount.fields, amount.formula_before, amount.formula_after) == (['rows'], 'a.amount', 'a.amount')
@@ -1782,7 +1782,7 @@ def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     monkeypatch.setattr(snapshot, '_stream', spied)
     read_in = dbt.read_project(project.root)
     assert read_in is not None
-    found = _disabled_at(read_in, project.root.resolve(), 'main', ['models/retired.sql'], None, {})
+    found = _disabled_at(read_in, project.root.resolve(), 'main', ['models/retired.sql'], None, {}, False)
     assert found == {'models/retired.sql'}
     seeds = {git(project.root, 'rev-parse', f'main:{p}').strip().encode() for p in shop if p.endswith('.csv')}
     assert read and blobs & set(read) and not seeds & set(read)

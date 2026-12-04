@@ -798,3 +798,35 @@ def test_each_side_of_a_diff_reads_the_macros_its_commit_holds_elsewhere_in_the_
     for head in (None, 'HEAD'):
         [change] = project.diff(base='HEAD~1', head=head).relations
         assert [c.column for c in change.columns] == ['m'], head
+
+
+def test_an_untrusted_diff_or_review_reads_no_macro_linked_out_of_the_project(tmp_path: Path) -> None:
+    """A macro file that is a link out of an untrusted project is not read by a diff or a review,
+    as the build does not read it: nothing of the file it leads to reaches what they print."""
+    outside = tmp_path / 'elsewhere'
+    outside.mkdir()
+    (outside / 'secret.sql').write_text(
+        "{% macro shared() %}{{ return('TOPSECRET_FROM_HOST') }}{% endmacro %}"
+    )
+    root = tmp_path / 'repo'
+    for folder in ('models', 'macros'):
+        (root / folder).mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text('name: p\nprofile: p\n')
+    (root / 'models' / 'sources.yml').write_text(
+        'version: 2\nsources:\n  - name: s\n    schema: "{{ shared() }}"\n    tables:\n      - name: t\n'
+    )
+    (root / 'models' / 'm.sql').write_text('select 1 as c\n')
+    (root / 'macros' / 'shared.sql').symlink_to(outside / 'secret.sql')
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    project = Project(root)
+    project.build()
+    (root / 'models' / 'm.sql').write_text("select c from {{ source('s', 't') }}\n")
+    changed = project.diff(base='HEAD')
+    assert 'topsecret' not in json.dumps(changed.to_dict()).lower()
+    assert 'topsecret' not in changed.text().lower()
+    review = project.review(base='HEAD')
+    assert 'topsecret' not in json.dumps(review.to_dict()).lower()
+    assert 'topsecret' not in review.text().lower()

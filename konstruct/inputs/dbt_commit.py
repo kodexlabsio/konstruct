@@ -92,7 +92,7 @@ def manifest_at(
     manifest: dict[str, Any],
     catalog: dict[str, Any] | None,
     project: dbt.DbtProject,
-    keep: Callable[[Iterable[Path]], list[Path]] = list,
+    keep: Callable[[Iterable[Path]], list[Path]],
     compiled_from: dict[str, str] | None = None,
     packages: Collection[str] = (),
     target: str = dbt.DEFAULT_TARGET,
@@ -720,7 +720,7 @@ FILES_ONLY = 'files only'
 def disabled(
     project: dbt.DbtProject,
     paths: Collection[str],
-    keep: Callable[[Iterable[Path]], list[Path]] = list,
+    keep: Callable[[Iterable[Path]], list[Path]],
     *,
     target: str = dbt.DEFAULT_TARGET,
     fetched: Sequence[Package] | None = None,
@@ -750,7 +750,7 @@ def disabled(
 
 
 def read_from(
-    project: dbt.DbtProject, paths: Collection[str], keep: Callable[[Iterable[Path]], list[Path]] = list
+    project: dbt.DbtProject, paths: Collection[str], keep: Callable[[Iterable[Path]], list[Path]]
 ) -> set[str]:
     """The files among ``paths`` (from the project's root) that a manifest made from the project's
     files reads a model or snapshot from, whether dbt builds it or disables it: each model file of
@@ -791,7 +791,7 @@ def _declared(documents: list[tuple[str, dict[str, Any]]], section: str) -> dict
 
 def files_manifest(
     project: dbt.DbtProject,
-    keep: Callable[[Iterable[Path]], list[Path]] = list,
+    keep: Callable[[Iterable[Path]], list[Path]],
     *,
     target: str = dbt.DEFAULT_TARGET,
     unsure: list[str] | None = None,
@@ -1641,9 +1641,7 @@ def settings_files(project: dbt.DbtProject) -> frozenset[str]:
     return frozenset(found)
 
 
-def compile_inputs(
-    project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]] = list
-) -> dict[str, str]:
+def compile_inputs(project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]]) -> dict[str, str]:
     """Every file of the project besides its models' SQL that dbt's compiled SQL follows from, by
     path: dbt_project.yml, the package files, every YAML properties file and every macro. Where
     a commit's are byte for byte today's, today's compiled SQL is the commit's for each model
