@@ -47,7 +47,11 @@ from konstruct.inputs import dbt
 if TYPE_CHECKING:
     from konstruct.inputs.packages import Package
 
-_CALL_REF = re.compile(r"""\bref\(\s*['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?""")
+# A ref's package and name, then the version it asks for (``v=`` or ``version=``), quoted or not.
+_CALL_REF = re.compile(
+    r"""\bref\(\s*['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?"""
+    r"""(?:\s*,\s*(?:v|version)\s*=\s*(?:['"]([^'"]*)['"]|([\w.]+)))?"""
+)
 _CALL_SOURCE = re.compile(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]""")
 _TO_REF = re.compile(r"""^\s*ref\(\s*['"]([^'"]+)['"]\s*(?:,\s*['"]([^'"]+)['"]\s*)?\)\s*$""")
 _TO_SOURCE = re.compile(r"""^\s*source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)\s*$""")
@@ -456,7 +460,10 @@ _ENABLED = (
 def _depends_on(raw: str, refs: _Resolver, today: Any) -> dict[str, Any]:
     """What a model's SQL refers to: the nodes its ``ref()`` calls and ``source()`` calls name, with
     the macros today's manifest says it calls."""
-    found = [refs.ref(m[1], m[2]) if m[2] else refs.ref(None, m[1]) for m in _CALL_REF.finditer(raw)]
+    found = [
+        refs.ref(m[1], m[2], m[3] or m[4]) if m[2] else refs.ref(None, m[1], m[3] or m[4])
+        for m in _CALL_REF.finditer(raw)
+    ]
     found += [refs.source(m[1], m[2]) for m in _CALL_SOURCE.finditer(raw)]
     macros = (today or {}).get('macros') if isinstance(today, dict) else None
     return {'nodes': [n for n in dict.fromkeys(found) if n is not None], 'macros': list(macros or [])}
@@ -469,11 +476,12 @@ class _Resolver:
 
     def __init__(self, nodes: dict[str, Any], sources: dict[str, Any], own: str) -> None:
         self.own = own
-        self.relations: dict[tuple[str, str], str] = {}
-        """The models, seeds and snapshots by package and name."""
+        self.relations: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+        """The models, seeds and snapshots by package and name, each version of a model among them."""
         for node_id, item in nodes.items():
             if item.get('resource_type') in _RELATIONS:
-                self.relations[(str(item.get('package_name')), str(item.get('name')))] = node_id
+                key = (str(item.get('package_name')), str(item.get('name')))
+                self.relations.setdefault(key, []).append((node_id, item))
         self.packages: dict[str, str] = {}
         """The package a relation of each name is first in, for a name the package asked for lacks."""
         for package, name in self.relations:
@@ -488,14 +496,46 @@ class _Resolver:
             if source_id not in packaged:
                 self.sources[(str(item.get('source_name')), str(item.get('name')))] = source_id
 
-    def ref(self, package: str | None, name: str) -> str | None:
+    def ref(self, package: str | None, name: str, version: str | None = None) -> str | None:
         """The node ``ref()`` names: in ``package`` (the project, when none is given), else in the
-        first package with a relation of that name."""
-        found = self.relations.get((package or self.own, name))
-        return found if found is not None else self.relations.get((self.packages.get(name, ''), name))
+        first package with a relation of that name, at the ``version`` asked for, or with none, the
+        model's latest version, else its highest, as dbt resolves it."""
+        found = self.relations.get((package or self.own, name)) or self.relations.get(
+            (self.packages.get(name, ''), name)
+        )
+        if not found:
+            return None
+        versions = {_version(i['version']): k for k, i in found if i.get('version') is not None}
+        if not versions:
+            return found[-1][0]
+        if version is not None:
+            return versions.get(_version(version))
+        latest = next((i['latest_version'] for _, i in found if i.get('latest_version') is not None), None)
+        if latest is not None and _version(latest) in versions:
+            return versions[_version(latest)]
+        return versions[max(versions, key=_version_order)]
 
     def source(self, source_name: str, name: str) -> str | None:
         return self.sources.get((source_name, name))
+
+
+def _version(value: Any) -> str:
+    """A model's version as text, the same whether it is written as a number or quoted: ``1``,
+    ``1.0`` and ``'1'`` are one version."""
+    text = str(value).strip()
+    try:
+        number = float(text)
+    except ValueError:
+        return text
+    return str(int(number)) if number.is_integer() else text
+
+
+def _version_order(text: str) -> tuple[int, float, str]:
+    """The order of a model's versions: numbers by their value, before any other text."""
+    try:
+        return (0, float(text), text)
+    except ValueError:
+        return (1, 0.0, text)
 
 
 def _typical(nodes: dict[str, Any], own: str) -> dict[str, Any] | None:
