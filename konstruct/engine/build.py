@@ -286,8 +286,9 @@ class Builder:
         self.watched: set[str] = set()
         self.seen: dict[str, list[int]] = {}
         # The links in a watched folder that an untrusted project leaves out, as they lead outside
-        # it: what changed_inputs does not count as new while they still do. As many as the files
-        # it may note, so graph.json stays as small; one past that is reported as changed.
+        # it: what changed_inputs does not count as new while they still do. The first in order of
+        # as many as the files it may note are recorded, so graph.json stays as small and the same
+        # from one build to the next; one past that is reported as changed.
         self.left_out: set[str] = set()
         # Whether an untrusted project had more files to note than it may (see _seen).
         self.watch_full = False
@@ -352,7 +353,7 @@ class Builder:
                 for relative, found_file in files_under(path):
                     if root is None or within(path / relative, root):
                         self._seen(str(Path(name) / relative), found_file)
-                    elif len(self.left_out) < MAX_WATCHED:
+                    else:
                         self.left_out.add(str(Path(name) / relative))
                 continue
             self.watch_read(path, identity(path))
@@ -932,7 +933,7 @@ class Builder:
         self.graph.meta['watched'] = sorted(self.watched)
         self.graph.meta['watched_files'] = watched_files(self.seen)
         if self.left_out:
-            self.graph.meta['watched_links_outside'] = sorted(self.left_out)
+            self.graph.meta['watched_links_outside'] = sorted(self.left_out)[:MAX_WATCHED]
         self.graph.meta['watched_siblings'] = [
             {
                 'root': '.',
@@ -3646,7 +3647,7 @@ def merge_repository(
         *graph.meta.get('watched_links_outside', []),
         *map(moved, other.meta.get('watched_links_outside', [])),
     ]:
-        graph.meta['watched_links_outside'] = sorted(set(left_out))
+        graph.meta['watched_links_outside'] = sorted(set(left_out))[:MAX_WATCHED]
     # Each repository's folders under the main root; its exclude patterns stay its own, matched
     # from its own root.
     graph.meta['watched_siblings'] = sorted(
