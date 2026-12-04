@@ -9,147 +9,145 @@
 [![M8ven Score](https://m8ven.ai/badge/mcp/kodexlabsio-konstruct-rozbrk?v=c50962c8240c50200c228e77c39140d9)](https://m8ven.ai/mcp/kodexlabsio-konstruct-rozbrk?s=readme)
 
 </div>
-<p align="center">
-<a href="https://kodexlabs.io/" target="_blank">Kodex Labs</a> Ltd.
-</p>
-
 
 <h1 align="center">Konstruct</h1>
 
 <h3 align="center">Know what every change does to your business numbers.</h3>
 
 <p align="center">
-Konstruct reviews each dbt pull request for what it means, gives your coding agents the approved definitions, and checks its own lineage against your data.<br />
-Open source, local first, one command.
+Konstruct reads your data stack, works out what every number means and how it is calculated, and proves it against your data.<br />
+Then it puts that knowledge in front of the people reviewing changes and the AI agents writing them.<br />
+<strong>Open source. Runs on your machine. One command.</strong>
 </p>
 
 <p align="center">
-<a href="https://kodexlabsio.github.io/konstruct/"><strong>Documentation</strong></a>
+<a href="https://kodexlabsio.github.io/konstruct/getting-started.html"><strong>Get started</strong></a>
 &nbsp;&middot;&nbsp;
-<a href="https://kodexlabsio.github.io/konstruct/getting-started.html">Getting started</a>
+<a href="https://kodexlabsio.github.io/konstruct/demo/">Live demo</a>
+&nbsp;&middot;&nbsp;
+<a href="https://kodexlabsio.github.io/konstruct/">Documentation</a>
 &nbsp;&middot;&nbsp;
 <a href="https://kodexlabsio.github.io/konstruct/guide/github-action.html">GitHub Action</a>
-&nbsp;&middot;&nbsp;
-<a href="https://kodexlabsio.github.io/konstruct/reference/cli.html">Commands</a>
-&nbsp;&middot;&nbsp;
-<a href="CHANGELOG.md">Changelog</a>
 &nbsp;&middot;&nbsp;
 <a href="https://kodexlabsio.github.io/konstruct/paper/konstruct.pdf">Paper</a>
 &nbsp;&middot;&nbsp;
 <a href="MANIFESTO.md">Manifesto</a>
 </p>
 
-**A team's business numbers are defined in many places, and they change where nobody reads for meaning.** Revenue can be a metric in dbt's semantic layer, a column in a finance mart and a filter in a staging model at once, and a pull request that moves one of them is reviewed as SQL: the reviewer sees a constant go from 5.0 to 8.0, not that a fee and a net sale price change with it. Coding agents see less still. They answer from the schema, which names the columns but not the definitions behind them: 57% of the enterprises surveyed had traced a confident but wrong answer from an AI agent to missing or inconsistent business context in the previous six months ([VentureBeat, 2026](https://venturebeat.com/data/57-of-enterprises-have-watched-ai-agents-be-confidently-wrong-the-fix-is-an-agentic-context-layer-but-who-has-one), a VB Pulse survey of 101 enterprises in June 2026).
+## Why Konstruct
 
-**Konstruct reads those definitions from the code and says what each change does to them.** It takes the team's business terms from dbt's semantic layer (MetricFlow), `definitions.yml`, vocabularies and Apache Ossie models, and composes each number through every model down to its source columns. [`konstruct review`](https://kodexlabsio.github.io/konstruct/guide/github-action.html) says on its first line which business numbers a dbt pull request changes, and how. `konstruct build` leads its findings with a business number the project defines that a model likely computes another way, stated as the difference in their SQL, and writes `BRIEF.md`: the project's business definitions, approved ones first, each with its SQL where the definition says how it is computed, its required filters and grain, which `konstruct install` gives to Claude Code, Cursor, Windsurf, Codex, Gemini CLI and GitHub Copilot. [`konstruct check-sql`](https://kodexlabsio.github.io/konstruct/guide/agents.html#checking-the-sql-an-agent-writes) and its MCP tool check the SQL an agent or a person writes against those definitions before it runs, and the Claude Code hook runs the gate after each edit an agent makes to SQL or dbt YAML.
+**Your business numbers live in many places, and they change quietly.** Revenue can be a metric in dbt's semantic layer, a column in a finance mart and a filter in a staging model, all at once. A pull request that moves one of them is reviewed as SQL: the reviewer sees a constant go from 5.0 to 8.0, and nobody spots that a fee and a net sale price change with it.
 
-**It is open, local and checked against the data.** Konstruct is MIT licensed and runs on your machine, with no server, no account and no telemetry. It reads the team's own repository and its warehouse (DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino or Iceberg), and it tests what it claims: [`konstruct verify`](https://kodexlabsio.github.io/konstruct/guide/verify.html) reruns each model with one input column changed at a time and confirms the lineage it recorded, and `konstruct verify --conflicts` runs two definitions of one number on the same rows to show whether they disagree.
+**AI agents make it harder.** Coding agents answer from the schema, which names the columns and hides the definitions behind them. In a VB Pulse survey of 101 enterprises in June 2026, 57% had traced a confident but wrong answer from an AI agent to missing or inconsistent business context in the previous six months ([VentureBeat, 2026](https://venturebeat.com/data/57-of-enterprises-have-watched-ai-agents-be-confidently-wrong-the-fix-is-an-agentic-context-layer-but-who-has-one)).
 
-## In One Command
+**Konstruct closes the gap.** It builds one map of your business from the code you already have: every table, column, formula and business term, traced down to its source. It tests that map against your data. And it puts the answers where decisions are made: on each pull request, inside each coding agent, and in a page anyone can browse.
 
-Review any public dbt pull request on GitHub by its URL, with no clone of your own, no configuration and no warehouse:
+## How It Works
+
+<p align="center">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg" />
+<img src="docs/images/architecture.svg" alt="How Konstruct works. 1: it reads the stack a team already has: Airbyte, dbt, Spark, Airflow, Dagster, Snowflake, Databricks, Trino, DuckDB, Iceberg, Power BI, business definitions and every pull request. 2: it reads the code without running it, maps every table, column, formula and business term into one graph, and proves each link by rerunning models against the data, read only, on your own machine. 3: it reports to every pull request, gives coding agents the approved definitions and checks their SQL, gives people an offline page to browse, and exports to OpenLineage, Apache Ossie, ODCS, Snowflake and Databricks." width="100%" />
+</picture>
+</p>
+
+<p align="center"><sub>Drawn in <a href="https://excalidraw.com">Excalidraw</a> with icons from the <a href="https://libraries.excalidraw.com">Excalidraw libraries</a>. Edit it by opening <a href="docs/images/architecture.excalidraw"><code>docs/images/architecture.excalidraw</code></a> in Excalidraw.</sub></p>
+
+## What You Get
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Pull requests explained in business terms
+
+Every dbt pull request gets a comment that opens with the business numbers it changes and how, the dashboards that read them, and what the change does to today's figures. Formatting and renamed CTEs are ignored, and the check fails when a change would break something people rely on.
+
+<sub><code>konstruct review</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/github-action.html">the GitHub Action</a></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### AI agents that use your definitions
+
+Konstruct writes a brief of your approved business terms, with the SQL, required filters and columns to avoid, and installs it for Claude Code, Cursor, Codex, GitHub Copilot, Gemini CLI and Windsurf. With the brief, two Claude models answered 80 of 80 conversations on 40 business questions correctly; with the schema alone, 17 of 80 were confidently wrong.
+
+<sub><code>konstruct install</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/agents.html">coding agents</a></sub>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Agent SQL checked before it runs
+
+A query that drops a required filter, counts rows twice through a join, reads a retired column or leaves a value in cents is caught with its fix. A Claude Code hook runs the same gate after every edit an agent makes.
+
+<sub><code>konstruct check-sql</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/agents.html#checking-the-sql-an-agent-writes">checking SQL</a></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### Every number traced to its source
+
+See how any column is calculated, all the way down: `customer_ltv.lifetime_value` reads as `SUM(raw_payments.amount / 100)`, with each join and filter on the way, in SQL or plain English. Ask for the source rows behind a single value and see what was left out, and why.
+
+<sub><code>konstruct explain</code> &middot; <code>konstruct verify --why</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/explain.html">explaining a column</a></sub>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Conflicting definitions found and measured
+
+When two teams compute the same number two ways, Konstruct shows exactly what differs and in which file, then runs both on the same rows to show how far apart they are.
+
+<sub><code>konstruct conflicts</code> &middot; <code>konstruct verify --conflicts</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/conflicts.html">conflicts</a></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### Lineage you can trust
+
+Konstruct reruns each model with one input column changed at a time and records what moves. On dbt Labs' jaffle-shop, all 87 claimed column edges are confirmed, and nothing changed that the graph did not predict.
+
+<sub><code>konstruct verify</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/verify.html">verification</a></sub>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Personal data followed everywhere
+
+Mark a column as sensitive and Konstruct follows it through the lineage, hashes included. The gate blocks a change that moves it somewhere unapproved, and the erasure map lists every relation holding one person's rows.
+
+<sub><code>konstruct sensitivity</code> &middot; <code>konstruct erasure</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/sensitivity.html">sensitive data</a></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### A history of what your numbers mean
+
+See when a formula changed, in which commit, and whether its definition was approved afterwards. Release notes describe each change in SQL and plain English, and teams that read another team's data can lock the meanings they depend on.
+
+<sub><code>konstruct history</code> &middot; <code>konstruct timeline</code> &middot; <code>konstruct lock</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/timeline.html">timeline</a></sub>
+
+</td>
+</tr>
+</table>
+
+## Try It in One Command
+
+Review any public dbt pull request on GitHub by its URL, with no clone, no configuration and no warehouse:
 
 ```text
 $ konstruct review https://github.com/KacperChojnacki1337/cs2-market-data-platform/pull/85
 Konstruct: Fee amount pln and net sell price pln: its formula has 8.0 where it had 5.0
 ```
 
-[KacperChojnacki1337/cs2-market-data-platform#85](https://github.com/KacperChojnacki1337/cs2-market-data-platform/pull/85) raises the Skinport sale fee from 5% to 8% in `fct_realized_pnl`. The review fetches only the dbt project's files, and the macros of the dbt packages it names, from git and runs nothing from the repository. [Reviews of Public Pull Requests](https://kodexlabsio.github.io/konstruct/guide/review-gallery.html) shows what it says on other merged dbt pull requests, each beside what it changes. `konstruct build https://github.com/OWNER/REPO` builds a public repository's dbt project in the same way, into `konstruct-out/OWNER-REPO/` with its `graph.html` and `BRIEF.md` ([Try It on a Public Project](https://kodexlabsio.github.io/konstruct/getting-started.html#try-it-on-a-public-project)). On your own repository, `konstruct review --base origin/main` reviews a branch, and the [GitHub Action](https://kodexlabsio.github.io/konstruct/guide/github-action.html) posts the review on each pull request. [Konstruct on Public dbt Projects](https://kodexlabsio.github.io/konstruct/guide/public-projects.html) shows what a build, `konstruct conflicts` and `konstruct review` find in six public dbt projects, from dbt Labs' jaffle-shop to the California Integrated Travel Project's data warehouse.
-
-In a repository of your own, build the graph and give every coding agent its business definitions:
-
-```bash
-konstruct build                            # reads the project and ends with the findings worth a look
-konstruct install --target . --agent all   # puts konstruct-out/BRIEF.md where each agent reads it
-```
-
-Each agent then reads the project's definitions in every conversation ([the brief](https://kodexlabsio.github.io/konstruct/guide/agents.html#the-business-definitions-brief)). One entry of the bundled jaffle_shop example's `BRIEF.md`, with the column that holds the term and the column that computes it another way:
-
-```markdown
-### Order amount
-- approved; Priya Shah (Head of Finance); 2026-10-30
-- also: order value, order total
-- means: Total of all payments recorded against an order, in Australian dollars.
-- sql: none; the definition does not say how the values of the column it is held in combine across rows (a sum, an average or a ratio): compute it as the definition says
-- grain: one row per order; unit: currency AUD
-- held in: `orders.amount`
-- not: `finance_orders.order_value` (finance_orders.order_value counts only the rows where stg_orders.status NOT IN ('returned', 'return_pending'))
-```
-
-Each build also writes `graph.html`, an offline site with a page for every model, column and business term, its formula and its lineage:
-
-<p align="center">
-<img src="docs/images/graph-html.png" alt="The page for customer_ltv.lifetime_value in the Konstruct viewer: its formula, with the column's lineage drawn across a seed, two dbt models and an Airflow SQL table beneath it" width="100%" />
-</p>
-
-## On the Shoulders of Giants
-
-Konstruct builds on the best open-source work in data: [sqlglot](https://github.com/tobymao/sqlglot) parses and transpiles every major SQL dialect, [dbt](https://www.getdbt.com/) defines how modern transformation is written, [DuckDB](https://duckdb.org/) runs verification on your laptop, [OpenLineage](https://openlineage.io/) is the open standard it writes, and [Apache Ossie](https://ossie.apache.org/) (incubating) the one it reads and writes. What none of them has, and Konstruct adds, is one ontology across all of them, from the table Fivetran landed to the Power BI measure on the dashboard, with the lineage beneath it verified on the data.
-
-## Why Konstruct
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-### How a column is calculated
-
-`konstruct explain` composes a column's SQL through every model upstream, so `customer_ltv.lifetime_value` reads as `SUM(raw_payments.amount / 100)`, with the joins and filters of each step beside it.
-
-<sub><a href="https://kodexlabsio.github.io/konstruct/guide/explain.html">Explaining a column</a></sub>
-
-</td>
-<td width="50%" valign="top">
-
-### Lineage checked against the data
-
-`konstruct verify` perturbs each input column, reruns each model and records what changes. On dbt Labs' jaffle-shop, all 87 claimed column edges are confirmed and nothing changed that the graph did not predict.
-
-<sub><a href="https://kodexlabsio.github.io/konstruct/guide/verify.html">How much to trust the lineage</a></sub>
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### Pull requests reviewed column by column
-
-`uses: kodexlabsio/konstruct@v0` comments with what a change does to each column, ignores formatting and renamed CTEs, and fails the check when a removed column is still read downstream.
-
-<sub><a href="https://kodexlabsio.github.io/konstruct/guide/github-action.html">The GitHub Action</a></sub>
-
-</td>
-<td width="50%" valign="top">
-
-### Business definitions beside the lineage
-
-`definitions.yml` records what each term means, who owns it and which columns hold it. Agents get the approved definition, and the build warns when a bound column disappears. Konstruct derives an ontology of entities, measures and relationships from them, and reads and writes Apache Ossie semantic models: a model it reads is written back as authored, with each metric's lineage and trust added.
-
-<sub><a href="https://kodexlabsio.github.io/konstruct/guide/definitions.html">Business definitions</a></sub>
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### Conflicting definitions found
-
-`konstruct conflicts` finds the same measure computed in different ways, such as two revenue columns that differ by one filter, and shows exactly what differs and in which file.
-
-<sub><a href="https://kodexlabsio.github.io/konstruct/guide/conflicts.html">Finding conflicting definitions</a></sub>
-
-</td>
-<td width="50%" valign="top">
-
-### One chain across tools
-
-A column computed in dbt, copied by an Airflow SQL task, written by a Dagster asset and shown on a dashboard is one chain, through DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino and Iceberg, and across repositories.
-
-<sub><a href="https://kodexlabsio.github.io/konstruct/guide/inputs.html">Inputs and how lineage works</a></sub>
-
-</td>
-</tr>
-</table>
+[That pull request](https://github.com/KacperChojnacki1337/cs2-market-data-platform/pull/85) raises the Skinport sale fee from 5% to 8% in `fct_realized_pnl`. The review fetches only the dbt project's files, and the macros of the dbt packages it names, and runs nothing from the repository. [Reviews of Public Pull Requests](https://kodexlabsio.github.io/konstruct/guide/review-gallery.html) shows more, and [Konstruct on Public dbt Projects](https://kodexlabsio.github.io/konstruct/guide/public-projects.html) shows what it finds in six public dbt projects, from dbt Labs' jaffle-shop to the California Integrated Travel Project's data warehouse.
 
 ## Quick Start
 
@@ -159,27 +157,18 @@ Konstruct is not on PyPI yet; install it from GitHub with [uv](https://docs.astr
 uv tool install git+https://github.com/kodexlabsio/konstruct
 ```
 
-Installing from GitHub compiles Konstruct, so it needs a [Rust toolchain](https://rustup.rs/) (1.95
-or newer); each [release](https://github.com/kodexlabsio/konstruct/releases) also has wheels for
-Linux, macOS and Windows that do not. Konstruct runs on x86_64, aarch64, riscv64, ppc64le, s390x
-(IBM z13 or later) and loongarch64.
+Installing from GitHub compiles Konstruct, so it needs a [Rust toolchain](https://rustup.rs/) (1.95 or newer); each [release](https://github.com/kodexlabsio/konstruct/releases) also has wheels for Linux, macOS and Windows that do not. Konstruct runs on x86_64, aarch64, riscv64, ppc64le, s390x (IBM z13 or later) and loongarch64.
 
 Then, in a repository with dbt models, SQL, DAGs or a warehouse:
 
 ```bash
-konstruct trust                         # once you have reviewed the project: lets Konstruct run dbt in it
-konstruct build                         # writes konstruct-out/ and ends with the findings worth a look
-konstruct verify --conflicts            # do two definitions of one number disagree on your data, and where?
-konstruct impact stg_payments.amount    # everything downstream of a column
-konstruct explain orders.amount         # how a column is calculated, down to its sources
-konstruct history orders.amount         # when its formula changed, and who approved it
-konstruct open                          # the interactive graph in a browser
-konstruct ontology                      # entities, measures and how they relate
-konstruct relate customer payment       # how two entities join, and how far to trust it
-konstruct install                       # the Konstruct skills for Claude Code and Cursor (--agent all for every agent)
+konstruct trust                            # once you have reviewed the project: lets Konstruct run dbt in it
+konstruct build                            # writes konstruct-out/ and ends with the findings worth a look
+konstruct install --target . --agent all   # gives every coding agent the project's business definitions
+konstruct open                             # the interactive graph in a browser
 ```
 
-No configuration is needed: Konstruct finds dbt projects, Airflow and Dagster files, SQL, definitions and the warehouse each dbt profile points at. On the bundled example the first build ends like this, and `verify --conflicts` runs the conflict it found on the data, reading the dbt seeds when nothing is built yet:
+No configuration is needed: Konstruct finds dbt projects, Airflow and Dagster files, SQL, definitions and the warehouse each dbt profile points at. From an empty directory to the first findings takes about six seconds on the bundled example, most of it dbt compiling the project ([performance](https://kodexlabsio.github.io/konstruct/performance.html#the-first-run)). On that example the first build ends like this:
 
 ```text
 Findings
@@ -193,16 +182,29 @@ Order amount
   finance_orders.order_value  vs  orders.amount
     finance_orders.order_value and orders.amount differ: 6 rows of order_id only in orders.amount; totals 1,585 and 1,672, 87 apart (5.5% of the first)
     - filter only in finance_orders.order_value: WHERE NOT stg_orders.status IN ('returned', 'return_pending')
-    order_id  finance_orders.order_value  orders.amount
-    23                            no row           23.0
-    8                             no row           23.0
-    next  konstruct verify --why finance_orders.order_value --where order_id=23
 ```
-
-From an empty directory to that result takes about six seconds, most of it dbt compiling the project ([performance](https://kodexlabsio.github.io/konstruct/performance.html#the-first-run)). [Getting started](https://kodexlabsio.github.io/konstruct/getting-started.html) covers extras, pinning a release and the bundled example.
 
 <p align="center">
 <img src="docs/images/demo-cli.gif" alt="konstruct build and konstruct impact on the jaffle_shop example" width="100%" />
+</p>
+
+Each agent then reads the project's definitions in every conversation ([the brief](https://kodexlabsio.github.io/konstruct/guide/agents.html#the-business-definitions-brief)). One entry of the bundled example's `BRIEF.md`:
+
+```markdown
+### Order amount
+- approved; Priya Shah (Head of Finance); 2026-10-30
+- also: order value, order total
+- means: Total of all payments recorded against an order, in Australian dollars.
+- sql: none; the definition does not say how the values of the column it is held in combine across rows (a sum, an average or a ratio): compute it as the definition says
+- grain: one row per order; unit: currency AUD
+- held in: `orders.amount`
+- not: `finance_orders.order_value` (finance_orders.order_value counts only the rows where stg_orders.status NOT IN ('returned', 'return_pending'))
+```
+
+Each build also writes `graph.html`, an offline site with a page for every model, column and business term, its formula and its lineage ([live demo](https://kodexlabsio.github.io/konstruct/demo/)):
+
+<p align="center">
+<img src="docs/images/graph-html.png" alt="The page for customer_ltv.lifetime_value in the Konstruct viewer: its formula, with the column's lineage drawn across a seed, two dbt models and an Airflow SQL table beneath it" width="100%" />
 </p>
 
 ## The Evidence
@@ -223,20 +225,36 @@ Lineage tools usually assert their lineage. Konstruct measures it, and every num
 
 Composed formulas are evaluated on the data and must match the final model row for row; the static Airflow and Dagster parsers are compared with Airflow's and Dagster's own graphs; and OpenLineage exports are validated against the specification. [Performance](https://kodexlabsio.github.io/konstruct/performance.html) and [verification](https://kodexlabsio.github.io/konstruct/guide/verify.html) give the details.
 
-## Inputs
+## Works With Your Stack
 
 | | |
 |---|---|
-| **Transformation** | dbt (manifest, catalog, or rendered without dbt), standalone SQL files, the SQL in PySpark jobs, warehouse views, and the Parquet, CSV and JSON files queries read by path (`read_parquet('data/*.parquet')`) |
+| **Transformation** | dbt (manifest, catalog, or rendered without dbt), standalone SQL files, the SQL in PySpark jobs, warehouse views, and the Parquet, CSV and JSON files queries read by path |
 | **Orchestration** | Airflow (DAGs, TaskGroups, TaskFlow, assets, Cosmos) and Dagster (assets, op jobs, schedules, sensors), parsed without running them |
 | **Warehouses** | DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino, and Iceberg through any PyIceberg catalogue |
 | **Dashboards** | dbt exposures, Looker views field by field from LookML, and Power BI semantic models from TMDL |
-| **Ingestion** | The tables two dozen loaders land, known by the marks each leaves or a dbt source's `loader:` (Fivetran, Airbyte, dlt, Singer, Meltano, Stitch, Debezium, Datastream, Openflow, Estuary, Segment, Snowplow and more), and lineage from the source systems in Fivetran's lineage tables, dlt's `_dlt_version`, dlt pipelines, `meltano.yml`, Singer catalogs, Airbyte connections, Fivetran and Airbyte Terraform, Debezium and Kafka Connect connectors, Estuary catalogs, Sling replications, Lakeflow Connect bundles and DMS table mappings |
-| **Meaning** | Business terms in `definitions.yml`, the metrics of dbt's semantic layer (MetricFlow) with their formulas and filters, and SKOS or OWL vocabularies, with a concept hierarchy, 274 ontology packs for the source systems teams land (Stripe, Shopify, Salesforce, HubSpot, Zendesk, Jira, Google Ads and hundreds more) bound automatically, and column usage from Snowflake, BigQuery and Databricks query history |
+| **Ingestion** | The tables two dozen loaders land (Fivetran, Airbyte, dlt, Singer, Meltano, Stitch, Debezium, Datastream, Openflow, Estuary, Segment, Snowplow and more), and lineage from the source systems they read |
+| **Meaning** | Business terms in `definitions.yml`, dbt's semantic layer (MetricFlow), Apache Ossie models, SKOS and OWL vocabularies, 274 ontology packs for the systems teams land (Stripe, Shopify, Salesforce, HubSpot, Zendesk, Jira, Google Ads and hundreds more), and column usage from Snowflake, BigQuery and Databricks query history |
+| **Out** | OpenLineage, Apache Ossie, OWL, Snowflake semantic views, Databricks metric views, ODCS 3.2 data contracts, Mermaid, Graphviz DOT and CSV |
+
+[Inputs and how lineage works](https://kodexlabsio.github.io/konstruct/guide/inputs.html) covers each one.
+
+## Open, Local and Yours
+
+- **MIT licensed.** Use it, study it, change it and share it.
+- **Runs on your machine.** No server, no account, no telemetry. It makes no requests beyond the warehouses you configure and the repositories and dbt packages you ask it to fetch.
+- **Never runs your orchestration code.** DAG files are read as syntax trees and dbt Jinja is rendered in a sandbox. `konstruct verify`, the only command that runs a model's SQL, never commits anything to the warehouse.
+- **Your knowledge stays in plain files.** The graph, report, ontology and brief are JSON, YAML and Markdown in `konstruct-out/`, readable without Konstruct.
+
+[The manifesto](MANIFESTO.md) sets out these commitments and how to check each one, and [SECURITY.md](SECURITY.md) lists what Konstruct executes, reads and writes.
+
+## On the Shoulders of Giants
+
+Konstruct builds on the best open-source work in data: [sqlglot](https://github.com/tobymao/sqlglot) parses and transpiles every major SQL dialect, [dbt](https://www.getdbt.com/) defines how modern transformation is written, [DuckDB](https://duckdb.org/) runs verification on your laptop, [OpenLineage](https://openlineage.io/) is the open standard it writes, and [Apache Ossie](https://ossie.apache.org/) (incubating) the one it reads and writes. What Konstruct adds is one ontology across all of them, from the table Fivetran landed to the Power BI measure on the dashboard, with the lineage beneath it verified on the data.
 
 ## Features
 
-Try the [live demo](https://kodexlabsio.github.io/konstruct/demo/): the viewer for the jaffle_shop example, rebuilt from main with the documentation.
+The full list, with a link to the guide for each. Try the [live demo](https://kodexlabsio.github.io/konstruct/demo/): the viewer for the jaffle_shop example, rebuilt from main with the documentation.
 
 ### Ontology
 
@@ -330,4 +348,4 @@ Bug reports with a small failing case are the most useful contribution; [CONTRIB
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). The generated ontology packs are made from connector schemas under the Apache-2.0 and MIT licences, which [SOURCES.json](konstruct/semantics/ontologies/SOURCES.json) lists repository by repository, and the viewer embeds the Manrope and JetBrains Mono fonts under the SIL Open Font License, so the package's licence expression is MIT AND Apache-2.0 AND OFL-1.1. The jaffle_shop example keeps its own Apache-2.0 licence. The licence texts are in [licenses/](licenses/), each named for what it covers: `konstruct.txt` (Konstruct, the root LICENSE), `ontology-packs-apache-2.0.txt` and `ontology-packs.txt` (the generated packs' sources under Apache-2.0, and each other source's licence with its copyright notice), `manrope.txt` and `jetbrains-mono.txt` (the fonts), and `odcs-schema-apache-2.0.txt` (the licence of the ODCS JSON Schema the tests validate against).
+MIT. See [LICENSE](LICENSE). The generated ontology packs are made from connector schemas under the Apache-2.0 and MIT licences, which [SOURCES.json](konstruct/semantics/ontologies/SOURCES.json) lists repository by repository, and the viewer embeds the Manrope and JetBrains Mono fonts under the SIL Open Font License, so the package's licence expression is MIT AND Apache-2.0 AND OFL-1.1. The jaffle_shop example keeps its own Apache-2.0 licence. The licence texts are in [licenses/](licenses/), each named for what it covers: `konstruct.txt` (Konstruct, the root LICENSE), `ontology-packs-apache-2.0.txt` and `ontology-packs.txt` (the generated packs' sources under Apache-2.0, and each other source's licence with its copyright notice), `manrope.txt` and `jetbrains-mono.txt` (the fonts), and `odcs-schema-apache-2.0.txt` (the licence of the ODCS JSON Schema the tests validate against). The architecture diagram uses icons from the [Excalidraw libraries](https://github.com/excalidraw/excalidraw-libraries), published under the MIT licence.
