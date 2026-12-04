@@ -133,7 +133,9 @@ def changed_inputs(graph_path: Path, graph: Graph, judged: Judged | None = None)
     or inode differ, or it is gone), each file it did not find in a directory it read, and each
     file beside a file it read with that file's extension (``watched_siblings``), new or no
     longer as the build found it, that discovery would now take (not excluded, not in the output
-    folder): a new SQL file or DAG beside one it read, or a helper rewritten as a DAG. A file
+    folder): a new SQL file or DAG beside one it read, or a helper rewritten as a DAG. A link an
+    untrusted build left out of a directory as leading outside the project
+    (``watched_links_outside``) is not new while it still does. A file
     changed while the build ran, after it was read, is one the graph does not reflect, whenever
     graph.json was written. A graph from before builds recorded what they found is compared with
     graph.json's own time, as it always was.
@@ -151,6 +153,7 @@ def changed_inputs(graph_path: Path, graph: Graph, judged: Judged | None = None)
         return []
     seen = seen_files(graph.meta)
     root = Path(str(graph.meta.get('root', graph_path.parent.parent)))
+    left_out = set(graph.meta.get('watched_links_outside', []))
     changed = []
     if seen is not None:
         changed = [name for name, found in seen.items() if identity(root / name) != found]
@@ -168,8 +171,19 @@ def changed_inputs(graph_path: Path, graph: Graph, judged: Judged | None = None)
             if found is None:
                 continue
             if seen is not None:
-                if relative not in seen:
+                if relative not in seen and not (
+                    relative in left_out and _leads_outside(root / relative, root)
+                ):
                     changed.append(relative)
             elif found[1] > written:
                 changed.append(relative)
     return sorted(set(changed))
+
+
+def _leads_outside(path: Path, root: Path) -> bool:
+    """Whether ``path``, with its links followed, is outside ``root``: a link an untrusted build
+    left out, still left out by the next one."""
+    try:
+        return not path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):  # RuntimeError: a loop of links, before Python 3.13
+        return False
