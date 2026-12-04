@@ -1035,6 +1035,7 @@ class Context:
             project.root,
             manifest,
             macro_paths=project.macro_paths,
+            keep=dbt.macro_keep(project, None),
             target_name=dbt.target_name(project, self.target),
             packages=packages,
             vars=self.vars,
