@@ -1466,6 +1466,14 @@ def lock(
     project's own models and exposures read. Columns already pinned keep their pin, as a package
     lockfile keeps its versions, unless ``update`` is True (accept every change) or names them;
     what changed without failing a check is brought up to date."""
+    if write and path is None and not Path(root).is_dir():
+        # The graph names a directory that is gone, such as the temporary clone a repository on
+        # GitHub is built in: writing there would make it again, holding nothing but the lockfile.
+        built = (graph.meta.get('repository') or {}).get('name')
+        raise LockError(
+            f'{root}, where the graph was built{f" from {built}" if built else ""}, no longer exists, '
+            'so konstruct.lock has nowhere to go: lock in a clone of the project, or add --no-write'
+        )
     target = path or Path(root) / FILE_NAME
     existing = Lockfile.read(target) if target.is_file() else None
     chosen = list(reads) if reads is not None else (existing.reads if existing else [])
