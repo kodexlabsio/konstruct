@@ -830,3 +830,37 @@ def test_an_untrusted_diff_or_review_reads_no_macro_linked_out_of_the_project(tm
     review = project.review(base='HEAD')
     assert 'topsecret' not in json.dumps(review.to_dict()).lower()
     assert 'topsecret' not in review.text().lower()
+
+
+def test_a_macro_path_with_a_nul_byte_is_outside_the_project_to_build_diff_and_review(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A macro path in dbt_project.yml that holds a NUL byte (``../sh\\0ared``) names no folder
+    there can be, so it is not read: the build warns of it as outside the project, as of any path
+    that leaves it, and a diff or review that reads a commit holding it compares the commits."""
+    root = tmp_path / 'repo'
+    files = {
+        '.gitignore': 'target/\nkonstruct-out/\n',
+        'shop/dbt_project.yml': 'name: shop\nmacro-paths: [macros, "../sh\\0ared"]\n',
+        'shop/models/orders.sql': 'select 1 as id from t\n',
+    }
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    shop = root / 'shop'
+    assert main(['-q', 'build', '-C', str(shop), '--no-dbt', '--no-warehouse']) == 0
+    graph = Graph.read(shop / 'konstruct-out' / 'graph.json')
+    assert (
+        'dbt: shop: macro-paths names ../sh\0ared, outside the project, so it is not read' in graph.warnings
+    )
+    (shop / 'dbt_project.yml').write_text('name: shop\nmacro-paths: [macros]\n')
+    (shop / 'models' / 'orders.sql').write_text('select 1 as id, 2 as n from t\n')
+    git(root, 'commit', '-qam', 'change')
+    capsys.readouterr()
+    assert main(['-q', 'diff', '-C', str(shop), '--base', 'HEAD~1', '--json']) == 0
+    [change] = json.loads(capsys.readouterr().out)['relations']
+    assert [c['column'] for c in change['columns']] == ['n']
+    assert main(['-q', 'review', '-C', str(shop), '--base', 'HEAD~1', '--head', 'HEAD']) == 0
