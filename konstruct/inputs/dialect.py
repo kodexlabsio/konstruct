@@ -5,7 +5,8 @@ A build reads its SQL in the dialect ``--dialect`` or ``konstruct.toml`` names, 
 a dbt manifest, else that of a warehouse it connects to, else the type of a dbt profile's target,
 else sqlglot's default, which reads standard SQL. A wrong dialect reads strings as columns, or
 columns as strings, so nothing else is taken to name one. Each dbt project's SQL is read in its
-own, which a model records where it is not the build's (:func:`dialect_of`)."""
+own, which a model records where it is not the build's (:func:`dialect_of`, which only some
+analyses read)."""
 
 from __future__ import annotations
 
@@ -113,8 +114,12 @@ def plain_type(value: Any) -> str | None:
 def dialect_of(graph: Graph, node: Node | str | None) -> str | None:
     """The SQL dialect the SQL of ``node``, a dbt model, was read in: its project's, which
     ``attrs.dialect`` records where it differs from the build's (``meta.dialect``), else the
-    build's. Every analysis that parses a model's SQL again reads it in this dialect, so one
-    project's profile is never applied to another project's SQL."""
+    build's. ``konstruct diff`` and the changed models of ``konstruct review`` parse a model's SQL
+    again in this dialect, so one project's profile is not applied to another project's SQL there.
+    The analyses of the world's formulas, conditions and rows (``konstruct.semantics.world``,
+    ``world_facts``, ``rows``, ``ontology`` and ``ossie``), the exports (``export``, ``compiled``
+    and ``odcs``) and the rest of ``review``'s reading of a number read the build's dialect, which
+    in a repository whose projects name different adapters is the first project's."""
     found = graph.nodes.get(node) if isinstance(node, str) else node
     attrs = found.attrs if found is not None else {}
     dialect = attrs['dialect'] if 'dialect' in attrs else graph.meta.get('dialect')
