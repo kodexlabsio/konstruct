@@ -901,17 +901,22 @@ def _most_read(graph: Graph, named: set[str]) -> Finding | None:
     """The column read most directly, as REPORT.md's Most used columns counts it: the columns
     derived from it and the relations that join or filter on it. None when another finding already
     names it, as the reach does a column it starts from. A column with no name is never it, nor
-    one only inferred from what reads it on a relation whose columns are all known, such as a
-    segment of a path read as a column: when one of those is read more, the finding names the
-    column read most of the rest and compares it with none. A column inferred on a relation whose
+    one only inferred from what reads it (no SQL builds it) on a relation whose columns are all
+    known, such as a segment of a path read as a column: when one of those is read more, the
+    finding names the column read most of the rest and compares it with none. A column inferred on a relation whose
     columns are only guessed, such as a raw table that only queries name, is one the lineage
     found."""
     from konstruct.outputs.report import hubs
 
     def real(column: Node) -> bool:
+        if not column.name:
+            return False
+        # The build marks inferred every column it adds, those a model's SQL builds among them.
+        built = 'expression' in column.attrs or graph.out_edges(column.id, 'derived_from')
+        if not column.attrs.get('inferred') or built:
+            return True
         owner = graph.parent_of(column)
-        known = owner is not None and not owner.attrs.get('columns_guessed')
-        return bool(column.name) and not (column.attrs.get('inferred') and known)
+        return owner is None or bool(owner.attrs.get('columns_guessed'))
 
     ranked = hubs(graph, 1, keep=real)
     if not ranked or graph.label(ranked[0][0]) in named:
