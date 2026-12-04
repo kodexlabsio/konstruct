@@ -28,7 +28,7 @@ The build leads with:
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stg_gtfs_schedule__download_outcomes.base64_url reaches 3 exposures (california_open_data, calitp_map_tile_server, calitp_reports_site) and 796 columns in 121 relations
+reach  a change to stg_gtfs_schedule__download_outcomes.base64_url reaches 3 exposures (california_open_data, calitp_map_tile_server, calitp_reports_site), 796 columns and 121 relations
 ```
 
 `base64_url` is each feed's URL as URL-safe base64 (`to_url_safe_base64(config.url)`), the key that identifies a feed across the GTFS schedule and real-time models, which is why a change to it reaches most of them and three exposures.
@@ -78,7 +78,7 @@ The build leads with:
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stg_shopify__order_line.quantity reaches 16 columns in 6 relations
+reach  a change to stg_shopify__order_line.quantity reaches 16 columns and 6 relations
 ```
 
 The order line quantity is summed into `quantity_sold` and the figures derived from it in the daily orders, product, inventory level and order line aggregates, so a change to it reaches each of them.
@@ -128,7 +128,7 @@ The build leads with:
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stg_hubspot__engagement.engagement_type reaches 43 columns in 7 relations
+reach  a change to stg_hubspot__engagement.engagement_type reaches 43 columns and 7 relations
 ```
 
 `engagement_type` decides which count (notes, tasks, calls, meetings, emails and so on) an engagement adds to, through the `engagements_aggregated` macro and the daily metrics models, which is why a change to it reaches 43 columns.
@@ -178,7 +178,7 @@ The build leads with:
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stripe__balance_transactions.balance_transaction_type reaches 104 columns in 4 relations
+reach  a change to stripe__balance_transactions.balance_transaction_type reaches 104 columns and 4 relations
 ```
 
 `balance_transaction_type` decides whether a balance transaction counts as a sale, a refund, an adjustment or a payout in `int_stripe__account_daily` and `stripe__customer_overview`, which is why a change to it reaches 104 columns.
@@ -228,7 +228,7 @@ The build leads with:
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stg_netsuite__accounts.type_name reaches 14 columns in 4 relations
+reach  a change to stg_netsuite__accounts.type_name reaches 14 columns and 4 relations
 ```
 
 An account's `type_name` decides whether its transactions are on the income statement, which category (asset, expense, income, liability or equity) they fall in and the balance sheet's ordering, which is why a change to it reaches 14 columns.
@@ -278,7 +278,7 @@ The build leads with:
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to ecom.raw_products.type reaches 12 columns in 4 relations
+reach  a change to ecom.raw_products.type reaches 12 columns and 4 relations
 ```
 
 A product's `type` sets `is_food_item` (`type = 'jaffle'`) and `is_drink_item` (`type = 'beverage'`) in `stg_products`, which `order_items` carries and `orders` counts into its food and drink item counts and its `is_food_order` and `is_drink_order` flags.
