@@ -923,3 +923,27 @@ def test_verify_and_the_effect_run_a_dialects_divisions_in_duckdb(
     )
     since = effects['spans.since: formula changed']
     assert since is not None and since.skipped is None, since
+
+
+def test_an_interval_not_written_as_one_is_divided_as_one_in_duckdb() -> None:
+    """A division of what the SQL shows may be an interval (an aggregate, a coalesce or a subquery
+    of a difference of times) keeps `/`; one of an interval column, which the SQL cannot show, is
+    run again with `/` when DuckDB refuses `//` on it."""
+    from konstruct.analysis.verify import _run
+
+    con = duckdb.connect()
+    con.execute(
+        "create table t as select timestamp '2024-01-01' as s, timestamp '2024-01-02' as e, "
+        "interval '1 day' as iv"
+    )
+    half = dt.timedelta(hours=12)
+    for expression in (
+        'avg(e - s) / 2',
+        "coalesce(max(e - s), interval '0 hours') / 2",
+        '(select max(e - s) from t) / 2',
+        'max(iv) / 2',
+    ):
+        translated, _ = rewrite(f'select {expression} as x from t', {}, None, None, 'postgres', 'duckdb')
+        assert _run(con, translated) == (['x'], [(half,)]), translated
+    integers, _ = rewrite('select 7 / 2 as x', {}, None, None, 'postgres', 'duckdb')
+    assert _run(con, integers) == (['x'], [(3,)])
