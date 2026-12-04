@@ -334,6 +334,20 @@ def test_only_new_counts_a_new_copy_of_a_conflicting_column(repo: Path) -> None:
     assert 'c.ltv' in new.findings[0].message
 
 
+def test_a_sum_written_as_text_conflicts_with_a_sum_of_its_name(repo: Path) -> None:
+    """Two columns of one name are two definitions of it whatever each holds: a revenue cast to
+    text, of every order, fails the gate against the revenue of the orders not void."""
+    (repo / 'definitions.yml').write_text(DEFINITIONS.replace('status: approved', 'status: draft'))
+    (repo / 'sql' / 'text.sql').write_text(
+        'create table main.listed as select customer_id, cast(sum(amount) as varchar) as revenue '
+        'from raw.orders group by customer_id'
+    )
+    result = Project(repo).gate(base='HEAD')
+    assert not result.passed
+    [finding] = [f for f in result.findings if f.rule == 'conflicting-definition']
+    assert finding.message.startswith('listed.revenue computes ') and 'ltv.revenue' in finding.message
+
+
 @pytest.mark.parametrize('column', ['amount', 'amount_paid'])
 def test_name_only_listed_counts_two_sums_of_the_same_name_from_other_tables(repo: Path, column: str) -> None:
     """Two sums that share a name read no source column in common, but are the likeliest pair

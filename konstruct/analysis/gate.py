@@ -13,7 +13,10 @@ the same check with ``gate: true``. It compares the working tree with the base a
 * **adds a conflicting definition:** a column the change adds or changes, or that changes because
   of it, computes the same business idea as another column in a different way (another filter,
   source, join or aggregation), as ``konstruct conflicts`` finds, unless the two are bound to
-  different business terms in ``definitions.yml``;
+  different business terms in ``definitions.yml``, or they are not a measure conflict, group by
+  different columns, differ only in their joins and count distinct values, a minimum or a maximum
+  over them, which a join that repeats rows leaves as they are (one formula counted by another
+  entity);
 * **breaks a data law:** a law that ``konstruct verify --laws`` found to hold on every day no
   longer follows from a model's SQL (a join on a key no test covers, a new filter, another factor,
   a SUM become an AVG), as :func:`konstruct.analysis.laws.violations` finds;
@@ -37,10 +40,14 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import sqlglot
+from sqlglot import exp
+
 from konstruct.analysis import sensitivity
-from konstruct.analysis.conflicts import MEASURE, NAME, Conflict, Conflicts, find_conflicts
+from konstruct.analysis.conflicts import MEASURE, NAME, Conflict, Conflicts, Side, find_conflicts
 from konstruct.analysis.diff import Diff, RelationChange, code_cell, text_cell
 from konstruct.core.graph import Graph, column_id
+from konstruct.core.sql import PARSE_ERRORS
 from konstruct.plugins.api import API_VERSION, CheckContext, Finding, finding_problem, one_line
 from konstruct.plugins.registry import describe
 
@@ -342,6 +349,29 @@ def _adds_up(conflict: Conflict, dialect: str | None) -> bool:
     )
 
 
+# Aggregates a repeated row leaves as they are.
+_UNREPEATED = (exp.Min, exp.Max, exp.AnyValue, exp.ApproxDistinct, exp.LogicalAnd, exp.LogicalOr)
+
+
+def _counts_repeats(side: Side, dialect: str | None) -> bool:
+    """Whether the side's value changes when a join repeats the rows it reads: it aggregates them
+    by a sum, an average, a count of every row or any other aggregate but a count of distinct
+    values, a minimum or a maximum. One whose formula cannot be read is taken to."""
+    formula = side.composed or side.expression
+    if formula is None:
+        return True
+    try:
+        tree = sqlglot.parse_one(formula, read=dialect)
+    except PARSE_ERRORS:
+        return True
+    for aggregate in tree.find_all(exp.AggFunc):
+        if isinstance(aggregate, exp.Count) and isinstance(aggregate.this, exp.Distinct):
+            continue
+        if not isinstance(aggregate, _UNREPEATED):
+            return True
+    return False
+
+
 def _is_held(key: tuple[Any, ...], held: set[tuple[Any, ...]], gone: dict[str, str]) -> bool:
     """Whether the base has the conflict ``key`` names: between the same two columns, where a
     column only the head has stands for one of its name only the base has (a model renamed or
@@ -512,6 +542,23 @@ def _conflicting(context: CheckContext) -> list[tuple[Finding, tuple[Any, ...]]]
         mine_terms, their_terms = terms_of(conflict.a.column), terms_of(conflict.b.column)
         if mine_terms and their_terms and not mine_terms & their_terms:
             # Each side is bound to a business term of its own: two definitions, on purpose.
+            continue
+        if (
+            conflict.kind != MEASURE
+            and conflict.grains_differ
+            and not (conflict.a.metric or conflict.b.metric)
+            and all(d.kind == 'join' for d in conflict.differences)
+            and not any(
+                _counts_repeats(side, _dialect(graph))
+                for side, name in ((conflict.a, 'a'), (conflict.b, 'b'))
+                if any(d.side in (name, None) for d in conflict.differences)
+            )
+        ):
+            # One formula over the same source columns and filters, joined to other rows to count
+            # by another entity (distinct customers per day, per discount code): one definition at
+            # two grains, which `konstruct conflicts --all` lists. A sum, an average or a count of
+            # every row over the join counts again each row the join repeats, and that stops it,
+            # as does a join that repeats rows at one grain.
             continue
         for side, other in ((conflict.a, conflict.b), (conflict.b, conflict.a)):
             source = changed.get(side.column)

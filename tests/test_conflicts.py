@@ -1146,3 +1146,737 @@ def test_a_roll_up_is_read_through_coalesce_to_zero_only(sql: str, through: bool
     from konstruct.analysis.conflicts import _rounded
 
     assert (_rounded(sqlglot.parse_one(sql)) is not None) is through
+
+
+# What a Fivetran package's staging models write for every table: a placeholder for a column the
+# source lacks, the connector's name, and its columns copied through a cast. None of them defines a
+# business idea, so a change to a staging model must not fail the gate on them.
+STAGED_TABLES = """
+create schema raw;
+create table raw.orders (id int, amount decimal(10,2), status varchar, _fivetran_synced timestamp,
+    _fivetran_deleted boolean);
+create table raw.refunds (id int, amount decimal(10,2), _fivetran_synced timestamp);
+"""
+STAGED_MODELS = {
+    'orders.sql': 'create table stg.orders as select id as order_id, cast(amount as double) as amount, status, '
+    "cast(null as timestamp) as created_at, cast('' as varchar) as source_relation, "
+    'cast(null as decimal(10, 2)) as tax, '
+    'cast(_fivetran_synced as timestamp) as _fivetran_synced from raw.orders '
+    'where not coalesce(_fivetran_deleted, false)',
+    'refunds.sql': 'create table stg.refunds as select id as refund_id, cast(amount as double) as amount, '
+    'cast(cast(null as varchar) as timestamp) as created_at, '
+    "cast('.shopify' as varchar) as source_relation, cast(_fivetran_synced as timestamp) as _fivetran_synced "
+    'from raw.refunds',
+    'spine.sql': "create table stg.spine as select cast(date '2024-01-01' + n as date) as created_at "
+    'from range(10) as t(n)',
+}
+# Two sums of the placeholder: what they compute is what the source would hold, so they are
+# compared, as a sum of any other column is. Named as the placeholder (total_tax), they would be
+# carried into it.
+TAX_MODELS = {
+    'paid_tax.sql': "create table m.paid_tax as select sum(tax) as levy from stg.orders where status = 'paid'",
+    'all_tax.sql': 'create table m.all_tax as select sum(tax) as levy from stg.orders',
+}
+REVENUE_MODELS = {
+    'finance.sql': "create table m.revenue as select sum(amount) as revenue from stg.orders where status = 'paid'",
+    'marketing.sql': 'create table m.marketing as select sum(amount) as revenue from stg.orders',
+}
+
+
+def test_a_placeholder_a_constant_and_a_cast_copy_define_nothing(tmp_path: Path) -> None:
+    """A column that is always NULL, a constant or generated value of no source column, and a source
+    column copied through a cast are lineage, like a column copied as it is: no pair of them is a
+    conflicting definition, while two sums of the copies that count other rows still are, and so
+    are two sums of the placeholder, which compute what the source would hold."""
+    project = make_project(tmp_path / 'p', STAGED_TABLES, STAGED_MODELS | TAX_MODELS | REVENUE_MODELS)
+    result = project.conflicts()
+    pairs = pairs_of(result.conflicts)
+    assert set(pairs) == {
+        frozenset({'revenue.revenue', 'marketing.revenue'}),
+        frozenset({'paid_tax.levy', 'all_tax.levy'}),
+    }
+    assert pairs[frozenset({'revenue.revenue', 'marketing.revenue'})].kind == 'measure'
+    assert result.candidates == 4
+
+
+def test_a_copy_bound_to_a_term_is_still_compared(tmp_path: Path) -> None:
+    """A person who binds a term to a column says it holds a definition, even a copy's."""
+    definitions = (
+        'version: 1\nterms:\n  - name: Order amount\n    kind: measure\n'
+        '    definition: What an order or refund is for.\n    columns: [stg.orders.amount, stg.refunds.amount]\n'
+    )
+    models = {n: STAGED_MODELS[n] for n in ('orders.sql', 'refunds.sql')} | {'definitions.yml': definitions}
+    project = make_project(tmp_path / 'p', STAGED_TABLES, models)
+    assert set(pairs_of(project.conflicts().conflicts)) == {frozenset({'orders.amount', 'refunds.amount'})}
+
+
+def test_the_gate_passes_a_staging_change_and_fails_a_second_revenue(tmp_path: Path) -> None:
+    """A change to a staging model reaches every column read from it; the placeholders, constants
+    and copies it shares names with elsewhere are not findings, and a new revenue still is."""
+    import subprocess
+
+    root = tmp_path / 'repo'
+    project = make_project(root, STAGED_TABLES, {'orders.sql': STAGED_MODELS['orders.sql']})
+    git = ['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false']
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
+    subprocess.run([*git, 'add', '-A'], check=True)
+    subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
+    for name in ('refunds.sql', 'spine.sql'):
+        (root / name).write_text(STAGED_MODELS[name])
+    (root / 'finance.sql').write_text(REVENUE_MODELS['finance.sql'])
+    assert project.gate(base='main').passed
+    (root / 'marketing.sql').write_text(REVENUE_MODELS['marketing.sql'])
+    found = [f for f in project.gate(base='main').findings if f.rule == 'conflicting-definition']
+    assert [f.message.split(' computes ')[0] for f in found] == ['marketing.revenue']
+
+
+@pytest.mark.parametrize(
+    ('expression', 'inputs', 'input_type', 'dialect', 'restates'),
+    [
+        # Values of no source column: a placeholder, a connector's name, a generated date.
+        ('CAST(NULL AS TIMESTAMP)', 0, None, None, True),
+        ('COALESCE(CAST(NULL AS BOOLEAN), FALSE)', 0, None, None, True),
+        ("CAST('.shopify' AS VARCHAR)", 0, None, None, True),
+        ("CAST(CAST('2024-01-01' AS DATE) + r.n AS DATE)", 0, None, None, True),
+        ('CURRENT_TIMESTAMP()', 0, None, None, True),
+        ("CAST('' AS VARCHAR)", 0, None, 'duckdb', True),
+        ("CAST('true' AS BOOLEAN)", 0, None, 'duckdb', True),
+        ("CAST(DATE_TRUNC('day', CURRENT_TIMESTAMP) AS DATE)", 0, None, 'duckdb', True),
+        # A union or a CASE of labels, as a double entry writes its credit and debit rows.
+        ("UNION(CAST('credit' AS VARCHAR), CAST('debit' AS VARCHAR))", 0, None, 'duckdb', True),
+        ("CASE WHEN TRUE THEN 'credit' ELSE 'debit' END", 0, None, 'duckdb', True),
+        ("UNION(CAST('credit' AS VARCHAR), CAST(NULL AS VARCHAR))", 0, None, 'duckdb', True),
+        # A number is a business constant, and lineage not resolved is no constant at all.
+        ('0.2', 0, None, None, False),
+        ('CAST(0.2 AS DECIMAL(3, 2))', 0, None, None, False),
+        ('COALESCE(CAST(NULL AS INT), 0)', 0, None, None, False),
+        ('(?) * 0.9', 0, None, None, False),
+        ('(?)', 0, None, None, False),
+        ('COUNT(*)', 0, None, None, False),
+        ("UNION(CAST('credit' AS VARCHAR), CAST(0.2 AS DECIMAL(3, 2)))", 0, None, 'duckdb', False),
+        ('UNION(CAST(NULL AS FLOAT) * -1, CAST(NULL AS FLOAT) * -1)', 0, None, 'duckdb', False),
+        ("CASE WHEN o.status = 'paid' THEN 'credit' ELSE 'debit' END", 0, None, 'duckdb', False),
+        # A number however the SQL writes it: a string cast to a number or a time, a date, the
+        # amount of an interval or of date arithmetic, in every dialect.
+        ("CAST('0.2' AS DECIMAL(5, 2))", 0, None, 'duckdb', False),
+        ("CAST('1' AS INT)", 0, None, 'duckdb', False),
+        ("TRY_CAST('0.2' AS DOUBLE)", 0, None, 'duckdb', False),
+        ("COALESCE(CAST(NULL AS DECIMAL), CAST('0.2' AS DECIMAL(5, 2)))", 0, None, 'duckdb', False),
+        ("DATE '2024-04-01'", 0, None, 'duckdb', False),
+        ("CAST('2024-04-01' AS DATE)", 0, None, 'bigquery', False),
+        ("CAST(CURRENT_DATE - INTERVAL '30' DAY AS DATE)", 0, None, 'duckdb', False),
+        ("CAST(CURRENT_DATE - INTERVAL '30 days' AS DATE)", 0, None, 'postgres', False),
+        ('CAST(DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY) AS DATE)', 0, None, 'bigquery', False),
+        ('CAST(DATEADD(day, -30, CURRENT_DATE) AS DATE)', 0, None, 'snowflake', False),
+        ("CAST(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL 3 MONTH AS DATE)", 0, None, 'duckdb', False),
+        ("CAST(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3 months' AS DATE)", 0, None, 'postgres', False),
+        # Casts that keep every value of the column they read.
+        ('CAST(o._fivetran_synced AS TIMESTAMP)', 1, 'TIMESTAMP', None, True),
+        ('CAST(o.amount AS DOUBLE)', 1, 'DECIMAL(10, 2)', None, True),
+        ('CAST(o.amount AS DECIMAL(12, 4))', 1, 'DECIMAL(10, 2)', None, True),
+        ('CAST(o.n AS BIGINT)', 1, 'INT', None, True),
+        ('CAST(o.n AS DECIMAL(12, 0))', 1, 'INT', None, True),
+        ('CAST(o.note AS VARCHAR)', 1, 'INT', 'duckdb', True),
+        ('CAST(o.name AS VARCHAR(20))', 1, 'VARCHAR(10)', None, True),
+        ('CAST(o.name AS TEXT)', 1, None, 'postgres', True),
+        ('CAST(o.code AS CHAR)', 1, 'VARCHAR', 'duckdb', True),
+        ('CAST(o.s AS VARCHAR)', 1, 'VARCHAR(100)', 'snowflake', True),
+        ('CAST(o.s AS STRING)', 1, 'STRING', 'bigquery', True),
+        ('CAST(o.a AS DECIMAL(12, 4)[])', 1, 'DECIMAL(10, 4)[]', 'duckdb', True),
+        ('CAST(o.a AS STRUCT(x DOUBLE))', 1, 'STRUCT(x INT)', 'duckdb', True),
+        ('CAST(o.a AS MAP(VARCHAR, BIGINT))', 1, 'MAP(VARCHAR, INT)', 'duckdb', True),
+        ('CAST(o.amount AS NUMBER(12, 2))', 1, 'NUMBER(10, 2)', 'snowflake', True),
+        # Casts that round, truncate, narrow, change the zone or the meaning, or whose effect is
+        # not known: each defines the value anew.
+        ('CAST(o.amount AS DECIMAL(10, 2))', 1, 'DECIMAL(10, 4)', None, False),
+        ('CAST(o.amount AS DECIMAL(12, 0))', 1, 'DECIMAL(10, 2)', None, False),
+        ('CAST(o.amount AS DECIMAL(10, 2))', 1, 'DOUBLE', None, False),
+        ('CAST(o.amount AS DOUBLE)', 1, 'DECIMAL(38, 10)', None, False),
+        ('CAST(o.n AS DOUBLE)', 1, 'BIGINT', None, False),
+        ('CAST(o.n AS DECIMAL(5, 0))', 1, 'INT', None, False),
+        ('CAST(o.amount AS NUMBER)', 1, 'NUMBER(10, 2)', 'snowflake', False),
+        ('CAST(o.amount AS NUMBER(10, 0))', 1, 'NUMBER(10, 2)', 'snowflake', False),
+        ('CAST(o.amount AS NUMERIC)', 1, 'FLOAT64', 'bigquery', False),
+        ('CAST(o.ts AS TIME)', 1, 'TIMESTAMP', None, False),
+        ('CAST(o.ts AS TIMESTAMP)', 1, 'TIMESTAMPTZ', None, False),
+        ('CAST(o.ts AS TIMESTAMPTZ)', 1, 'TIMESTAMP', None, False),
+        ('CAST(o.ts AS DATE)', 1, 'TIMESTAMP', None, False),
+        ('CAST(o.name AS VARCHAR(10))', 1, 'VARCHAR(20)', None, False),
+        ('CAST(o.name AS VARCHAR(10))', 1, 'VARCHAR', None, False),
+        ('CAST(o.code AS CHAR(2))', 1, 'VARCHAR', None, False),
+        ('CAST(o.n AS VARCHAR(3))', 1, 'INT', None, False),
+        ('CAST(o.n AS SMALLINT)', 1, 'BIGINT', None, False),
+        ('CAST(o.n AS BOOLEAN)', 1, 'INT', None, False),
+        ('CAST(o.flag AS BOOLEAN)', 1, None, None, False),
+        ('CAST(o.amount AS DOUBLE)', 1, None, None, False),
+        ('CAST(o.ts AS TIMESTAMP)', 1, None, None, False),
+        ('CAST(o.amount AS FLOAT)', 1, 'DOUBLE', None, False),
+        ('CAST(o.amount AS INT)', 1, 'DOUBLE', None, False),
+        ('CAST(o.ts AS DOUBLE)', 1, 'TIMESTAMP', None, False),
+        # Arrays, maps and structs whose elements a cast does not keep.
+        ('CAST(o.a AS DECIMAL(10, 0)[])', 1, 'DECIMAL(10, 4)[]', 'duckdb', False),
+        ('CAST(o.a AS INT[])', 1, 'DOUBLE[]', 'duckdb', False),
+        ('CAST(o.a AS STRUCT(x INT))', 1, 'STRUCT(x DOUBLE)', 'duckdb', False),
+        ('CAST(o.a AS STRUCT(y DOUBLE))', 1, 'STRUCT(x DOUBLE)', 'duckdb', False),
+        ('CAST(o.a AS MAP(VARCHAR, INT))', 1, 'MAP(VARCHAR, DOUBLE)', 'duckdb', False),
+        ('CAST(o.a AS OBJECT)', 1, 'OBJECT', 'snowflake', False),
+        # A bare text type of a length of its own, text of another character set, and a value a
+        # dialect writes as text in part.
+        ('CAST(o.code AS CHAR)', 1, 'VARCHAR', 'postgres', False),
+        ('CAST(o.code AS NCHAR)', 1, 'VARCHAR', 'snowflake', False),
+        ('CAST(o.s AS VARCHAR)', 1, 'VARCHAR(100)', 'tsql', False),
+        ('CAST(o.s AS VARCHAR(200))', 1, 'NVARCHAR(100)', 'tsql', False),
+        ('CAST(o.s AS VARCHAR)', 1, 'VARCHAR(500)', 'redshift', False),
+        ('CAST(o.ts AS VARCHAR)', 1, 'TIMESTAMP_NTZ(9)', 'snowflake', False),
+        ('CAST(o.f AS STRING)', 1, 'FLOAT64', 'bigquery', False),
+        # Values that are equal and written as two texts: -0.0 and 0.0, '1 month' and '30 days'.
+        ('CAST(o.f AS VARCHAR)', 1, 'DOUBLE', 'duckdb', False),
+        ('CAST(o.f AS VARCHAR)', 1, 'REAL', 'duckdb', False),
+        ('CAST(o.f AS TEXT)', 1, 'DOUBLE PRECISION', 'postgres', False),
+        ('CAST(o.span AS VARCHAR)', 1, 'INTERVAL', 'duckdb', False),
+        ('CAST(o.span AS TEXT)', 1, 'INTERVAL', 'postgres', False),
+        ('CAST(o.note AS VARCHAR)', 1, 'INT', None, False),
+        ('CAST(o.name AS TEXT)', 1, None, None, False),
+        # Calculations.
+        ('SUM(CAST(o.amount AS DOUBLE))', 1, 'DOUBLE', None, False),
+        ('o.amount * 2', 1, 'DOUBLE', None, False),
+        ('COALESCE(o.amount, r.amount)', 2, 'DOUBLE', None, False),
+    ],
+)
+def test_a_copy_or_a_constant_restates_and_a_calculation_does_not(
+    expression: str, inputs: int, input_type: str | None, dialect: str | None, restates: bool
+) -> None:
+    """A cast is a copy only when it keeps every value of the column it reads, by its precision and
+    scale, length and zone: when that is not known, it is not one."""
+    from konstruct.analysis.conflicts import _restates
+
+    assert _restates(expression, inputs, input_type, dialect) is restates
+
+
+@pytest.mark.parametrize(
+    ('expression', 'restates'),
+    [
+        # The NULL itself stands for the source's column, as a source column is lineage.
+        ('CAST(NULL AS VARCHAR)', True),
+        ('CAST((CAST(NULL AS INT)) AS BIGINT)', True),
+        ("CAST('.shopify' AS VARCHAR)", True),
+        # A value computed from it computes from the column the source has.
+        ("CASE WHEN CAST(NULL AS VARCHAR) IN ('paid', 'completed') THEN TRUE ELSE FALSE END", False),
+        ('COALESCE(CAST(NULL AS BOOLEAN), FALSE)', False),
+        ("DATE_TRUNC('DAY', CAST(NULL AS DATE))", False),
+        ("UNION(CAST('credit' AS VARCHAR), CAST(NULL AS VARCHAR))", False),
+    ],
+)
+def test_of_a_guessed_source_only_a_bare_null_restates(expression: str, restates: bool) -> None:
+    """Of a relation whose source's columns were guessed, a NULL stands for a column the source
+    has: the NULL alone, or through casts, is that column, and anything computed from it is a
+    definition."""
+    from konstruct.analysis.conflicts import _restates
+
+    assert _restates(expression, 0, None, 'duckdb', guessed=True) is restates
+
+
+ENGAGEMENT_TABLES = """
+create schema raw;
+create table raw.engagements (id int, kind varchar);
+create table raw.engagement_company (engagement_id int, company_id int);
+create table raw.engagement_contact (engagement_id int, contact_id int);
+"""
+ENGAGEMENT_MODELS = {
+    'by_company.sql': 'create table m.by_company as select ec.company_id, count(distinct case when '
+    "e.kind = 'CALL' then e.id end) as count_calls from raw.engagements e join raw.engagement_company ec "
+    'on e.id = ec.engagement_id group by ec.company_id',
+    'by_contact.sql': 'create table m.by_contact as select ec.contact_id, count(distinct case when '
+    "e.kind = 'CALL' then e.id end) as count_calls from raw.engagements e join raw.engagement_contact ec "
+    'on e.id = ec.engagement_id group by ec.contact_id',
+}
+
+
+def test_the_gate_passes_one_formula_counted_by_another_entity(tmp_path: Path) -> None:
+    """The same count of distinct values over the same source columns and filters, joined to
+    another entity to count by it (calls per company, calls per contact), is one definition at two
+    grains: the gate does not fail on it, though ``konstruct conflicts --all`` lists the pair. A
+    join that repeats an engagement leaves a count of distinct engagements as it is; a sum or a
+    count of every row it would change (the fan-out probes of :data:`RECALL`)."""
+    import subprocess
+
+    root = tmp_path / 'repo'
+    project = make_project(root, ENGAGEMENT_TABLES, {'by_company.sql': ENGAGEMENT_MODELS['by_company.sql']})
+    git = ['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false']
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
+    subprocess.run([*git, 'add', '-A'], check=True)
+    subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
+    (root / 'by_contact.sql').write_text(ENGAGEMENT_MODELS['by_contact.sql'])
+    gated = project.gate(base='main')
+    [pair] = project.conflicts().conflicts
+    assert {d.kind for d in pair.differences} == {'join'}
+    assert gated.passed, gated.findings
+
+
+# Pairs a real project can mean as two definitions, each reported before columns that define
+# nothing were left out: leaving out the noise must keep every one of them, in `konstruct conflicts`
+# and in the gate when the change adds the first model.
+PLACEHOLDER_TABLES = 'create schema raw; create table raw.s (id int, amount decimal(10,2), status varchar);'
+PLACEHOLDER_STAGE = (
+    'create table stg.s as select id, amount, status, cast(null as decimal(10,2)) as discount from raw.s'
+)
+PAID_NET = "create table m.b as select sum(amount) as net_revenue from stg.s where status = 'paid'"
+FAN_TABLES = (
+    'create schema raw; create table raw.orders (id int, customer_id int, status varchar, '
+    'amount decimal(10,2)); create table raw.items (id int, order_id int, price decimal(10,2));'
+)
+PER_CUSTOMER = (
+    'create table m.b as select customer_id, sum(amount) as revenue from raw.orders group by customer_id'
+)
+ORDER_TABLES = (
+    'create schema raw; create table raw.orders (id int, customer_id int, order_date date, status varchar, '
+    'is_paid int, amount decimal(10,2), tax decimal(10,2), shipping decimal(10,2));'
+)
+PAID_REVENUE = "create table m.b as select sum(amount) as revenue from raw.orders where status = 'paid'"
+TAX_RATE_TERM = (
+    'version: 1\nterms:\n  - name: Tax rate\n    kind: measure\n    definition: The rate of tax.\n'
+    '    columns: [m.a.tax_rate, m.b.tax_rate]\n'
+)
+
+
+def _cast_probe(source: str, target: str) -> tuple[str, dict[str, str], str]:
+    tables = f'create schema raw; create table raw.t (id int, status varchar, v {source});'
+    models = {
+        'a.sql': f'create table m.a as select id, cast(v as {target}) as revenue from raw.t',
+        'b.sql': "create table m.b as select id, coalesce(v, v) as revenue from raw.t where status = 'paid'",
+    }
+    return tables, models, 'name'
+
+
+RECALL = {
+    # A placeholder among a measure's inputs leaves the measure's other columns to define it.
+    'placeholder-subtracted': (
+        PLACEHOLDER_TABLES,
+        {
+            'stg.sql': PLACEHOLDER_STAGE,
+            'a.sql': 'create table m.a as select sum(amount - coalesce(discount, 0)) as net_revenue from stg.s',
+            'b.sql': PAID_NET,
+        },
+        'measure',
+    ),
+    'placeholder-coalesced': (
+        PLACEHOLDER_TABLES,
+        {
+            'stg.sql': PLACEHOLDER_STAGE,
+            'a.sql': 'create table m.a as select sum(coalesce(discount, amount)) as net_revenue from stg.s',
+            'b.sql': PAID_NET,
+        },
+        'measure',
+    ),
+    # A cast that rounds, truncates, changes the zone or the meaning of a value defines it anew. (A
+    # shorter VARCHAR is one in other dialects, but DuckDB reads VARCHAR(3) as VARCHAR.)
+    'cast-to-fewer-decimals': _cast_probe('decimal(10,4)', 'decimal(10,2)'),
+    'cast-to-no-decimals': _cast_probe('decimal(10,2)', 'decimal(10,0)'),
+    'cast-of-a-float-to-a-decimal': _cast_probe('double', 'decimal(10,2)'),
+    'cast-of-a-timestamp-to-a-time': _cast_probe('timestamp', 'time'),
+    'cast-of-a-zone-away': _cast_probe('timestamptz', 'timestamp'),
+    'cast-to-a-smaller-integer': _cast_probe('bigint', 'smallint'),
+    'cast-to-a-narrower-float': _cast_probe('double', 'float'),
+    # A join that repeats each order counts it again at the same grain: not one formula by another entity.
+    'fan-out-join': (
+        FAN_TABLES,
+        {
+            'a.sql': 'create table m.a as select o.customer_id, sum(o.amount) as revenue from raw.orders o '
+            'left join raw.items i on i.order_id = o.id group by o.customer_id',
+            'b.sql': PER_CUSTOMER,
+        },
+        'grain',
+    ),
+    'fan-out-on-true': (
+        FAN_TABLES,
+        {
+            'a.sql': 'create table m.a as select o.customer_id, sum(o.amount) as revenue from raw.orders o '
+            'left join raw.items i on true group by o.customer_id',
+            'b.sql': PER_CUSTOMER,
+        },
+        'grain',
+    ),
+    'fan-out-count': (
+        FAN_TABLES,
+        {
+            'a.sql': 'create table m.a as select o.customer_id, count(*) as order_count from raw.orders o '
+            'join raw.items i on i.order_id = o.id group by o.customer_id',
+            'b.sql': 'create table m.b as select customer_id, count(*) as order_count from raw.orders group by customer_id',
+        },
+        'name',
+    ),
+    # A number written in the SQL is a business constant, unlike a connector's name.
+    # A join that repeats each order at another grain adds its amount, or counts it, again.
+    'fan-out-at-another-grain': (
+        FAN_TABLES.replace('price decimal(10,2)', 'product_id int, price decimal(10,2)'),
+        {
+            'a.sql': 'create table m.a as select i.product_id, sum(o.amount) as revenue from raw.orders o '
+            'join raw.items i on i.order_id = o.id group by i.product_id',
+            'b.sql': PER_CUSTOMER,
+        },
+        'grain',
+    ),
+    'fan-out-count-at-another-grain': (
+        FAN_TABLES.replace('price decimal(10,2)', 'product_id int, price decimal(10,2)'),
+        {
+            'a.sql': 'create table m.a as select i.product_id, count(o.id) as order_count from raw.orders o '
+            'join raw.items i on i.order_id = o.id group by i.product_id',
+            'b.sql': 'create table m.b as select customer_id, count(id) as order_count from raw.orders '
+            'group by customer_id',
+        },
+        'grain',
+    ),
+    # A cast of an array that rounds each element.
+    'array-cast-that-rounds': (
+        'create schema raw; create table raw.t (id int, status varchar, v decimal(10,4)[]);',
+        {
+            'a.sql': 'create table m.a as select id, cast(v as decimal(10,0)[]) as prices from raw.t',
+            'b.sql': 'create table m.b as select id, list_transform(v, x -> x * 1) as prices from raw.t '
+            "where status = 'paid'",
+        },
+        'name',
+    ),
+    # A number however the SQL writes it: a string cast to a number, a date, an interval's amount.
+    'a-rate-cast-from-a-string': (
+        FAN_TABLES,
+        {
+            'a.sql': "create table m.a as select cast('0.2' as decimal(5,2)) as tax_rate",
+            'b.sql': 'create table m.b as select 0.25 as tax_rate',
+        },
+        'name',
+    ),
+    'a-rate-coalesced-from-null': (
+        FAN_TABLES,
+        {
+            'a.sql': "create table m.a as select coalesce(cast(null as decimal(5,2)), cast('0.2' as decimal(5,2))) "
+            'as tax_rate',
+            'b.sql': 'create table m.b as select 0.25 as tax_rate',
+        },
+        'name',
+    ),
+    'a-window-of-an-interval': (
+        FAN_TABLES,
+        {
+            'a.sql': "create table m.a as select cast(current_date - interval '30' day as date) as cutoff_date",
+            'b.sql': "create table m.b as select cast(current_date - interval '90' day as date) as cutoff_date",
+        },
+        'name',
+    ),
+    'a-date-written-in-the-sql': (
+        FAN_TABLES,
+        {
+            'a.sql': "create table m.a as select date '2024-04-01' as fiscal_year_start",
+            'b.sql': "create table m.b as select date '2024-01-01' as fiscal_year_start",
+        },
+        'name',
+    ),
+    'two-rates': (
+        FAN_TABLES,
+        {
+            'a.sql': 'create table m.a as select 0.2 as tax_rate',
+            'b.sql': 'create table m.b as select 0.25 as tax_rate',
+        },
+        'name',
+    ),
+    'two-rates-of-a-term': (
+        FAN_TABLES,
+        {
+            'a.sql': 'create table m.a as select 0.2 as tax_rate',
+            'b.sql': 'create table m.b as select 0.25 as tax_rate',
+            'definitions.yml': TAX_RATE_TERM,
+        },
+        'name',
+    ),
+    'a-rate-and-a-calculation': (
+        FAN_TABLES,
+        {
+            'a.sql': 'create table m.a as select 0.2 as discount_rate',
+            'b.sql': 'create table m.b as select amount / 100 as discount_rate from raw.orders',
+        },
+        'name',
+    ),
+    # Two columns of one name are compared whatever each holds: an amount written as text, a flag
+    # of an integer and of a test, a date and a count are two definitions of what the name means.
+    'a-flag-of-an-integer-and-of-a-test': (
+        ORDER_TABLES,
+        {
+            'a.sql': 'create table m.a as select id, coalesce(is_paid, 0) as is_paid from raw.orders',
+            'b.sql': "create table m.b as select id, status = 'paid' as is_paid from raw.orders",
+        },
+        'name',
+    ),
+    'a-sum-cast-to-text': (
+        ORDER_TABLES,
+        {
+            'a.sql': 'create table m.a as select cast(sum(amount) as varchar) as revenue from raw.orders',
+            'b.sql': PAID_REVENUE,
+        },
+        'name',
+    ),
+    'a-rounded-sum-cast-to-text': (
+        ORDER_TABLES,
+        {
+            'a.sql': 'create table m.a as select round(sum(amount), 2)::varchar as revenue from raw.orders',
+            'b.sql': PAID_REVENUE,
+        },
+        'name',
+    ),
+    'a-total-cast-to-text': (
+        ORDER_TABLES,
+        {
+            'a.sql': 'create table m.a as select id, cast(amount + tax as varchar) as order_total from raw.orders',
+            'b.sql': 'create table m.b as select id, amount + tax + shipping as order_total from raw.orders',
+        },
+        'name',
+    ),
+    'a-date-and-a-count': (
+        ORDER_TABLES,
+        {
+            'a.sql': 'create table m.a as select customer_id, max(order_date) as last_order_date from raw.orders '
+            'group by customer_id',
+            'b.sql': 'create table m.b as select customer_id, count(*) as last_order_date from raw.orders '
+            'group by customer_id',
+        },
+        'name',
+    ),
+}
+
+
+PLACEHOLDER_READERS = {
+    'a.sql': 'create table m.a as select id, cast(discount as decimal(10,2)) as markdown from stg.s',
+    'b.sql': "create table m.b as select id, coalesce(discount, 0) as markdown from stg.s where status = 'paid'",
+}
+
+
+@pytest.mark.parametrize(
+    ('source', 'models', 'pair'),
+    [
+        # Sums of a placeholder compute what the source would hold.
+        (
+            'raw.s',
+            {
+                'a.sql': 'create table m.a as select sum(discount) as savings from stg.s',
+                'b.sql': "create table m.b as select sum(discount) as savings from stg.s where status = 'paid'",
+            },
+            True,
+        ),
+        # Named as the placeholder, they are carried into it, as into any column of their idea
+        # they are built from.
+        (
+            'raw.s',
+            {
+                'a.sql': 'create table m.a as select sum(discount) as total_discount from stg.s',
+                'b.sql': 'create table m.b as select sum(discount) as total_discount from stg.s '
+                "where status = 'paid'",
+            },
+            False,
+        ),
+        # A cast copy of a placeholder is NULL as it is; the value computed from it is the only side.
+        ('raw.s', PLACEHOLDER_READERS, False),
+        # Of a source whose columns no warehouse lists, the NULL stands for a column that has
+        # values, which the cast rounds: no placeholder, so the copy is compared.
+        ('raw.unlisted', PLACEHOLDER_READERS, True),
+    ],
+)
+def test_a_value_computed_from_a_placeholder_is_compared(
+    tmp_path: Path, source: str, models: dict[str, str], pair: bool
+) -> None:
+    """Only a placeholder and its plain copies are left out: a sum or other calculation of one is
+    compared, unless it is named as the placeholder and so carried into it, and a NULL written for
+    a column of a source whose columns were guessed is no placeholder."""
+    stage = f'create table stg.s as select id, status, cast(null as decimal(10,4)) as discount from {source}'
+    result = make_project(tmp_path / 'p', PLACEHOLDER_TABLES, {'stg.sql': stage, **models}).conflicts()
+    assert {frozenset({c.a.label.split('.')[0], c.b.label.split('.')[0]}) for c in result.conflicts} == (
+        {frozenset({'a', 'b'})} if pair else set()
+    )
+
+
+@pytest.mark.parametrize('probe', list(RECALL))
+def test_leaving_out_what_defines_nothing_keeps_every_real_pair(tmp_path: Path, probe: str) -> None:
+    """Each pair is reported, of the kind it had before copies, placeholders and constants were
+    left out, and the gate fails a change that adds its first side."""
+    import subprocess
+
+    tables, models, kind = RECALL[probe]
+    [pair] = make_project(tmp_path / 'p', tables, models).conflicts().conflicts
+    assert {pair.a.label.split('.')[0], pair.b.label.split('.')[0]} == {'a', 'b'}
+    assert pair.kind == kind
+    column = pair.a.label.split('.')[1]
+
+    root = tmp_path / 'repo'
+    project = make_project(root, tables, {k: v for k, v in models.items() if k != 'a.sql'})
+    git = ['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@e', '-c', 'commit.gpgsign=false']
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
+    subprocess.run([*git, 'add', '-A'], check=True)
+    subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
+    (root / 'a.sql').write_text(models['a.sql'])
+    found = [f for f in project.gate(base='main').findings if f.rule == 'conflicting-definition']
+    assert [f.message.split(' computes ')[0] for f in found] == [f'a.{column}']
+
+
+GUESSED_TABLES = 'create schema raw; create table raw.s (id int);'
+GUESSED = {
+    # A staging model of a source no warehouse lists, as a dbt package writes it without one.
+    'case-of-a-guessed-column': (
+        {
+            'a.sql': 'create table stg.a as with f as (select id, cast(null as varchar) as status from '
+            "raw.unlisted1) select id, case when status in ('paid', 'completed') then true else false end "
+            'as is_paid from f',
+            'b.sql': 'create table stg.b as with f as (select id, cast(null as varchar) as status from '
+            "raw.unlisted2) select id, case when status = 'paid' then true else false end as is_paid from f",
+        },
+        {frozenset({'a.is_paid', 'b.is_paid'})},
+    ),
+    'coalesce-of-a-guessed-column': (
+        {
+            'a.sql': 'create table stg.a as with f as (select id, cast(null as boolean) as _deleted from '
+            'raw.unlisted1) select id, coalesce(_deleted, false) as is_deleted from f',
+            'b.sql': 'create table stg.b as with f as (select id, cast(null as boolean) as _deleted from '
+            'raw.unlisted2) select id, coalesce(_deleted, true) as is_deleted from f',
+        },
+        {frozenset({'a.is_deleted', 'b.is_deleted'})},
+    ),
+    # Of a listed source the NULL is a placeholder, and the CASE of it a constant.
+    'case-of-a-placeholder': (
+        {
+            'a.sql': 'create table stg.a as select id, case when cast(null as varchar) in '
+            "('paid', 'completed') then true else false end as is_paid from raw.s",
+            'b.sql': "create table stg.b as select id, case when cast(null as varchar) = 'paid' then true "
+            'else false end as is_paid from raw.s',
+        },
+        set(),
+    ),
+    # A string that stays text labels rows, whatever it says.
+    'text-constants': (
+        {
+            'a.sql': "create table m.a as select id, 'USD' as reporting_currency from raw.s",
+            'b.sql': "create table m.b as select id, 'EUR' as reporting_currency from raw.s",
+        },
+        set(),
+    ),
+    'union-of-labels': (
+        {
+            'a.sql': "create table m.a as select id, 'credit' as transaction_type from raw.s "
+            "union all select id, 'debit' from raw.s",
+            'b.sql': "create table m.b as select id, 'debit' as transaction_type from raw.s "
+            "union all select id, 'credit' from raw.s where id > 0",
+        },
+        set(),
+    ),
+}
+
+
+@pytest.mark.parametrize('probe', list(GUESSED))
+def test_a_value_computed_from_a_guessed_column_is_compared(tmp_path: Path, probe: str) -> None:
+    """A NULL a staging model writes for a column of a source whose columns were guessed stands for
+    that column, so a CASE or a COALESCE of it is a definition; labels are not."""
+    models, pairs = GUESSED[probe]
+    result = make_project(tmp_path / 'p', GUESSED_TABLES, models).conflicts()
+    assert {frozenset((c.a.label, c.b.label)) for c in result.conflicts} == pairs
+
+
+CRASH_TABLES = (
+    'create schema raw; create table raw.crash (app_id int, version varchar, device varchar, date_day date);'
+)
+CRASH_STAGE = (
+    'create table stg.crash as select app_id, version, device, date_day, '
+    'cast(cast(null as int) as bigint) as crashes from raw.crash'
+)
+KINDS_TABLES = (
+    'create schema raw; create table raw.inv (id int, amount_paid decimal(10,2), amount_due decimal(10,2), '
+    'status varchar, paid_at timestamp, created_at timestamp);'
+)
+AMOUNT_PAID = (
+    'create table m.a as select id, coalesce(amount_paid, amount_due, 0) as amount_paid from raw.inv'
+)
+SHADOWED = {
+    # Sums of one placeholder per version, per device and per day, joined after the sum: one
+    # measure at three grains, carried into the placeholder as a column built from it is.
+    'one-placeholder-at-three-grains': (
+        CRASH_TABLES,
+        {
+            'stg.sql': CRASH_STAGE,
+            'v.sql': 'create table m.v as select app_id, version, sum(crashes) as crashes from stg.crash '
+            'group by app_id, version',
+            'd.sql': 'create table m.d as select app_id, device, sum(crashes) as crashes from stg.crash '
+            'group by app_id, device',
+            'o.sql': 'create table m.o as select a.app_id, a.date_day, coalesce(c.crashes, 0) as crashes '
+            'from raw.crash a left join (select app_id, date_day, sum(crashes) as crashes from stg.crash '
+            'group by 1, 2) c on a.app_id = c.app_id and a.date_day = c.date_day',
+        },
+        set(),
+    ),
+    # The same at one grain under another filter, joined into other tables of events: each is
+    # built from the placeholder, which defines the idea where it is not left out.
+    'one-placeholder-at-one-grain': (
+        CRASH_TABLES,
+        {
+            'stg.sql': CRASH_STAGE,
+            'v.sql': 'create table m.v as select app_id, sum(crashes) as crashes from stg.crash group by app_id',
+            'd.sql': 'create table m.d as select app_id, sum(crashes) as crashes from stg.crash '
+            "where device = 'ios' group by app_id",
+            'e.sql': 'create table m.e as select a.app_id, coalesce(s.crashes, 0) as crashes from raw.crash a '
+            'left join stg.crash s on a.app_id = s.app_id',
+        },
+        set(),
+    ),
+    # Names that fold together, of an amount and of a moment, a flag or a text: never one idea.
+    'amount-and-moment': (
+        KINDS_TABLES,
+        {
+            'a.sql': AMOUNT_PAID,
+            'b.sql': 'create table m.b as select id, coalesce(paid_at, created_at) as payment_at from raw.inv',
+        },
+        set(),
+    ),
+    'amount-and-flag': (
+        KINDS_TABLES,
+        {
+            'a.sql': AMOUNT_PAID,
+            'b.sql': "create table m.b as select id, status = 'paid' as paid from raw.inv",
+        },
+        set(),
+    ),
+    'amount-and-flag-by-a-cast': (
+        'create schema raw; create table raw.t (id int, v int);',
+        {
+            'a.sql': 'create table m.a as select id, coalesce(v, 0) as amount_paid from raw.t',
+            'b.sql': 'create table m.b as select id, cast(v as boolean) as paid from raw.t',
+        },
+        set(),
+    ),
+    'amount-and-text': (
+        KINDS_TABLES,
+        {
+            'a.sql': AMOUNT_PAID,
+            'b.sql': "create table m.b as select id, upper(status) || ' paid' as paid from raw.inv",
+        },
+        set(),
+    ),
+    'two-amounts': (
+        KINDS_TABLES,
+        {
+            'a.sql': AMOUNT_PAID,
+            'b.sql': 'create table m.b as select id, coalesce(amount_paid, 0) as amount_paid from raw.inv '
+            "where status = 'x'",
+        },
+        {frozenset({'a.amount_paid', 'b.amount_paid'})},
+    ),
+    'two-moments': (
+        KINDS_TABLES,
+        {
+            'a.sql': 'create table m.a as select id, coalesce(paid_at, created_at) as paid_at from raw.inv',
+            'b.sql': 'create table m.b as select id, coalesce(created_at, paid_at) as paid_at from raw.inv',
+        },
+        {frozenset({'a.paid_at', 'b.paid_at'})},
+    ),
+}
+
+
+@pytest.mark.parametrize('probe', list(SHADOWED))
+def test_what_a_left_out_column_carries_and_what_a_name_cannot_pair(tmp_path: Path, probe: str) -> None:
+    """A column computed from a placeholder or a copy that is left out is carried into it, as into
+    any column of its idea it is built from; and a name pairs an amount only with an amount."""
+    tables, models, pairs = SHADOWED[probe]
+    result = make_project(tmp_path / 'p', tables, models).conflicts()
+    assert {frozenset((c.a.label, c.b.label)) for c in result.conflicts} == pairs

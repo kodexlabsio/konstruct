@@ -53,8 +53,8 @@ from sqlglot import exp
 from konstruct import _core
 from konstruct.analysis.explain import Explainer, joined_reading, short_sql
 from konstruct.analysis.identity import Formulas, Verdict, Witness
-from konstruct.analysis.measures import _MOMENT, amount, uncommented
-from konstruct.core.graph import RELATION_KINDS, Graph, Node
+from konstruct.analysis.measures import _MOMENT, amount, nature, uncommented
+from konstruct.core.graph import RELATION_KINDS, Edge, Graph, Node
 from konstruct.core.sql import (
     PARSE_ERRORS,
     condition_key,
@@ -922,12 +922,14 @@ class Conflicts:
     def summary(self) -> str:
         """How many pairs there are, every one of them, as ``to_dict`` lists them."""
         if not self.conflicts:
-            return f'No conflicting definitions among {self.candidates} computed columns.'
+            return f'No conflicting definitions among {self.computed}.'
         count = len(self.conflicts)
-        return (
-            f'{count} conflicting definition{"s" if count != 1 else ""} among '
-            f'{self.candidates} computed columns.'
-        )
+        return f'{count} conflicting definition{"s" if count != 1 else ""} among {self.computed}.'
+
+    @property
+    def computed(self) -> str:
+        """How many computed columns were compared, in words (``1 computed column``)."""
+        return f'{self.candidates} computed column{"s" if self.candidates != 1 else ""}'
 
     def overview(self) -> str:
         """The sentence the text and Markdown open with: how many likely conflicts they list (each
@@ -939,7 +941,7 @@ class Conflicts:
             if count
             else 'No likely conflicting definitions'
         )
-        text = f'{found} among {self.candidates} computed columns'
+        text = f'{found} among {self.computed}'
         phrases = {
             MEASURE: ('may count something else', 'may count something else'),
             SEGMENT: ('is one measure over another segment', 'are one measure over other segments'),
@@ -1090,10 +1092,15 @@ class _Finder:
         self._predicates: dict[str, dict[str, Predicate]] = {}
         self._tables_of: dict[frozenset[str], frozenset[str]] = {}
         self._bound: dict[str, frozenset[str]] = {}
+        self._placeholders: dict[str, bool] = {}
+        self._guessed: dict[str, bool] = {}
         self._lineage_keys: dict[str, frozenset[str]] = {}
         self._metrics: dict[str, tuple[Side, Node]] = {}
         self._project: Callable[[Node], str | None] | None = None
         self._rolled: dict[str, Explainer] | None = None
+        self._natures: dict[str, str | None] = {}
+        self._held: dict[str, str | None] = {}
+        self.left_out: list[Node] = []
 
     def upstream(self, column_id: str) -> set[str]:
         if column_id not in self.ancestors:
@@ -1108,7 +1115,11 @@ class _Finder:
         return self.ancestors[column_id]
 
     def candidates(self) -> list[Node]:
+        """The computed columns that hold a definition. Those left out for holding none of their
+        own (a copy through casts, a placeholder, a label) are kept in :attr:`left_out`: a column
+        built from one is carried into it, as into a candidate."""
         found = []
+        self.left_out = []
         for node in self.graph.nodes.values():
             if node.kind != 'column' or not isinstance(node.attrs.get('expression'), str):
                 continue
@@ -1122,7 +1133,102 @@ class _Finder:
             inputs = self.graph.out_edges(node.id, 'derived_from')
             if inputs and all(e.attrs.get('transform') == 'direct' for e in inputs):
                 continue
+            # A term bound to the column says it holds a definition, whatever it is computed as.
+            if not self.bound(node.id) and (self.restates(node) or self.copies_placeholder(node)):
+                self.left_out.append(node)
+                continue
             found.append(node)
+        return found
+
+    def restates(self, column: Node) -> bool:
+        """Whether the column holds no definition of its own (:func:`_restates`), from its own
+        expression, which reads the columns of the relations it is built from. Of a relation whose
+        source's columns were guessed (:meth:`guessed`), a NULL stands for a column the source has."""
+        inputs = self.graph.out_edges(column.id, 'derived_from')
+        if len(inputs) > 1:
+            return False
+        read = self.graph.nodes.get(inputs[0].target) if inputs else None
+        data_type = read.data_type if read is not None else None
+        owner = self.graph.parent_of(column)
+        guessed = owner is not None and self.guessed(owner.id)
+        return _restates(
+            column.attrs.get('expression'), len(inputs), data_type, self.dialect, guessed=guessed
+        )
+
+    def copies_placeholder(self, column: Node) -> bool:
+        """Whether the column copies a placeholder (:meth:`placeholder`) as it is or through casts,
+        and so holds NULL whatever the data and defines nothing. A value computed from one (a sum,
+        a ``CASE``, arithmetic) is compared: had the source the column, it would compute from its
+        values, which a staging model built without a warehouse cannot see."""
+        inputs = self.graph.out_edges(column.id, 'derived_from')
+        return bool(inputs) and self.placeholder(column.id)
+
+    def placeholder(self, column_id: str) -> bool:
+        """Whether the column is NULL whatever the data: the ``CAST(NULL AS ...)`` a staging model
+        writes for a column its source lacks (:func:`_of_null`), or a copy of such columns alone,
+        as it is or through casts. A NULL written for a column of a relation whose columns were
+        guessed (:meth:`guessed`) is no placeholder: it stands for a column the source has, as a
+        dbt package fills in every column it cannot list without a warehouse. Each column is
+        judged once, from the columns it reads."""
+        stack, pending = [column_id], {column_id}
+        while stack:
+            current = stack[-1]
+            if current in self._placeholders:
+                stack.pop()
+                continue
+            node = self.graph.nodes.get(current)
+            edges = self.graph.out_edges(current, 'derived_from')
+            if node is None or (edges and not self.copies(node, edges)):
+                self._placeholders[current] = False
+                stack.pop()
+                continue
+            inputs = [e.target for e in edges]
+            waiting = [i for i in inputs if i not in self._placeholders and i not in pending]
+            if waiting:
+                stack.extend(waiting)
+                pending.update(waiting)
+                continue
+            stack.pop()
+            if inputs:
+                self._placeholders[current] = all(self._placeholders.get(i, False) for i in inputs)
+                continue
+            expression = node.attrs.get('expression')
+            owner = self.graph.parent_of(node)
+            self._placeholders[current] = _of_null(
+                expression if isinstance(expression, str) else None, self.dialect
+            ) and not (owner is not None and self.guessed(owner.id))
+        return self._placeholders[column_id]
+
+    def copies(self, column: Node, inputs: list[Edge]) -> bool:
+        """Whether the column is the columns it reads as they are, or the one it reads through
+        casts alone."""
+        if all(e.attrs.get('transform') == 'direct' for e in inputs):
+            return True
+        expression = column.attrs.get('expression')
+        if len(inputs) != 1 or not isinstance(expression, str) or not _CAST.match(expression):
+            return False
+        try:
+            tree = sqlglot.parse_one(expression, read=self.dialect)
+        except PARSE_ERRORS:
+            return False
+        return _cast_targets(tree) is not None
+
+    def guessed(self, relation_id: str) -> bool:
+        """Whether the relation reads one whose columns were guessed (``columns_guessed``: no
+        warehouse or catalog lists them), directly or through relations of no columns, as a staging
+        model reads its source through a ``SELECT *`` of it."""
+        found = self._guessed.get(relation_id)
+        if found is None:
+            self._guessed[relation_id] = False  # a cycle of relations guesses nothing
+            found = any(
+                (feeder := self.graph.nodes.get(e.source)) is not None
+                and (
+                    bool(feeder.attrs.get('columns_guessed'))
+                    or (not self.graph.columns_of(feeder.id) and self.guessed(feeder.id))
+                )
+                for e in self.graph.in_edges(relation_id, 'feeds')
+            )
+            self._guessed[relation_id] = found
         return found
 
     def term_keys(self) -> dict[frozenset[str], str]:
@@ -1750,6 +1856,49 @@ class _Finder:
             )
         return found
 
+    def apart(self, a: Side, b: Side) -> bool:
+        """Whether two columns of names that fold together (``amount_paid`` and ``payment_at``) are
+        two ideas: one holds an amount and the other a moment, a flag or a text
+        (:func:`konstruct.analysis.measures.nature`). Columns of one name, or bound to one business
+        term, are one idea whatever each holds: a revenue cast to text is still a revenue."""
+        first, second = self.graph.nodes[a.column], self.graph.nodes[b.column]
+        if first.name.lower() == second.name.lower() or self.bound(first.id) & self.bound(second.id):
+            return False
+        natures = {self.nature(a), self.nature(b)}
+        return 'amount' in natures and bool(natures & {'moment', 'flag', 'text'})
+
+    def nature(self, side: Side) -> str | None:
+        """What the side holds, from its formula, type and name, or else, for a column that
+        passes on the values it reads (``COALESCE(amount_paid, amount_due, 0)``), from what those
+        hold (:meth:`column_nature`)."""
+        key = side.metric or side.column
+        if key not in self._held:
+            node = self.graph.nodes[side.column]
+            found = nature(
+                side.composed or side.expression, self.dialect, name=node.name, data_type=node.data_type
+            )
+            if found is None and not side.metric:
+                found = self.column_nature(side.column)
+            self._held[key] = found
+        return self._held[key]
+
+    def column_nature(self, column_id: str) -> str | None:
+        """What a column holds, from its own expression, type and name, or from what each column it
+        passes on holds when they agree."""
+        if column_id in self._natures:
+            return self._natures[column_id]
+        self._natures[column_id] = None  # a cycle of columns says nothing
+        node = self.graph.nodes[column_id]
+        expression = node.attrs.get('expression')
+        formula = expression if isinstance(expression, str) else None
+        found = nature(formula, self.dialect, name=node.name, data_type=node.data_type)
+        inputs = self.graph.out_edges(column_id, 'derived_from')
+        if found is None and inputs and _passes(formula, self.dialect):
+            read = {self.column_nature(e.target) for e in inputs}
+            found = read.pop() if len(read) == 1 else None
+        self._natures[column_id] = found
+        return found
+
     def bound(self, column_id: str) -> frozenset[str]:
         """The business terms bound to the column itself."""
         found = self._bound.get(column_id)
@@ -1993,6 +2142,337 @@ class _Finder:
         return self.formulas.compare(first, self.formulas.column(self.node(b)))
 
 
+_CAST = re.compile(r'[\s(]*(?:TRY_)?CAST\s*\(', re.IGNORECASE)
+_COLUMN = re.compile(r'(?:"[^"]*"|[\w$]+)(?:\.(?:"[^"]*"|[\w$]+))*')
+# Functions of no column whose value is the moment a query runs: a load time, not a definition.
+_NOW = (exp.CurrentDate, exp.CurrentDatetime, exp.CurrentTime, exp.CurrentTimestamp)
+
+
+def _restates(
+    expression: str | None,
+    inputs: int,
+    input_type: str | None,
+    dialect: str | None,
+    *,
+    guessed: bool = False,
+) -> bool:
+    """Whether a column's own expression, reading ``inputs`` columns, holds no definition of its
+    own: the one column it reads (of type ``input_type``) copied through casts that keep every
+    value of it (:func:`_cast_keeps`), whose definition is that column's; or a value of no column
+    that is a label rather than a number (:func:`_labels`): the ``CAST(NULL AS TIMESTAMP)`` a
+    staging model writes for a column its source lacks, a connector's name, a generated date or the
+    time of the load. Such a column is lineage, as one copied as it is, and two of them that share
+    a name are not two definitions of one idea. A number written in the SQL (``0.2 AS tax_rate``)
+    is a definition, and so is a value whose lineage is not known (``(?) * 0.9``). With
+    ``guessed``, of a relation whose source's columns were guessed, a NULL stands for a column the
+    source has: the NULL itself is that column, and a value computed from it a definition."""
+    if not isinstance(expression, str) or inputs > 1:
+        return False
+    if inputs and not (_CAST.match(expression) or _COLUMN.fullmatch(expression.strip())):
+        # Neither a cast nor a bare column: a calculation, told without parsing it.
+        return False
+    try:
+        tree = sqlglot.parse_one(expression, read=dialect)
+    except PARSE_ERRORS:
+        return False
+    if not inputs:
+        return _labels(tree, guessed=guessed)
+    targets = _cast_targets(tree)
+    return (
+        inputs == 1
+        and targets is not None
+        and all(_cast_keeps(input_type, target, dialect) for target in targets)
+    )
+
+
+# Functions that give one of the values they read, as it is or rounded.
+_PASSING = (exp.Coalesce, exp.Nullif, exp.Greatest, exp.Least, exp.Cast, exp.Round, exp.Abs)
+
+
+def _passes(formula: str | None, dialect: str | None) -> bool:
+    """Whether a formula gives one of the values it reads, through casts, ``COALESCE``, ``NULLIF``,
+    ``GREATEST``, ``LEAST`` and rounding, rather than computing one: a copy is what it reads."""
+    if formula is None:
+        return True
+    try:
+        tree = sqlglot.parse_one(formula, read=dialect)
+    except PARSE_ERRORS:
+        return False
+    return not any(
+        (isinstance(n, exp.Func) and not isinstance(n, _PASSING))
+        or isinstance(n, (exp.Binary, exp.Case, exp.Not, exp.Subquery, exp.Placeholder))
+        for n in tree.walk()
+    )
+
+
+def _cast_targets(tree: exp.Expr) -> list[exp.DataType] | None:
+    """The types a value of one column is cast to, outermost first, when ``tree`` is that column
+    through casts and parentheses alone (``[]`` for the column as it is); None otherwise."""
+    value, targets = tree, []
+    while isinstance(value, (exp.Paren, exp.Cast)):
+        if isinstance(value, exp.Cast):
+            targets.append(value.to)
+        value = value.this
+    return targets if isinstance(value, exp.Column) else None
+
+
+def _labels(tree: exp.Expr, *, guessed: bool = False) -> bool:
+    """Whether a value of no column is a label of the rows rather than a number: NULL
+    (:func:`_null_made`), a string that stays text, a date a series generates, the time of the
+    load, or a union or a ``CASE`` of no column whose every value is one of these (the credit and
+    debit rows of a double entry). A value with a number in it (:func:`_numbers`) is a definition,
+    however the SQL writes the number: ``0.2``, ``CAST('0.2' AS DECIMAL(5, 2))``, ``DATE
+    '2024-04-01'`` or the amount of ``CURRENT_DATE - INTERVAL '30' DAY``. With ``guessed``, a NULL
+    stands for a column the source has: only the NULL itself, through casts, is lineage."""
+    if tree.find(exp.AggFunc, exp.Placeholder) is not None:
+        return False
+    if guessed and tree.find(exp.Null) is not None:
+        return isinstance(_uncast(tree)[0], exp.Null)
+    if _null_made(tree):
+        return True
+    value, outer = _uncast(tree)
+    if outer in _TEMPORAL and value.find(exp.Column) is not None and not _numbers(value, dates=False):
+        # A date of a series, as a date spine writes it, from its first date and each row's
+        # place in the series: a calendar, not a definition.
+        return True
+    if _numbers(tree):
+        return False
+    if isinstance(value, (exp.Case, exp.Anonymous)) and value.find(exp.Column) is None:
+        values = _branches(value)
+        return values is not None and all(_labels(v) for v in values)
+    return isinstance(value, (exp.Literal, *_NOW)) or outer in _TEMPORAL
+
+
+def _uncast(tree: exp.Expr) -> tuple[exp.Expr, exp.DType | None]:
+    """The value inside the casts and brackets around ``tree``, and the type of the outermost cast."""
+    value, outer = tree, None
+    while isinstance(value, (exp.Paren, exp.Cast)):
+        if isinstance(value, exp.Cast) and outer is None:
+            outer = value.to.this
+        value = value.this
+    return value, outer
+
+
+def _branches(value: exp.Expr) -> list[exp.Expr] | None:
+    """The values a ``CASE`` gives or a union's branches (``UNION(a, b)``, as lineage writes a
+    column of a ``UNION ALL``) hold; None for any other expression."""
+    if isinstance(value, exp.Case):
+        return [
+            *(i.args['true'] for i in value.args.get('ifs') or []),
+            value.args.get('default') or exp.null(),
+        ]
+    if isinstance(value, exp.Anonymous) and value.name.upper() == 'UNION':
+        return list(value.expressions)
+    return None
+
+
+# The types a value is a quantity in: a string cast to one of them is a number or a time.
+_TEMPORAL = frozenset({*exp.DataType.TEMPORAL_TYPES, exp.DataType.Type.DATE, exp.DataType.Type.INTERVAL})
+_QUANTITIES = frozenset(exp.DataType.NUMERIC_TYPES) | _TEMPORAL
+
+
+def _numbers(tree: exp.Expr, *, dates: bool = True) -> bool:
+    """Whether a value has a number in it, other than a type's length or precision: a number
+    written in the SQL; a string cast to a number (``CAST('0.2' AS DECIMAL(5, 2))``); the amount of
+    an interval or of date arithmetic, which dialects write as a string (``INTERVAL '30' DAY``,
+    ``DATE_SUB(d, INTERVAL 30 DAY)``); and, with ``dates``, a date or time written in the SQL
+    (``DATE '2024-04-01'``)."""
+    quantities = _QUANTITIES if dates else frozenset(exp.DataType.NUMERIC_TYPES)
+    for literal in tree.find_all(exp.Literal):
+        if literal.find_ancestor(exp.DataType) is not None:
+            continue
+        if not literal.is_string:
+            return True
+        node: exp.Expr = literal
+        parent = literal.parent
+        while isinstance(parent, (exp.Paren, exp.Cast)):
+            if isinstance(parent, exp.Cast) and parent.to.this in quantities:
+                return True
+            node, parent = parent, parent.parent
+        if isinstance(parent, exp.Interval) and node.arg_key == 'this':
+            return True
+        # Date arithmetic: the amount it adds (``expression``), or the date it adds it to.
+        if isinstance(parent, exp.TimeUnit) and (
+            node.arg_key == 'expression' or (dates and node.arg_key == 'this')
+        ):
+            return True
+    return False
+
+
+def _null_made(tree: exp.Expr) -> bool:
+    """Whether a value of no column is NULL whatever the data: ``CAST(NULL AS INT)``, or a value
+    of it and of labels alone, such as ``DATE_TRUNC('DAY', CAST(NULL AS DATE))`` or
+    ``COALESCE(CAST(NULL AS BOOLEAN), FALSE)`` for a deleted flag the source does not have. One
+    with a number in it (``COALESCE(CAST(NULL AS INT), 0)``) is that number, and one that reads a
+    column or a value whose lineage is not known may be anything."""
+    return (
+        tree.find(exp.Null) is not None
+        and tree.find(exp.AggFunc, exp.Column, exp.Placeholder) is None
+        and not _numbers(tree)
+    )
+
+
+def _of_null(formula: str | None, dialect: str | None) -> bool:
+    """Whether a formula that reads no column is made of NULL (:func:`_null_made`)."""
+    if formula is None:
+        return False
+    try:
+        tree = sqlglot.parse_one(formula, read=dialect)
+    except PARSE_ERRORS:
+        return False
+    return _null_made(tree)
+
+
+# The decimal digits each signed integer type holds in full.
+_DIGITS = {
+    exp.DataType.Type.TINYINT: 2,
+    exp.DataType.Type.SMALLINT: 4,
+    exp.DataType.Type.MEDIUMINT: 6,
+    exp.DataType.Type.INT: 9,
+    exp.DataType.Type.BIGINT: 18,
+    exp.DataType.Type.INT128: 38,
+    exp.DataType.Type.INT256: 76,
+}
+# The decimal digits a double holds exactly.
+_DOUBLE_DIGITS = 15
+
+
+def _cast_keeps(source_type: str | None, target: exp.DataType, dialect: str | None) -> bool:
+    """Whether a cast to ``target`` keeps every value of a column of ``source_type`` (unknown when
+    None), so that two values that differ still differ (:func:`_type_keeps`). Of a type not known, only
+    a cast to a text that writes any value in full does (:func:`_to_text`)."""
+    try:
+        source = exp.DataType.build(source_type, dialect=dialect) if source_type else None
+    except PARSE_ERRORS:
+        source = None
+    if source is None:
+        return target.this in exp.DataType.TEXT_TYPES and _to_text(None, target, dialect)
+    return _type_keeps(source, target, dialect)
+
+
+def _type_keeps(source: exp.DataType, target: exp.DataType, dialect: str | None) -> bool:
+    """Whether a cast from ``source`` to ``target`` keeps every value: to the same type, to a wider
+    integer, to a decimal with as many digits on each side of the point, to a double from a number
+    of at most 15 digits, to a time of as much precision, to a text that holds every value in full
+    (:func:`_to_text`), or to an array, map or struct of the same shape whose every element does. A
+    cast that rounds, truncates, narrows, drops or adds a time zone, or changes the meaning (to a
+    boolean, a time or a date), defines the value anew, and so does every cast whose effect is not
+    known: to a decimal of no stated precision, or between types whose parts are not known."""
+    T = exp.DataType.Type
+    to = target.this
+    if source.this in exp.DataType.NESTED_TYPES or to in exp.DataType.NESTED_TYPES:
+        return _nested_keeps(source, target, dialect)
+    sizes, size = _sizes(source), _sizes(target)
+    if sizes is None or size is None:
+        return False
+    if source.this == to and sizes == size:
+        return True
+    if to in exp.DataType.TEXT_TYPES:
+        return _to_text(source, target, dialect)
+    digits = _DIGITS.get(source.this)
+    if to in _DIGITS:
+        if digits is not None:
+            return digits <= _DIGITS[to]
+        return source.this == T.DECIMAL and len(sizes) == 2 and sizes[1] == 0 and sizes[0] <= _DIGITS[to]
+    if to == T.DECIMAL:
+        if len(size) != 2:
+            return False
+        if digits is not None:
+            # The integer's widest value has one digit more than every value it holds in full.
+            return digits + 1 <= size[0] - size[1]
+        return (
+            source.this == T.DECIMAL
+            and len(sizes) == 2
+            and sizes[1] <= size[1]
+            and sizes[0] - sizes[1] <= size[0] - size[1]
+        )
+    if to == T.DOUBLE:
+        if digits is not None:
+            return digits + 1 <= _DOUBLE_DIGITS
+        return source.this == T.FLOAT or (
+            source.this == T.DECIMAL and len(sizes) == 2 and sizes[0] <= _DOUBLE_DIGITS
+        )
+    if to == source.this and len(size) == len(sizes) == 1:
+        # The same time type, of as much precision.
+        return sizes[0] <= size[0]
+    return False
+
+
+def _nested_keeps(source: exp.DataType, target: exp.DataType, dialect: str | None) -> bool:
+    """Whether a cast between arrays, maps or structs keeps every value: the same kind, of the
+    same fields in the same order, each element kept (:func:`_type_keeps`). One whose elements are not
+    known (an ``OBJECT``, a ``VARIANT``) is not known to keep them."""
+    parts, into = source.expressions, target.expressions
+    if source.this != target.this or not parts or len(parts) != len(into):
+        return False
+    for part, other in zip(parts, into, strict=True):
+        if isinstance(part, exp.ColumnDef) and isinstance(other, exp.ColumnDef):
+            if part.name.lower() != other.name.lower():
+                return False
+            part, other = part.args.get('kind'), other.args.get('kind')
+        if not (isinstance(part, exp.DataType) and isinstance(other, exp.DataType)):
+            return False
+        if not _type_keeps(part, other, dialect):
+            return False
+    return True
+
+
+# The dialects whose bare text types (``VARCHAR``, ``TEXT``, ``STRING``) hold text of any length,
+# with every text type holding every character, and the text types of each that do. Elsewhere a
+# bare text type has a length of its own: VARCHAR(30) in a T-SQL cast, VARCHAR(256) in Redshift,
+# CHAR(1) in Postgres and Snowflake.
+_UNBOUNDED = {
+    'duckdb': exp.DataType.TEXT_TYPES,
+    'postgres': frozenset({exp.DataType.Type.VARCHAR, exp.DataType.Type.TEXT}),
+    'snowflake': frozenset({exp.DataType.Type.VARCHAR, exp.DataType.Type.TEXT}),
+    'bigquery': frozenset({exp.DataType.Type.TEXT}),
+}
+# The dialects that write every value of any type as text in full: Snowflake writes a timestamp
+# in its output format (to the millisecond by default) and BigQuery a float approximately.
+_WRITES_IN_FULL = frozenset({'duckdb', 'postgres'})
+# The types whose equal values a dialect can write as two texts: a float's -0.0 and 0.0, an
+# interval's '1 month' and '30 days' or '1 day' and '24:00:00'.
+_TEXT_APART = frozenset(
+    {
+        exp.DataType.Type.FLOAT,
+        exp.DataType.Type.DOUBLE,
+        exp.DataType.Type.UDOUBLE,
+        exp.DataType.Type.DECFLOAT,
+        exp.DataType.Type.INTERVAL,
+    }
+)
+
+
+def _to_text(source: exp.DataType | None, target: exp.DataType, dialect: str | None) -> bool:
+    """Whether a cast of a value of ``source`` (None when not known) to the text type ``target``
+    keeps every value: text into text of as much length, or of any length in a dialect whose bare
+    text holds any (:data:`_UNBOUNDED`); any other value into such a text only where the dialect
+    writes it in full (:data:`_WRITES_IN_FULL`), and never a float or an interval, whose equal
+    values can be written as two texts (:data:`_TEXT_APART`)."""
+    unbounded = not target.expressions and target.this in _UNBOUNDED.get(dialect or '', ())
+    if source is not None and source.this in _TEXT_APART:
+        return False
+    if source is None or source.this not in exp.DataType.TEXT_TYPES:
+        return unbounded and dialect in _WRITES_IN_FULL
+    if unbounded:
+        return True
+    sizes, size = _sizes(source), _sizes(target)
+    national = {exp.DataType.Type.NCHAR, exp.DataType.Type.NVARCHAR}
+    if dialect not in _UNBOUNDED and source.this in national and target.this not in national:
+        # National text into text of another character set loses the characters it has not.
+        return False
+    return sizes is not None and size is not None and len(sizes) == len(size) == 1 and sizes[0] <= size[0]
+
+
+def _sizes(data_type: exp.DataType) -> tuple[int, ...] | None:
+    """A type's length, or its precision and scale, as written (``()`` when none is); None when one
+    is not a number."""
+    try:
+        return tuple(int(parameter.name) for parameter in data_type.expressions)
+    except ValueError:
+        return None
+
+
 def _aggregates(formula: str | None, dialect: str | None) -> bool:
     """Whether a formula is an aggregate, through value-preserving wrappers (:func:`_aggregate`)."""
     try:
@@ -2100,14 +2580,21 @@ def find_conflicts(
     term_keys = finder.term_keys()
     groups: dict[str, list[Node]] = defaultdict(list)
     reasons: dict[str, str] = {}
-    for column in candidates:
+
+    def named(column: Node) -> str:
         words = core(column.name)
         term = term_keys.get(words)
-        if term:
-            groups[f'term:{term}'].append(column)
-            reasons[f'term:{term}'] = f'are named like the business term {term!r}'
-        else:
-            groups['name:' + ' '.join(sorted(words))].append(column)
+        return f'term:{term}' if term else 'name:' + ' '.join(sorted(words))
+
+    # The columns of each idea left out for holding no definition of their own.
+    left_out: dict[str, set[str]] = defaultdict(set)
+    for column in finder.left_out:
+        left_out[named(column)].add(column.id)
+    for column in candidates:
+        key = named(column)
+        groups[key].append(column)
+        if key.startswith('term:'):
+            reasons[key] = f'are named like the business term {key[5:]!r}'
         for edge in graph.in_edges(column.id, 'defines'):
             # A column a metric reads is its input, not a column that holds the measure.
             if edge.attrs.get('role') == 'input':
@@ -2173,9 +2660,12 @@ def find_conflicts(
             result.groups += 1
         title = idea if key.startswith('term:') else _title(members)
         # Compare only the columns that define the idea themselves; one derived from another
-        # member inherits its definition and is listed as carried into it.
+        # member inherits its definition and is listed as carried into it. So does one derived
+        # from a column of the idea left out for holding no definition of its own (a placeholder,
+        # a copy): what it is built from is not compared, and neither is it.
         ids = {m.id for m in members}
-        roots = [m for m in members if not (finder.upstream(m.id) & ids)]
+        built = ids | left_out.get(key, set())
+        roots = [m for m in members if not (finder.upstream(m.id) & built)]
         # Each member's own ancestors among the roots, not every root against every member.
         carried: dict[str, list[str]] = {r.id: [] for r in roots}
         for member in members:
@@ -2195,6 +2685,8 @@ def find_conflicts(
                 finder.side_in(key, first, carried[first.id]),
                 finder.side_in(key, second, carried[second.id]),
             )
+            if finder.apart(a, b):
+                continue
             differences = finder.compare(a, b)
             if not differences:
                 continue
