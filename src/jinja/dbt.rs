@@ -1186,33 +1186,43 @@ fn load(
     (scope, defined)
 }
 
-/// How many calls deep an override of `ref` or `source` is followed through its calls of itself:
-/// dbt's own chains (`ref('old')` sent on to `ref('new')`) are a step or two, and one that goes
-/// deeper is one dbt would recurse in without end.
+/// How many calls deep an override of `ref` or `source` is followed through its calls of itself
+/// and of the other override: dbt's own chains (`ref('old')` sent on to `ref('new')`) are a step
+/// or two, and one that goes deeper is one dbt would recurse in without end.
 const OVERRIDE_DEPTH: usize = 8;
 
-/// The most arguments, and the longest text of one, that a call an override makes of itself may
-/// have and still be compared with the calls running: what a relation's name takes.
+/// The most arguments, and the longest text of one, that a call an override makes may have and
+/// still be followed: what a relation's name takes.
 const COMPARED_ARGUMENTS: usize = 8;
 const COMPARED_TEXT: usize = 1024;
+
+/// The calls of the project's overrides of `ref` and `source` that are running, outermost first,
+/// each with its name and its arguments (None where they are not compared). The overrides share
+/// one, so that a call one makes of the other is followed as a call of itself is, and only the
+/// call the template made resolves as dbt's own where a call beneath it cannot be followed.
+type Running = Rc<RefCell<Vec<(&'static str, Option<Arguments>)>>>;
 
 /// The project's macro `name` (`ref` or `source`) made to resolve as dbt's own `builtin` where it
 /// cannot be followed: a call of it that fails, stands in for what the sandbox does not know (a
 /// method of dbt's Relation, a var with no value) or gives nothing is counted in `missed` and
 /// resolves as `builtin` does.
 ///
-/// A call the override makes of itself is followed as any other, except one with the arguments
-/// of a call still running, where dbt would recurse without end: that one resolves as `builtin`
-/// at once. Its arguments are compared only when they are a few plain values (text, numbers,
-/// booleans, none), so the comparison costs next to nothing; one with other arguments, or more
-/// than [`OVERRIDE_DEPTH`] calls deep, cannot be followed, and nor can one that fails. Then the
-/// call the template made is not followed as a whole: it resolves as `builtin` and is counted,
-/// once, as only the calls a template makes are.
-fn overridden(name: &str, own: Value, builtin: Value, missed: Rc<Cell<usize>>) -> Value {
-    // The arguments of each call of the override that is running, outermost first; None for the
-    // template's own call where it has arguments that are not compared.
-    let running: Rc<RefCell<Vec<Option<Arguments>>>> = Rc::default();
-    let unfollowed = || Error::new("the override's call of itself cannot be followed");
+/// A call an override makes, of itself or of the other override, is followed as any other,
+/// except one of the same override with the arguments of a call still running, where dbt would
+/// recurse without end: that one resolves as `builtin` at once. Its arguments are compared only
+/// when they are a few plain values (text, numbers, booleans, none), so the comparison costs next
+/// to nothing; one with other arguments, or more than [`OVERRIDE_DEPTH`] calls deep, cannot be
+/// followed, and nor can one that fails. Then the call the template made is not followed as a
+/// whole: it resolves as `builtin` and is counted, once, as only the calls a template makes are,
+/// under the override the template called.
+fn overridden(
+    name: &'static str,
+    own: Value,
+    builtin: Value,
+    missed: Rc<Cell<usize>>,
+    running: Running,
+) -> Value {
+    let unfollowed = || Error::new("the override's call cannot be followed");
     native(name, move |call, args, kwargs| {
         let outermost = running.borrow().is_empty();
         let given = Arguments::plain(args, kwargs);
@@ -1220,19 +1230,17 @@ fn overridden(name: &str, own: Value, builtin: Value, missed: Rc<Cell<usize>>) -
             let Some(given) = &given else {
                 return Err(unfollowed());
             };
-            if running
-                .borrow()
-                .iter()
-                .flatten()
-                .any(|other| other.is(given))
-            {
+            let recursive = running.borrow().iter().any(|(other, arguments)| {
+                *other == name && arguments.as_ref().is_some_and(|other| other.is(given))
+            });
+            if recursive {
                 return call.call_value(&builtin, args, kwargs);
             }
             if running.borrow().len() >= OVERRIDE_DEPTH {
                 return Err(unfollowed());
             }
         }
-        running.borrow_mut().push(given);
+        running.borrow_mut().push((name, given));
         let followed = call.call_known(&own, args, kwargs);
         running.borrow_mut().pop();
         let followed = followed
@@ -1458,12 +1466,19 @@ impl Renderer {
         // The project's override of `ref` or `source` replaces dbt's for every model and macro,
         // as in dbt, except where a call of it cannot be followed.
         let mut overrides = Vec::new();
+        let running = Running::default();
         for name in ["ref", "source"] {
             let (Some(given), Some(builtin)) = (own.get(name), own_builtins.get(name)) else {
                 continue;
             };
             let missed = Rc::new(Cell::new(0));
-            let value = overridden(name, given.clone(), builtin.clone(), Rc::clone(&missed));
+            let value = overridden(
+                name,
+                given.clone(),
+                builtin.clone(),
+                Rc::clone(&missed),
+                Rc::clone(&running),
+            );
             own_module.set(name, value.clone());
             own.insert(name.to_string(), value);
             overrides.push((name.to_string(), missed));

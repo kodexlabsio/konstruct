@@ -1516,3 +1516,53 @@ fn an_override_that_calls_itself_is_followed_and_counted_once_a_call() {
     );
     assert!(followed.unfollowed().is_empty());
 }
+
+#[test]
+fn a_call_one_override_makes_of_the_other_is_followed_as_a_call_of_itself() {
+    // source('s', 'legacy') sends on to ref('mid'), which reads a method of dbt's Relation: the
+    // template's source() is not followed as a whole and resolves as dbt's own, counted under
+    // source, not ref('mid') resolved alone and source() counted as followed.
+    let own = "{% macro source(a, b) %}\
+        {%- if b == 'legacy' -%}{{ return(ref('mid')) }}{%- endif -%}\
+        {{ return(builtins.source(a, b)) }}{% endmacro %}\
+        {% macro ref(m) %}\
+        {%- if m == 'mid' -%}{{ return(builtins.ref('orders').include(database=false)) }}{%- endif -%}\
+        {{ return(builtins.ref(m)) }}{% endmacro %}";
+    let found = renderer(own, &[]);
+    assert_eq!(
+        found
+            .render("select id from {{ source('s', 'legacy') }}")
+            .unwrap(),
+        "select id from s.legacy"
+    );
+    assert_eq!(found.unfollowed(), [("source".to_string(), 1)]);
+    // Where ref('mid') can be followed, source() gives what it gives, as dbt does.
+    let followed = renderer(&own.replace(".include(database=false)", ""), &[]);
+    assert_eq!(
+        followed
+            .render("select id from {{ source('s', 'legacy') }}")
+            .unwrap(),
+        "select id from \"db\".\"main\".\"orders\""
+    );
+    assert!(followed.unfollowed().is_empty());
+}
+
+#[test]
+fn overrides_that_call_each_other_without_end_stop_at_the_depth_shared() {
+    // ref and source send each call on to the other with other arguments, without end, as dbt
+    // fails to: the depth is counted across both, and the template's source() resolves as dbt's
+    // own, counted under source alone.
+    let own = "{% macro ref(m, n=0) %}{{ return(source('s', m, n + 1)) }}{% endmacro %}\
+        {% macro source(a, m, n=0) %}{{ return(ref(m, n + 1)) }}{% endmacro %}";
+    let found = renderer(own, &[]);
+    assert_eq!(found.render("{{ source('s', 't') }}").unwrap(), "s.t");
+    assert_eq!(found.unfollowed(), [("source".to_string(), 1)]);
+    assert_eq!(
+        found.render("{{ ref('orders') }}").unwrap(),
+        "\"db\".\"main\".\"orders\""
+    );
+    assert_eq!(
+        found.unfollowed(),
+        [("ref".to_string(), 1), ("source".to_string(), 1)]
+    );
+}
