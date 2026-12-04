@@ -35,12 +35,11 @@ import io
 import os
 import re
 import stat
-from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import yaml
 
@@ -59,9 +58,6 @@ _CALL_REF = re.compile(
 _CALL_SOURCE = re.compile(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]""")
 _TO_REF = re.compile(r"""^\s*ref\(\s*['"]([^'"]+)['"]\s*(?:,\s*['"]([^'"]+)['"]\s*)?\)\s*$""")
 _TO_SOURCE = re.compile(r"""^\s*source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)\s*$""")
-_SNAPSHOT = re.compile(r'{%-?\s*snapshot\s+(\w+)\s*-?%}(.*?){%-?\s*endsnapshot\s*-?%}', re.DOTALL)
-_CONFIG = re.compile(r'{{-?\s*(config\s*\()', re.DOTALL)
-_CONFIG_END = re.compile(r'\s*-?}}')
 _RELATIONS = ('model', 'seed', 'snapshot')
 
 
@@ -86,7 +82,8 @@ class ManifestAt:
     unsure_enabled: list[str] = field(default_factory=list)
     """The models kept although whether dbt enables them depends on what Konstruct does not know:
     their ``enabled`` config calls a macro or reads a name nothing defines, a var or env_var
-    without a default, or the adapter's type, or is given inside a block."""
+    without a default, or the adapter's type, or is given inside a block; or their Jinja does not
+    close, on which dbt fails."""
     notes: list[str] = field(default_factory=list)
 
 
@@ -398,163 +395,183 @@ def _snapshot_body(text: str, name: str) -> str | None:
 
 def _snapshots(text: str) -> list[tuple[str, str]]:
     """The name and body of each ``{% snapshot %}`` block of a file that dbt runs: not one a Jinja
-    comment or a raw block holds. Those are blanked to find the blocks, and each body is taken from
-    the text as written, comments and all, as dbt keeps it."""
-    blank = _not_run(text, lambda found: ' ' * len(found))
-    return [(m[1], text[m.start(2) : m.end(2)]) for m in _SNAPSHOT.finditer(blank)]
-
-
-def _config_calls(raw: str) -> list[tuple[str, bool]]:
-    """The text of each ``config(...)`` call of a model that dbt runs, with whether a block (an
-    ``if``, a ``for``, a macro) holds it, so that it may not run. A Jinja comment or a raw block is
-    not run, but a SQL comment is: dbt renders the Jinja inside it."""
-    text = _not_run(raw, lambda found: '')
-    starts: list[int] = []
-    open_blocks = [0]
-    for start, word, rest in _tags(text):
-        opens = word in _BLOCKS or (word == 'set' and '=' not in rest)
-        closes = word.startswith('end') and (word[3:] in _BLOCKS or word == 'endset')
-        starts.append(start)
-        open_blocks.append(open_blocks[-1] + (1 if opens else -1 if closes else 0))
-    return [(call, open_blocks[bisect_left(starts, start)] > 0) for start, call in _config_texts(text)]
-
-
-def _config_texts(text: str) -> list[tuple[int, str]]:
-    """Where each ``{{ config(...) }}`` of ``text`` starts, with the text of its call, which ends at
-    the bracket that closes it outside the call's strings: a hook is often a string that holds a
-    template (``post_hook="{{ grant() }}"``), whose ``) }}`` does not end the call. The text is read
-    once from the start, as Jinja reads it: an expression or a statement ends at the ``}}`` or the
-    ``%}`` outside its strings and brackets, so a ``{{ config(`` inside one, as in a hook's string,
-    is no call of its own; and one that does not end leaves nothing after it to read, as Jinja
-    fails on it."""
-    found = []
-    at = 0
-    while (opening := _OPENING.search(text, at)) is not None:
-        start = opening.start()
-        closing = '}}' if opening[0] == '{{' else '%}'
-        call = _CONFIG.match(text, start) if closing == '}}' else None
-        resume = start + 2
-        if call is not None:
-            depth, close = 1, -1
-            for index in _unquoted(text, call.end()):
-                depth += _DEPTH.get(text[index], 0)
-                if not depth:
-                    close = index + 1
-                    break
-            if close < 0:
-                break
-            end = _CONFIG_END.match(text, close)
-            if end is not None:
-                found.append((start, text[call.start(1) : close]))
-                at = end.end()
-                continue
-            resume = close
-        at = _block_end(text, resume, closing)
-        if at < 0:
-            break
+    comment, a raw block or a string holds. Each body is the text as written between the block's
+    tags, comments and all, as dbt keeps it."""
+    found: list[tuple[str, str]] = []
+    opened: tuple[str, int] | None = None
+    for tag in _jinja(text).tags:
+        if not tag.statement:
+            continue
+        if opened is None:
+            if (named := _SNAPSHOT.fullmatch(text, tag.code_start, tag.code_end)) is not None:
+                opened = (named[1], tag.end)
+        elif _ENDSNAPSHOT.fullmatch(text, tag.code_start, tag.code_end) is not None:
+            found.append((opened[0], text[opened[1] : tag.start]))
+            opened = None
     return found
 
 
-def _block_end(text: str, start: int, closing: str) -> int:
-    """Where the Jinja expression or statement read from ``start`` ends, after the ``closing``
-    outside its strings and brackets that ends it; -1 when it does not end."""
-    depth = 0
-    for at in _unquoted(text, start):
-        if depth <= 0 and text.startswith(closing, at):
-            return at + len(closing)
-        depth += _DEPTH.get(text[at], 0)
-    return -1
+class _Tag(NamedTuple):
+    """A Jinja expression (``{{ x }}``) or statement (``{% if x %}``): where it starts and ends,
+    and where its code does, inside its delimiters and their whitespace markers (``-`` or ``+``)."""
+
+    start: int
+    end: int
+    statement: bool
+    code_start: int
+    code_end: int
 
 
-def _unquoted(text: str, at: int) -> Iterator[int]:
-    """The positions from ``at`` of the characters of Jinja code outside its strings."""
-    quote = ''
-    while at < len(text):
-        char = text[at]
-        if quote:
-            if char == '\\':
-                at += 1
-            elif char == quote:
-                quote = ''
-        elif char in '\'"':
-            quote = char
-        else:
-            yield at
-        at += 1
+class _Template(NamedTuple):
+    """A template as Jinja's lexer reads it (:func:`_jinja`)."""
+
+    tags: list[_Tag]
+    """Its expressions and statements, but not its comments and raw blocks, which are not run."""
+    calls: list[tuple[int, int, int]]
+    """Each ``config(...)`` call in the code of a tag: the tag's index, and where the call starts
+    and ends, after the bracket that closes it."""
+    finished: bool
+    """Whether it was read to its end: Jinja fails on a tag, a string, a bracket, a comment or a
+    raw block that does not close, and nothing after one is read."""
 
 
-def _not_run(text: str, replace: Callable[[str], str]) -> str:
-    """``text`` with each Jinja comment and raw block, which dbt does not run, replaced by what
-    ``replace`` gives for it, found in one pass from the start as Jinja reads them, with the
-    expressions and statements it passes over: ``{#`` inside a raw block, or in the string of an
-    expression or a statement, is text, and a raw block inside a comment is comment. Each of these
-    ends at the first closing that follows it (``#}``, ``{% endraw %}``, ``}}`` or ``%}``), and one
-    with none is text; where a closing is is looked up once for every opening after it, so the text
-    is read in time linear in its length."""
-    parts: list[str] = []
-    done = at = 0
-    after: dict[str, int] = {}
-    raw_end: list[re.Match[str] | None] = []
-
-    def first(closing: str, start: int) -> int:
-        found = after.get(closing)
-        if found is None or 0 <= found < start:
-            found = after[closing] = text.find(closing, start)
-        return found
-
-    def first_endraw(start: int) -> re.Match[str] | None:
-        if not raw_end or (raw_end[0] is not None and raw_end[0].start() < start):
-            raw_end[:] = [_ENDRAW.search(text, start)]
-        return raw_end[0]
-
-    while (opening := _NOT_RUN_OPENING.search(text, at)) is not None:
-        start, kind = opening.start(), opening[0][1]
-        end, comment = -1, False
-        if kind == '#':
-            close = first('#}', start + 2)
-            end, comment = (close + 2, True) if close >= 0 else (-1, False)
-        elif kind == '%':
-            tag = _RAW.match(text, start)
-            endraw = first_endraw(tag.end()) if tag is not None else None
-            if endraw is not None:
-                end, comment = endraw.end(), True
-            else:
-                close = first('%}', start + 2)
-                end = close + 2 if close >= 0 else -1
-        else:
-            close = first('}}', start + 2)
-            end = close + 2 if close >= 0 else -1
-        if end < 0:
-            at = start + 1
-            continue
-        if comment:
-            parts += [text[done:start], replace(text[start:end])]
-            done = end
-        at = end
-    parts.append(text[done:])
-    return ''.join(parts)
-
-
-def _tags(text: str) -> Iterator[tuple[int, str, str]]:
-    """Where each Jinja statement tag (``{% if x %}``) of ``text`` starts, with its first word and
-    what follows the word, up to the ``%}`` (or ``-%}``) that first follows it. A tag with no word
-    is none, and one with no ``%}`` after it ends the tags."""
+def _jinja(text: str) -> _Template:
+    """``text`` read once from the start as Jinja's lexer reads it, so in time linear in its length.
+    Outside a tag, ``{#`` starts a comment that ends at the first ``#}``, and ``{% raw %}`` a raw
+    block that ends at the first ``{% endraw %}``: what either holds is not read. Inside a tag, a
+    string is a string whatever it holds (``'}}{#'``), and the tag ends at the first ``}}`` or
+    ``%}`` outside its strings and brackets."""
+    tags: list[_Tag] = []
+    calls: list[tuple[int, int, int]] = []
     at = 0
-    while (tag := _TAG_START.search(text, at)) is not None:
-        close = text.find('%}', tag.end())
-        if close < 0:
-            return
-        dash = close - 1 >= tag.end() and text[close - 1] == '-'
-        yield tag.start(), tag[1], text[tag.end() : close - 1 if dash else close]
-        at = close + 2
+    while (opening := _OPENING.search(text, at)) is not None:
+        start, kind = opening.start(), opening[1]
+        if kind == '#':
+            close = text.find('#}', start + 2)
+            if close < 0:
+                # Jinja fails on a comment that does not close, unless nothing follows its opening.
+                return _Template(tags, calls, opening.end() == len(text))
+            at = close + 2
+            continue
+        raw = _RAW.match(text, start) if kind == '%' else None
+        if raw is not None:
+            endraw = _ENDRAW.search(text, raw.end())
+            if endraw is None:
+                return _Template(tags, calls, raw.end() == len(text))
+            at = endraw.end()
+            continue
+        closing = '%}' if kind == '%' else '}}'
+        # Each open bracket, with where the config() call it opens starts, else -1.
+        brackets: list[tuple[str, int]] = []
+        found: list[tuple[int, int, int]] = []
+        named, dotted = -1, False
+        at = opening.end()
+        while brackets or not text.startswith(closing, at):
+            token = _TOKEN.match(text, at)
+            if token is None:
+                return _Template(tags, calls, False)
+            at, group, char = token.end(), token.lastgroup, token[0]
+            if group == 'space':
+                continue
+            if group != 'other':  # a name or a string
+                # config is called where its name, not an attribute's (x.config), comes before a (.
+                named = token.start() if char == 'config' and not dotted else -1
+                dotted = False
+                continue
+            if char in '([{':
+                brackets.append((char, named if char == '(' else -1))
+            elif char in ')]}':
+                if not brackets or brackets[-1][0] != _PAIRS[char]:
+                    return _Template(tags, calls, False)
+                call = brackets.pop()[1]
+                if call >= 0:
+                    found.append((len(tags), call, at))
+            elif char in '\'"':
+                return _Template(tags, calls, False)  # a string that does not close
+            named, dotted = -1, char == '.'
+        code_end = at - 1 if at > opening.end() and text[at - 1] in '-+' else at
+        tags.append(_Tag(start, at + 2, kind == '%', opening.end(), code_end))
+        calls += found
+        at += 2
+    return _Template(tags, calls, True)
 
 
-_OPENING = re.compile(r'{[{%]')
-_DEPTH = {'(': 1, '[': 1, '{': 1, ')': -1, ']': -1, '}': -1}
-_NOT_RUN_OPENING = re.compile(r'{[#%{]')
-_RAW = re.compile(r'{%-?\s*raw\s*-?%}')
-_ENDRAW = re.compile(r'{%-?\s*endraw\s*-?%}')
-_TAG_START = re.compile(r'{%-?\s*(\w+)')
+class _Calls(NamedTuple):
+    """The ``config(...)`` calls of a model that dbt runs (:func:`_config_calls`)."""
+
+    calls: list[tuple[str, bool]]
+    """The text of each call, with whether it may not run: a block (an ``if``, a ``for``, a macro)
+    holds it, or it is part of a larger expression (``config(...) if x``)."""
+    finished: bool
+    """Whether the model's Jinja, and each hook a call that runs gives as a template, is read to
+    its end: dbt fails on one that does not, so what it does with the model is not known."""
+
+
+def _config_calls(raw: str) -> _Calls:
+    """The ``config(...)`` calls of a model, read with its Jinja (:func:`_jinja`): one in a Jinja
+    comment, a raw block or a string is none, but one in a SQL comment is, as dbt renders the Jinja
+    inside it. A call is the whole of an expression (``{{ config(...) }}``) or of a ``do`` or ``set``
+    statement (``{% do config(...) %}``), else part of one, which may not run."""
+    read = _jinja(raw)
+    blocks, open_before = 0, []
+    for tag in read.tags:
+        open_before.append(blocks)
+        if tag.statement:
+            code = raw[tag.code_start : tag.code_end].lstrip()
+            word = found[0] if (found := _WORD.match(code)) else ''
+            opens = word in _BLOCKS or (word == 'set' and '=' not in code)
+            closes = word.startswith('end') and (word[3:] in _BLOCKS or word == 'endset')
+            blocks += 1 if opens else -1 if closes else 0
+    calls: list[tuple[str, bool]] = []
+    finished = read.finished
+    heads: dict[int, int] = {}
+    for index, start, end in read.calls:
+        tag = read.tags[index]
+        if index not in heads:
+            head = (_STATEMENT_HEAD if tag.statement else _SPACE).match(raw, tag.code_start, tag.code_end)
+            heads[index] = head.end() if head is not None else -1
+        whole = start == heads[index] and _SPACE.fullmatch(raw, end, tag.code_end) is not None
+        text = raw[start:end]
+        runs = whole and not open_before[index]
+        if runs and not _hooks_read(text):
+            finished = False
+        calls.append((text, not runs))
+    return _Calls(calls, finished)
+
+
+def _hooks_read(call: str) -> bool:
+    """Whether each hook the ``config(...)`` call ``call`` gives as a literal is a template Jinja
+    reads to its end: dbt renders a model's hooks when it reads its ``config()``, and fails on one
+    that does not close (``post_hook="{# x"``), even where the call disables the model."""
+    for argument in _arguments(call[call.index('(') + 1 : -1]):
+        keyword = _KEYWORD.match(argument)
+        if keyword is None or keyword[1] not in ('pre_hook', 'post_hook'):
+            continue
+        try:
+            value = _literal(keyword[2])
+        except (ValueError, TypeError, SyntaxError, RecursionError):
+            continue
+        for hook in value if isinstance(value, list | tuple) else [value]:
+            sql = hook.get('sql') if isinstance(hook, dict) else hook
+            if isinstance(sql, str) and not _jinja(sql).finished:
+                return False
+    return True
+
+
+_OPENING = re.compile(r'{([{%#])[-+]?')
+_RAW = re.compile(r'{%[-+]?\s*raw\s*(?:-%}\s*|%})')
+_ENDRAW = re.compile(r'{%[-+]?\s*endraw\s*[-+]?%}')
+_TOKEN = re.compile(
+    r"""(?P<space>\s+)|(?P<string>'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")|(?P<name>\w+)"""
+    r'|(?P<other>.)',
+    re.DOTALL,
+)
+_PAIRS = {')': '(', ']': '[', '}': '{'}
+_SNAPSHOT = re.compile(r'\s*snapshot\s+(\w+)\s*')
+_ENDSNAPSHOT = re.compile(r'\s*endsnapshot\s*')
+_WORD = re.compile(r'\w*')
+_SPACE = re.compile(r'\s*')
+_STATEMENT_HEAD = re.compile(r'\s*(?:do\s+|set\s+[\w.]+\s*=\s*)?')
 _BLOCKS = frozenset({'if', 'for', 'macro', 'call', 'filter', 'with'})
 _GIVES_ENABLED = re.compile(r'\benabled\s*=|\*\*')
 _VAR_READ = re.compile(r'\bvar\(\s*([\'"])(.+?)\1')
@@ -565,7 +582,7 @@ def _config_rendered(raw: str, render: Callable[[str], str], keys: Collection[st
     only Jinja reads (``target.schema ~ '_x'``), rendered; one that renders to nothing or fails is
     left out. :func:`_config_call` reads the literal ones."""
     found: dict[str, Any] = {}
-    for text, _ in _config_calls(raw):
+    for text, _ in _config_calls(raw).calls:
         for argument in _arguments(text[text.index('(') + 1 : text.rindex(')')]):
             keyword = _KEYWORD.match(argument)
             if keyword is None or keyword[1] not in keys:
@@ -586,7 +603,7 @@ def _config_call(raw: str) -> dict[str, Any]:
     and never run, so that one only Jinja reads (``'a' ~ var('b')``) leaves the others. ``true``,
     ``false`` and ``none`` are Jinja's literals as their capitalised forms are."""
     found: dict[str, Any] = {}
-    for text, _ in _config_calls(raw):
+    for text, _ in _config_calls(raw).calls:
         for argument in _arguments(text[text.index('(') + 1 : text.rindex(')')]):
             keyword = _KEYWORD.match(argument)
             if keyword is None:
@@ -640,7 +657,7 @@ def _config_enabled(raw: str) -> str | None:
     ``none`` when the call gives none; None when the model has no ``config()`` call outside a
     block. The call is read as Jinja, not as Python: its other arguments may use what only Jinja
     has, such as ``~``."""
-    calls = [text for text, nested in _config_calls(raw) if not nested]
+    calls = [text for text, nested in _config_calls(raw).calls if not nested]
     if not calls:
         return None
     # The last call that gives enabled wins, as each call of dbt's config() updates the one before.
@@ -1457,9 +1474,9 @@ class _Enabled:
         package enables one of two versions of a model by a var), else by ``declared``, its YAML
         entry's ``config``, else by dbt_project.yml. A value the sandbox cannot render, or renders
         only by standing in for what it does not know (a call of a package's macro that is not
-        installed, a var with no default or set to a template, the adapter's type), and a
-        ``config()`` in a block that gives ``enabled``, leave the model enabled, and add its name to
-        :attr:`unsure`."""
+        installed, a var with no default or set to a template, the adapter's type), a ``config()``
+        in a block or part of a larger expression that gives ``enabled``, and Jinja that does not
+        close, on which dbt fails, leave the model enabled, and add its name to :attr:`unsure`."""
         return self.node('models', path, raw, Path(path).stem, declared)
 
     def snapshot(self, path: str, raw: str, name: str, declared: Any) -> bool:
@@ -1468,11 +1485,13 @@ class _Enabled:
         return self.node('snapshots', path, raw, name, declared)
 
     def node(self, section: str, path: str, raw: str, name: str, declared: Any) -> bool:
-        giving = [(text, nested) for text, nested in _config_calls(raw) if _GIVES_ENABLED.search(text)]
+        read = _config_calls(raw)
+        giving = [(text, nested) for text, nested in read.calls if _GIVES_ENABLED.search(text)]
         reads = {m[2] for text, _ in giving for m in _VAR_READ.finditer(text)}
         # A config() in a block may give enabled or not, by what the block's condition says, and a
-        # var the project sets to a template is what dbt renders it to, not its default.
-        if reads & self.templated or any(nested for _, nested in giving):
+        # var the project sets to a template is what dbt renders it to, not its default. Jinja that
+        # does not close is read no further, and dbt fails on it: a config() after it is not known.
+        if not read.finished or reads & self.templated or any(nested for _, nested in giving):
             self.unsure.append(name)
             return True
         template = _config_enabled(raw)
