@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.gate import Gate
     from konstruct.analysis.lock import Pinner
     from konstruct.analysis.release_notes import Change
+    from konstruct.analysis.synthesis import ModelSynthesis
     from konstruct.analysis.verify import Engine
     from konstruct.core.sql import StatementLineage
     from konstruct.inputs.dbt import DbtProject
@@ -60,7 +61,18 @@ if TYPE_CHECKING:
     from konstruct.semantics.ontology import Ontology
     from konstruct.semantics.world_facts import WorldChange
 
-__all__ = ['SEEDS', 'Definition', 'MeaningChange', 'Reader', 'Review', 'effects', 'review', 'seed_effects']
+__all__ = [
+    'SEEDS',
+    'SYNTHESISED',
+    'Definition',
+    'MeaningChange',
+    'Reader',
+    'Review',
+    'effects',
+    'review',
+    'seed_effects',
+    'synthesised',
+]
 
 MEANING = ('formula', 'rows', 'filters', 'definition', 'grain', 'columns', 'unit', 'currency')
 """The facts of a metric that say what it means; a change to its status, owner, trust or evidence
@@ -97,6 +109,8 @@ COMMENT = 10_000
 """The most characters :meth:`Review.comment` gives: what a reviewer reads in a pull request."""
 """The most characters of the markdown, below the 65,536 a GitHub comment holds."""
 SEEDS = "the repository's sample data (dbt seeds, not production)"
+SYNTHESISED = 'data Konstruct made from the SQL (no warehouse, not production)'
+"""What the data effect ran on with ``--synthesise``."""
 """What the data effect ran on when it ran on the seeds."""
 _READING = re.compile(r'"([A-Za-z_][\w$]*)#\([^"]*\)"')
 """A table named with the reading it was reached through (``"raw_orders#(stg_orders#1/1)"``)."""
@@ -1777,6 +1791,10 @@ class Review:
     """What the data effect ran on, once it ran."""
     command: str = ''
     """The command that works out the data effect."""
+    examples: list[ModelSynthesis] | None = None
+    """With ``--synthesise``, the verdict on each column of each model the change alters: proved
+    unchanged, changed with the smallest data that shows it, or not found to change within the
+    search's budget (:mod:`konstruct.analysis.synthesis`)."""
     base_commit: str = field(default='', repr=False)
     """The commit ``base`` names."""
     head_commit: str | None = field(default=None, repr=False)
@@ -1873,7 +1891,22 @@ class Review:
                 else None
             ),
             'notes': self.notes,
+            **({'examples': [m.to_dict() for m in self.examples]} if self.examples is not None else {}),
         }
+
+    def _examples(self) -> list[str]:
+        """The verdicts of ``--synthesise``, model by model: each column that changes with the
+        smallest data that shows it, then those proved unchanged and those not proved either way."""
+        if not self.examples:
+            return []
+        lines = [
+            '**Smallest data that shows each change** (made by Konstruct from the SQL, no warehouse):',
+            '',
+        ]
+        for model in self.examples:
+            lines.append(f'- {code(model.model)}: {prose(model.summary().split(": ", 1)[1])}')
+            lines += [f'  - {prose(line)}' for line in model.lines()]
+        return [*lines, '']
 
     def _not_read(self, *, new: bool = True) -> tuple[str, int]:
         """What could not be read, as the comment names it, and how many: each changed model of
@@ -2080,6 +2113,8 @@ class Review:
         if self.quiet:
             listed = _listed(self.diff) if self.diff is not None else ''
             quiet = f'**Konstruct:** no business number changes meaning{f" ({listed})" if listed else ""}.\n'
+            if self.examples:
+                quiet += '\n' + '\n'.join(self._examples())
             text, after = _named([quiet, after], self.tables, self._paths())
             return text, after
         lines = [f'### Konstruct: {self.title()}', '']
@@ -2164,6 +2199,7 @@ class Review:
         possible = [c for c in self.changes if not c.declared and all(c is not u for u in unmoved)]
         if possible:
             lines += self._possible(possible, bool(declared), max(LISTED - len(shown), 0), pointing)
+        lines += self._examples()
         engineers = self._engineers(detail)
         if engineers:
             lines += [
@@ -4885,4 +4921,78 @@ def seed_effects(
         change.effect = compare(probe, before, after, key, str(relation.relation) in data.sampled)
     result.warehouse = SEEDS
     result.changes.sort(key=MeaningChange.rank)
+    return result
+
+
+def synthesised(
+    result: Review,
+    graph: Graph,
+    root: Path,
+    *,
+    ontology: Ontology | None = None,
+    databases: int | None = None,
+    seconds: float | None = None,
+) -> Review:
+    """``result`` with the verdict of :func:`konstruct.analysis.synthesis.synthesise` on each column
+    of each dbt model the change alters (its file differs between the base and the head) and of
+    each model a number of the review is measured at, with no data read: each model's SQL at both
+    sides composed down to sources, then each column proved unchanged or shown to change on the
+    smallest source rows found. Each side's models are rendered with that side's macros."""
+    from konstruct.analysis import synthesis
+    from konstruct.analysis.diff import file_at, run_git
+    from konstruct.semantics.ontology import derive
+
+    root = Path(root)
+    top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
+    prefix = root.resolve().relative_to(top)
+
+    def where(path: str) -> str:
+        return (prefix / path).as_posix() if str(prefix) != '.' else path
+
+    if result.head_commit:
+        listed = run_git(top, 'diff', '--name-only', result.base_commit, result.head_commit)
+    else:
+        listed = run_git(top, 'diff', '--name-only', result.base_commit)
+    changed = set(listed.split())
+    wanted: dict[str, Node] = {}
+    for node in sorted(graph.relations(), key=lambda n: n.id):
+        if (
+            node.kind in ('model', 'snapshot')
+            and 'dbt' in node.origins
+            and node.path
+            and where(_path(node)) in changed
+        ):
+            wanted[node.id] = node
+    for change in result.changes:
+        column = graph.nodes.get(change.column_id or '')
+        relation = graph.parent_of(column) if column is not None else None
+        if relation is not None and relation.kind in ('model', 'snapshot') and 'dbt' in relation.origins:
+            wanted.setdefault(relation.id, relation)
+
+    def texts(node: Node, side: str) -> str | None:
+        path = _path(node)
+        if not path:
+            return None
+        return file_at(top, result.base_commit if side == 'base' else result.head_commit, where(path))
+
+    keys: dict[str, list[str]] = {}
+    for entity in (ontology or derive(graph)).entities:
+        for found in entity.keys:
+            relation_label, _, name = found.rpartition('.')
+            keys.setdefault(relation_label, []).append(name)
+    options: dict[str, Any] = {}
+    if databases is not None:
+        options['databases'] = databases
+    if seconds is not None:
+        options['seconds'] = seconds
+    result.examples = synthesis.synthesise(
+        graph,
+        root,
+        wanted.values(),
+        texts,
+        keys=keys,
+        commits=(result.base_commit, result.head_commit),
+        **options,
+    )
+    result.warehouse = SYNTHESISED
     return result
