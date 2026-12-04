@@ -1168,6 +1168,42 @@ def test_a_docs_change_over_sources_read_from_files_changes_no_number(tmp_path: 
     assert result.quiet and result.changes == [], [c.plain for c in result.changes]
 
 
+ECOM = 'version: 2\nsources:\n  - name: ecom\n    schema: raw\n    tables:\n{tables}'
+TABLE_A = '      - name: a\n        columns: [{name: id}, {name: amount}]\n'
+TABLE_B = '      - name: b\n        columns: [{name: id}, {name: region}]\n'
+
+
+def test_a_model_keeps_its_lineage_through_a_source_and_a_model_its_change_adds(tmp_path: Path) -> None:
+    """With dbt's manifest made before the change, the changed model's SQL at the head reads a
+    source and a model the change adds: its columns keep their way to the source they come from at
+    the head, so only the join it adds is a change, and no formula is lost."""
+    from konstruct.core import jsonio
+    from konstruct.inputs import dbt
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    files = {
+        'models/sources.yml': ECOM.format(tables=TABLE_A),
+        'models/customers.sql': "select id, amount from {{ source('ecom', 'a') }}\n",
+        'models/schema.yml': UNIQUE_CUSTOMER.replace('customer_id', 'id'),
+    }
+    change = {
+        'models/sources.yml': ECOM.format(tables=TABLE_A + TABLE_B),
+        'models/y.sql': "select id, amount from {{ source('ecom', 'a') }}\n",
+        'models/customers.sql': (
+            "select id, amount, region from {{ ref('y') }} join {{ source('ecom', 'b') }} using (id)\n"
+        ),
+    }
+    project = _shop(tmp_path / 'shop', files, change)
+    git(project.root, 'checkout', '-q', 'main')
+    read = dbt.read_project(project.root)
+    assert read is not None
+    read.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    jsonio.write_text(read.manifest_path, jsonio.dumps(files_manifest(read)))
+    git(project.root, 'checkout', '-q', 'change')
+    [amount] = [c for c in project.review('main').changes if c.name == 'customer amount']
+    assert (amount.fields, amount.formula_before, amount.formula_after) == (['rows'], 'a.amount', 'a.amount')
+
+
 DEV_ONLY = (
     'select customer_id, sum(amount) as lifetime_value from {{ ref("raw_orders") }}\n'
     "{% if target.name == 'dev' %}where order_date >= date '2026-01-01'{% endif %}\n"
