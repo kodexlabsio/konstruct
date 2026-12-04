@@ -9,6 +9,7 @@ own, which a model records where it is not the build's (:func:`dialect_of`)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,11 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from konstruct.core.graph import Graph, Node
     from konstruct.inputs.dbt import DbtProject
+
+TYPE_LENGTH = 64
+"""The longest adapter type a profile or manifest may name."""
+
+_TYPE = re.compile(rf'[a-z0-9_]{{1,{TYPE_LENGTH}}}')
 
 SOURCES = ('option', 'configuration', 'manifest', 'warehouse', 'profile', 'default')
 """Where a build's SQL dialect came from, in the order they are consulted: ``--dialect`` (or the
@@ -94,13 +100,14 @@ def unread_adapter(project: str, kind: str) -> str:
 
 
 def plain_type(value: Any) -> str | None:
-    """An adapter type as written, in lower case; None for one that is not text, is blank, is a
-    template, or holds a character that is not printable (a control character or a line break),
-    which no adapter is named with and which would reach a warning."""
-    if not isinstance(value, str) or '{{' in value or '{%' in value or not value.strip():
+    """An adapter type as written, in lower case; None for one that is not text, is a template,
+    is longer than :data:`TYPE_LENGTH` or holds a character other than a letter, a digit and an
+    underscore, which no adapter is named with and which would reach a warning, REPORT.md and
+    graph.json as the text of a file Konstruct does not trust."""
+    if not isinstance(value, str):
         return None
-    value = value.strip()
-    return value.lower() if value.isprintable() else None
+    value = value.strip().lower()
+    return value if _TYPE.fullmatch(value) else None
 
 
 def dialect_of(graph: Graph, node: Node | str | None) -> str | None:
