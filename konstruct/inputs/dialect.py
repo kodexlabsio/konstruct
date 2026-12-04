@@ -13,10 +13,11 @@ for the one the repository names (:func:`adapter_for`)."""
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import stat
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -152,40 +153,70 @@ def dialect_of(graph: Graph, node: Node | str | None) -> str | None:
     return dialect if isinstance(dialect, str) else None
 
 
-ADAPTERS = frozenset(
-    {
-        *('athena', 'bigquery', 'clickhouse', 'databricks', 'doris', 'dremio', 'duckdb', 'exasol'),
-        *('fabric', 'hive', 'materialize', 'mysql', 'oracle', 'postgres', 'presto', 'redshift'),
-        *('risingwave', 'singlestore', 'snowflake', 'spark', 'sqlite', 'sqlserver', 'starrocks'),
-        *('synapse', 'teradata', 'trino'),
-    }
+_NO_ADAPTER = frozenset(
+    {'dax', 'drill', 'druid', 'dune', 'postgresql', 'prql', 'solr', 'spark2', 'tableau', 'tsql'}
 )
-"""The dbt adapters a repository's files are taken to name (:func:`infer`): those whose dialect
-Konstruct reads. A package named ``dbt-<name>`` is one only for these names, as dbt's own and its
-plugins' packages (``dbt-core``, ``dbt-utils``, ``dbt-prql``) are named the same way."""
+"""The names Konstruct or sqlglot reads a dialect by that are no dbt adapter's: other tools'
+languages (``dbt-prql`` is a plugin of dbt's, not an adapter), and other names of an adapter's
+dialect."""
 
-_FROM_DIALECT = {'tsql': 'sqlserver', 'spark2': 'spark'}
+
+@functools.cache
+def adapters() -> frozenset[str]:
+    """The dbt adapters a repository's files are taken to name (:func:`infer`): every adapter type
+    Konstruct reads the dialect of (:func:`konstruct.core.sql.dialect_for`), those it maps and those
+    named as sqlglot's dialects are, but the :data:`_NO_ADAPTER`. A package named ``dbt-<name>`` is
+    one only for these names, as dbt's own and its plugins' packages (``dbt-core``, ``dbt-utils``,
+    ``dbt-osmosis``) are named the same way."""
+    from sqlglot.dialects.dialect import Dialect
+
+    from konstruct.core.sql import DIALECTS, dialect_for
+
+    return frozenset(n for n in {*DIALECTS, *Dialect.classes} - _NO_ADAPTER if n and dialect_for(n))
+
+
+_EARLIER = {'spark2': 'spark'}
+"""sqlglot's dialects of an earlier version of an adapter's SQL."""
 
 
 def adapter_of(dialect: str | None) -> str | None:
     """The dbt adapter type a model is rendered for when it is read in the sqlglot ``dialect``:
-    the adapter of that name, but ``sqlserver`` for ``tsql`` and ``spark`` for ``spark2``."""
+    the adapter of that name, else the first adapter Konstruct reads in that dialect
+    (``sqlserver`` for ``tsql``), else the adapter whose SQL it is an earlier version of
+    (``spark`` for ``spark2``)."""
+    from konstruct.core.sql import DIALECTS
+
     if not dialect:
         return None
     name = dialect.lower()
-    return _FROM_DIALECT.get(name, name)
+    if name in adapters():
+        return name
+    return next((a for a, d in DIALECTS.items() if d == name and a in adapters()), _EARLIER.get(name, name))
 
 
-EVIDENCE = (
+_INSTALLS_WITH = {
+    'databricks': ('spark',),
+    'materialize': ('postgres',),
+    'redshift': ('postgres',),
+    'risingwave': ('postgres',),
+    'sqlserver': ('fabric',),
+    'synapse': ('fabric', 'sqlserver'),
+}
+"""The adapters each adapter's package depends on, which a lock file (``pip freeze``,
+``pip-compile``) lists with it: they name no adapter of their own beside it."""
+
+REQUIREMENTS = (
     'requirements*.txt',
     'pyproject.toml',
     'setup.cfg',
     'Pipfile',
     'environment.yml',
     'environment.yaml',
-    '*profiles*.yml',
-    '*profiles*.yaml',
 )
+"""The files of a repository that name the packages it is installed with (:func:`infer`)."""
+PROFILES = ('*profiles*.yml', '*profiles*.yaml')
+"""The profiles files :func:`infer` reads the targets' types of."""
+EVIDENCE = (*REQUIREMENTS, *PROFILES)
 """The files of a repository :func:`infer` reads, wherever they are in it, with the CI workflows
 in ``.github/workflows``."""
 
@@ -196,54 +227,80 @@ EVIDENCE_SIZE = 1 << 20
 _ABOVE = 4
 """How many folders above the project :func:`infer` looks for the top of its git repository."""
 
-# A package named dbt-<adapter> where a requirement, an install or a dependency names one: not
-# within a word, a path or a URL (dbt-labs/dbt-utils).
-_PACKAGE = re.compile(r'(?<![\w./@-])dbt-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)', re.IGNORECASE)
-
 
 @dataclass(frozen=True)
 class Inference:
-    """What a repository's own files say of the dbt adapter its projects run on (:func:`infer`):
-    each adapter they name with the files that name it, nearest the top first, and the adapters a
-    profiles file among them names."""
+    """What a repository's own files say of the dbt adapter its projects run on (:func:`infer`).
 
-    named: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    profiled: frozenset[str] = frozenset()
+    The requirements (a Python project's dependencies and the packages a workflow installs) name
+    the adapter the project is installed with: one dialect among the adapters they name chooses it.
+    A profiles file (``sample_profiles.yml``, ``ci/profiles.yml``, whose target may be a test's)
+    only chooses among adapters of several dialects the requirements name, where its targets name
+    one of their dialects; where the requirements name none, the profiles files' adapters choose
+    one dialect. An adapter another named adapter's package depends on (``spark`` beside
+    ``databricks``) names none of its own."""
+
+    named: tuple[tuple[str, str, bool], ...] = ()
+    """Each adapter a file names: the adapter, the file from the repository's top and whether it
+    is a profiles file, in the order the files were read, nearest the top first."""
     read: tuple[Path, ...] = ()
     """The files read, for the build to watch."""
 
+    def chosen(self) -> frozenset[str]:
+        """The adapters the dialect is chosen among (see the class)."""
+        installed = {name for name, _, profiles in self.named if not profiles}
+        installed -= {other for name in installed for other in _INSTALLS_WITH.get(name, ())}
+        profiled = {name for name, _, profiles in self.named if profiles}
+        if not installed:
+            return frozenset(profiled)
+        among = installed & profiled
+        if len(_dialects(installed)) > 1 and len(_dialects(among)) == 1:
+            return frozenset(among)
+        return frozenset(installed)
+
     @property
     def adapter(self) -> str | None:
-        """The adapter the files name: the only one, else the only one a profiles file names;
-        None where they name none, or several."""
-        names = [name for name, _ in self.named]
-        if len(names) == 1:
-            return names[0]
-        profiled = [name for name in names if name in self.profiled]
-        return profiled[0] if len(profiled) == 1 else None
+        """The adapter the models of a project without a profile are rendered for: where the
+        adapters chosen among share one dialect, the one, or the first by name of those of that
+        dialect; None where they name none, or several dialects."""
+        found = self.chosen()
+        return min(found) if len(_dialects(found)) == 1 else None
 
     def choice(self) -> Choice | None:
-        """The dialect of :attr:`adapter`, from ``repository`` with the files that name it; where
-        the files name several adapters and none is chosen, sqlglot's default with their names;
-        None where they name none."""
+        """The dialect of :attr:`adapter`, from ``repository`` with the files that name an adapter
+        of it; where the files name adapters of several dialects and none is chosen, sqlglot's
+        default with their names; None where they name none."""
         from konstruct.core.sql import dialect_for
 
+        found = self.chosen()
         adapter = self.adapter
         if adapter is not None:
-            return Choice(dialect_for(adapter), 'repository', dict(self.named)[adapter])
-        if self.named:
-            return Choice(None, 'default', tuple(sorted(name for name, _ in self.named)))
+            files = dict.fromkeys(file for name, file, _ in self.named if name in found)
+            return Choice(dialect_for(adapter), 'repository', tuple(files))
+        if found:
+            return Choice(None, 'default', tuple(sorted(found)))
         return None
 
 
+def _dialects(names: Iterable[str]) -> set[str | None]:
+    from konstruct.core.sql import dialect_for
+
+    return {dialect_for(name) for name in names}
+
+
 def infer(root: Path) -> Inference:
-    """The dbt adapter the repository at ``root`` names in its own files, read as text and never
-    run: a ``dbt-<adapter>`` package in its Python requirements (``requirements*.txt``,
-    ``pyproject.toml``, ``setup.cfg``, ``Pipfile``, ``environment.yml``) or installed by a CI
-    workflow (``.github/workflows``), the ``type`` of each target of a profiles file anywhere in it
-    (``profiles.yml``, ``sample_profiles.yml``, ``ci/profiles.yml``). Only the :data:`ADAPTERS`
+    """The dbt adapters the repository at ``root`` names in its own files, read as data and never
+    run (:class:`Inference` chooses among them): a ``dbt-<adapter>`` requirement of its Python
+    project, as its tools read one (a line of ``requirements*.txt``; the dependencies, optional
+    dependencies and dependency groups of ``pyproject.toml``, with Poetry's and uv's;
+    ``install_requires`` and ``extras_require`` of ``setup.cfg``; ``[packages]`` and
+    ``[dev-packages]`` of a ``Pipfile``; the ``dependencies`` of a conda ``environment.yml`` and
+    their ``pip`` list), a package a CI workflow's ``run`` step installs (``.github/workflows``),
+    without comments, and the ``type`` of each target of a profiles file anywhere in it
+    (``profiles.yml``, ``sample_profiles.yml``, ``ci/profiles.yml``). Only the :func:`adapters`
     are taken, and a dbt project's own ``profiles.yml``, beside its ``dbt_project.yml``, is not
-    read: it names that project's adapter alone.
+    read: it names that project's adapter alone; nor are the files of a ``docs`` folder, which name
+    what its documentation is built with.
 
     The files are those under ``root`` as discovery finds a project's: not in a hidden folder, a
     folder a walk skips (``dbt_packages``, ``target``, ``.venv``), ``site-packages`` or a virtual
@@ -285,17 +342,20 @@ def infer(root: Path) -> Inference:
         if p.name not in ('dbt_project.yml', 'pyvenv.cfg')
         and p not in own
         and not environments.intersection(p.parents)
+        # The requirements of a documentation folder are those its pages are built with.
+        and not _DOCUMENTATION.intersection(p.relative_to(root).parts[:-1])
     ]
+    workflows = set()
     for folder in folders:
-        workflows = folder / '.github' / 'workflows'
-        if _folder(folder / '.github') and _folder(workflows):
-            found += _listed_files(workflows, ('*.yml', '*.yaml'))
+        listed = folder / '.github' / 'workflows'
+        if _folder(folder / '.github') and _folder(listed):
+            workflows.add(listed)
+            found += _listed_files(listed, ('*.yml', '*.yaml'))
         if folder != root:
             beside = (folder / 'dbt_project.yml').exists()
             found += [p for p in _listed_files(folder, EVIDENCE) if not (beside and p.name == 'profiles.yml')]
     found = sorted(set(found), key=lambda p: (len(p.relative_to(top).parts), p.relative_to(top).as_posix()))
-    named: dict[str, list[str]] = {}
-    profiled: set[str] = set()
+    named: list[tuple[str, str, bool]] = []
     read: list[Path] = []
     for path in found[:EVIDENCE_FILES]:
         text = _text(path, top)
@@ -303,16 +363,14 @@ def infer(root: Path) -> Inference:
             continue
         read.append(path)
         shown = path.relative_to(top).as_posix()
-        if fnmatchcase(path.name, '*profiles*.y*ml'):
+        profiles = any(fnmatchcase(path.name, pattern) for pattern in PROFILES)
+        if profiles:
             adapters = _profile_adapters(text)
-            profiled |= adapters
         else:
-            adapters = {name for m in _PACKAGE.finditer(text) if (name := _package(m.group(1))) is not None}
-        for adapter in sorted(adapters):
-            named.setdefault(adapter, []).append(shown)
-    return Inference(
-        tuple((name, tuple(files)) for name, files in sorted(named.items())), frozenset(profiled), tuple(read)
-    )
+            reading = _workflow if path.parent in workflows else _REQUIREMENTS.get(path.name, _requirements)
+            adapters = {name for spec in reading(text) if (name := _requirement(spec)) is not None}
+        named += [(adapter, shown, profiles) for adapter in sorted(adapters)]
+    return Inference(tuple(named), tuple(read))
 
 
 _INSTALLED = frozenset({'site-packages', 'node_modules'})
@@ -350,10 +408,158 @@ def _text(path: Path, top: Path) -> str | None:
         return None
 
 
-def _package(name: str) -> str | None:
-    """The adapter a ``dbt-<name>`` package is, ``athena`` for ``dbt-athena-community``."""
-    name = name.lower().removesuffix('-community')
-    return name if name in ADAPTERS else None
+_DOCUMENTATION = frozenset({'doc', 'docs'})
+
+# The name a requirement starts with (PEP 508), after a conda channel (conda-forge::).
+_NAME = re.compile(r'(?:[\w.-]+::)?([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)')
+# A comment: from a # at the start of a line or after a space, as pip and the shell read one.
+_COMMENT = re.compile(r'(?:^|\s)#.*')
+_INSTALLER = re.compile(r'pip[\d.]*|pipx|uv|poetry|pipenv|conda|mamba|micromamba')
+
+
+def _requirement(spec: str) -> str | None:
+    """The adapter a requirement (``dbt-bigquery[ci]>=1.8``, ``conda-forge::dbt-postgres``) or a
+    package name names: one of :func:`adapters`, ``athena`` for ``dbt-athena-community``."""
+    found = _NAME.match(spec.strip())
+    if found is None:
+        return None
+    name = re.sub(r'[-_.]+', '-', found.group(1)).lower()
+    if not name.startswith('dbt-'):
+        return None
+    name = name.removeprefix('dbt-').removesuffix('-community')
+    return name if name in adapters() else None
+
+
+def _requirements(text: str) -> list[str]:
+    """The requirements of a requirements file, without its comments and options (``-r``, ``-e``)."""
+    lines = (_COMMENT.sub('', line).strip() for line in text.splitlines())
+    return [line for line in lines if line and not line.startswith('-')]
+
+
+def _toml(text: str) -> dict[str, Any]:
+    import tomllib
+
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
+def _table(found: Any, key: str) -> dict[str, Any]:
+    value = found.get(key) if isinstance(found, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _strings(found: Any) -> list[str]:
+    return [s for s in found if isinstance(s, str)] if isinstance(found, list) else []
+
+
+def _pyproject(text: str) -> list[str]:
+    """The dependencies of ``pyproject.toml``: ``[project]`` ``dependencies`` and
+    ``optional-dependencies``, ``[dependency-groups]``, uv's ``dev-dependencies`` and the
+    dependencies of Poetry and its groups."""
+    found = _toml(text)
+    project = _table(found, 'project')
+    tool = _table(found, 'tool')
+    poetry = _table(tool, 'poetry')
+    groups = [
+        *_table(project, 'optional-dependencies').values(),
+        *_table(found, 'dependency-groups').values(),
+    ]
+    return [
+        *_strings(project.get('dependencies')),
+        *(spec for group in groups for spec in _strings(group)),
+        *_strings(_table(tool, 'uv').get('dev-dependencies')),
+        *_table(poetry, 'dependencies'),
+        *_table(poetry, 'dev-dependencies'),
+        *(name for group in _table(poetry, 'group').values() for name in _table(group, 'dependencies')),
+    ]
+
+
+def _pipfile(text: str) -> list[str]:
+    """The packages of a ``Pipfile``: ``[packages]`` and ``[dev-packages]``."""
+    found = _toml(text)
+    return [*_table(found, 'packages'), *_table(found, 'dev-packages')]
+
+
+def _setup_cfg(text: str) -> list[str]:
+    """The requirements of ``setup.cfg``: ``install_requires`` and ``extras_require``."""
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return []
+    values = [parser.get('options', 'install_requires', fallback='')]
+    if parser.has_section('options.extras_require'):
+        values += [value for _, value in parser.items('options.extras_require')]
+    return [spec for value in values for spec in _requirements(value)]
+
+
+def _environment(text: str) -> list[str]:
+    """The packages of a conda ``environment.yml``: its ``dependencies`` and their ``pip`` list."""
+    found = _yaml(text)
+    listed = found.get('dependencies') if isinstance(found, dict) else None
+    specs: list[str] = []
+    for item in listed if isinstance(listed, list) else ():
+        specs += (
+            [item] if isinstance(item, str) else _strings(item.get('pip') if isinstance(item, dict) else None)
+        )
+    return specs
+
+
+def _workflow(text: str) -> list[str]:
+    """The packages a CI workflow's steps install (``pip install``, ``uv pip install``, ``uv add``,
+    ``poetry add``), from each ``run`` script without its comments."""
+    import shlex
+
+    specs: list[str] = []
+    for script in _runs(_yaml(text)):
+        for line in script.replace('\\\n', ' ').splitlines():
+            for command in re.split(r'&&|\|\||[;|]', _COMMENT.sub('', line)):
+                try:
+                    words = shlex.split(command)
+                except ValueError:
+                    words = command.split()
+                verb = next(
+                    (
+                        i
+                        for i, word in enumerate(words)
+                        if word in ('install', 'add') and _installs(words[:i])
+                    ),
+                    None,
+                )
+                if verb is not None:
+                    specs += [word for word in words[verb + 1 :] if not word.startswith('-')]
+    return specs
+
+
+def _installs(words: Sequence[str]) -> bool:
+    return any(_INSTALLER.fullmatch(word.rpartition('/')[2]) for word in words)
+
+
+def _runs(found: Any) -> Iterator[str]:
+    """Each ``run`` script of a workflow, wherever it is."""
+    if isinstance(found, dict):
+        for key, value in found.items():
+            if key == 'run' and isinstance(value, str):
+                yield value
+            else:
+                yield from _runs(value)
+    elif isinstance(found, list):
+        for value in found:
+            yield from _runs(value)
+
+
+_REQUIREMENTS: dict[str, Callable[[str], list[str]]] = {
+    'pyproject.toml': _pyproject,
+    'Pipfile': _pipfile,
+    'setup.cfg': _setup_cfg,
+    'environment.yml': _environment,
+    'environment.yaml': _environment,
+}
+"""How each file :data:`REQUIREMENTS` names is read, a ``requirements*.txt`` aside."""
 
 
 def _yaml(text: str) -> Any:
@@ -375,7 +581,7 @@ def _profile_adapters(text: str) -> set[str]:
         outputs = profile.get('outputs') if isinstance(profile, dict) else None
         for output in outputs.values() if isinstance(outputs, dict) else ():
             kind = plain_type(output.get('type')) if isinstance(output, dict) else None
-            if kind in ADAPTERS:
+            if kind in adapters():
                 kinds.add(kind)
     return kinds
 
@@ -422,7 +628,7 @@ def inferred_of(meta: Mapping[str, Any]) -> Inference:
         return Inference()
     evidence = meta.get('dialect_evidence')
     files = tuple(e for e in evidence if isinstance(e, str)) if isinstance(evidence, list) else ()
-    return Inference(((adapter, files),))
+    return Inference(tuple((adapter, file, False) for file in files))
 
 
 class Rendering:
