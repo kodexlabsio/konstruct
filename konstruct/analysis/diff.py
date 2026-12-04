@@ -1112,9 +1112,12 @@ def diff(
         if sql_path:
             by_path.setdefault(str(sql_path), []).append(node)
     covered = _compare_data_files(context, result, repository, prefix, base, head, files)
+    # The packages installed in a project are not compared, wherever dbt installs them.
+    installs = [i.resolve() for p in dbt.find_projects(root) for i in p.installs]
+    top = repository.resolve()
     for path in sorted(files):
         relative = Path(path)
-        if set(relative.parts) & dbt.SKIP_DIRS:
+        if set(relative.parts) & dbt.SKIP_DIRS or any((top / relative).is_relative_to(i) for i in installs):
             continue
         try:
             in_project = str(relative.relative_to(prefix)) if str(prefix) != '.' else path

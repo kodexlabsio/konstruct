@@ -72,6 +72,9 @@ class DbtProject:
     for it (the dialect, the warehouse connected to and the target models are rendered for). It
     lasts as long as the project, which each build reads afresh, so a file changed between two
     builds is read again."""
+    installs: list[Path] = field(default_factory=list)
+    """The folders dbt installs the project's packages in: its ``packages-install-path`` (by
+    default ``dbt_packages``), and ``dbt_modules``, where dbt installed them before 1.0."""
 
     @property
     def macro_paths(self) -> list[Path] | None:
@@ -175,15 +178,18 @@ def _tags(template: str) -> list[str]:
 
 
 def find_projects(root: Path, tree: Tree | None = None) -> list[DbtProject]:
-    """The dbt projects under ``root``, in the order the walk meets their folders; ``tree`` is a
-    walk of ``root`` already made."""
+    """The dbt projects under ``root``, in the order the walk meets their folders, but the packages
+    installed in one of them; ``tree`` is a walk of ``root`` already made."""
     tree = tree or Tree(str(root), sorted(SKIP_DIRS))
     projects = []
     for name, _ in tree.files(patterns=['dbt_project.yml']):
         project = read_project(Path(name).parent, root)
         if project:
             projects.append(project)
-    return projects
+    # A package installed in another project (its packages-install-path) is that project's
+    # package, read as dbt_packages/ is, not a project of its own.
+    installed = [i.resolve() for p in projects for i in p.installs]
+    return [p for p in projects if not any(p.root.resolve().is_relative_to(i) for i in installed)]
 
 
 def read_project(root: Path, repository: Path | None = None) -> DbtProject | None:
@@ -218,6 +224,11 @@ def read_project(root: Path, repository: Path | None = None) -> DbtProject | Non
                 continue
             kept.append(root / entry)
         paths[key.removesuffix('-paths')] = kept
+    installs = []
+    named = config.get('packages-install-path')
+    for entry in (named if isinstance(named, str) and named.strip() else 'dbt_packages', 'dbt_modules'):
+        if not _leaves(entry) and os.path.normpath(entry) != os.curdir and root / entry not in installs:
+            installs.append(root / entry)
     return DbtProject(
         root=root,
         name=name,
@@ -229,6 +240,7 @@ def read_project(root: Path, repository: Path | None = None) -> DbtProject | Non
         warnings=warnings,
         outside=outside,
         repository=repository,
+        installs=installs,
     )
 
 
