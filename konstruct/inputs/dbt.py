@@ -603,8 +603,8 @@ class TestDeclaration:
     kwargs: dict[str, Any] = field(default_factory=dict)
     """Its arguments, with dbt 1.10's ``arguments:`` read as the arguments themselves."""
     config: dict[str, Any] = field(default_factory=dict)
-    """Its configuration, with :data:`TEST_CONFIG` written beside its arguments, which its own
-    ``config`` overrides."""
+    """Its configuration, with :data:`TEST_CONFIG` written beside its arguments or under
+    ``arguments:``, which its own ``config`` overrides."""
     id_kwargs: dict[str, Any] = field(default_factory=dict)
     """What the test's id in a manifest made from the project's files hashes: its arguments as
     Konstruct read them before it read the configs dbt allows beside them as config, so that the
@@ -665,7 +665,8 @@ def yaml_tests(data: Any) -> list[TestDeclaration]:
 
 
 TEST_CONFIG = ('enabled', 'severity', 'where', 'error_if', 'warn_if', 'fail_calc', 'limit')
-"""The configs a generic test may give beside its arguments, as dbt reads them."""
+"""The configs a generic test may give beside its arguments or under ``arguments:``, as dbt reads
+them."""
 
 
 def _test_declaration(resource: str, owner: str, column: str | None, entry: Any) -> TestDeclaration | None:
@@ -685,11 +686,12 @@ def _test_declaration(resource: str, owner: str, column: str | None, entry: Any)
     arguments = args.pop('arguments', None)
     arguments = arguments if isinstance(arguments, dict) else {}
     id_kwargs = {**{k: v for k, v in args.items() if k not in ('severity', 'where', 'config')}, **arguments}
-    # dbt reads these as the test's config when written beside its arguments, and its ``config``
-    # wins over them; each changes what passing the test says of the rows.
-    lifted = {key: args.pop(key) for key in TEST_CONFIG if key in args}
-    config = {**lifted, **dict(args.pop('config', None) or {})}
+    # dbt reads what is under ``arguments:`` as if written beside it before it takes out the
+    # configs, and the test's ``config`` wins over them; each changes what passing says of the rows.
     kwargs = {**args, **arguments}
+    lifted = {key: kwargs.pop(key) for key in TEST_CONFIG if key in kwargs}
+    own = kwargs.pop('config', None)
+    config = {**lifted, **(own if isinstance(own, dict) else {})}
     name = str(custom) if custom else None
     return TestDeclaration(resource, owner, column, test, name, kwargs, config, id_kwargs)
 
