@@ -662,6 +662,34 @@ def test_datediff_keeps_both_dates_for_an_adapter_without_forms_of_its_own(tmp_p
     _macro_lineage(tmp_path, kind, [b for b in BUILTINS if 'dbt.datediff' in b[0]])
 
 
+# A datediff part Konstruct cannot know (a var dbt renders from the environment) or one the adapter
+# refuses is written as a stand-in that reads both dates: the column's lineage is kept, unsure of its
+# formula, and the model's other columns keep theirs.
+UNKNOWN_PARTS = """select
+    id,
+    {{ dbt.concat(['id', 'amount']) }} as label,
+    created_at,
+    {{ dbt.datediff('created_at', 'updated_at', var('grain')) }} as d_var,
+    {{ dbt.datediff('created_at', 'updated_at', 'fortnight') }} as d_bad
+from {{ source('raw', 'orders') }}
+"""
+
+
+@pytest.mark.parametrize('kind', sorted(set(DIALECTS) - {'postgresql'}))
+def test_a_datediff_part_unknown_or_refused_keeps_the_models_lineage(tmp_path: Path, kind: str) -> None:
+    cross_database(tmp_path, UNKNOWN_PARTS)
+    with (tmp_path / 'dbt_project.yml').open('a') as project:
+        project.write("vars:\n  grain: \"{{ env_var('GRAIN', 'day') }}\"\n")
+    typed(tmp_path, kind)
+    assert upstreams(built(tmp_path), 'model.transit.checks') == {
+        'id': {'id'},
+        'label': {'id', 'amount'},
+        'created_at': {'created_at'},
+        'd_var': {'created_at', 'updated_at'},
+        'd_bad': {'created_at', 'updated_at'},
+    }
+
+
 def _repository(root: Path, kind: str, model: str) -> Path:
     """A git repository of two commits of the cross-database project, whose profile is ``kind``."""
     from tests.test_history import commit, git
