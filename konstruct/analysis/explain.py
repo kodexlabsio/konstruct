@@ -118,6 +118,12 @@ class Explanation:
     documented_only: bool = False
     """True for a column dbt's YAML describes that the model does not build: its SQL, or the
     catalog, does not list it."""
+    partial_lineage: str | None = None
+    """For a column with no expression whose relation's SQL Konstruct could not follow in full,
+    why: ``failed`` when the SQL could not be analysed, ``star`` when it selects * from relations
+    whose columns are unknown (the relation's ``partial_lineage``)."""
+    lineage_warning: str | None = None
+    """The build's warning that says why, with :attr:`partial_lineage`."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -132,6 +138,8 @@ class Explanation:
             'steps': [s.to_dict() for s in self.steps],
             **({'terms': self.terms} if self.terms else {}),
             **({'documented_only': True} if self.documented_only else {}),
+            **({'partial_lineage': self.partial_lineage} if self.partial_lineage else {}),
+            **({'lineage_warning': self.lineage_warning} if self.lineage_warning else {}),
         }
 
     def text(self, style: Style | None = None) -> str:
@@ -1170,6 +1178,13 @@ class Explainer:
             documented_only=bool(column.attrs.get('documented_only')),
         )
         if not isinstance(raw, str):
+            owner = self.graph.parent_of(column)
+            if owner is not None and not result.documented_only:
+                reason, warning = owner.attrs.get('partial_lineage'), owner.attrs.get('lineage_warning')
+                result.partial_lineage = reason if isinstance(reason, str) else None
+                result.lineage_warning = (
+                    warning if result.partial_lineage and isinstance(warning, str) else None
+                )
             return result
         composed = self.compose(column)
         result.composed = self.composed_text(column)
