@@ -1,3 +1,75 @@
+## v0.13.47 (2026-12-04)
+
+### Feat
+
+- **dbt**: Read the SQL dialect from the dbt profile
+
+### Fix
+
+- **cli**: Say once what a change does to numbers alike in the review comment
+- **sql**: Shape a MAX by a left join read through another's ON, and count top-n lists
+- **sql**: Shape a value by the subqueries its filters read and the rows it counts
+- **sql**: Record a RIGHT JOIN's conditions as the LEFT JOIN of its sides reversed
+- **plugins**: Reserve the dialect attribute a model is read in
+- **cli**: Read whether dbt disables a changed model for its profile's adapter, as reviewed
+- **cli**: Read no package of a review through a link out of the repository
+- **cli**: Read no package from a packages folder that leads outside the repository
+- **cli**: Name no model the change disables as not read at the base
+- **dbt**: Read a comment opener in a Jinja string as text, as Jinja does
+- **dbt**: Write a snapshot read from its file in the schema the models are read into
+- **cli**: Name the models of a package the change removes whole as not read
+- **dbt**: Take packages to be in dbt_packages where packages-install-path is a template
+- **cli**: Name each snapshot of a file not read once, in its file
+- **cli**: Read a commit's profile in DBT_PROFILES_DIR to tell whether dbt disables a model
+- **cli**: Name no model of the project the change moves or deletes as not read
+- **cli**: Name a snapshot not read by its snapshot, as the other entries do
+- **dbt**: Read raw blocks and comments in one pass, as Jinja does
+- **cli**: Name a package's model not read wherever it is installed, and when deleted
+- **cli**: Count each installed package once in the first line of a review
+- **cli**: Compare each snapshot of a file that holds several on its own
+- **dbt**: Render where a snapshot is written with the schema the models are read into
+- **cli**: Read the target and vars of a disabled model from the root's konstruct.toml
+- **dbt**: Take a model enabled by the target's schema as unknown without a profile's
+- **cli**: Leave out a changed file whose name is not UTF-8
+- **cli**: Name each installed package once among the files not read
+- **cli**: Count no changed model dbt disables as not read
+- **cli**: Read the changed files of a diff and a review by their names as written
+- **dbt**: Put a snapshot read from its file where dbt writes it
+- **dbt**: Leave out a snapshot read from its file wherever dbt disables it
+- **dbt**: Find no snapshot in a Jinja comment or a raw block of a snapshot file
+- **dbt**: Take a versioned model's latest version at a commit from the commit's YAML
+- **dbt**: Keep a dependency that another call of a model still names at a commit
+- **dbt**: Resolve a ref at a commit only in the package it names, and its version as dbt does
+- **cli**: Name a changed model or snapshot file nothing was read from as not read
+- **dbt**: Read the snapshots of a project without a manifest from their blocks
+- **dbt**: Follow the commit's nodes in the dependencies of a model it left alone
+- **dbt**: Keep the macros a model moved to another folder calls at a commit
+- **dbt**: Resolve a ref to a versioned model to the version it names at a commit
+- **dbt**: Read the project's own source before a package's of the same name at a commit
+- **build**: Analyse again the models an earlier build cached under the build's dialect
+- **dbt**: Dispatch dbt's cross-database macros to a project's or a package's own
+- **dbt**: Read datediff as both dates for an adapter Konstruct writes no forms for
+- **dbt**: Write datediff for SQL Server, Fabric and Synapse as dbt-adapters does
+- **dbt**: Read a datediff part the adapter refuses or Konstruct cannot know as both dates
+- **dbt**: Give dbt's cross-database macros by their plain names, as dbt does
+- **dbt**: Name the types of Trino, Athena, Teradata and dbt-adapters as their adapters do
+- **dbt**: Key a commit's world without the user's dbt settings where they are not read
+- **dbt**: Write dbt.datediff as each adapter does, so both dates keep their lineage
+- **dbt**: Name a kept base graph for the target environment
+- **dbt**: Read the first profiles.yml that has the profile, as dbt does
+- **dbt**: Compare commits for the profile's adapter and without the user's dbt settings
+- **dbt**: Write the cross-database macros of Trino, Athena and Teradata as they parse
+- **cli**: Read a fetched pull request without the user's dbt settings
+- **dbt**: Write api.Column's types as dbt does and read only a plain adapter type
+- **dbt**: Write dbt's cross-database macros as the profile's adapter does
+- **dbt**: Render models for the profile's adapter and compare each in its project's dialect
+- **dbt**: Read the dialect from the profile only, after the warehouse and per project
+
+### Perf
+
+- **cli**: Read only what tells whether dbt disables a changed model at a commit
+- **dbt**: Resolve a model's refs and sources at a commit through an index
+
 ## v0.13.46 (2026-12-04)
 
 ### Feat
