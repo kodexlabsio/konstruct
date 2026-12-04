@@ -1088,6 +1088,7 @@ def test_a_snapshot_block_new_at_a_commit_is_a_node(tmp_path: Path) -> None:
 
 READS_Y = "select * from {{ ref('y') }}\n"
 READS_DIM = "select * from {{ ref('dim') }}\n"
+READS_BOTH = "select * from {{ ref('x') }} join {{ ref('other', 'x') }} using (id)\n"
 
 
 @pytest.mark.parametrize(
@@ -1109,6 +1110,17 @@ READS_DIM = "select * from {{ ref('dim') }}\n"
             },
             ['model.other.dim'],
             ['model.shop.dim'],
+        ),
+        # Two refs that named one package's model today, one of which names the project's own new
+        # model at the commit: the other still names the package's.
+        (
+            {'models/x.sql': 'select 1 as id\n', 'models/z.sql': READS_BOTH},
+            {
+                'model.other.x': _model('x', package_name='other', unique_id='model.other.x'),
+                'model.shop.z': _model('z', raw_code=READS_BOTH),
+            },
+            ['model.other.x'],
+            ['model.other.x', 'model.shop.x'],
         ),
         # A source the commit's YAML no longer declares.
         (
