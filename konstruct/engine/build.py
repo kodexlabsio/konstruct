@@ -721,16 +721,28 @@ class Builder:
         if target is None:
             return
         # Why the relation's columns may be more than the lineage follows: its SQL could not be
-        # analysed, or selects * from relations whose columns are unknown, with the warning that
-        # says so, for explain to give.
+        # analysed, renders a macro the sandbox did not know in its select list (which may build
+        # any columns, as a star does), or selects * from relations whose columns are unknown,
+        # with what says so, for explain to give.
         failed = [e for e in statement.errors if statement.kind == 'unparsed' or e.startswith(LINEAGE_FAILED)]
+        macro = [
+            placeholder
+            for name in statement.columns
+            if _UNNAMED.fullmatch(name)
+            and _UNRENDERED.search(placeholder := statement.expressions.get(name) or '')
+        ]
         star = [e for e in statement.errors if e.startswith(STAR_UNKNOWN)]
         if failed or statement.kind == 'unparsed':
             target.attrs['partial_lineage'] = 'failed'
             target.attrs['lineage_warning'] = failed[0] if failed else 'the SQL could not be parsed'
-        elif star and 'partial_lineage' not in target.attrs:
-            target.attrs['partial_lineage'] = 'star'
-            target.attrs['lineage_warning'] = star[0]
+        elif (macro or star) and 'partial_lineage' not in target.attrs:
+            target.attrs['partial_lineage'] = 'macro' if macro else 'star'
+            target.attrs['lineage_warning'] = (
+                f'The select list holds {macro[0]} in place of a macro Konstruct does not know, which may '
+                'build columns the SQL does not name'
+                if macro
+                else star[0]
+            )
 
         def record(edge: Edge | None) -> None:
             # Several tasks can write the same edge (the same op twice in a job, two DAGs
@@ -2969,12 +2981,12 @@ class Builder:
 
 
 WRITES_ALL = ('select', 'create_table', 'create_view')
+"""The kinds of statement whose output columns are all the relation they write has."""
 
 _UNNAMED = re.compile(r'_col_\d+')
 """The name sqlglot gives a selected expression the SQL leaves unnamed."""
 _UNRENDERED = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
 """The placeholder the sandbox renders a macro it does not know as."""
-"""The kinds of statement whose output columns are all the relation they write has."""
 
 
 def _bind(graph: Graph, ref: str) -> tuple[Node | None, str | None]:

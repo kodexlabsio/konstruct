@@ -694,6 +694,58 @@ def test_a_gap_says_when_the_dbt_packages_are_not_installed(tmp_path: Path, inst
     assert gap.text.endswith(hint) is not installed
 
 
+def macro_project(root: Path) -> Project:
+    """A dbt project, its packages not installed, whose ``wide`` model selects what an unknown
+    macro (dbt_utils.star) gives: Konstruct renders it as a placeholder with no name, and its
+    SQL has no error."""
+    (root / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (root / 'packages.yml').write_text(PACKAGES)
+    models = root / 'models'
+    models.mkdir()
+    (models / 'schema.yml').write_text(STAR_SCHEMA)
+    (models / 'stg.sql').write_text("select id, amount, status from {{ source('raw', 'orders') }}")
+    (models / 'wide.sql').write_text(
+        "select {{ dbt_utils.star(from=ref('stg'), except=['status']) }} from {{ ref('stg') }}"
+    )
+    project = Project(root)
+    project.build()
+    return project
+
+
+def test_a_model_that_renders_an_unknown_macro_is_a_gap(tmp_path: Path) -> None:
+    """A model whose select list holds a macro Konstruct could not render may build the columns
+    its YAML documents: they have no upstream column the lineage could follow, and the gap says
+    so, with the packages that are not installed, and explain why."""
+    project = macro_project(tmp_path)
+    wide = project.graph.nodes['model.shop.wide']
+    assert wide.attrs['partial_lineage'] == 'macro'
+    gap = {f.kind: f for f in findings(project).findings}['gap']
+    assert gap.text == (
+        'the SQL of 1 model renders a macro Konstruct does not know, so 2 of its columns have no upstream '
+        'column: wide.id and wide.amount; the dbt packages of shop are not installed, so their macros are '
+        'not rendered: run dbt deps, or set [dbt] fetch_packages = true in konstruct.toml'
+    )
+    explained = project.explain('wide.id')
+    assert explained.to_dict()['partial_lineage'] == 'macro'
+    text = ' '.join(str(explained).split())
+    assert 'No expression recorded: the SQL that builds it renders a macro Konstruct does not know.' in text
+    assert 'KONSTRUCT_MACRO(' in text
+
+
+def test_a_gap_counts_each_reason(tmp_path: Path) -> None:
+    project = gap_project(tmp_path)
+    (tmp_path / 'models' / 'macros.yml').write_text(
+        'version: 2\nmodels:\n  - name: starred\n    columns: [{name: a}]\n'
+    )
+    (tmp_path / 'models' / 'starred.sql').write_text("select {{ unknown_macro('x') }} from {{ ref('stg') }}")
+    project.build()
+    gap = {f.kind: f for f in findings(project).findings}['gap']
+    assert gap.text.startswith(
+        'the SQL of 1 model could not be analysed, 1 renders a macro Konstruct does not know and 1 selects '
+        '* from relations whose columns are unknown, so 3 of their columns have no upstream column: '
+    )
+
+
 def test_explain_says_why_a_column_has_no_upstream_column(tmp_path: Path) -> None:
     """explain says why a column of a model whose SQL could not be followed has no expression,
     with the warning the build gave for the model."""
