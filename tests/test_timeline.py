@@ -1206,6 +1206,34 @@ def test_a_changed_model_depends_on_the_version_of_a_model_it_refs(
     assert x['depends_on']['nodes'] == [f'model.shop.m.v{version}']
 
 
+def test_a_ref_that_pins_no_version_follows_the_commits_latest_version(tmp_path: Path) -> None:
+    """The latest version of a model is the one the commit's YAML names, so a model the commit
+    left alone that refs it without a version depends on that version there, not today's."""
+    project = _project(
+        tmp_path,
+        **{
+            'models/m_v1.sql': 'select 1 as a\n',
+            'models/m_v2.sql': 'select 2 as a\n',
+            'models/x.sql': "select a from {{ ref('m') }}\n",
+            'models/schema.yml': 'models:\n  - name: m\n    latest_version: 1\n    versions: [{v: 1}, {v: 2}]\n',
+        },
+    )
+    versions = {
+        f'model.shop.m.v{v}': {
+            **_model('m', raw_code=f'select {v} as a', original_file_path=f'models/m_v{v}.sql'),
+            'unique_id': f'model.shop.m.v{v}',
+            'version': v,
+            'latest_version': 2,
+        }
+        for v in (1, 2)
+    }
+    x = _model('x', raw_code="select a from {{ ref('m') }}", depends_on={'nodes': ['model.shop.m.v2']})
+    today = {'metadata': {'project_name': 'shop'}, 'nodes': {**versions, 'model.shop.x': x}}
+    nodes = manifest_at(today, None, project).manifest['nodes']
+    assert nodes['model.shop.x']['depends_on']['nodes'] == ['model.shop.m.v1']
+    assert [nodes[f'model.shop.m.v{v}']['latest_version'] for v in (1, 2)] == [1, 1]
+
+
 @pytest.mark.parametrize(('call', 'expected'), [("ref('q', 'x')", []), ("ref('x')", ['model.p.x'])])
 def test_only_a_ref_without_a_package_falls_back_to_another_package(
     tmp_path: Path, call: str, expected: list[str]

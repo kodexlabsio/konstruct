@@ -210,6 +210,7 @@ def manifest_at(
     rewritten += _new_nodes(nodes, project, files, covered, own, like, built)
     # A model's dependencies once the commit's sources and new nodes are in, so that it depends on a
     # source or a model the commit adds, and on no source the commit's YAML no longer declares.
+    _latest_versions(nodes, documents, own)
     refs = _Resolver(nodes, sources, own)
     for node_id in rewritten:
         item = nodes[node_id]
@@ -553,6 +554,20 @@ class _Resolver:
 
     def source(self, source_name: str, name: str) -> str | None:
         return self.sources.get((source_name, name))
+
+
+def _latest_versions(nodes: dict[str, Any], documents: list[tuple[str, dict[str, Any]]], own: str) -> None:
+    """Each version of a model of the project with the latest version the commit's YAML gives the
+    model, or none where it names none, so that its highest version is the latest, as in dbt."""
+    versions: dict[str, list[dict[str, Any]]] = {}
+    for item in nodes.values():
+        if item.get('version') is not None and item.get('package_name', own) == own:
+            versions.setdefault(str(item.get('name')), []).append(item)
+    for _, data in documents:
+        for entry in data.get('models') or []:
+            if isinstance(entry, dict) and isinstance(entry.get('versions'), list):
+                for item in versions.get(str(entry.get('name')), []):
+                    item['latest_version'] = entry.get('latest_version')
 
 
 def _referable(node_id: str) -> bool:
