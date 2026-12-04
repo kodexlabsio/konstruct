@@ -721,11 +721,16 @@ class Builder:
         if target is None:
             return
         # Why the relation's columns may be more than the lineage follows: its SQL could not be
-        # analysed, or selects * from relations whose columns are unknown.
-        if statement.kind == 'unparsed' or any(e.startswith(LINEAGE_FAILED) for e in statement.errors):
+        # analysed, or selects * from relations whose columns are unknown, with the warning that
+        # says so, for explain to give.
+        failed = [e for e in statement.errors if statement.kind == 'unparsed' or e.startswith(LINEAGE_FAILED)]
+        star = [e for e in statement.errors if e.startswith(STAR_UNKNOWN)]
+        if failed or statement.kind == 'unparsed':
             target.attrs['partial_lineage'] = 'failed'
-        elif any(e.startswith(STAR_UNKNOWN) for e in statement.errors):
-            target.attrs.setdefault('partial_lineage', 'star')
+            target.attrs['lineage_warning'] = failed[0] if failed else 'the SQL could not be parsed'
+        elif star and 'partial_lineage' not in target.attrs:
+            target.attrs['partial_lineage'] = 'star'
+            target.attrs['lineage_warning'] = star[0]
 
         def record(edge: Edge | None) -> None:
             # Several tasks can write the same edge (the same op twice in a job, two DAGs

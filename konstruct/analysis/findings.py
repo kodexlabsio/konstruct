@@ -181,7 +181,7 @@ def top_findings(
         *made('reach', lambda: _reach(graph)),
     ]
     named = {subject for f in found for subject in f.subjects}
-    found += [*made('read', lambda: _most_read(graph, named)), *made('gap', lambda: _gap(graph))]
+    found += [*made('read', lambda: _most_read(graph, named)), *made('gap', lambda: _gap(graph, root))]
     result = TopFindings(found[:limit], notes=notes, conflicts=conflicts)
     if out_dir is not None and (out_dir / 'graph.html').is_file() and any(graph.relations()):
         result.next = Finding(
@@ -960,38 +960,78 @@ GAP_REASONS = {
 ``partial_lineage``, as the end of a sentence about its SQL."""
 
 
-def _gap(graph: Graph) -> Finding | None:
-    """The columns of models and built tables the lineage could not follow, and why: the SQL that
-    builds them could not be analysed, or selects * from relations whose columns are unknown. A
+def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
+    """The columns of models and built tables the lineage could not follow, told by the relations
+    whose SQL could not be analysed or selects * from relations whose columns are unknown. A
     literal, a constant or ``COUNT(*)`` has no upstream column either, but its expression says
     what it is, and a column only dbt's YAML documents is not built at all: neither is a gap. Nor
-    is a column only inferred from what reads it, which the relation may not have."""
+    is a column only inferred from what reads it, which the relation may not have. In ``root``, a
+    dbt project read from its files whose packages are not installed is named, as the models that
+    call a package's macro are the ones that could not be analysed."""
     from konstruct.outputs.report import analyse
 
-    gaps = [
-        (column, owner, reason)
-        for column in analyse(graph).no_lineage
-        if column.name
-        and 'expression' not in column.attrs
-        and not column.attrs.get('inferred')
-        and (owner := graph.parent_of(column)) is not None
-        and (reason := owner.attrs.get('partial_lineage')) in GAP_REASONS
-    ]
-    if not gaps:
+    by_owner: dict[str, list[Node]] = {}
+    owners: dict[str, Node] = {}
+    for column in analyse(graph).no_lineage:
+        owner = graph.parent_of(column)
+        if (
+            column.name
+            and 'expression' not in column.attrs
+            and not column.attrs.get('inferred')
+            and owner is not None
+            and owner.attrs.get('partial_lineage') in GAP_REASONS
+        ):
+            by_owner.setdefault(owner.id, []).append(column)
+            owners[owner.id] = owner
+    if not by_owner:
         return None
-    labels = [graph.label(column) for column, _, _ in gaps]
-    if len(gaps) == 1:
-        text = f'{labels[0]} has no upstream column: its SQL {GAP_REASONS[gaps[0][2]]}'
-        action = 'see what is known of it'
-    else:
-        owners = {'models' if o.kind in ('model', 'snapshot') else 'built tables' for _, o, _ in gaps}
-        reasons = {reason for _, _, reason in gaps}
-        why = ' or '.join(GAP_REASONS[r] for r in GAP_REASONS if r in reasons)
-        shown = labels[:3] + ([f'{len(labels) - 3} more'] if len(labels) > 3 else [])
-        listed = ', '.join(shown[:-1]) + f' and {shown[-1]}'
-        text = (
-            f'{len(labels)} columns of {" and ".join(sorted(owners, key=lambda o: o != "models"))} have no '
-            f'upstream column, as the SQL that builds them {why}: {listed}'
-        )
-        action = 'see what is known of the first'
-    return Finding('gap', text, action, f'konstruct explain {shlex.quote(labels[0])}', labels[:3])
+    # The relations whose SQL could not be analysed first: the command shows why for the first.
+    order = sorted(by_owner, key=lambda o: list(GAP_REASONS).index(owners[o].attrs['partial_lineage']))
+    noun = 'model' if all(owners[o].kind in ('model', 'snapshot') for o in order) else 'relation'
+    counts = {r: sum(owners[o].attrs['partial_lineage'] == r for o in order) for r in GAP_REASONS}
+    parts: list[str] = []
+    for reason, count in counts.items():
+        if not count:
+            continue
+        if parts:
+            verb = GAP_REASONS[reason] if count == 1 else GAP_REASONS[reason].replace('selects', 'select')
+            parts.append(f'{count} {verb}')
+        else:
+            parts.append(f'the SQL of {count} {noun}{"s" if count != 1 else ""} {GAP_REASONS[reason]}')
+    # The first column of each relation, then the rest, so the first few named are of several.
+    columns = [by_owner[o][0] for o in order] + [c for o in order for c in by_owner[o][1:]]
+    labels = [graph.label(column) for column in columns]
+    total, its = len(labels), 'its' if len(order) == 1 else 'their'
+    shown = labels[:3] + ([f'{total - 3} more'] if total > 3 else [])
+    listed = shown[0] if len(shown) == 1 else ', '.join(shown[:-1]) + f' and {shown[-1]}'
+    text = (
+        f'{" and ".join(parts)}, so {total} of {its} columns {"has" if total == 1 else "have"} no '
+        f'upstream column: {listed}'
+    )
+    if counts['failed'] and root is not None:
+        uninstalled = _uninstalled_packages(graph, root)
+        if uninstalled:
+            text += (
+                f'; the dbt packages of {" and ".join(uninstalled)} are not installed, so their macros are '
+                'not rendered: run dbt deps, or set [dbt] fetch_packages = true in konstruct.toml'
+            )
+    return Finding('gap', text, 'see why', f'konstruct explain {shlex.quote(labels[0])}', labels[:3])
+
+
+def _uninstalled_packages(graph: Graph, root: Path) -> list[str]:
+    """The dbt projects in ``root`` whose models were read from their files, by the graph's record
+    of its sources, that name packages neither installed in ``dbt_packages/`` nor fetched."""
+    from konstruct.inputs import packages
+
+    names = []
+    for source in graph.meta.get('sources', []):
+        note, path = str(source.get('note', '')), source.get('path')
+        if (
+            source.get('input') == 'dbt'
+            and isinstance(path, str)
+            and 'models read from their files' in note
+            and 'dbt packages fetched' not in note
+            and packages.needed(root / path)
+        ):
+            names.append(str(source.get('name')))
+    return names
