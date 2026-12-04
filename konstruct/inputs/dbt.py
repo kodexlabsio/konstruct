@@ -76,11 +76,24 @@ class DbtProject:
     """The folders dbt installs the project's packages in: its ``packages-install-path`` (by
     default ``dbt_packages``), and ``dbt_modules``, where dbt installed them before 1.0."""
 
+    above: list[str] = field(default_factory=list)
+    """The macro paths ``dbt_project.yml`` names above the folder the build reads
+    (:attr:`boundary`) but in the git repository that holds it, which only a trusted project reads
+    (:meth:`read_above`)."""
+
     @property
-    def repository_root(self) -> Path:
-        """The top of the repository the project is in, which its macro paths may lead anywhere
-        in (:func:`repository_root`, from :attr:`repository` or else the project's root)."""
-        return repository_root(self.repository or self.root)
+    def boundary(self) -> Path:
+        """The folder the build reads (:attr:`repository`, else the project's root), resolved,
+        which the project's macro paths may lead anywhere in: an untrusted project reads nothing
+        above it."""
+        return (self.repository or self.root).resolve()
+
+    def read_above(self) -> None:
+        """Read the macro paths :attr:`above` the build's folder too, as a trusted project may."""
+        found = [self.root / entry for entry in self.above]
+        self.paths['macro'] = [*self.paths.get('macro', []), *found]
+        self.source_paths = [*self.source_paths, *found]
+        self.above = []
 
     @property
     def macro_paths(self) -> list[Path] | None:
@@ -214,7 +227,8 @@ def read_project(root: Path, repository: Path | None = None, text: str | None = 
     paths: dict[str, list[Path]] = {}
     warnings = []
     outside: list[str] = []
-    top: Path | None = None
+    above: list[str] = []
+    here = (repository or root).resolve()
     for key, default in (
         ('model-paths', ['models']),
         ('seed-paths', ['seeds']),
@@ -229,10 +243,13 @@ def read_project(root: Path, repository: Path | None = None, text: str | None = 
                 continue
             if _leaves(entry) and key == 'macro-paths':
                 # A monorepo's projects share macros from a folder beside them
-                # (``../../dbt_macros``): one in the same repository is read, as dbt reads it.
-                top = top or repository_root(repository or root)
-                if _stays_in(root, entry, top):
+                # (``../../dbt_macros``): one in the folder the build reads is read, as dbt reads
+                # it; one above it, in the git repository that holds it, waits for trust.
+                if _stays_in(root, entry, here):
                     kept.append(root / entry)
+                    continue
+                if _stays_in(root, entry, repository_root(here)):
+                    above.append(entry)
                     continue
             if _leaves(entry):
                 warnings.append(f'dbt: {name}: {key} names {entry}, outside the project, so it is not read')
@@ -256,6 +273,7 @@ def read_project(root: Path, repository: Path | None = None, text: str | None = 
         paths=paths,
         warnings=warnings,
         outside=outside,
+        above=above,
         repository=repository,
         installs=installs,
     )
@@ -265,9 +283,9 @@ def _leaves(entry: str) -> bool:
     """Whether a path in dbt_project.yml leads outside the project: it is absolute (or names a
     drive), or climbs out with ``..``. A project's own folders are inside it, so such a path is
     never read, trusted or not: it would have the build walk a folder elsewhere on the machine and
-    record every file there. The one exception is a macro path that stays in the project's
-    repository (:func:`_stays_in`): models, seeds and the rest are keyed by their paths in the
-    project, which one outside it has none of."""
+    record every file there. The one exception is a macro path that stays in the folder the build
+    reads (:func:`_stays_in`): models, seeds and the rest are keyed by their paths in the project,
+    which one outside it has none of."""
     path = PurePath(entry)
     return bool(path.anchor) or PurePath(os.path.normpath(path)).parts[:1] == (os.pardir,)
 
@@ -303,11 +321,12 @@ def _resolves_within(path: Path, top: Path) -> bool:
 def macro_keep(
     project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None
 ) -> Callable[[Iterable[Path]], list[Path]]:
-    """What chooses the project's macro files: a file in the project's repository, once its links
+    """What chooses the project's macro files: a file in the folder the build reads, once its links
     are followed, is read, as its macro paths may lead anywhere in it
-    (:attr:`DbtProject.repository_root`); ``keep`` chooses among the rest (a link out of the
-    repository, read only when the project is trusted), and without it none of them is read."""
-    top = project.repository_root
+    (:attr:`DbtProject.boundary`); ``keep`` chooses among the rest (a link out of that folder, or
+    a macro path above it, read only when the project is trusted), and without it none of them is
+    read."""
+    top = project.boundary
 
     def kept(files: Iterable[Path]) -> list[Path]:
         listed = list(files)
