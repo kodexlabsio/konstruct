@@ -323,8 +323,9 @@ def project_files(
     project: dbt.DbtProject, keep: Callable[[Iterable[Path]], list[Path]], kind: str | None = None
 ) -> dict[str, str]:
     """Every file the project's paths hold (with ``kind``, only its paths of that kind; without,
-    all but its macros), by its path in the project, read once. A link is not followed, so no file
-    read is outside the project."""
+    all but its macros), by its path in the project, read once: of a CSV file, such as a seed, only
+    its header, which is all that is read of it. A link is not followed, so no file read is
+    outside the project."""
     root = project.root.resolve()
     found: dict[str, str] = {}
     for name, paths in project.paths.items():
@@ -342,12 +343,34 @@ def project_files(
                 listed += [Path(folder, n) for n in names if _readable(folder, n)]
             for file in keep(listed):
                 try:
-                    found[file.relative_to(root).as_posix()] = file.read_text(
-                        encoding='utf-8', errors='replace'
+                    found[file.relative_to(root).as_posix()] = (
+                        _csv_header(file)
+                        if file.name.lower().endswith('.csv')
+                        else file.read_text(encoding='utf-8', errors='replace')
                     )
                 except (OSError, ValueError):
                     continue
     return found
+
+
+_HEADER_MOST = 1 << 20
+"""The most characters of a CSV file read for its header."""
+
+
+def _csv_header(file: Path) -> str:
+    """The first record of a CSV file (a seed's header, all that is read of a seed's file), not
+    the rows after it, which may be large: the text up to the first line break outside quotes."""
+    head = ''
+    quoted = False
+    with file.open(encoding='utf-8', errors='replace', newline='') as handle:
+        while len(head) < _HEADER_MOST and (chunk := handle.read(1 << 16)):
+            for at, char in enumerate(chunk):
+                if char == '"':
+                    quoted = not quoted
+                elif char in '\r\n' and not quoted:
+                    return head + chunk[:at]
+            head += chunk
+    return head
 
 
 def _readable(folder: str, name: str) -> bool:

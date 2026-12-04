@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, cast
 
@@ -52,7 +53,12 @@ class Held(frozenset[str]):
 
 
 def write_tree(
-    top: Path, ref: str, prefix: Path, tree: Path, present: dict[str, bytes] | None = None
+    top: Path,
+    ref: str,
+    prefix: Path,
+    tree: Path,
+    present: dict[str, bytes] | None = None,
+    only: Callable[[str], bool] | None = None,
 ) -> Held:
     """Write the files under ``prefix`` of the commit ``ref`` names in the repository at ``top``
     into ``tree``, at the same paths: every regular file, and each symbolic link whose target,
@@ -61,7 +67,10 @@ def write_tree(
     ``tree`` is a new directory, unless ``present`` is given: then it is the tree this function
     wrote before, with the blob of each file it holds, and only what differs is written or
     removed, so writing the commits of a range one after another costs what changed between them.
-    ``present`` is brought up to date.
+    ``present`` is brought up to date. With ``only``, given each file's path from ``prefix``, just
+    the files it chooses are written and returned, so a reader that needs a few files of a commit
+    does not read the rest (a project's data, which may be large); a link to a file it chooses is
+    still followed through the files it does not.
 
     Returns the files the commit itself holds under ``prefix``, as paths from it: the regular
     files, not the links, which are written as the files they name. A build of the tree takes
@@ -106,19 +115,26 @@ def write_tree(
             sizes[name] = int(fields[3])
         elif fields[0] == _LINK:
             links[name] = fields[2]
-    data = [n for n in files if n.lower().endswith(_DATA_SUFFIXES) and _is_text(n)]
+
+    def chosen(name: str) -> bool:
+        return only is None or only(name[len(scope) :])
+
+    kept = {name: blob for name, blob in files.items() if chosen(name)}
+    data = [n for n in kept if n.lower().endswith(_DATA_SUFFIXES) and _is_text(n)]
     changed = filtered(top, ref, data)
-    small = {n: files[n] for n in data if sizes[n] <= _POINTER_SIZE and n not in changed}
+    small = {n: kept[n] for n in data if sizes[n] <= _POINTER_SIZE and n not in changed}
     pointed = _read(git, sorted(set(small.values())))
     unread = {n for n in data if n in changed or (n in small and pointed[small[n]].startswith(LFS_POINTER))}
-    held = Held(name[len(scope) :] for name in files if _is_text(name) and name not in unread)
+    held = Held(name[len(scope) :] for name in kept if _is_text(name) and name not in unread)
     held.unread = frozenset(name[len(scope) :] for name in unread)
+    links = {name: blob for name, blob in links.items() if chosen(name)}
     read = _read(git, list(links.values()))
     targets = {name: read[blob].decode('utf-8', 'surrogateescape') for name, blob in links.items()}
     for name in links:
         found = _follow(name, targets, files, scope)
         if found is not None:
-            files[name] = files[found]
+            kept[name] = files[found]
+    files = kept
     if present is None:
         # A new directory, so nothing in it is a link that could lead elsewhere.
         tree.mkdir(parents=True)
@@ -132,16 +148,20 @@ def write_tree(
             if folder == tree or not folder.is_relative_to(tree) or any(folder.iterdir()):
                 break
             folder.rmdir()
-    wanted = {name: blob for name, blob in files.items() if present.get(name) != blob}
-    contents = _read(git, sorted(set(wanted.values())))
-    for name, blob in sorted(wanted.items()):
-        target = tree.joinpath(*name.split('/'))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.unlink(missing_ok=True)
-        # A new file, never one already there that could be a link to elsewhere.
-        with target.open('xb') as handle:
-            handle.write(contents[blob])
-        present[name] = blob
+    wanted: dict[bytes, list[str]] = {}
+    for name, blob in sorted(files.items()):
+        if present.get(name) != blob:
+            wanted.setdefault(blob, []).append(name)
+    # Each blob is written as it is read, so no more than one file is held at a time.
+    for blob, content in _stream(git, sorted(wanted)):
+        for name in wanted[blob]:
+            target = tree.joinpath(*name.split('/'))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            # A new file, never one already there that could be a link to elsewhere.
+            with target.open('xb') as handle:
+                handle.write(content)
+            present[name] = blob
     return held
 
 
@@ -211,12 +231,18 @@ def _follow(name: str, targets: dict[str, str], files: dict[str, bytes], scope: 
 
 
 def _read(git: list[str], blobs: list[bytes]) -> dict[bytes, bytes]:
-    """The content of each blob, from one ``git cat-file --batch``, fed from another thread so
-    that neither side waits on the other."""
+    """The content of each blob, from one ``git cat-file --batch``."""
+    return dict(_stream(git, blobs))
+
+
+def _stream(git: list[str], blobs: list[bytes]) -> Iterator[tuple[bytes, bytes]]:
+    """Each blob and its content, in order, from one ``git cat-file --batch`` fed from another
+    thread so that neither side waits on the other, each read only once the one before it has
+    been taken."""
     from konstruct.analysis.diff import DiffError
 
     if not blobs:
-        return {}
+        return
     process = subprocess.Popen([*git, 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     stdin, stdout = cast(IO[bytes], process.stdin), cast(IO[bytes], process.stdout)
 
@@ -228,19 +254,18 @@ def _read(git: list[str], blobs: list[bytes]) -> dict[bytes, bytes]:
 
     writer = threading.Thread(target=feed, daemon=True)
     writer.start()
-    found: dict[bytes, bytes] = {}
     try:
         for blob in blobs:
             header = stdout.readline().split()
             if len(header) != 3 or header[0] != blob or header[1] != b'blob':
                 raise DiffError(f'git cannot read {blob.decode()}')
-            found[blob] = stdout.read(int(header[2]))
+            content = stdout.read(int(header[2]))
             stdout.read(1)
+            yield blob, content
     finally:
-        writer.join()
         stdout.close()
         process.wait()
-    return found
+        writer.join()
 
 
 def user_cache(name: str) -> Path | None:

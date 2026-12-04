@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
@@ -1647,13 +1647,59 @@ def _disabled_at(project: DbtProject, top: Path, ref: str | None, paths: list[st
     tree = Path(tempfile.mkdtemp(prefix='konstruct-review-'))
     try:
         prefix = project.root.resolve().relative_to(top)
-        snapshot.write_tree(top, ref, prefix, tree / 'commit')
+        written: dict[str, bytes] = {}
+        # The project's own settings first, which say where the rest of what is read lies.
+        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=_SETTINGS.__contains__)
         there = dbt.read_project(tree / 'commit' / prefix)
         if there is None:
             return set()
+        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=_needed(there, paths))
         return disabled(there, paths, target=dbt.target_name(there, target), vars=given)
     finally:
         shutil.rmtree(tree, ignore_errors=True)
+
+
+_SETTINGS = frozenset(
+    {'dbt_project.yml', 'packages.yml', 'dependencies.yml', 'package-lock.yml', 'profiles.yml'}
+)
+"""The files at a dbt project's root that say how it is read: its settings, packages and profile."""
+
+
+def _needed(project: DbtProject, paths: list[str]) -> Callable[[str], bool]:
+    """Whether a file of ``project`` (a path from its root) is one that tells whether dbt disables
+    the models and snapshots of ``paths``: those files themselves, the project's settings, the
+    YAML of its paths, its macros and those of the packages installed in it, with their settings.
+    Nothing else, such as a seed or a folder of data, is read."""
+    root = project.root.resolve()
+    folders = {
+        kind: [b.resolve().relative_to(root).as_posix() for b in bases if b.resolve().is_relative_to(root)]
+        for kind, bases in project.paths.items()
+    }
+
+    def inside(name: str, kind: str | None = None) -> bool:
+        return any(
+            f == '.' or name.startswith(f + '/')
+            for k, listed in folders.items()
+            if kind is None or k == kind
+            for f in listed
+        )
+
+    wanted = set(paths) | _SETTINGS
+
+    def needed(name: str) -> bool:
+        if name in wanted:
+            return True
+        if name.startswith('dbt_packages/'):
+            # A package's settings and macros, as the renderer reads an installed package's.
+            parts = name.split('/')
+            return (len(parts) == 3 and parts[2] == 'dbt_project.yml') or (
+                len(parts) > 3 and parts[2] == 'macros' and name.endswith('.sql')
+            )
+        if name.endswith(('.yml', '.yaml')):
+            return inside(name)
+        return name.endswith('.sql') and inside(name, 'macro')
+
+    return needed
 
 
 _NOT_READ = 'no model or snapshot was read from it'

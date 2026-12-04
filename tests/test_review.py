@@ -1357,6 +1357,45 @@ def test_a_changed_model_dbt_disables_is_not_counted_as_not_read(
     assert result.quiet is not bool(sides)
 
 
+def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Telling whether dbt disables a changed model at a commit reads the project's settings, YAML,
+    macros and the model, never its seeds or a folder of data, which may be large: of a seed in the
+    working tree only the header is read."""
+    from konstruct.analysis.review import _disabled_at
+    from konstruct.engine import snapshot
+    from konstruct.inputs import dbt
+    from konstruct.inputs.dbt_commit import project_files
+
+    rows = ''.join(f'{n},{n % 7},paid,{n},2026-01-01\n' for n in range(100_000))
+    shop = {
+        'seeds/raw_orders.csv': ORDERS.splitlines(keepends=True)[0] + rows,
+        'data/export.csv': 'a,b\n' + rows,
+        'models/customers.sql': READABLE,
+        'models/retired.sql': 'select 3 as n\n',
+        'models/retired.yml': 'models:\n  - name: retired\n    config: {enabled: "{{ is_off() }}"}\n',
+        'macros/off.sql': '{% macro is_off() %}false{% endmacro %}\n',
+    }
+    project = _shop(tmp_path / 'shop', shop, {'models/retired.sql': 'select 4 as n\n'})
+    blobs = {git(project.root, 'rev-parse', f'main:{p}').strip().encode() for p in shop}
+    read: list[bytes] = []
+    stream = snapshot._stream
+
+    def spied(command: list[str], wanted: list[bytes]) -> Any:
+        read.extend(wanted)
+        return stream(command, wanted)
+
+    monkeypatch.setattr(snapshot, '_stream', spied)
+    read_in = dbt.read_project(project.root)
+    assert read_in is not None
+    found = _disabled_at(read_in, project.root.resolve(), 'main', ['models/retired.sql'], project.graph)
+    assert found == {'models/retired.sql'}
+    seeds = {git(project.root, 'rev-parse', f'main:{p}').strip().encode() for p in shop if p.endswith('.csv')}
+    assert read and blobs & set(read) and not seeds & set(read)
+    assert project_files(read_in, list)['seeds/raw_orders.csv'] == 'id,customer_id,status,amount,order_date'
+
+
 def test_a_changed_file_whose_name_git_quotes_is_reviewed(tmp_path: Path) -> None:
     """git quotes a path with a byte outside ASCII unless told not to: a changed model whose file
     is named so, committed or not yet tracked, is compared all the same."""
