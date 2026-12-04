@@ -4293,6 +4293,10 @@ CASE_JOINED: dict[str, tuple[str, bool]] = {
     'lists that overlap': ('c.id = o.customer_id and [o.ltv] && [30, 40]', False),
     # Every row of cust_ltv but the customer's own, where its ltv is over 25: each customer twice.
     'a case holding and': ('case when c.id = o.customer_id and o.ltv > 25 then 0 else 1 end = 1', True),
+    # An OR outside brackets binds less tightly than the AND: the key is no longer the ON's own.
+    'an or after the and': ("c.id = o.customer_id and o.ltv > 25 or c.region = 'south'", True),
+    # A string holding ': ', which is no label, beside an OR that joins every row.
+    'a colon in a string': ("'tier: x' = 'tier: x' or c.id = o.customer_id", True),
 }
 
 
@@ -4367,6 +4371,22 @@ def test_the_on_of_a_join_is_read_in_the_dialect_it_is_printed_in(dialect: str) 
     assert _condition_key(f'LEFT JOIN ON: {plain}') == _condition_key(f'LEFT JOIN ON: {other} AND {turned}')
     cased = on(f'case when c.id = o.customer_id and {filtered} then 0 else 1 end = 1')
     assert _conjuncts(cased) == (cased,) and _pairs(cased) == []
+
+
+def test_an_on_holding_a_colon_or_an_or_sets_only_what_it_sets_equal() -> None:
+    """The text of an ON is read whole: a ``': '`` in a string is no label. An OR outside brackets
+    makes the whole ON one condition, ``a AND b OR c`` being ``(a AND b) OR c``, which sets nothing
+    equal: DuckDB returns 5 rows from 3 for such a left join."""
+    from konstruct.analysis.review import _collated_on, _conjuncts, _pairs
+
+    assert _pairs("a.id = b.cid AND b.t = 'tier: x'") == [['a.id', 'b.cid'], ['b.t', "'tier: x'"]]
+    assert _pairs("b.t = 'tier: x' OR a.id = b.cid") == []
+    assert _pairs('a.id = b.cid AND b.v BETWEEN 0 AND 25 OR TRUE') == []
+    assert _pairs("a.id = b.cid AND b.k = {'k': 1}") == [['a.id', 'b.cid'], ['b.k', "{'k': 1}"]]
+    assert _conjuncts("LEFT JOIN ON: a.id = b.cid AND b.t = 'p: q'") == ('a.id = b.cid', "b.t = 'p: q'")
+    assert _collated_on(
+        {0: {"LEFT JOIN ON: a.code COLLATE NOCASE = b.code AND b.t = 'p: q'"}}, ['LEFT JOIN ON: x']
+    )
 
 
 PLAIN_GROUPS = "select id, active, w from {{ ref('raw_groups') }}"
