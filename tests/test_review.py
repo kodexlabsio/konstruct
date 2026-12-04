@@ -801,6 +801,19 @@ def test_with_no_declared_number_the_first_line_names_the_likeliest_changes() ->
     assert unlikely.title() == '3 numbers computed in the SQL may change meaning (check each)'
     alone = Review('main', 'working tree', unchecked=review.unchecked, command='c')
     assert alone.title() == '1 number Konstruct proposed could not be compared' and not alone.quiet
+    # A number set aside for a model that could not be read is said for what it is, whichever its kind.
+    set_aside = [
+        'revenue (fct) is computed from c0 at the head, which could not be read, so it was not checked'
+    ]
+    past = '1 number computed past a model that could not be read was not fully checked'
+    unread = Review('main', 'working tree', unchecked=set_aside, unread_unchecked=1, command='c')
+    assert unread.title() == past[:1].upper() + past[1:] and not unread.quiet
+    assert unread.summary() == f'No business number changes meaning; {past}.'
+    declared = MeaningChange('revenue', 'changed', ['formula'], term=True, headline='is now b', plain=['b'])
+    headed = Review(
+        'main', 'working tree', changes=[declared], unchecked=set_aside, unread_unchecked=1, command='c'
+    )
+    assert headed.title() == f'revenue is now b; {past}', headed.title()
     assert Review('main', 'working tree', command='c').title() == 'No business number changes meaning'
 
 
@@ -2148,7 +2161,81 @@ def test_a_new_formula_is_said_past_a_model_unread_on_the_way_of_its_rows_alone(
     assert [r['relation'] for r in result.unreadable] == ['c0'], result.unreadable
     found = {c.name: c for c in result.changes}
     assert list(found) == ['revenue (top)'] and found['revenue (top)'].fields == ['formula'], found
-    assert result.unchecked == [], result.unchecked
+    assert result.unchecked == [
+        'the rows of revenue (top) come through c0 at the head, which could not be read, so they were '
+        'not checked'
+    ], result.unchecked
+
+
+CUSTOMER_REGIONS = 'id,region\n1,n\n2,n\n3,s\n'
+
+
+def test_the_rows_of_a_number_said_for_its_formula_are_not_said_past_a_model_unread(tmp_path: Path) -> None:
+    """A number said for its new formula past a model unread at one side says nothing of its rows
+    as they are composed at that side, only that they were not checked, and the models on their
+    way whose filters the change alters are still listed for their rows."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'seeds/raw_customers.csv': CUSTOMER_REGIONS,
+        'models/c0.sql': "select * from {{ ref('raw_customers') }}\n",
+        'models/vip.sql': "select id from {{ ref('c0') }} where region = 'n'\n",
+        'models/top.sql': "select sum(o.amount) as revenue from {{ ref('raw_orders') }} o\n"
+        "where o.customer_id in (select id from {{ ref('vip') }})\n",
+    }
+    change = {
+        'models/c0.sql': "select * from {{ ref('raw_customers') }} where (\n",
+        'models/vip.sql': "select id from {{ ref('c0') }} where region = 's'\n",
+        'models/top.sql': files['models/top.sql'].replace('sum(o.amount)', 'sum(o.amount * 2)'),
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    found = {c.name: c for c in result.changes}
+    assert list(found) == ['revenue (top)'], found
+    revenue = found['revenue (top)']
+    assert revenue.fields == ['formula'] and not revenue.rows_removed and not revenue.rows_added, revenue
+    said = [*revenue.english, *revenue.plain]
+    assert not any('c0' in s or 'region' in s for s in said), said
+    assert any(
+        u.startswith('the rows of revenue (top) come through c0 at the head') for u in result.unchecked
+    ), result.unchecked
+    assert [r['relation'] for r in result.rows] == ['vip'], result.rows
+
+
+def test_a_formula_composed_only_part_way_at_one_side_is_not_compared(tmp_path: Path) -> None:
+    """A model unread at the head under a ``select *`` leaves the formulas of the numbers computed
+    past it composed only as far as the model that reads it: compared with the base's, composed to
+    source, they read as new formulas when nothing moved. Each is named as not checked instead."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/c0.sql': "select * from {{ ref('raw_orders') }}\n",
+        'models/mid.sql': "select * from {{ ref('c0') }} where status = 'paid'\n",
+        'models/fct.sql': "select count(*) as order_count, sum(amount) as revenue from {{ ref('mid') }}\n",
+    }
+    result = _shop(tmp_path / 'shop', files, {'models/c0.sql': files['models/c0.sql'] + 'where (\n'}).review(
+        'main'
+    )
+    assert [c.name for c in result.changes] == [], [(c.name, c.fields) for c in result.changes]
+    assert sorted(u.partition(' is computed')[0] for u in result.unchecked) == [
+        'order count (fct)',
+        'revenue (fct)',
+    ], result.unchecked
+
+
+def test_every_number_computed_from_a_model_unread_at_one_side_is_named_not_checked(tmp_path: Path) -> None:
+    """A number that reads alike at both sides though a model on its way could not be read at one
+    (a count of rows, ``COUNT(*)`` at both) is not compared either, and is named so."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/c0.sql': "select * from {{ ref('raw_orders') }}\n",
+        'models/fct.sql': "select count(*) as order_count, sum(amount) as revenue from {{ ref('c0') }}\n",
+    }
+    result = _shop(tmp_path / 'shop', files, {'models/c0.sql': files['models/c0.sql'] + 'where (\n'}).review(
+        'main'
+    )
+    assert [c.name for c in result.changes] == [], [(c.name, c.fields) for c in result.changes]
+    assert sorted(u.partition(' is computed')[0] for u in result.unchecked) == [
+        'order count (fct)',
+        'revenue (fct)',
+    ], result.unchecked
 
 
 def test_an_entity_counted_by_its_key_spelt_another_way_is_the_same_count() -> None:
