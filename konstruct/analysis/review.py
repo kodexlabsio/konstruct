@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.verify import Engine
     from konstruct.core.sql import StatementLineage
     from konstruct.inputs.dbt import DbtProject
+    from konstruct.inputs.dialect import Rendering
     from konstruct.inputs.packages import Package
     from konstruct.semantics.ontology import Ontology
     from konstruct.semantics.world_facts import WorldChange
@@ -2536,6 +2537,7 @@ def _unread_files(
     from konstruct.analysis.diff import _configured, _trusted, file_at, run_git
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import _snapshots
+    from konstruct.inputs.dialect import Rendering
 
     here = root.resolve()
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
@@ -2607,6 +2609,7 @@ def _unread_files(
     target = settings.dbt_target if settings is not None else None
     given = {**(settings.dbt_vars if settings is not None else {}), **dbt.built_vars(graph)}
     trusted = _trusted(settings)
+    rendering = Rendering(graph.meta, root)
     for project in {id(c[3]): c[3] for c in candidates if c[3] is not None}.values():
         own = [
             (here / c[0]).relative_to(project.root.resolve()).as_posix()
@@ -2616,7 +2619,8 @@ def _unread_files(
         at = project.root.resolve().relative_to(here)
         read['base'] |= {(at / p).as_posix() for p in _read_at(project, top, base, own, trusted)}
         read['head'] |= {
-            (at / p).as_posix() for p in _disabled_at(project, top, head, own, target, given, trusted)
+            (at / p).as_posix()
+            for p in _disabled_at(project, top, head, own, target, given, rendering, trusted)
         }
     found = []
     for relative, status, reason, _, package, kind, path in candidates:
@@ -2655,20 +2659,21 @@ def _disabled_at(
     paths: list[str],
     target: str | None,
     given: Mapping[str, Any],
+    rendering: Rendering,
     trusted: bool,
 ) -> set[str]:
     """The files among ``paths`` (from the project's root) that hold only models or snapshots dbt
     disables at the commit ``ref``, or in the working tree with None, read as the build reads them:
-    for the ``target`` configured, the adapter of that side's profile and with the vars it was
-    ``given``, with the macros of its macro paths elsewhere in the folder built, and the files
+    for the ``target`` configured, the adapter the build rendered for (``rendering``: that of
+    the side's profile, else the dialect given or the repository's adapter) and with the vars it
+    was ``given``, with the macros of its macro paths elsewhere in the folder built, and the files
     outside the project (a macro path above the folder built, a link out of it) only once it is
     ``trusted``."""
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import disabled, project_at, write_macro_paths
-    from konstruct.inputs.dialect import profile_type, render_adapter
 
     def read(side: DbtProject) -> set[str]:
-        adapter = render_adapter(profile_type(side, target))
+        adapter = rendering.adapter(side, target)
         keep = dbt.kept_files(side, trusted)
         return disabled(side, paths, keep, target=dbt.target_name(side, target), vars=given, adapter=adapter)
 

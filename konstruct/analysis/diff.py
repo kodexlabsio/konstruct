@@ -36,6 +36,7 @@ from konstruct.analysis.verify import defining_sql_file
 from konstruct.core.graph import RELATION_KINDS, Graph, Node
 from konstruct.engine.snapshot import LFS_POINTER, filtered
 from konstruct.inputs import airflow, dbt
+from konstruct.inputs.dialect import Rendering
 from konstruct.semantics.definitions import FILE_NAMES as DEFINITION_FILES
 
 # The SQL parser and Jinja are imported where versions are compared, not here: the hook and the
@@ -999,6 +1000,8 @@ class Context:
         found = _configured(root)
         self.target = found.dbt_target if found is not None else None
         self.vars = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
+        self.rendering = Rendering(graph.meta, root)
+        """The adapter each project without a compiled manifest is rendered for, as the build did."""
         self.dbt: list[tuple[dbt.DbtProject, dict[str, Any] | None]] = []
         """Each dbt project, with dbt's manifest of it, or None where its models are read from its
         files."""
@@ -1029,7 +1032,6 @@ class Context:
 
     def _files_manifest(self, project: dbt.DbtProject) -> dict[str, Any]:
         from konstruct.inputs.dbt_commit import files_manifest
-        from konstruct.inputs.dialect import profile_type, render_adapter
 
         return files_manifest(
             project,
@@ -1037,7 +1039,7 @@ class Context:
             target=dbt.target_name(project, self.target),
             packages=self.packages.get(project.root.resolve()),
             vars=self.vars,
-            adapter=render_adapter(profile_type(project, self.target)),
+            adapter=self.rendering.adapter(project, self.target),
         )
 
     def _read(

@@ -974,7 +974,11 @@ def cmd_diff(args: argparse.Namespace, console: Console) -> int:
     from konstruct.analysis.diff import DiffError
 
     # Changed inputs are what diff is about: it reads the current SQL itself, so no stale warning.
-    project = _ready(_project(args), args, console, warn_stale=False)
+    project = _project(args)
+    if args.dialect:
+        # Both sides are read in the dialect the graph is built in.
+        _rebuild(project, console, dialect=args.dialect)
+    project = _ready(project, args, console, warn_stale=False)
     try:
         with console.progress(f'Comparing with {args.base or "the merge base with main"}'):
             result = project.diff(base=args.base, head=args.head)
@@ -1022,17 +1026,16 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
             return 2
     # Each side's meaning is built from its own files, so changed inputs since the build do not matter.
     project = _project(args)
-    if args.vars or ((args.no_dbt or args.no_warehouse) and not project.has_graph()):
-        # Both sides are read with the vars the graph is built with.
-        if not project.has_graph():
-            console.info(f'no graph yet; building {project.path}')
-        with console.progress(f'Building {project.path}'):
-            project.build(
-                update=True,
-                vars=args.vars,
-                run_dbt=False if args.no_dbt else None,
-                warehouses=not args.no_warehouse,
-            )
+    if args.vars or args.dialect or ((args.no_dbt or args.no_warehouse) and not project.has_graph()):
+        # Both sides are read with the vars and in the dialect the graph is built with.
+        _rebuild(
+            project,
+            console,
+            vars=args.vars,
+            dialect=args.dialect,
+            run_dbt=False if args.no_dbt else None,
+            warehouses=not args.no_warehouse,
+        )
     project = _ready(project, args, console, warn_stale=False)
     try:
         with console.progress(f'Comparing the meaning with {args.base or "the merge base with main"}'):
@@ -1042,6 +1045,14 @@ def cmd_review(args: argparse.Namespace, console: Console) -> int:
         return 1
     _reviewed(console, result, args)
     return 0
+
+
+def _rebuild(project: Project, console: Console, **options: Any) -> None:
+    """Build the graph again, as a comparison reads both sides with what it is built with."""
+    if not project.has_graph():
+        console.info(f'no graph yet; building {project.path}')
+    with console.progress(f'Building {project.path}'):
+        project.build(update=True, **options)
 
 
 def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
@@ -1109,6 +1120,7 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
                     packages=not args.no_packages,
                     config=config,
                     vars=args.vars,
+                    dialect=args.dialect,
                 )
             with console.progress(f'Comparing the meaning with {fetched.base[:7]}'):
                 result = review(
@@ -1125,6 +1137,16 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
         console.error(str(error))
         return 1
     return 0
+
+
+def _dialect_option(parser: argparse.ArgumentParser, more: str = '') -> None:
+    """``--dialect``, which means the same to each command that builds the graph."""
+    parser.add_argument(
+        '--dialect',
+        help='SQL dialect for sqlglot, and the dbt adapter models are rendered for where no profile names '
+        'one (default: the dbt adapter, then the warehouse, then the dbt profile, then the adapter the '
+        f"repository's files name){more}",
+    )
 
 
 def _comment_options(parser: argparse.ArgumentParser | argparse._ArgumentGroup, effect: bool = False) -> None:
@@ -1877,10 +1899,7 @@ def parser() -> argparse.ArgumentParser:
         help='do not fetch the dbt packages a project without dbt_packages/ names (fetched for a '
         'repository, and where [dbt] fetch_packages asks)',
     )
-    build.add_argument(
-        '--dialect',
-        help='SQL dialect for sqlglot (default: the dbt adapter, then the warehouse, then the dbt profile)',
-    )
+    _dialect_option(build)
     _vars_option(build, 'the build')
     build.add_argument('--strict', action='store_true', help='exit with status 1 if there are warnings')
     build.add_argument('--json', action='store_true', help='print a JSON summary instead of text')
@@ -2217,6 +2236,7 @@ def parser() -> argparse.ArgumentParser:
         help='commit or date (2026-10-01) to compare with (default: the merge base with main)',
     )
     diff.add_argument('--head', metavar='REF', help='commit or date to compare (default: the working tree)')
+    _dialect_option(diff, ', which builds the graph again')
     diff.add_argument(
         '--format',
         choices=['text', 'markdown', 'json', 'selector'],
@@ -2287,6 +2307,7 @@ def parser() -> argparse.ArgumentParser:
         help='with a pull request: do not fetch the dbt packages its project names',
     )
     _vars_option(reviewing, 'the build and both sides of the change')
+    _dialect_option(reviewing, ': the build and both sides of the change are read in it')
     reviewing.add_argument(
         '--no-dbt', action='store_true', help='never run dbt when building the graph for the review'
     )

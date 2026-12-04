@@ -35,6 +35,7 @@ from konstruct.analysis.review import (
     prose,
 )
 from konstruct.analysis.seeds import inside, read_seed, seed_data
+from konstruct.inputs.dialect import Rendering
 from konstruct.interfaces.cli import main
 from konstruct.plugins.api import Finding
 from tests.test_golden import check, normalise
@@ -1837,7 +1838,10 @@ def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     monkeypatch.setattr(snapshot, '_stream', spied)
     read_in = dbt.read_project(project.root)
     assert read_in is not None
-    found = _disabled_at(read_in, project.root.resolve(), 'main', ['models/retired.sql'], None, {}, False)
+    rendering = Rendering({}, project.root)
+    found = _disabled_at(
+        read_in, project.root.resolve(), 'main', ['models/retired.sql'], None, {}, rendering, False
+    )
     assert found == {'models/retired.sql'}
     seeds = {git(project.root, 'rev-parse', f'main:{p}').strip().encode() for p in shop if p.endswith('.csv')}
     assert read and blobs & set(read) and not seeds & set(read)
