@@ -28,9 +28,10 @@ more, in this order:
   join or filter on it, as REPORT.md's Most used columns counts it, when it is not the column the
   reach names; never a column with no name, nor one only what reads it names on a relation SQL
   builds, which the reach does not start from either;
-* ``gap``: the columns of models and built tables the lineage could not follow, as the SQL that
-  builds them could not be analysed or selects * from relations whose columns are unknown; none
-  for a literal, a constant, ``COUNT(*)`` or a column only dbt's YAML documents.
+* ``gap``: the models and built tables whose SQL could not be analysed or selects * from
+  relations whose columns are unknown, with how many of their columns that leaves with no
+  upstream column, and whether the project's dbt packages are not installed; none for a literal,
+  a constant, ``COUNT(*)`` or a column only dbt's YAML documents.
 
 Each kind but ``conflict`` gives at most one finding. A finding that cannot be made (a file an
 earlier run wrote that this Konstruct cannot read) is left out with a note, never raised. After
@@ -110,8 +111,8 @@ class TopFindings:
     notes: list[str] = field(default_factory=list)
     """What could not be read, such as a ``conflict_data.json`` written by a newer Konstruct."""
     next: Finding | None = None
-    """The one command to run next, after the findings: opening graph.html, when the build wrote
-    one beside the graph and the graph holds a relation."""
+    """The one command to run next, after the findings: opening graph.html, when one is beside the
+    graph (a build removes one it did not write first) and the graph holds a relation."""
     conflicts: bool = True
     """Whether conflicts were looked for: ``Project.build()`` leaves them out of REPORT.md's
     findings, as looking compares every pair of candidate columns."""
