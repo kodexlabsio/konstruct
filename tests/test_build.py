@@ -772,11 +772,23 @@ def test_an_override_of_source_konstruct_cannot_follow_resolves_as_dbt_s_own(tmp
     ) in graph.warnings
 
 
-def test_macro_paths_may_lead_elsewhere_in_the_repository_but_never_out_of_it(tmp_path: Path) -> None:
-    """A project in a folder of a repository may read macros from another folder of the same
-    repository (``../../dbt_macros``), as monorepos of dbt projects do; a path that leads out of
-    the repository, named or through a link, is still not read, and nor is a macro file that is a
-    link out of it while the project is untrusted."""
+def _labelled_shop(root: Path, macro_paths: str) -> Path:
+    """:func:`small_shop` with ``macro-paths`` as given, and models that call the macros ``label``
+    and ``secret``."""
+    root.mkdir(parents=True, exist_ok=True)
+    small_shop(root)
+    (root / 'dbt_project.yml').write_text(f'name: shop\nprofile: shop\nmacro-paths: {macro_paths}\n')
+    source = "{{ source('ecom', 'raw_customers') }}"
+    (root / 'models' / 'labelled.sql').write_text(f"select {{{{ label('name') }}}} from {source}\n")
+    (root / 'models' / 'told.sql').write_text(f"select {{{{ secret('name') }}}} from {source}\n")
+    return root
+
+
+def test_macro_paths_may_lead_elsewhere_in_the_built_repository_but_never_out_of_it(tmp_path: Path) -> None:
+    """A project in a folder of the repository a build reads (a clone, as a build from GitHub has)
+    may read macros from another folder of it (``../../dbt_macros``), as monorepos of dbt
+    projects do; a path that leads out of the repository, named or through a link, is still not
+    read, and nor is a macro file that is a link out of it, which is not watched either."""
     from konstruct.inputs import dbt
 
     repository = tmp_path / 'repository'
@@ -788,18 +800,12 @@ def test_macro_paths_may_lead_elsewhere_in_the_repository_but_never_out_of_it(tm
     (outside / 'secret.sql').write_text('{% macro secret(c) %}{{ c }} as secret{% endmacro %}')
     (repository / 'dbt_macros' / 'linked.sql').symlink_to(outside / 'secret.sql')
     (repository / 'escape').symlink_to(outside, target_is_directory=True)
-    root = repository / 'projects' / 'shop'
-    root.mkdir(parents=True)
-    small_shop(root)
-    (root / 'dbt_project.yml').write_text(
-        "name: shop\nprofile: shop\nmacro-paths: [macros, '../../dbt_macros', '../../../outside', '../../escape']\n"
+    root = _labelled_shop(
+        repository / 'projects' / 'shop', "[macros, '../../dbt_macros', '../../../outside', '../../escape']"
     )
-    source = "{{ source('ecom', 'raw_customers') }}"
-    (root / 'models' / 'labelled.sql').write_text(f"select {{{{ label('name') }}}} from {source}\n")
-    (root / 'models' / 'told.sql').write_text(f"select {{{{ secret('name') }}}} from {source}\n")
-    project = dbt.read_project(root, root)
+    project = dbt.read_project(root, repository)
     assert project is not None and project.macro_paths == [root / 'macros', root / '../../dbt_macros']
-    config = load_config(root)
+    config = load_config(repository)
     config.run_dbt = False
     graph = build(config).graph
     assert [c.name for c in graph.columns_of('model.shop.labelled')] == ['label']
@@ -809,8 +815,37 @@ def test_macro_paths_may_lead_elsewhere_in_the_repository_but_never_out_of_it(tm
             f'dbt: shop: macro-paths names {entry}, outside the project, so it is not read' in graph.warnings
         )
     watched = [f['path'] for f in graph.meta['watched_files']]
-    assert '../../dbt_macros/label.sql' in watched
-    assert not [p for p in watched if 'outside' in p or 'secret' in p], watched
+    assert 'dbt_macros/label.sql' in watched
+    assert not [p for p in watched if 'outside' in p or 'secret' in p or 'linked' in p], watched
+
+
+@pytest.mark.parametrize('trusted', [False, True])
+def test_only_a_trusted_project_reads_macro_paths_above_the_folder_built(
+    tmp_path: Path, trusted: bool
+) -> None:
+    """A project with no repository of its own, inside a folder that is one (a home folder kept in
+    git), does not read macros above the folder the build was asked to read until it is trusted:
+    nothing about the files there reaches graph.json, and the build says what it left out."""
+    home = tmp_path / 'home'
+    (home / '.git').mkdir(parents=True)
+    (home / 'private' / 'macros').mkdir(parents=True)
+    (home / 'private' / 'macros' / 'secret.sql').write_text(
+        '{% macro secret(c) %}{{ c }} as secret{% endmacro %}'
+    )
+    (home / 'private' / 'notes.txt').write_text('not for the graph\n')
+    root = _labelled_shop(home / 'Downloads' / 'stranger', "[macros, '../../private/macros']")
+    config = load_config(root, trusted=trusted)
+    config.run_dbt = False
+    graph = build(config).graph
+    text = (root / 'konstruct-out' / 'graph.json').read_text()
+    assert ('secret' in {c.name for c in graph.columns_of('model.shop.told')}) is trusted
+    assert ('secret.sql' in text) is trusted
+    assert 'notes.txt' not in text
+    warning = (
+        'dbt: shop: macro-paths names ../../private/macros, above the folder Konstruct builds, so it is '
+        'read only once the project is trusted'
+    )
+    assert (warning in graph.warnings) is not trusted
 
 
 def test_a_macro_file_of_many_tags_that_never_end_is_read_in_linear_time(tmp_path: Path) -> None:

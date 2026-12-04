@@ -317,7 +317,7 @@ class Builder:
 
     # Shared helpers
 
-    def watch(self, *paths: Path, found: Found | None = None, repository: Path | None = None) -> None:
+    def watch(self, *paths: Path, found: Found | None = None) -> None:
         """Note inputs the build is about to read, files or directories, and each file in them as
         it is now. Called just before a path is read, so a change after that (an editor saving
         the file while the build runs, or a file caught half-written) is one the graph does not
@@ -335,18 +335,18 @@ class Builder:
         While the project is untrusted, a path that leads outside it (through a symbolic link, or
         named outright) is not watched: walking it would record the names, sizes and times of
         files elsewhere on the machine in graph.json. A trusted project watches the files outside
-        it that it reads, such as a package installed as a link. ``repository`` is the top of the
-        repository the paths are read from, where they may lead outside the project (a dbt
-        project's macro paths): one in it is watched."""
+        it that it reads, such as a package installed as a link. Nor, in a folder that is watched,
+        is a file that is a link leading outside the project."""
         root = None if self.config.trusted else self.config.root.resolve()
         for path in paths:
-            if root is not None and not within(path, root) and not (repository and within(path, repository)):
+            if root is not None and not within(path, root):
                 continue
             if path.is_dir():
                 name = self.rel_path(path)
                 self.watched.add(name)
                 for relative, found_file in files_under(path):
-                    self._seen(str(Path(name) / relative), found_file)
+                    if root is None or within(path / relative, root):
+                        self._seen(str(Path(name) / relative), found_file)
                 continue
             self.watch_read(path, identity(path))
             folder = path.parent
@@ -963,7 +963,16 @@ class Builder:
             self.watch_read(project.root / 'dbt_project.yml', project.found)
             for warning in project.warnings:
                 self.graph.warn(warning)
-            self.watch(*project.source_paths, repository=project.repository_root)
+            if project.above and self.config.trusted:
+                project.read_above()
+            for above in project.above:
+                self.graph.warn(
+                    f'dbt: {project.name}: macro-paths names {above}, above the folder Konstruct '
+                    'builds, so it is read only once the project is trusted'
+                )
+            if project.above:
+                self.untrusted.append(f'the macro paths above the build in {project.name}')
+            self.watch(*project.source_paths)
             self.watch(*repository_profiles(self.config, [project]))
             packages = project.root / 'dbt_packages'
             if packages.is_dir():
