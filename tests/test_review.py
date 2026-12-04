@@ -1417,21 +1417,18 @@ OFF_IN_PROJECT = "name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\n
 
 
 @pytest.mark.parametrize(
-    ('files', 'before', 'after', 'sides'),
+    ('files', 'before', 'after'),
     [
-        ({}, OFF, OFF.replace('3', '4'), []),
-        ({}, OFF_BY_TARGET, OFF_BY_TARGET.replace('3', '4'), []),
-        ({'dbt_project.yml': OFF_IN_PROJECT}, 'select 3 as n\n', 'select 4 as n\n', []),
-        # A change that disables a model: it was one at the base, and nothing of it was compared.
-        ({}, 'select 3 as n\n', OFF, ['base']),
+        ({}, OFF, OFF.replace('3', '4')),
+        ({}, OFF_BY_TARGET, OFF_BY_TARGET.replace('3', '4')),
+        ({'dbt_project.yml': OFF_IN_PROJECT}, 'select 3 as n\n', 'select 4 as n\n'),
     ],
 )
 def test_a_changed_model_dbt_disables_is_not_counted_as_not_read(
-    tmp_path: Path, files: dict[str, str], before: str, after: str, sides: list[str]
+    tmp_path: Path, files: dict[str, str], before: str, after: str
 ) -> None:
     """A changed model that dbt disables at both sides, by its ``config()`` (as the target reads it)
-    or by dbt_project.yml, is no model to read, so it does not keep the review from being quiet; one
-    the change disables is named as not read at the side where dbt builds it."""
+    or by dbt_project.yml, is no model to read, so it does not keep the review from being quiet."""
     shop = {
         'seeds/raw_orders.csv': ORDERS,
         'models/customers.sql': READABLE,
@@ -1439,8 +1436,36 @@ def test_a_changed_model_dbt_disables_is_not_counted_as_not_read(
         'models/retired.sql': before,
     }
     result = _shop(tmp_path / 'shop', shop, {'models/retired.sql': after}).review('main')
-    assert [u['side'] for u in result.unreadable] == ([' and '.join(sides)] if sides else [])
-    assert result.quiet is not bool(sides)
+    assert result.unreadable == []
+    assert result.quiet
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'models/top.sql': OFF},
+        {
+            'models/top.sql': 'select 4 as n\n',
+            'models/top.yml': 'version: 2\nmodels:\n  - name: top\n    config: {enabled: false}\n',
+        },
+        {
+            'models/top.sql': 'select 4 as n\n',
+            'dbt_project.yml': OFF_IN_PROJECT.replace('retired', 'top'),
+        },
+    ],
+)
+def test_a_model_the_change_disables_is_not_named_as_not_read(tmp_path: Path, change: dict[str, str]) -> None:
+    """A model the change disables, by its ``config()``, its YAML or dbt_project.yml, was read at the
+    base, where dbt builds it, and is no model at the head: it is not named as not read at either."""
+    shop = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/top.sql': 'select 3 as n\n',
+    }
+    result = _shop(tmp_path / 'shop', shop, change).review('main')
+    assert result.unreadable == []
+    assert result.quiet
+    assert 'no business number changes meaning' in result.markdown().lower()
 
 
 @pytest.mark.parametrize(
@@ -1496,26 +1521,27 @@ def test_a_model_disabled_by_the_vars_of_the_konstruct_toml_at_the_root_is_not_n
     assert result.quiet
 
 
-def test_a_model_dbt_builds_for_the_target_of_the_profile_in_dbt_profiles_dir_is_named(
+def test_a_model_dbt_disables_for_the_target_of_the_profile_in_dbt_profiles_dir_is_not_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whether dbt builds a changed model at a commit is read for the target of the profiles.yml
-    dbt reads first, the one in ``DBT_PROFILES_DIR``, as the commit holds it: a model built for
-    that target at the base and disabled by the change is named as not read at the base."""
+    dbt reads first, the one in ``DBT_PROFILES_DIR``, as the commit holds it: a model that target
+    disables at the head is no model to read there, though the project's own profile enables it."""
     monkeypatch.delenv('DBT_TARGET', raising=False)
     monkeypatch.setenv('DBT_PROFILES_DIR', 'ci')
     monkeypatch.setenv('HOME', str(tmp_path / 'home'))
-    gated = "{{ config(enabled=target.name == 'ci') }}\nselect 3 as n\n"
+    gated = "{{ config(enabled=target.name != 'ci') }}\nselect 3 as n\n"
     shop = {
         'seeds/raw_orders.csv': ORDERS,
         'models/customers.sql': READABLE,
         'ci/profiles.yml': 'shop:\n  target: ci\n  outputs:\n    ci: {type: duckdb, path: shop.duckdb}\n',
         'models/gated.sql': gated,
     }
-    change = {'models/gated.sql': gated.replace("'ci'", "'nightly'").replace('3', '4')}
-    result = _shop(tmp_path / 'shop', shop, change).review('main')
-    assert [(u['path'], u['side']) for u in result.unreadable] == [('models/gated.sql', 'base')]
-    assert not result.quiet
+    project = _shop(tmp_path / 'shop', shop, {'models/gated.sql': gated.replace('3', '4')})
+    assert not any(n.name == 'gated' for n in project.graph.relations())
+    result = project.review('main', head='HEAD')
+    assert result.unreadable == []
+    assert result.quiet
 
 
 def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
@@ -1589,18 +1615,17 @@ def test_each_snapshot_of_a_file_with_several_is_compared_on_its_own(tmp_path: P
 
 def test_each_snapshot_of_a_file_not_read_is_named_in_its_file(tmp_path: Path) -> None:
     """A file of the project's snapshots that no snapshot was read from names each of its
-    snapshots in it, so a file that holds several is not named twice alike."""
-    shop = {
-        'seeds/raw_orders.csv': ORDERS,
-        'models/customers.sql': READABLE,
-        'snapshots/snaps.sql': _snaps('status'),
-    }
-    change = {'snapshots/snaps.sql': _snaps('status').replace('config(', 'config(enabled=false, ')}
-    result = _shop(tmp_path / 'shop', shop, change).review('main')
+    snapshots in it, so a file that holds several is not named twice alike: here a file the graph
+    was built before."""
+    shop = {'seeds/raw_orders.csv': ORDERS, 'models/customers.sql': READABLE}
+    project = _shop(tmp_path / 'shop', shop, {'models/customers.sql': PAID_ONLY})
+    (project.root / 'snapshots').mkdir()
+    (project.root / 'snapshots' / 'snaps.sql').write_text(_snaps('status'))
+    result = project.review('main')
     lines = [line for line in result.markdown().splitlines() if line.startswith('- **Not checked:**')]
     assert lines == [
-        f'- **Not checked:** Konstruct could not read `{name}` in `snapshots/snaps.sql` at the base '
-        '(no model or snapshot was read from it), so its numbers were not checked.'
+        f'- **Not checked:** Konstruct could not read the new model `{name}` in `snapshots/snaps.sql` '
+        '(no model or snapshot was read from it), so the numbers it computes were not checked.'
         for name in ('paid', 'states')
     ]
 
