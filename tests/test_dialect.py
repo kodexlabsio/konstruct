@@ -1470,3 +1470,44 @@ def test_a_repository_without_a_dbt_project_reads_its_sql_in_the_adapters_dialec
     given = built(tmp_path, dialect='duckdb')
     assert given.meta['dialect_inferred'] == []
     assert not read_as_string(given, 'table.main.checks')
+
+
+# A file of the repository is untrusted: whatever it holds, it names no adapter or fails the build
+# with a clear error, never a traceback.
+
+UNREADABLE_TOML = {
+    'digits': 'x = ' + '1' * 5000 + '\n',
+    'arrays': 'x = ' + '[' * 200_000 + ']' * 200_000 + '\n',
+    'tables': 'x = ' + '{a = ' * 3000 + '1' + '}' * 3000 + '\n',
+    'syntax': 'x = [\n',
+}
+
+
+@pytest.mark.parametrize('name', ['pyproject.toml', 'Pipfile'])
+@pytest.mark.parametrize('kind', sorted(UNREADABLE_TOML))
+def test_a_toml_file_python_cannot_read_names_nothing(tmp_path: Path, name: str, kind: str) -> None:
+    """An integer longer than Python reads (``ValueError``) or arrays and tables nested deeper than
+    its stack (``RecursionError``), in a pull request's ``pyproject.toml`` or ``Pipfile``, name no
+    adapter, as a file that is not TOML names none."""
+    from konstruct.inputs.dialect import Choice, infer
+
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'tools').mkdir()
+    (root / 'tools' / name).write_text(UNREADABLE_TOML[kind])
+    (root / 'requirements.txt').write_text('dbt-bigquery\n')
+    assert infer(root).choice() == Choice('bigquery', 'repository', ('requirements.txt',))
+    assert meta(built(root)) == ('bigquery', 'repository', ['requirements.txt'])
+
+
+@pytest.mark.parametrize('kind', sorted(UNREADABLE_TOML))
+def test_a_projects_own_pyproject_python_cannot_read_is_a_clear_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    """The project's own ``pyproject.toml``, read for ``[tool.konstruct]``, fails the build with
+    the error an unreadable ``konstruct.toml`` gives, not a traceback."""
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'pyproject.toml').write_text(UNREADABLE_TOML[kind])
+    assert main(['--no-color', '-C', str(root), 'build']) == 1
+    error = capsys.readouterr().err
+    assert f'konstruct: error: cannot read {root / "pyproject.toml"}: ' in error
+    assert 'Traceback' not in error
