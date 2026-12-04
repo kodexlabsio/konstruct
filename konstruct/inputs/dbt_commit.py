@@ -214,6 +214,25 @@ def manifest_at(
         # A model in another folder is new to the commit's files, but not to dbt: today's macros.
         today = item.get('depends_on') or (gone.get(node_id) or {}).get('depends_on')
         item['depends_on'] = _depends_on(item['raw_code'], refs, today)
+    # A node whose file is today's keeps the dependencies dbt found, but where a call of its SQL
+    # names another node at the commit (a seed for a model, the project's own model for a package's)
+    # or none, the call's dependency follows the commit.
+    before = _Resolver(manifest.get('nodes') or {}, manifest.get('sources') or {}, own)
+    done = set(rewritten)
+    for node_id, item in nodes.items():
+        depends = item.get('depends_on')
+        if node_id in done or not isinstance(depends, dict) or not depends.get('nodes'):
+            continue
+        raw = str(item.get('raw_code') or '')
+        moved = {old: new for old, new in zip(before.named(raw), refs.named(raw), strict=True) if old != new}
+        following = [moved.get(n, n) for n in depends['nodes']]
+        now = [
+            n
+            for n in dict.fromkeys(following)
+            if n is not None and (n in nodes or n in sources or not _referable(n))
+        ]
+        if now != depends['nodes']:
+            item['depends_on'] = {**depends, 'nodes': now}
     result.unsure_enabled = sorted(enabled.unsure)
     for node_id in gone.keys() & nodes.keys():
         # The same model in another folder: still the model dbt configured today.
@@ -462,13 +481,11 @@ _ENABLED = (
 def _depends_on(raw: str, refs: _Resolver, today: Any) -> dict[str, Any]:
     """What a model's SQL refers to: the nodes its ``ref()`` calls and ``source()`` calls name, with
     the macros today's manifest says it calls."""
-    found = [
-        refs.ref(m[1], m[2], m[3] or m[4]) if m[2] else refs.ref(None, m[1], m[3] or m[4])
-        for m in _CALL_REF.finditer(raw)
-    ]
-    found += [refs.source(m[1], m[2]) for m in _CALL_SOURCE.finditer(raw)]
     macros = (today or {}).get('macros') if isinstance(today, dict) else None
-    return {'nodes': [n for n in dict.fromkeys(found) if n is not None], 'macros': list(macros or [])}
+    return {
+        'nodes': [n for n in dict.fromkeys(refs.named(raw)) if n is not None],
+        'macros': list(macros or []),
+    }
 
 
 class _Resolver:
@@ -498,6 +515,15 @@ class _Resolver:
             if source_id not in packaged:
                 self.sources[(str(item.get('source_name')), str(item.get('name')))] = source_id
 
+    def named(self, raw: str) -> list[str | None]:
+        """The node each ``ref()`` call of ``raw`` names, then the source each ``source()`` call
+        names, in the order they are written, None for one that names nothing here."""
+        found = [
+            self.ref(m[1], m[2], m[3] or m[4]) if m[2] else self.ref(None, m[1], m[3] or m[4])
+            for m in _CALL_REF.finditer(raw)
+        ]
+        return found + [self.source(m[1], m[2]) for m in _CALL_SOURCE.finditer(raw)]
+
     def ref(self, package: str | None, name: str, version: str | None = None) -> str | None:
         """The node ``ref()`` names: in ``package`` (the project, when none is given), else in the
         first package with a relation of that name, at the ``version`` asked for, or with none, the
@@ -519,6 +545,11 @@ class _Resolver:
 
     def source(self, source_name: str, name: str) -> str | None:
         return self.sources.get((source_name, name))
+
+
+def _referable(node_id: str) -> bool:
+    """Whether ``node_id`` is a relation or a source, which a ``ref()`` or ``source()`` names."""
+    return node_id.split('.', 1)[0] in (*_RELATIONS, 'source')
 
 
 def _version(value: Any) -> str:

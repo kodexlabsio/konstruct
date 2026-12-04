@@ -1046,6 +1046,56 @@ def test_a_model_reads_the_projects_own_source_before_a_packages_of_the_same_nam
     assert x['depends_on']['nodes'] == ['source.shop.ecom.a']
 
 
+READS_Y = "select * from {{ ref('y') }}\n"
+READS_DIM = "select * from {{ ref('dim') }}\n"
+
+
+@pytest.mark.parametrize(
+    ('files', 'today', 'listed', 'expected'),
+    [
+        # A model today, a seed at the commit.
+        (
+            {'seeds/y.csv': 'id\n1\n', 'models/z.sql': READS_Y},
+            {'model.shop.y': _model('y'), 'model.shop.z': _model('z', raw_code=READS_Y)},
+            ['model.shop.y'],
+            ['seed.shop.y'],
+        ),
+        # The project's own model, new at the commit, before an installed package's of its name.
+        (
+            {'models/dim.sql': 'select 1 as id\n', 'models/z.sql': READS_DIM},
+            {
+                'model.other.dim': _model('dim', package_name='other', unique_id='model.other.dim'),
+                'model.shop.z': _model('z', raw_code=READS_DIM),
+            },
+            ['model.other.dim'],
+            ['model.shop.dim'],
+        ),
+        # A source the commit's YAML no longer declares.
+        (
+            {
+                'models/sources.yml': ECOM.format(tables='      - name: b\n'),
+                'models/z.sql': "select * from {{ source('ecom', 'a') }}\n",
+            },
+            {'model.shop.z': _model('z', raw_code="select * from {{ source('ecom', 'a') }}")},
+            ['source.shop.ecom.a'],
+            [],
+        ),
+    ],
+)
+def test_a_model_the_commit_left_alone_depends_on_what_its_refs_name_at_the_commit(
+    tmp_path: Path, files: dict[str, str], today: dict[str, Any], listed: list[str], expected: list[str]
+) -> None:
+    """A model whose file is today's keeps the dependencies dbt found, but each ``ref()`` or
+    ``source()`` of its SQL that names another node at the commit, or none, follows the commit."""
+    project = _project(tmp_path, **files)
+    today = copy.deepcopy(today)
+    z = today['model.shop.z']
+    z['depends_on'] = {'nodes': listed, 'macros': ['macro.shop.cents']}
+    manifest = {'metadata': {'project_name': 'shop'}, 'nodes': today, 'sources': _reading_a()['sources']}
+    at = manifest_at(manifest, None, project).manifest
+    assert at['nodes']['model.shop.z']['depends_on'] == {'nodes': expected, 'macros': ['macro.shop.cents']}
+
+
 def test_a_model_moved_to_another_folder_keeps_the_macros_it_calls(tmp_path: Path) -> None:
     """A model the commit holds in another folder is the model dbt parsed today, so it keeps the
     macros today's manifest says it calls, with the dependencies its SQL at the commit names."""
