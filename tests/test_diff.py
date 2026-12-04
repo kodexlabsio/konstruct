@@ -766,3 +766,35 @@ def test_both_sides_of_a_diff_read_the_projects_dbt_vars(tmp_path: Path) -> None
     Project(root).build(run_dbt=False, warehouses=False)
     [change] = Project(root).diff(base='HEAD').relations
     assert [c.column for c in change.columns] == ['id']
+
+
+@pytest.mark.parametrize(('built', 'trusted'), [('shop', True), ('shop', False), ('.', False)])
+def test_each_side_of_a_diff_reads_the_macros_its_commit_holds_elsewhere_in_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built: str, trusted: bool
+) -> None:
+    """A model that calls a macro of a macro path beside its dbt project (``../shared``) is
+    rendered at a commit with that macro as the commit holds it, as the build reads it: always
+    where the path is in the folder built, and once the project is trusted where it is above it.
+    Only the column the change adds is then a change."""
+    if trusted:
+        monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    root = tmp_path / 'repo'
+    files = {
+        '.gitignore': 'target/\nkonstruct-out/\n',
+        'shop/dbt_project.yml': "name: shop\nmacro-paths: [macros, '../shared']\n",
+        'shop/models/orders.sql': 'select {{ measure() }} as id, 1 as n from t\n',
+        'shared/measure.sql': '{% macro measure() %}amount{% endmacro %}\n',
+    }
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    (root / 'shop/models/orders.sql').write_text('select {{ measure() }} as id, 1 as n, 2 as m from t\n')
+    git(root, 'commit', '-qam', 'change')
+    project = Project(root / built)
+    project.build(run_dbt=False, warehouses=False)
+    for head in (None, 'HEAD'):
+        [change] = project.diff(base='HEAD~1', head=head).relations
+        assert [c.column for c in change.columns] == ['m'], head
