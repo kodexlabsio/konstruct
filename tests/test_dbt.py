@@ -1434,19 +1434,78 @@ def test_a_model_s_jinja_is_read_as_jinja_s_lexer_reads_it(tmp_path: Path, jinja
     reads the template: comments, raw blocks, strings and brackets in one pass. Where the template
     or a hook does not close, dbt fails, and Konstruct keeps the model and names it rather than
     keeping it silently."""
+    assert _whether_dbt_enables(tmp_path, jinja) == expected
+
+
+def _whether_dbt_enables(root: Path, jinja: str) -> str:
+    """Whether Konstruct reads that dbt enables the model ``claims``, whose SQL starts with
+    ``jinja``, in a project read from its files: ``kept``, ``left out``, or ``unsure`` where it
+    keeps the model and names it in the warning."""
     from konstruct.inputs.dbt_commit import files_manifest
 
-    (tmp_path / 'models').mkdir()
-    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
-    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
-    (tmp_path / 'models' / 'claims.sql').write_text(jinja + 'select id from {{ ref("orders") }}')
-    project = dbt.read_project(tmp_path)
+    (root / 'models').mkdir()
+    (root / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (root / 'models' / 'orders.sql').write_text('select 1 as id')
+    (root / 'models' / 'claims.sql').write_text(jinja + 'select id from {{ ref("orders") }}')
+    project = dbt.read_project(root)
     assert project is not None
     kept: list[str] = []
     nodes = files_manifest(project, list, unsure=kept)['nodes']
     found = 'unsure' if kept == ['claims'] else 'kept' if 'model.shop.claims' in nodes else 'left out'
-    assert found == expected
     assert found != 'unsure' or 'model.shop.claims' in nodes
+    return found
+
+
+_DISABLES = '{{ config(enabled=false) }}'
+
+
+@pytest.mark.parametrize(
+    ('jinja', 'expected'),
+    [
+        # A set with a filter and no = opens a block that endset closes, whatever its strings and
+        # brackets hold. dbt keeps each of these four; Konstruct read the = and left them out.
+        pytest.param(
+            "{% set x | replace('=', '') %}a{% endset %}{% if false %}" + _DISABLES + '{% endif %}\n',
+            'unsure',
+            id='filter string with = (dbt keeps, was left out)',
+        ),
+        pytest.param(
+            '{% set x | default("a=b") %}a{% endset %}{% for i in [] %}' + _DISABLES + '{% endfor %}\n',
+            'unsure',
+            id='filter string with = in for (dbt keeps, was left out)',
+        ),
+        pytest.param(
+            '{% set x | truncate(length=3) %}abc{% endset %}{% if false %}' + _DISABLES + '{% endif %}\n',
+            'unsure',
+            id='filter keyword argument (dbt keeps, was left out)',
+        ),
+        pytest.param(
+            '{% set x | default(1 == 1) %}a{% endset %}{% if false %}' + _DISABLES + '{% endif %}\n',
+            'unsure',
+            id='filter comparison (dbt keeps, was left out)',
+        ),
+        # A set with = assigns and opens nothing: dbt disables each, as Konstruct did and does.
+        pytest.param("{% set x = 'a' %}" + _DISABLES + '\n', 'left out', id='assign (dbt leaves out)'),
+        pytest.param('{% set x = 1 == 1 %}' + _DISABLES + '\n', 'left out', id='assign comparison'),
+        pytest.param('{% set x, y = 1, 2 %}' + _DISABLES + '\n', 'left out', id='assign tuple'),
+        pytest.param('{% set x %}a=b{% endset %}' + _DISABLES + '\n', 'left out', id='block body with ='),
+        # An end with no block open fails in dbt; Konstruct kept and named it, and still does.
+        pytest.param('{% endif %}' + _DISABLES + '\n', 'unsure', id='endif alone (dbt fails)'),
+        pytest.param('{% endset %}' + _DISABLES + '\n', 'unsure', id='endset alone (dbt fails)'),
+        pytest.param(
+            '{% for i in [1] %}{% endfor %}{% endfor %}' + _DISABLES + '\n',
+            'unsure',
+            id='endfor extra (dbt fails)',
+        ),
+    ],
+)
+def test_a_set_with_a_filter_opens_a_block_by_its_tokens(tmp_path: Path, jinja: str, expected: str) -> None:
+    """Whether a ``set`` statement opens a block is read from its tokens, as Jinja parses it: an
+    ``=`` outside its strings and brackets assigns, and without one the statement opens a block
+    that ``endset`` closes, so a config() after that block is outside it and one inside the block
+    after it is inside one. An end with no block open leaves the count of open blocks untrusted:
+    the model is kept and named, never read as outside every block."""
+    assert _whether_dbt_enables(tmp_path, jinja) == expected
 
 
 def test_a_snapshot_block_is_read_as_jinja_reads_it() -> None:
