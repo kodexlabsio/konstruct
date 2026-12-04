@@ -1309,9 +1309,13 @@ def _status(before: str | None, after: str | None) -> str:
 def compare_model(
     context: Context, node: Node, path: str, before: str | None, after: str | None
 ) -> RelationChange:
-    """How the dbt model ``node`` changed between two versions of its file, column by column."""
+    """How the dbt model ``node`` changed between two versions of its file, column by column. A
+    snapshot is its own block of the file, which may hold others."""
     from konstruct.core.sql import LINEAGE_FAILED
 
+    if node.kind == 'snapshot':
+        name = str(context.items.get(node.id, {}).get('name') or node.id.rsplit('.', 1)[-1])
+        before, after = _snapshot_block(before, name), _snapshot_block(after, name)
     change = RelationChange(
         path=path,
         label=context.graph.label(node),
@@ -1360,6 +1364,20 @@ def compare_model(
         context, change, node, statements.get('before'), statements.get('after'), before, after
     )
     return change
+
+
+def _snapshot_block(text: str | None, name: str) -> str | None:
+    """The SQL of the ``{% snapshot name %}`` block of a snapshot file's ``text``, its body as dbt
+    renders it; None where the file has blocks but not that one, and the whole text where it has
+    none."""
+    from konstruct.inputs.dbt_commit import _snapshots
+
+    if text is None:
+        return None
+    blocks = _snapshots(text)
+    if not blocks:
+        return text
+    return next((body for found, body in blocks if found == name), None)
 
 
 def compare_sql_file(
