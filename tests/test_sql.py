@@ -1738,6 +1738,112 @@ def test_a_chain_of_left_joins_a_filter_reads_the_end_of_decides_which_rows_are_
     assert statement.shaped_by['n'] == list(range(52))
 
 
+FOUND = 'select o.id, {value} as n' + LEFT_CASH + ' left join customers d on d.id = {key}'
+FOUND_THROUGH: list[tuple[str, dict[str, str], dict[str, str], str]] = [
+    # (as for SPARED)
+    *(
+        (
+            # The customer is found by the cash payment's order: no cash payment, no customer.
+            CASH + FOUND.format(value=value, key=key) + after,
+            {
+                "'cash'": ANY_METHOD + FOUND.format(value=value, key=key) + after,
+                'customers.id =': CASH
+                + FOUND.format(value=value, key=key).partition(' on d.id')[0]
+                + ' on true'
+                + after,
+            },
+            {},
+            'id',
+        )
+        for value, key, after in (
+            ('d.first_name', 'c.order_id', ''),
+            ('min(d.first_name) over ()', 'c.order_id', ''),
+            ('d.first_name', 'coalesce(c.order_id, 2)', ''),
+        )
+    ),
+    (
+        CASH + 'select min(d.first_name) as n' + LEFT_CASH + ' left join customers d on d.id = c.order_id',
+        {
+            "'cash'": ANY_METHOD
+            + 'select min(d.first_name) as n'
+            + LEFT_CASH
+            + ' left join customers d on d.id = c.order_id',
+            'customers.id =': CASH
+            + 'select min(d.first_name) as n'
+            + LEFT_CASH
+            + ' left join customers d on true',
+        },
+        {},
+        '',
+    ),
+    (
+        # A customer found by the order alone is the same whichever payments are found.
+        CASH + FOUND.format(value='d.first_name', key='o.customer_id'),
+        {
+            'customers.id =': CASH
+            + FOUND.format(value='d.first_name', key='o.customer_id').partition(' on d.id')[0]
+            + ' on true'
+        },
+        {"'cash'": ANY_METHOD + FOUND.format(value='d.first_name', key='o.customer_id')},
+        'id',
+    ),
+    (
+        # Through each ON in turn: the customer's orders are found by the customer.
+        CASH
+        + FOUND.format(value='e.amount', key='c.order_id')
+        + ' left join orders e on e.customer_id = d.id',
+        {
+            "'cash'": ANY_METHOD
+            + FOUND.format(value='e.amount', key='c.order_id')
+            + ' left join orders e on e.customer_id = d.id',
+            '= db.main.payments.order_id': CASH
+            + 'select o.id, e.amount as n'
+            + LEFT_CASH
+            + ' left join customers d on true left join orders e on e.customer_id = d.id',
+            'customer_id =': CASH
+            + FOUND.format(value='e.amount', key='c.order_id')
+            + ' left join orders e on true',
+        },
+        {},
+        'id',
+    ),
+    (
+        # A RIGHT JOIN is the LEFT JOIN of its sides reversed.
+        CASH + 'select o.id, d.first_name as n from c right join orders o on c.order_id = o.id '
+        'left join customers d on d.id = c.order_id',
+        {
+            "'cash'": ANY_METHOD
+            + 'select o.id, d.first_name as n from c right join orders o on c.order_id = o.id '
+            'left join customers d on d.id = c.order_id',
+            'customers.id =': CASH
+            + 'select o.id, d.first_name as n from c right join orders o on c.order_id = o.id '
+            'left join customers d on true',
+        },
+        {},
+        'id',
+    ),
+]
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping', 'key'), FOUND_THROUGH)
+def test_a_left_join_shapes_the_values_of_the_sides_found_through_its_on(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str], key: str
+) -> None:
+    """A side a left join finds by an ON that reads the side of an earlier left join is found
+    through what that side holds, NULL where its ON found no row: the earlier ON, and the filters
+    folded into it, shape the values read from the later side, and through each ON in turn those
+    of the sides found after it. A side whose ON reads neither is not shaped by them."""
+    _check_shaping(sql, shaping, not_shaping, key)
+
+
+def test_an_on_that_shapes_a_side_found_through_it_holds_there_only_if_it_rejects_null() -> None:
+    """``COALESCE`` finds a customer where the cash payment's ON found no row, so that ON shapes
+    the customer's values without holding on their rows."""
+    statement = one(CASH + FOUND.format(value='d.first_name', key='coalesce(c.order_id, 2)'))
+    cash = next(i for i, c in enumerate(statement.conditions) if "'cash'" in c)
+    assert cash in statement.shaped_by['n'] and cash not in statement.row_conditions['n']
+
+
 def test_a_value_that_reads_columns_keeps_the_clauses_on_its_way() -> None:
     """Beside a value that reads no column, which is shaped by a CTE joined to its query, a value
     that reads columns is shaped only by the clauses on its own way to them."""
