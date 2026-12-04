@@ -1229,6 +1229,33 @@ def test_a_model_keeps_its_lineage_through_a_source_and_a_model_its_change_adds(
     assert (amount.fields, amount.formula_before, amount.formula_after) == (['rows'], 'a.amount', 'a.amount')
 
 
+SNAPSHOT = """{% snapshot orders_snapshot %}
+{{ config(unique_key='id', strategy='check', check_cols='all') }}
+select id, customer_id, amount from {{ ref('raw_orders') }} where status = 'paid'
+{% endsnapshot %}
+"""
+FROM_SNAPSHOT = "select customer_id, sum(amount) as lifetime_value from {{ ref('orders_snapshot') }} group by customer_id\n"
+
+
+def test_a_snapshot_read_from_its_files_is_reviewed(tmp_path: Path) -> None:
+    """Without dbt's manifest, a snapshot is read from the block its file holds, as a model is from
+    its file: a change to the rows it keeps changes the number a model reads from it."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'snapshots/orders_snapshot.sql': SNAPSHOT,
+        'models/customers.sql': FROM_SNAPSHOT,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+    }
+    change = {'snapshots/orders_snapshot.sql': SNAPSHOT.replace("= 'paid'", "<> 'refunded'")}
+    project = _shop(tmp_path / 'shop', files, change)
+    assert project.graph.nodes['snapshot.shop.orders_snapshot'].kind == 'snapshot'
+    result = project.review('main')
+    assert not result.quiet
+    assert [(c.name, c.fields) for c in result.changes] == [('lifetime value', ['rows'])], [
+        c.plain for c in result.changes
+    ]
+
+
 DEV_ONLY = (
     'select customer_id, sum(amount) as lifetime_value from {{ ref("raw_orders") }}\n'
     "{% if target.name == 'dev' %}where order_date >= date '2026-01-01'{% endif %}\n"
