@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from konstruct.core.graph import Graph
-from konstruct.core.sql import dialect_for
+from konstruct.core.sql import DIALECTS, dialect_for
 from konstruct.engine.build import build
 from konstruct.engine.config import load_config
 from konstruct.inputs import dbt
@@ -559,3 +559,40 @@ def test_a_repository_from_github_is_read_without_the_users_dbt_settings(
     (root / 'profiles.yml').write_text('transit:\n  target: ci\n  outputs:\n    ci: {type: snowflake}\n')
     graph = remote()
     assert meta(graph) == ('snowflake', 'profile', ['transit'])
+
+
+# Every cross-database macro dbt gives a model, written for each adapter whose dialect Konstruct
+# reads, must parse in that dialect: a model that does not loses all its lineage.
+BUILTINS = [
+    "{{ dbt.date_trunc('month', 'created_at') }}",
+    "{{ dbt.dateadd('day', 3, 'created_at') }}",
+    "{{ dbt.dateadd('month', var('n', 3), 'created_at') }}",
+    "{{ dbt.datediff('created_at', 'updated_at', 'day') }}",
+    "{{ dbt.last_day('created_at', 'month') }}",
+    "{{ dbt.cast('amount', dbt.type_string()) }}",
+    "{{ dbt.safe_cast('amount', dbt.type_float()) }}",
+    "{{ dbt.concat(['id', 'amount']) }}",
+    "{{ dbt.hash('id') }}",
+    "{{ dbt.split_part('id', \"','\", 1) }}",
+    "{{ dbt.replace('id', \"'x'\", \"'y'\") }}",
+    "{{ dbt.length('id') }}",
+    "{{ dbt.right('id', 2) }}",
+    "{{ dbt.position(\"'x'\", 'id') }}",
+    "{{ dbt.any_value('id') }}",
+    "{{ dbt.bool_or('amount') }}",
+    "{{ dbt.listagg('id', \"','\") }}",
+    'cast(amount as {{ dbt.type_int() }})',
+    'cast(amount as {{ dbt.type_bigint() }})',
+    'cast(amount as {{ dbt.type_numeric() }})',
+    'cast(amount as {{ dbt.type_boolean() }})',
+    'cast(amount as {{ dbt.type_timestamp() }})',
+    'cast(amount as {{ api.Column.string_type(255) }})',
+]
+
+
+@pytest.mark.parametrize('kind', sorted(set(DIALECTS) - {'postgresql'}))
+def test_every_cross_database_macro_parses_for_each_adapter(tmp_path: Path, kind: str) -> None:
+    columns = ',\n'.join(f'    {expression} as c{at}' for at, expression in enumerate(BUILTINS))
+    cross_database(tmp_path, f"select\n{columns}\nfrom {{{{ source('raw', 'orders') }}}}\n")
+    typed(tmp_path, kind)
+    assert traced(built(tmp_path), 'model.transit.checks') == (len(BUILTINS), len(BUILTINS))
