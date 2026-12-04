@@ -396,19 +396,15 @@ def _snapshots(text: str) -> list[tuple[str, str]]:
     """The name and body of each ``{% snapshot %}`` block of a file that dbt runs: not one a Jinja
     comment or a raw block holds. Those are blanked to find the blocks, and each body is taken from
     the text as written, comments and all, as dbt keeps it."""
-    blank = _NOT_RUN.sub(_blanked, text)
+    blank = _NOT_RUN.sub(lambda m: ' ' * len(m[0]) if m[1] else m[0], text)
     return [(m[1], text[m.start(2) : m.end(2)]) for m in _SNAPSHOT.finditer(blank)]
-
-
-def _blanked(match: re.Match[str]) -> str:
-    return ' ' * len(match[0])
 
 
 def _config_calls(raw: str) -> list[tuple[str, bool]]:
     """The text of each ``config(...)`` call of a model that dbt runs, with whether a block (an
     ``if``, a ``for``, a macro) holds it, so that it may not run. A Jinja comment or a raw block is
     not run, but a SQL comment is: dbt renders the Jinja inside it."""
-    text = _NOT_RUN.sub('', raw)
+    text = _NOT_RUN.sub(lambda m: '' if m[1] else m[0], raw)
     tags = []
     for tag in _TAG.finditer(text):
         word, rest = tag[1], tag[2]
@@ -421,9 +417,11 @@ def _config_calls(raw: str) -> list[tuple[str, bool]]:
     ]
 
 
-_NOT_RUN = re.compile(r'{#.*?#}|{%-?\s*raw\s*-?%}.*?{%-?\s*endraw\s*-?%}', re.DOTALL)
-"""A Jinja comment or a raw block, which dbt does not run, found in one pass from the start as
-Jinja reads them: ``{#`` inside a raw block is text, and a raw block inside a comment is comment."""
+_NOT_RUN = re.compile(r'({#.*?#}|{%-?\s*raw\s*-?%}.*?{%-?\s*endraw\s*-?%})|{{.*?}}|{%.*?%}', re.DOTALL)
+"""A Jinja comment or a raw block (the first group), which dbt does not run, found in one pass
+from the start as Jinja reads them, with the expressions and statements it passes over: ``{#``
+inside a raw block, or in the string of an expression or a statement, is text, and a raw block
+inside a comment is comment."""
 _TAG = re.compile(r'{%-?\s*(\w+)(.*?)-?%}', re.DOTALL)
 _BLOCKS = frozenset({'if', 'for', 'macro', 'call', 'filter', 'with'})
 _GIVES_ENABLED = re.compile(r'\benabled\s*=|\*\*')
