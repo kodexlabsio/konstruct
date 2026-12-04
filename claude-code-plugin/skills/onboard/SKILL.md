@@ -24,11 +24,13 @@ inputs changed, `konstruct build --update`. Add `--no-warehouse` to build from f
 
 ## 2. The Report
 
-Read `konstruct-out/REPORT.md`. Its sections: **Summary** (inputs and counts of nodes and edges,
-and how many columns have lineage), **Most used columns** (the columns most depended on: the
-ones to understand first), **Business terms**, **Orphans**, **Untested models**, **Columns with no
-lineage**, **Documented columns missing from the warehouse** and **Warnings** (SQL Konstruct could
-not analyse, and definition problems).
+Read `konstruct-out/REPORT.md`. Its sections: **Findings** (what to look at first, each with the
+command that shows more, as `konstruct build` ends with them), **Summary** (the inputs the build
+found and counts of nodes and edges, and how many columns have lineage), **Most used columns**
+(the columns most depended on: the ones to understand first), **Business terms**, **Orphans**,
+**Untested models**, **Columns with no lineage**, **Documented columns missing from the
+warehouse** (when the build read a warehouse) and **Warnings** (SQL Konstruct could not analyse,
+and definition problems).
 
 ## 3. The Business
 

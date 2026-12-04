@@ -740,8 +740,9 @@ def _resources(server: MCPServer, project: Project) -> None:
         'konstruct://report',
         name='report',
         title='REPORT.md',
-        description='The build report: inputs and counts, the most used columns, business terms, orphans, '
-        'untested models, columns with no lineage and warnings.',
+        description='The build report: the findings to look at first, inputs and counts, the most used '
+        'columns, business terms, orphans, untested models, columns with no lineage, documented columns '
+        'missing from the warehouse (when one was read) and warnings.',
         mime_type='text/markdown',
     )
     def report() -> str:
