@@ -853,6 +853,9 @@ fn datediff_is_written_as_the_adapter_writes_it() {
         ("postgres", "((b)::date - (a)::date)"),
         ("redshift", "datediff(day, a, b)"),
         ("snowflake", "datediff(day, a, b)"),
+        ("sqlserver", "datediff(day, a, b)"),
+        ("fabric", "datediff(day, a, b)"),
+        ("synapse", "datediff(day, a, b)"),
         (
             "bigquery",
             "datetime_diff(cast(b as datetime), cast(a as datetime), day)",
