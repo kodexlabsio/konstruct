@@ -3,8 +3,8 @@ profile names, and the dialect each model's SQL was read in.
 
 A build reads its SQL in the dialect ``--dialect`` or ``konstruct.toml`` names, else the adapter of
 a dbt manifest, else that of a warehouse it connects to, else the type of a dbt profile's target,
-else the one dbt adapter the repository's own files name (:func:`infer`: its Python requirements,
-CI workflows, example profiles and dispatch configuration), else sqlglot's default, which reads
+else the dbt adapter the repository's own files name (:func:`infer`: its Python requirements and
+CI workflows, and its example profiles where they choose), else sqlglot's default, which reads
 standard SQL. A wrong dialect reads strings as columns, or columns as strings, so the SQL itself is
 never taken to name one. Each dbt project's SQL is read in its own, which a model records where it
 is not the build's (:func:`dialect_of`, which only some analyses read). The models dbt has not

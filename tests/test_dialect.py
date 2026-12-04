@@ -969,8 +969,8 @@ def test_what_is_not_an_adapter_names_none(tmp_path: Path, text: str) -> None:
 
 
 def test_a_dispatch_to_a_shim_names_no_adapter(tmp_path: Path) -> None:
-    """A package that runs on many adapters dispatches to ``spark_utils`` for Spark, which it is
-    not therefore built on."""
+    """A project's ``dispatch`` configuration is not read for its adapter: a package that runs on
+    many adapters dispatches to ``spark_utils`` for Spark, which it is not therefore built on."""
     root = unprofiled(tmp_path / 'repo')
     (root / 'dbt_project.yml').write_text(
         'name: transit\nprofile: transit\ndispatch:\n'
@@ -1453,3 +1453,20 @@ def test_a_change_to_a_file_above_the_project_makes_the_graph_stale(tmp_path: Pa
     (repo / 'requirements.txt').write_text('dbt-snowflake\n')
     (repo / '.github' / 'workflows' / 'ci.yml').write_text('jobs: {t: {steps: []}}\n')
     assert project.changed_inputs() == ['../.github/workflows/ci.yml', '../requirements.txt']
+
+
+def test_a_repository_without_a_dbt_project_reads_its_sql_in_the_adapters_dialect(tmp_path: Path) -> None:
+    """With no dbt project, nothing names a dialect, so the build's own, which the SQL outside dbt
+    is read in, is the one of the adapter the repository installs."""
+    (tmp_path / 'jobs').mkdir()
+    (tmp_path / 'jobs' / 'checks.sql').write_text(
+        'create table main.checks as select id, "#a feed is listed" as check_name from raw.feeds\n'
+    )
+    (tmp_path / 'requirements.txt').write_text('dbt-bigquery\n')
+    graph = built(tmp_path)
+    assert meta(graph) == ('bigquery', 'repository', ['requirements.txt'])
+    assert read_as_string(graph, 'table.main.checks')
+    # A dialect given reads none of the files.
+    given = built(tmp_path, dialect='duckdb')
+    assert given.meta['dialect_inferred'] == []
+    assert not read_as_string(given, 'table.main.checks')
