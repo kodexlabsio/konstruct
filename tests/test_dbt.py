@@ -1508,6 +1508,96 @@ def test_a_set_with_a_filter_opens_a_block_by_its_tokens(tmp_path: Path, jinja: 
     assert _whether_dbt_enables(tmp_path, jinja) == expected
 
 
+@pytest.mark.parametrize(
+    ('jinja', 'expected'),
+    [
+        # dbt's config() takes one dict in place of keywords, and config.set(name, value) calls it
+        # with {name: value}. dbt disables each of these six; Konstruct kept them without a word.
+        pytest.param("{{ config({'enabled': false}) }}\n", 'left out', id='dict (dbt leaves out, was kept)'),
+        pytest.param(
+            '{{ config({"enabled": false, "materialized": "table"}) }}\n',
+            'left out',
+            id='dict of two (dbt leaves out, was kept)',
+        ),
+        pytest.param(
+            "{{ config({'enabled': false}, ) }}\n", 'left out', id='dict and comma (dbt leaves out, was kept)'
+        ),
+        pytest.param(
+            "{{ config.set('enabled', false) }}\n", 'left out', id='config.set (dbt leaves out, was kept)'
+        ),
+        pytest.param(
+            "{% do config.set('enabled', false) %}\n",
+            'left out',
+            id='do config.set (dbt leaves out, was kept)',
+        ),
+        pytest.param(
+            "{{ config({'enabled': var('flag', false)}) }}\n",
+            'left out',
+            id='dict rendered (dbt leaves out, was kept)',
+        ),
+        pytest.param(
+            "{{ config({'post-hook': 'select 1', 'enabled': false}) }}\n",
+            'left out',
+            id='dict with a hook (dbt leaves out, was kept)',
+        ),
+        # A name's value is not read: the model is kept and named (dbt disables it; was kept).
+        pytest.param(
+            "{% set cfg = {'enabled': false} %}{{ config(cfg) }}\n",
+            'unsure',
+            id='name (dbt leaves out, was kept)',
+        ),
+        # dbt fails on a dict with keywords; Konstruct kept the model without a word.
+        pytest.param(
+            "{{ config({'enabled': false}, materialized='table') }}\n",
+            'unsure',
+            id='dict and keyword (dbt fails, was kept)',
+        ),
+        # dbt keeps each of these, as Konstruct did and does.
+        pytest.param("{{ config({'enabled': true}) }}\n", 'kept', id='dict enabling (dbt keeps)'),
+        pytest.param("{{ config({'materialized': 'table'}) }}\n", 'kept', id='dict without enabled'),
+        pytest.param("{{ config.set('enabled', true) }}\n", 'kept', id='config.set enabling (dbt keeps)'),
+        pytest.param("{{ config.set('materialized', 'table') }}\n", 'kept', id='config.set other'),
+        pytest.param(
+            "{{ config({'enabled': false}) }}{{ config(enabled=true) }}\n", 'kept', id='later keyword wins'
+        ),
+        pytest.param("{{ config.get('enabled') }}" + _DISABLES + '\n', 'left out', id='config.get reads'),
+        # In a block it may not run: dbt keeps this one, Konstruct keeps it and says so.
+        pytest.param(
+            "{% if false %}{{ config.set('enabled', false) }}{% endif %}\n",
+            'unsure',
+            id='config.set in if (dbt keeps, was kept)',
+        ),
+    ],
+)
+def test_a_config_given_a_dict_or_config_set_is_read(tmp_path: Path, jinja: str, expected: str) -> None:
+    """A config() given one dict literal, and config.set(name, value), give what config() given
+    the same keywords does, as dbt reads them; a config() given a name, or a dict and keywords,
+    keeps the model and names it, as what it gives is not known."""
+    assert _whether_dbt_enables(tmp_path, jinja) == expected
+
+
+@pytest.mark.parametrize(
+    ('jinja', 'expected'),
+    [
+        (
+            "{{ config({'enabled': false, 'materialized': 'view'}) }}",
+            {'enabled': False, 'materialized': 'view'},
+        ),
+        ("{{ config({'post-hook': 'grant'}) }}", {'post_hook': 'grant'}),
+        ("{% do config.set('schema', 'x') %}", {'schema': 'x'}),
+        ("{{ config({'enabled': var('x')}, ) }}", {}),
+        ('{{ config({1: 2}) }}', {}),
+        ("{{ config({'a': 1} ~ {}) }}", {}),
+        ("{{ config({'my key': 1}) }}", {}),
+    ],
+)
+def test_a_config_dict_is_read_as_keywords(jinja: str, expected: dict[str, object]) -> None:
+    """The literal values a config() dict or config.set() gives are read as its keywords' are."""
+    from konstruct.inputs.dbt_commit import _config_call
+
+    assert _config_call(jinja) == expected
+
+
 def test_a_snapshot_block_is_read_as_jinja_reads_it() -> None:
     """A snapshot block is found among the file's tags: not in a string, a comment or a raw block,
     and with either whitespace marker on its tags; its body is the text between them as written."""

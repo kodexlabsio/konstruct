@@ -431,9 +431,9 @@ class _Template(NamedTuple):
 
     tags: list[_Tag]
     """Its expressions and statements, but not its comments and raw blocks, which are not run."""
-    calls: list[tuple[int, int, int]]
-    """Each ``config(...)`` call in the code of a tag: the tag's index, and where the call starts
-    and ends, after the bracket that closes it."""
+    calls: list[tuple[int, int, int, bool]]
+    """Each ``config(...)`` or ``config.set(...)`` call in the code of a tag: the tag's index, where
+    the call starts and ends, after the bracket that closes it, and whether it is ``config.set``."""
     finished: bool
     """Whether it was read to its end: Jinja fails on a tag, a string, a bracket, a comment or a
     raw block that does not close, and nothing after one is read."""
@@ -446,7 +446,7 @@ def _jinja(text: str) -> _Template:
     string is a string whatever it holds (``'}}{#'``), and the tag ends at the first ``}}`` or
     ``%}`` outside its strings and brackets."""
     tags: list[_Tag] = []
-    calls: list[tuple[int, int, int]] = []
+    calls: list[tuple[int, int, int, bool]] = []
     at = 0
     while (opening := _OPENING.search(text, at)) is not None:
         start, kind = opening.start(), opening[1]
@@ -465,10 +465,13 @@ def _jinja(text: str) -> _Template:
             at = endraw.end()
             continue
         closing = '%}' if kind == '%' else '}}'
-        # Each open bracket, with where the config() call it opens starts, else -1.
-        brackets: list[tuple[str, int]] = []
-        found: list[tuple[int, int, int]] = []
-        named, dotted, assigns = -1, False, False
+        # Each open bracket, with where the config() or config.set() call it opens starts, else -1,
+        # and whether it is config.set().
+        brackets: list[tuple[str, int, bool]] = []
+        found: list[tuple[int, int, int, bool]] = []
+        named, setter, dotted, assigns = -1, False, False, False
+        # Where config starts, when the tokens before are config and a dot, else -1.
+        config_dot = -1
         at = opening.end()
         while brackets or not text.startswith(closing, at):
             token = _TOKEN.match(text, at)
@@ -478,23 +481,28 @@ def _jinja(text: str) -> _Template:
             if group == 'space':
                 continue
             if group != 'other':  # a name or a string
-                # config is called where its name, not an attribute's (x.config), comes before a (.
-                named = token.start() if char == 'config' and not dotted else -1
-                dotted = False
+                # config is called where its name, not an attribute's (x.config), comes before a (,
+                # and config.set where config, a dot and set do.
+                if dotted:
+                    named, setter = (config_dot, True) if char == 'set' and config_dot >= 0 else (-1, False)
+                else:
+                    named, setter = token.start() if char == 'config' else -1, False
+                dotted, config_dot = False, -1
                 continue
             if char in '([{':
-                brackets.append((char, named if char == '(' else -1))
+                brackets.append((char, named if char == '(' else -1, setter))
             elif char in ')]}':
                 if not brackets or brackets[-1][0] != _PAIRS[char]:
                     return _Template(tags, calls, False)
-                call = brackets.pop()[1]
+                _, call, setting = brackets.pop()
                 if call >= 0:
-                    found.append((len(tags), call, at))
+                    found.append((len(tags), call, at, setting))
             elif char in '\'"':
                 return _Template(tags, calls, False)  # a string that does not close
             elif char == '=' and not brackets:
                 assigns = assigns or (text[at - 2] not in '=!<>' and not text.startswith('=', at))
-            named, dotted = -1, char == '.'
+            config_dot = named if char == '.' and not setter else -1
+            named, setter, dotted = -1, False, char == '.'
         code_end = at - 1 if at > opening.end() and text[at - 1] in '-+' else at
         tags.append(_Tag(start, at + 2, kind == '%', opening.end(), code_end, assigns))
         calls += found
@@ -506,12 +514,15 @@ class _Calls(NamedTuple):
     """The ``config(...)`` calls of a model that dbt runs (:func:`_config_calls`)."""
 
     calls: list[tuple[str, bool]]
-    """The text of each call, with whether it may not run: a block (an ``if``, a ``for``, a macro)
-    holds it, or it is part of a larger expression (``config(...) if x``)."""
+    """The text of each call with its arguments as keywords (:func:`_keyword_form`), with whether
+    it may not run: a block (an ``if``, a ``for``, a macro) holds it, or it is part of a larger
+    expression (``config(...) if x``)."""
     finished: bool
-    """Whether the model's Jinja, and each hook a call that runs gives as a template, is read to
-    its end, and each block's end closes a block: dbt fails on one that does not, so what it does
-    with the model is not known."""
+    """Whether what the calls give is known: the model's Jinja, and each hook a call that runs
+    gives as a template, is read to its end, each block's end closes a block, and each call's
+    arguments are keywords or one literal dict. dbt fails on Jinja that does not close, and a
+    call given a name (``config(cfg)``) gives what the name holds, so what dbt does with the model
+    is not known."""
 
 
 def _config_calls(raw: str) -> _Calls:
@@ -533,18 +544,99 @@ def _config_calls(raw: str) -> _Calls:
                 blocks = max(blocks - 1, 0)
     calls: list[tuple[str, bool]] = []
     heads: dict[int, int] = {}
-    for index, start, end in read.calls:
+    for index, start, end, setter in read.calls:
         tag = read.tags[index]
         if index not in heads:
             head = (_STATEMENT_HEAD if tag.statement else _SPACE).match(raw, tag.code_start, tag.code_end)
             heads[index] = head.end() if head is not None else -1
         whole = start == heads[index] and _SPACE.fullmatch(raw, end, tag.code_end) is not None
-        text = raw[start:end]
+        text = _keyword_form(raw[start:end], setter)
+        if text is None:
+            finished = False
+            continue
         runs = whole and not open_before[index]
         if runs and not _hooks_read(text):
             finished = False
         calls.append((text, not runs))
     return _Calls(calls, finished)
+
+
+def _keyword_form(call: str, setter: bool) -> str | None:
+    """The ``config(...)`` call ``call``, or the ``config.set(...)`` call where ``setter``, as the
+    ``config(...)`` call that gives the same with keyword arguments, as dbt reads it:
+    ``config({'enabled': false})`` and ``config.set('enabled', false)`` give what
+    ``config(enabled=false)`` does. None where what the call gives cannot be read: an argument that
+    is not a keyword, or one literal dict whose keys are literal strings, such as a name
+    (``config(cfg)``), or both kinds, on which dbt fails."""
+    opening = call.index('(')
+    arguments = _arguments(call[opening + 1 : -1])
+    if len(arguments) > 1 and not arguments[-1].strip():
+        arguments.pop()  # a trailing comma
+    items: list[tuple[str, str]] | None
+    if setter:
+        key = _string_literal(arguments[0]) if len(arguments) == 2 else None
+        items = None if key is None else [(key, arguments[1])]
+    elif all(_KEYWORD.match(a) or a.lstrip().startswith('**') or not a.strip() for a in arguments):
+        return call
+    else:
+        items = _dict_items(arguments[0]) if len(arguments) == 1 else None
+    if items is None:
+        return None
+    # dbt reads a dict's pre-hook and post-hook as the keywords pre_hook and post_hook; a key that
+    # is no keyword is not one Konstruct reads.
+    keywords = [(_HOOK_KEYS.get(key, key), value) for key, value in items]
+    return 'config(' + ', '.join(f'{key}={value}' for key, value in keywords if key.isidentifier()) + ')'
+
+
+def _dict_items(text: str) -> list[tuple[str, str]] | None:
+    """The keys and the text of the values of the dict literal ``text`` (``{'a': x, 'b': y}``),
+    or None where it is not one whose keys are each a literal string."""
+    text = text.strip()
+    if not text.startswith('{') or not text.endswith('}') or not _balanced(text[1:-1]):
+        return None
+    items: list[tuple[str, str]] = []
+    for item in _arguments(text[1:-1]):
+        if not item.strip():
+            continue  # a trailing comma
+        parts = _arguments(item, ':')
+        key = _string_literal(parts[0]) if len(parts) == 2 else None
+        if key is None:
+            return None
+        items.append((key, parts[1]))
+    return items
+
+
+def _string_literal(text: str) -> str | None:
+    try:
+        value = _literal(text)
+    except (ValueError, TypeError, SyntaxError, RecursionError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _balanced(text: str) -> bool:
+    """Whether each bracket of ``text`` outside its strings closes in it, after it opens."""
+    depth, quote, escaped = 0, '', False
+    for char in text:
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == quote:
+                quote = ''
+        elif char in '\'"':
+            quote = char
+        elif char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0 and not quote
+
+
+_HOOK_KEYS = {'pre-hook': 'pre_hook', 'post-hook': 'post_hook'}
 
 
 def _hooks_read(call: str) -> bool:
@@ -627,8 +719,8 @@ _KEYWORD = re.compile(r'\s*([A-Za-z_]\w*)\s*=(?!=)(.*)', re.DOTALL)
 _JINJA_LITERALS = {'true': True, 'false': False, 'none': None, 'True': True, 'False': False, 'None': None}
 
 
-def _arguments(text: str) -> list[str]:
-    """The arguments of a call, split at each comma outside brackets and quotes."""
+def _arguments(text: str, separator: str = ',') -> list[str]:
+    """The arguments of a call, split at each comma (or ``separator``) outside brackets and quotes."""
     found, depth, start, quote, escaped = [], 0, 0, '', False
     for at, char in enumerate(text):
         if quote:
@@ -644,7 +736,7 @@ def _arguments(text: str) -> list[str]:
             depth += 1
         elif char in ')]}':
             depth -= 1
-        elif char == ',' and depth == 0:
+        elif char == separator and depth == 0:
             found.append(text[start:at])
             start = at + 1
     return [*found, text[start:]]
