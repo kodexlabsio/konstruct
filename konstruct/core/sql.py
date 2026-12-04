@@ -16,6 +16,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Literal, NamedTuple, TypeVar
 
 import sqlglot
@@ -1015,8 +1016,8 @@ def _column_lineage(
     if canon.repeated:
         scopes = _named_readings(canon, scope, key, result)
     result.nullable, result.read_before, result.star_reads = scopes.nullable, scopes.read_before, scopes.stars
-    _claims(canon, nodes, out_names, result)
     _keyed_joins(canon, scope, nodes, out_names, result)
+    _claims(canon, nodes, out_names, result)
     result.makes_rows = any(made.values())
 
 
@@ -1153,9 +1154,12 @@ def _claims(
 ) -> None:
     """What the statement shows of each output column's rows, in its conditions as printed, readings
     named: which conditions hold on every source row (``row_conditions``), whether it aggregates
-    rows or computes a window over them, and the one reading of a table it is read from, if one."""
+    rows or computes a window over them, and the one reading of a table it is read from, if one.
+    A left join that reads each row once (``keyed_joins``) shapes the columns that do not read it
+    only by its keys, however many rows they count."""
     rename = canon.rename if canon.repeated else (lambda text: text)
     position = {text: i for i, text in enumerate(result.conditions)}
+    keyed = [(join['columns'], set(join['conditions']) - set(join['keys'])) for join in result.keyed_joins]
     memo: dict[int, tuple[frozenset[str], bool]] = {}
     shaping: dict[int, frozenset[str]] = {}
     for index, (name, node) in enumerate(nodes.items()):
@@ -1167,11 +1171,15 @@ def _claims(
             result.row_conditions[out_name] = sorted(
                 i for text in held if (i := position.get(rename(text))) is not None
             )
-            result.shaped_by[out_name] = sorted(
+            shaped = {
                 i
                 for text in _shaped_by(node, canon, shaping, frozenset())
                 if (i := position.get(rename(text))) is not None
-            )
+            }
+            for columns, values in keyed:
+                if out_name not in columns:
+                    shaped -= values
+            result.shaped_by[out_name] = sorted(shaped)
         if aggregated:
             result.aggregated.append(out_name)
         read = canon.read_from(node, '')
@@ -1494,6 +1502,127 @@ def _one_row(query: exp.Expr) -> bool:
     )
 
 
+_SPARED_BY_REPEATS = (
+    exp.Max,
+    exp.Min,
+    exp.AnyValue,
+    exp.ArgMax,
+    exp.ArgMin,
+    exp.LogicalAnd,
+    exp.LogicalOr,
+    exp.BitwiseAndAgg,
+    exp.BitwiseOrAgg,
+    exp.ApproxDistinct,
+    exp.DenseRank,
+    exp.FirstValue,
+    exp.LastValue,
+)
+"""Aggregates and window functions whose value is the same however many times each row is read,
+as long as it is read once: over a frame that holds every reading of a row or none."""
+
+_COUNTING_CALLS = frozenset(
+    {
+        'PRODUCT',
+        'FSUM',
+        'SUMKAHAN',
+        'KAHAN_SUM',
+        'SUM_NO_OVERFLOW',
+        'FAVG',
+        'GEOMEAN',
+        'GEOMETRIC_MEAN',
+        'WEIGHTED_AVG',
+        'WAVG',
+        'ENTROPY',
+        'HISTOGRAM',
+        'HISTOGRAM_EXACT',
+        'RESERVOIR_QUANTILE',
+        'KURTOSIS_POP',
+        'MAD',
+    }
+)
+"""DuckDB aggregates that sqlglot reads as calls it does not know, whose value follows how many
+times each row is read, as that of ``SUM`` does."""
+
+
+def _counts_rows(expression: exp.Expr) -> bool | None:
+    """Whether the value of ``expression`` follows how many times each row it reads is read, as
+    ``SUM``, ``COUNT``, ``ROW_NUMBER`` and any window over a ``ROWS`` frame do; False if it
+    aggregates or computes a window whose value follows only which rows are read, as ``MAX``,
+    ``COUNT(DISTINCT ...)`` or ``DENSE_RANK`` do over every row or a ``RANGE`` or ``GROUPS``
+    frame, which holds each reading of a row or none of them; None if it does neither."""
+    found: bool | None = None
+    for node in expression.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if isinstance(node, exp.Window):
+            spec = node.args.get('spec')
+            exclude = spec.args.get('exclude') if isinstance(spec, exp.WindowSpec) else None
+            if node.args.get('alias') or (
+                isinstance(spec, exp.WindowSpec)
+                and (
+                    str(spec.args.get('kind') or '').upper() == 'ROWS'
+                    or (isinstance(exclude, exp.Expr) and exclude.name.upper() == 'CURRENT ROW')
+                )
+            ):
+                return True  # a named window's frame is not here to read
+            found = False
+        elif isinstance(node, (exp.AggFunc, exp.RowNumber)):
+            if not isinstance(node, _SPARED_BY_REPEATS) and not isinstance(node.this, exp.Distinct):
+                return True
+            found = False
+        elif isinstance(node, exp.Anonymous) and node.name.upper() in _COUNTING_CALLS:
+            return True
+    return found
+
+
+def _repeats_matter(scope: Scope, which: bool) -> bool:
+    """Whether which rows ``scope`` gives, or what they hold where they are read (``which``),
+    follows how many times each row it reads is read: through a LIMIT, OFFSET, HAVING, QUALIFY,
+    sample or EXCEPT ALL, or a value that counts the rows it reads."""
+    query = scope.expression
+    if isinstance(query, exp.Except) and not query.args.get('distinct'):
+        return True
+    if any(query.args.get(key) for key in ('limit', 'offset', 'having', 'qualify', 'sample')):
+        return True
+    return which and isinstance(query, exp.Select) and any(_counts_rows(item) for item in query.selects)
+
+
+def _repeating_joins(scope: Scope, which: bool) -> dict[int, exp.Join]:
+    """The left joins of ``scope``, by the ``id`` of what each joins, that decide only how many
+    times each row of the other side is read: those of a relation, CTE or subquery whose columns
+    no other clause of the query reads, nor, where what its rows hold is read (``which``), its
+    select list. Every row of the other side is read once whatever the joined side gives."""
+    query = scope.expression
+    joins = [
+        join
+        for join in query.args.get('joins') or []
+        if (join.side or '').upper() == 'LEFT'
+        and (join.kind or '').upper() in ('', 'OUTER')
+        and not join.args.get('method')
+        and not isinstance(join.this, (exp.Unnest, exp.Lateral, exp.TableFromRows))
+    ]
+    if not joins:
+        return {}
+    skipped = {'with', 'joins', 'expressions', 'order'}
+    if which:
+        skipped.discard('expressions')
+        if isinstance(query, exp.Select) and any(isinstance(item, exp.Star) for item in query.selects):
+            return {}  # a star reads every side
+    distinct = query.args.get('distinct')
+    if isinstance(distinct, exp.Distinct) and distinct.args.get('on'):
+        skipped.discard('order')  # it picks the row of each key by the order
+    parts = [value for key, value in query.args.items() if key not in skipped]
+    parts += [join for join in query.args.get('joins') or [] if join not in joins]
+    read = {
+        column.table
+        for part in parts
+        for value in (part if isinstance(part, list) else [part])
+        if isinstance(value, exp.Expr)
+        for column in value.find_all(exp.Column)
+    }
+    if '' in read:
+        return {}  # a column of no alias may be of any side
+    return {id(join.this): join for join in joins if join.this.alias_or_name not in read}
+
+
 def _row_conditions(
     node: LineageNode,
     canon: Canonical,
@@ -1541,19 +1670,31 @@ def _shaped_by(
     """The filters of every query a column's value is computed through that hold on any of its
     inputs: each decides some of the rows the value is made from. Unlike
     :func:`_row_conditions`, a filter on one input of two counts, and one below an aggregate too.
-    A value with no input, as ``COUNT(*)``, is shaped by the rows its query reads
-    (:meth:`Canonical.rows_read`)."""
+    A value with no input, as ``COUNT(*)``, or one that counts the rows it reads, as ``SUM`` does,
+    is shaped by the rows its query reads (:meth:`Canonical.rows_read`); an aggregate or window
+    that follows only which rows it reads, as ``MAX`` does, by those that decide whether each is
+    read. A filter that reads a subquery brings the conditions that decide what the subquery gives
+    (:meth:`Canonical.beneath`)."""
     if id(node) in memo:
         return memo[id(node)]
     if id(node) in seen:
         return frozenset()  # a cycle: claim nothing
     query = node.source if isinstance(node.source, exp.Query) else None
     found: set[str] = set()
-    if query is not None and not node.downstream:
-        found |= canon.rows_read(id(query))
+    counts = (
+        _counts_rows(node.expression)
+        if node.downstream and isinstance(node.expression, exp.Expr)
+        else None
+        if node.downstream
+        else True
+    )
+    if query is not None and counts is not None:
+        rows = canon.rows_read(id(query))
+        found |= rows.whether | rows.times if counts else rows.whether
     for child in node.downstream:
         if query is not None:
-            found |= canon.held(id(query), child)
+            held = canon.held(id(query), child)
+            found |= held | canon.beneath(id(query), held)
         found |= _shaped_by(child, canon, memo, seen | {id(node)})
     memo[id(node)] = frozenset(found)
     return memo[id(node)]
@@ -3081,6 +3222,28 @@ def _spell_out_group_by_all(select: exp.Expr) -> None:
         select.set('group', None)  # only aggregates: one row, as with no GROUP BY at all
 
 
+class Rows(NamedTuple):
+    """The conditions that decide the rows a query reads (:meth:`Canonical.rows_read`)."""
+
+    whether: frozenset[str]
+    """Those that decide whether each row is read at all, or, below one that picks rows by how
+    many there are, as a LIMIT does, how many times."""
+    times: frozenset[str]
+    """Those that decide only how many times a row is read: the ON of a left join, and the
+    conditions of the side it joins, where nothing else reads that side."""
+
+
+class _Repeats(Enum):
+    """How the conditions of a scope decide the rows a value reads through it."""
+
+    SPLIT = 'split'
+    """Those that only repeat rows apart from those that decide whether they are read."""
+    MATTER = 'matter'
+    """Every one decides whether: how many times a row is read decides which rows are."""
+    ONLY = 'only'
+    """Every one decides only how many times a row of the other side of a left join is read."""
+
+
 class Canonical:
     """Column expressions and conditions in terms of physical columns only: CTEs, subqueries and
     aliases inlined, each column named by its relation key, as the graph holds them."""
@@ -3117,6 +3280,11 @@ class Canonical:
         self.origins: dict[str, set[tuple[int, int | str]]] = {}
         self._wheres: dict[int, list[tuple[str, _Where]]] = {}
         self._read: dict[tuple[int, str], tuple[LineageNode, frozenset[Reading]]] = {}
+        # The subqueries each condition of a query (by ``id`` and text) reads, each with whether
+        # only its giving a row or none matters (EXISTS), and the conditions they bring.
+        self._subqueries: dict[tuple[int, str], list[tuple[Scope, bool]]] = {}
+        self._beneath: dict[tuple[int, str], frozenset[str]] = {}
+        self._rows: dict[int, Rows] = {}
 
     def held(self, query: int, child: LineageNode | None) -> frozenset[str]:
         """The conditions of ``query`` that hold on the rows of ``child``, an input of one of its
@@ -3139,43 +3307,96 @@ class Canonical:
             found.add(text)
         return frozenset(found)
 
-    def rows_read(self, query: int) -> frozenset[str]:
+    def rows_read(self, query: int) -> Rows:
         """The conditions that shape a value of ``query`` that reads no column, as ``COUNT(*)``,
         ``1`` or ``ROW_NUMBER() OVER ()``: it follows how many rows the query reads, which each of
         its conditions but an ORDER BY can change, and each of those of the CTEs, subqueries and set
         operation branches it reads rows from. Below a condition that picks some rows over others,
-        which rows reach it matters too, so every condition does, as for a value read from them."""
-        scope = self.scopes.get(query)
+        which rows reach it matters too, so every condition does, as for a value read from them.
+        Of these, the ON of a left join and the conditions of the side it joins decide only how many
+        times each row of the other side is read (``times``), where nothing else reads that side;
+        each other decides whether a row is read at all (``whether``)."""
+        if query not in self._rows:
+            scope = self.scopes.get(query)
+            whether: set[str] = set()
+            times: set[str] = set()
+            if scope is not None:
+                self._rows_read(scope, False, False, _Repeats.SPLIT, whether, times, set())
+            self._rows[query] = Rows(frozenset(whether), frozenset(times - whether))
+        return self._rows[query]
+
+    def beneath(self, query: int, texts: Iterable[str]) -> frozenset[str]:
+        """The conditions that decide what the subqueries the conditions ``texts`` of ``query``
+        read give, and so whether those conditions keep a row: each of the subquery's own and of
+        those it reads rows from, or for an EXISTS, those that can change whether it gives a row
+        (:meth:`rows_read`)."""
         found: set[str] = set()
-        if scope is not None:
-            self._rows_read(scope, False, False, found, set())
+        for text in texts:
+            key = (query, text)
+            if key not in self._subqueries:
+                continue
+            if key not in self._beneath:
+                inner: set[str] = set()
+                seen: set[tuple[int, bool, _Repeats]] = set()
+                for scope, exists in self._subqueries[key]:
+                    self._rows_read(scope, not exists, True, _Repeats.MATTER, inner, inner, seen)
+                self._beneath[key] = frozenset(inner)
+            found |= self._beneath[key]
         return frozenset(found)
 
     def _rows_read(
-        self, scope: Scope, which: bool, counted: bool, found: set[str], seen: set[tuple[int, bool]]
+        self,
+        scope: Scope,
+        which: bool,
+        counted: bool,
+        repeats: _Repeats,
+        whether: set[str],
+        times: set[str],
+        seen: set[tuple[int, bool, _Repeats]],
     ) -> None:
-        """Add to ``found`` the conditions of ``scope`` and of the scopes it reads rows from that
-        decide which rows it gives (``which``), or else how many: of its own rows if ``counted``, or
-        of those it reads, which an aggregate with no GROUP BY makes one row of."""
-        if (id(scope), which) in seen:
+        """Add the conditions of ``scope`` and of the scopes it reads rows from that decide which
+        rows it gives (``which``), or else how many: of its own rows if ``counted``, or of those it
+        reads, which an aggregate with no GROUP BY makes one row of. Each goes to ``times`` if it
+        decides only how many times a row is read (see :class:`_Repeats`), else to ``whether``."""
+        if (id(scope), which, repeats) in seen:
             return
-        seen.add((id(scope), which))
-        texts = {text for text, _ in self._wheres.get(id(scope.expression), ())}
+        seen.add((id(scope), which, repeats))
+        query = scope.expression
+        if repeats is _Repeats.SPLIT and _repeats_matter(scope, which):
+            repeats = _Repeats.MATTER
+        joins = _repeating_joins(scope, which) if repeats is _Repeats.SPLIT else {}
+        clauses = {id(join) for join in joins.values()}
+
+        def repeating(text: str) -> bool:
+            if repeats is not _Repeats.SPLIT:
+                return repeats is _Repeats.ONLY
+            mine = {clause for at, clause in self.origins.get(text, ()) if at == id(query)}
+            return bool(mine) and mine <= clauses
+
+        texts = {text for text, _ in self._wheres.get(id(query), ())}
+        one_row = False
         if not which:
             labels = {text: text.partition(': ')[0].partition(' BEFORE ')[0] for text in texts}
             # The order a LIMIT picks rows in never changes how many it picks.
             texts = {text for text in texts if labels[text] != 'ORDER BY'}
-            if counted and _one_row(scope.expression) and 'ROWS FROM' not in labels.values():
-                found.update(text for text in texts if labels[text] in _COUNTED)
-                return
+            one_row = counted and _one_row(query) and 'ROWS FROM' not in labels.values()
+            if one_row:
+                texts = {text for text in texts if labels[text] in _COUNTED}
             which = any(labels[text] not in _COUNTED for text in texts)
-        found |= texts
-        for inner in [
-            *scope.set_operation_scopes,
-            *(source for _, source in scope.selected_sources.values()),
-        ]:
+        repeated = {text for text in texts if repeating(text)}
+        whether |= texts - repeated
+        times |= repeated
+        whether |= self.beneath(id(query), texts - repeated)
+        times |= self.beneath(id(query), repeated)
+        if one_row:
+            return
+        for inner in scope.set_operation_scopes:
             if isinstance(inner, Scope):
-                self._rows_read(inner, which, True, found, seen)
+                self._rows_read(inner, which, True, repeats, whether, times, seen)
+        for node, source in scope.selected_sources.values():
+            if isinstance(source, Scope):
+                below = _Repeats.ONLY if id(node) in joins else repeats
+                self._rows_read(source, which, True, below, whether, times, seen)
 
     def reference(self, scope: Scope | None, alias: str | None) -> str:
         """The path segment of the reference to a CTE referenced more than once that ``alias`` in
@@ -3598,6 +3819,7 @@ class Canonical:
             commuting = _inner_joins(query)
             holds = _ons_hold(query)
             inner_on: list[str] = []  # what the ONs of those joins say
+            subqueries = {id(inner.expression): inner for inner in scope.subquery_scopes}
 
             for clause in _row_clauses(query, scope, made, folded):
                 if clause.label is None:
@@ -3626,6 +3848,15 @@ class Canonical:
                     if text.upper() == 'TRUE':
                         continue
                 self._add(found, condition, query, origin)
+                read = [
+                    (subqueries[id(node)], isinstance(node.parent, exp.Exists))
+                    for term in clause.terms
+                    if subqueries and isinstance(term, exp.Expr)
+                    for node in term.find_all(exp.Query)
+                    if id(node) in subqueries
+                ]
+                if read:
+                    self._subqueries.setdefault((id(query), condition), []).extend(read)
                 if clause.join is not None and id(clause.join) not in commuting:
                     # A join whose ON names no relation or reading it joins, as ``ON TRUE`` does
                     # not, names them in its label too: which they are is which rows it joins.
