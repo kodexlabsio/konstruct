@@ -31,6 +31,7 @@ model is run at both, and an altered model further upstream is named as not incl
 from __future__ import annotations
 
 import functools
+import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -1678,11 +1679,12 @@ def _disabled_at(
         prefix = project.root.resolve().relative_to(top)
         written: dict[str, bytes] = {}
         # The project's own settings first, which say where the rest of what is read lies.
-        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=_SETTINGS.__contains__)
+        settings = _settings(project)
+        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=settings.__contains__)
         there = dbt.read_project(tree / 'commit' / prefix)
         if there is None:
             return set()
-        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=_needed(there, paths))
+        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=_needed(there, paths, settings))
         return disabled(there, paths, target=dbt.target_name(there, target), vars=given)
     finally:
         shutil.rmtree(tree, ignore_errors=True)
@@ -1694,7 +1696,24 @@ _SETTINGS = frozenset(
 """The files at a dbt project's root that say how it is read: its settings, packages and profile."""
 
 
-def _needed(project: DbtProject, paths: list[str]) -> Callable[[str], bool]:
+def _settings(project: DbtProject) -> frozenset[str]:
+    """The files of ``project`` (paths from its root) that say how it is read: :data:`_SETTINGS`,
+    and each profiles.yml in it that dbt reads the profile from (:func:`dbt.profile_paths`), such
+    as the one in ``DBT_PROFILES_DIR``, which comes before the project's own."""
+    from konstruct.inputs import dbt
+
+    root = Path(os.path.normpath(project.root.absolute()))
+    found = set(_SETTINGS)
+    for path in dbt.profile_paths(project):
+        written = Path(os.path.normpath(path.absolute()))
+        if written.is_relative_to(root):
+            found.add(written.relative_to(root).as_posix())
+    return frozenset(found)
+
+
+def _needed(
+    project: DbtProject, paths: list[str], settings: frozenset[str] = _SETTINGS
+) -> Callable[[str], bool]:
     """Whether a file of ``project`` (a path from its root) is one that tells whether dbt disables
     the models and snapshots of ``paths``: those files themselves, the project's settings, the
     YAML of its paths, its macros and those of the packages installed in it, with their settings.
@@ -1713,7 +1732,7 @@ def _needed(project: DbtProject, paths: list[str]) -> Callable[[str], bool]:
             for f in listed
         )
 
-    wanted = set(paths) | _SETTINGS
+    wanted = set(paths) | settings
 
     def needed(name: str) -> bool:
         if name in wanted:
