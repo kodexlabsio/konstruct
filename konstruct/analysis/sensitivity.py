@@ -1614,7 +1614,7 @@ def _vanished(
     blind = analysis.blind_reads(touched)
     if not unbound and not blind:
         return []
-    previous = base_graph(root, ref, base_cache(), vars=built_vars(graph))
+    previous = base_graph(root, ref, base_cache(), vars=built_vars(graph), head=graph.meta)
     # A data file the base holds as a pointer, or that a filter stores as other text, is not read
     # there though the head reads the real file: what the base's columns were is not known.
     unread = [str(n) for n in (previous.meta.get('unread_files') or [])] if previous is not None else []
@@ -1702,7 +1702,12 @@ def base_cache() -> Path | None:
 
 
 def base_graph(
-    root: Path, ref: str, cache: Path | None = None, *, vars: Mapping[str, Any] | None = None
+    root: Path,
+    ref: str,
+    cache: Path | None = None,
+    *,
+    vars: Mapping[str, Any] | None = None,
+    head: Mapping[str, Any] | None = None,
 ) -> Graph | None:
     """The project's graph as it is at ``ref``, built from its files alone in a temporary
     directory, or None when the commit or its configuration cannot be read or the build fails.
@@ -1713,17 +1718,27 @@ def base_graph(
     the project is written as that file; any other link, and a submodule, is left out. With
     ``cache``, the graph is kept there, by repository, work tree, commit, the project's directory
     in it, the versions :func:`konstruct.engine.snapshot.cache_name` covers and the ``vars`` its
-    dbt projects are read with (:func:`konstruct.inputs.dbt.built_vars`), and the target environment
-    (:func:`konstruct.inputs.dbt.target_environment`), and read back instead of
-    built again; where the files do not name the repository as git does, it is built every time."""
+    dbt projects are read with (:func:`konstruct.inputs.dbt.built_vars`), the target environment
+    (:func:`konstruct.inputs.dbt.target_environment`) and what it takes from ``head``, and read back
+    instead of built again; where the files do not name the repository as git does, it is built
+    every time.
+
+    ``head`` is the ``meta`` of the head's graph: the base is read in the dialect its build was
+    given with ``--dialect`` (:func:`konstruct.inputs.dialect.option_dialect`) and each project
+    without a profile for the adapters its build took from the repository's files
+    (:func:`konstruct.inputs.dialect.inferred_of`), as the temporary directory holds neither the
+    files above the project nor its git directory."""
     import tempfile
 
     from konstruct.analysis.diff import DiffError
     from konstruct.core.formats import FormatError
     from konstruct.engine.build import build
     from konstruct.engine.config import ConfigError, load_config
+    from konstruct.inputs.dialect import inferred_of, option_dialect
 
-    located = _located(root, ref, vars)
+    dialect = option_dialect(head or {})
+    inferred = inferred_of(head or {})
+    located = _located(root, ref, vars, (dialect, inferred.records()))
     if located is None:
         return None
     top, commit, prefix, name = located
@@ -1740,7 +1755,8 @@ def base_graph(
             config = load_config(tree / prefix, Path(scratch) / 'out', trusted=False)
             config.tracked = held
             config.unread = held.unread
-            config.override(run_dbt=False, warehouses=False, vars=vars)
+            config.override(run_dbt=False, warehouses=False, vars=vars, dialect=dialect)
+            config.inferred = inferred
             config.html = config.report = False
             graph = build(config).graph
         except (DiffError, ConfigError, OSError, ValueError):
@@ -1760,13 +1776,19 @@ def base_graph(
 
 
 def _located(
-    root: Path, ref: str, vars: Mapping[str, Any] | None = None
+    root: Path,
+    ref: str,
+    vars: Mapping[str, Any] | None = None,
+    reading: tuple[str | None, list[dict[str, Any]]] = (None, []),
 ) -> tuple[Path, str, Path, str | None] | None:
     """The repository's top, the commit ``ref`` names, the project's directory in the repository
     and the file of the commit's graph in the cache (:func:`konstruct.engine.snapshot.cache_name`),
-    None where it is not cached, or None when git cannot tell."""
-    # The vars only where there are any, so a base built without them keeps its name. The target
-    # environment always: it chooses the target the models are read for.
+    None where it is not cached, or None when git cannot tell. ``reading`` is the dialect the base
+    is given and the adapters the repository's files named (:meth:`Inference.records
+    <konstruct.inputs.dialect.Inference.records>`)."""
+    # The vars, and the dialect and adapters, only where there are any, so a base built without
+    # them keeps its name. The target environment always: it chooses the target the models are
+    # read for.
     from konstruct.core import jsonio
     from konstruct.inputs import dbt
 
@@ -1775,6 +1797,7 @@ def _located(
         ref,
         jsonio.dumps(dbt.target_environment(root), sort_keys=True),
         *([jsonio.dumps(vars, sort_keys=True)] if vars else []),
+        *([jsonio.dumps(list(reading), sort_keys=True)] if any(reading) else []),
     )
     if found is None:
         return None
