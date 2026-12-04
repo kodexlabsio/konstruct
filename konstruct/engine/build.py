@@ -928,6 +928,7 @@ class Builder:
         choice = self.dialect_choice or Choice(None, 'default')
         self.graph.meta['dialect_source'] = choice.source
         self.graph.meta['dialect_evidence'] = list(choice.evidence)
+        self.graph.meta['dialect_inferred'] = self.inference.records() if self.inference is not None else []
         self.graph.meta['default_catalog'] = self.default_catalog
         self.graph.meta['default_schema'] = self.default_schema
         self.graph.meta['inputs'] = self.inputs

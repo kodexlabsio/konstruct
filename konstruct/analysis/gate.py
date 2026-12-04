@@ -311,7 +311,11 @@ def _held_at_base(
         # Stopped as Ctrl-C would stop it, so the build's workers and files are let go of.
         with nullcontext() if left is None else time_limit(left, 'the base'):
             previous = sensitivity.base_graph(
-                root, diff.base_commit or diff.base, sensitivity.base_cache(), vars=built_vars(graph)
+                root,
+                diff.base_commit or diff.base,
+                sensitivity.base_cache(),
+                vars=built_vars(graph),
+                head=graph.meta,
             )
             if previous is None:
                 return 'the base could not be built from its files'

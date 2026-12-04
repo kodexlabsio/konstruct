@@ -254,6 +254,11 @@ class Inference:
     read: tuple[Path, ...] = ()
     """The files read, for the build to watch."""
 
+    def records(self) -> list[dict[str, Any]]:
+        """:attr:`named` as graph.json holds it (``meta.dialect_inferred``, :func:`inferred_of`):
+        each as ``{"adapter", "file", "profiles"}``."""
+        return [{'adapter': name, 'file': file, 'profiles': profiles} for name, file, profiles in self.named]
+
     def chosen(self) -> frozenset[str]:
         """The adapters the dialect is chosen among (see the class)."""
         installed = {name for name, _, profiles in self.named if not profiles}
@@ -626,34 +631,45 @@ def given_dialect(meta: Mapping[str, Any]) -> str | None:
     )
 
 
-def inferred_of(meta: Mapping[str, Any]) -> Inference:
-    """The adapter a graph's build took from the repository's files (:func:`infer`), for a reading
-    of the project at a commit, which renders the models of a project without a profile for it as
-    the build did; none where the build took none."""
+def option_dialect(meta: Mapping[str, Any]) -> str | None:
+    """The dialect a graph's build was given with ``--dialect``, which a build of the project's
+    files at another commit (the worlds ``konstruct timeline`` compares, the base the gate builds)
+    is given as the build was; a commit's konstruct.toml names its own."""
     dialect = meta.get('dialect')
-    adapter = adapter_of(dialect) if isinstance(dialect, str) else None
-    if meta.get('dialect_source') != 'repository' or adapter is None:
-        return Inference()
-    evidence = meta.get('dialect_evidence')
-    files = tuple(e for e in evidence if isinstance(e, str)) if isinstance(evidence, list) else ()
-    return Inference(tuple((adapter, file, False) for file in files))
+    return dialect if isinstance(dialect, str) and meta.get('dialect_source') == 'option' else None
+
+
+def inferred_of(meta: Mapping[str, Any]) -> Inference:
+    """What the repository's files named of its adapter when a graph was built
+    (``meta.dialect_inferred``, :meth:`Inference.records`), for a reading of the project at
+    another commit, or of each side of a change, which renders and reads each project without a
+    profile as the build did, though the files it reads may not hold those above the project;
+    nothing where the build read none of them, or the graph is from before builds recorded it."""
+    found = meta.get('dialect_inferred')
+    return Inference(
+        tuple(
+            (r['adapter'], r['file'], r['profiles'])
+            for r in (found if isinstance(found, list) else ())
+            if isinstance(r, dict)
+            and r.get('adapter') in adapters()
+            and isinstance(r.get('file'), str)
+            and isinstance(r.get('profiles'), bool)
+        )
+    )
 
 
 class Rendering:
     """The adapter a reading of a project's files, at a commit or in the working tree, renders the
     models dbt has not compiled for, as the build of the graph whose ``meta`` it is did
-    (:func:`adapter_for`): the dialect the build was given, and the adapter it took from the
-    repository's files, else the one the files at ``root`` name, read once, when a project
-    without a profile asks."""
+    (:func:`adapter_for`): with the dialect the build was given, and for a project without a
+    profile the adapter the build took from the repository's files (:func:`inferred_of`), on both
+    sides of a change alike."""
 
-    def __init__(self, meta: Mapping[str, Any], root: Path) -> None:
+    def __init__(self, meta: Mapping[str, Any]) -> None:
         self.given = given_dialect(meta)
-        self.root = root
-        self.found = inferred_of(meta) if meta.get('dialect_source') == 'repository' else None
+        self.found = inferred_of(meta)
 
     def inferred(self) -> Inference:
-        if self.found is None:
-            self.found = infer(self.root)
         return self.found
 
     def adapter(self, project: DbtProject, target: str | None) -> str | None:

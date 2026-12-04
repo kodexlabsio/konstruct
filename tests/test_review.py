@@ -1838,7 +1838,7 @@ def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     monkeypatch.setattr(snapshot, '_stream', spied)
     read_in = dbt.read_project(project.root)
     assert read_in is not None
-    rendering = Rendering({}, project.root)
+    rendering = Rendering({})
     found = _disabled_at(
         read_in, project.root.resolve(), 'main', ['models/retired.sql'], None, {}, rendering, False
     )
