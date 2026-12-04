@@ -1,3 +1,16 @@
+## v0.13.48 (2026-12-04)
+
+### Fix
+
+- **cli**: Read a join's ON whole after its label, and an OR outside brackets as one condition
+- **cli**: Read a join's ON as the conditions its own ANDs join in the review
+- **lineage**: Read each side of a diff and a review from its own commit
+- **sql**: Count only the clauses that drop rows a left join's side is NULL on
+- **sql**: Shape every value by a left join whose side a clause that drops rows reads
+- **sql**: Shape a side found through a left join's ON by that join's conditions
+- **sql**: Read a column a USING after a comma merges as the relations after the comma
+- **sql**: Compare a USING after a comma with the relation after the comma
+
 ## v0.13.47 (2026-12-04)
 
 ### Feat
