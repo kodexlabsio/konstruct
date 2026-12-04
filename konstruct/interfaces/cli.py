@@ -146,7 +146,7 @@ def cmd_build(args: argparse.Namespace, console: Console) -> int:
     if not args.json and not progress.enabled:
         console.info(f'building {config.root}')
     with progress:
-        result = build(config, update=args.update)
+        result = build(config, update=args.update, conflicts=True)
     return _built(console, args, config.root, str(config.root), result)
 
 
@@ -228,7 +228,7 @@ def _build_repository(repository: github.Repository, args: argparse.Namespace, c
             if not args.json and not progress.enabled:
                 console.info(f'building {shown_root}')
             with progress:
-                result = build(config)
+                result = build(config, conflicts=True)
             return _built(console, args, config.root, shown_root, result, config.repository)
     except github.Unreadable as error:
         url = 'github.com' in args.path

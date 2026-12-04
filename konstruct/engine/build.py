@@ -3498,8 +3498,12 @@ def bind_across_repositories(graph: Graph, wheres: dict[str, str]) -> None:
 _FILTER_MISSING = re.compile(r": required filter .+ reads '(.+?)', which does not exist$")
 
 
-def build(config: Config, *, update: bool = False) -> BuildResult:
+def build(config: Config, *, update: bool = False, conflicts: bool = False) -> BuildResult:
     """Build the graph for ``config`` and write ``graph.json``, ``REPORT.md``, ``graph.html``, ``ontology.yml``, ``BRIEF.md`` and ``explain.json``; :meth:`konstruct.Project.build` is the usual way in.
+
+    ``conflicts`` looks for conflicts among the findings REPORT.md opens with, as ``konstruct
+    build`` does to print them; it compares every pair of candidate columns, so a build for the
+    Python API leaves it out.
 
     A build writes nothing but its output directory: the copies of the brief ``konstruct install``
     gives coding agents are refreshed by running it again."""
@@ -3558,7 +3562,7 @@ def build(config: Config, *, update: bool = False) -> BuildResult:
     if config.report:
         from konstruct.analysis.findings import point_at, top_findings
 
-        leads = top_findings(graph, config.out_dir, config.root)
+        leads = top_findings(graph, config.out_dir, config.root, conflicts=conflicts)
         point_at(leads, graph_path, config.root, config.repository is not None)
         outputs.append(write_report(graph, config.out_dir / 'REPORT.md', leads))
     if page is not None:
