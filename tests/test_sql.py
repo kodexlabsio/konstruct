@@ -1643,6 +1643,67 @@ SPARED: list[tuple[str, dict[str, str], dict[str, str], str]] = [
         {},
         '',
     ),
+    *(
+        (
+            # A left join read only through the ON of another, which a filter reads, decides
+            # through it which orders are read.
+            CASH + 'select max(o.amount) as n' + LEFT_CASH + f' {join} where {read} is not null',
+            {
+                "'cash'": ANY_METHOD
+                + 'select max(o.amount) as n'
+                + LEFT_CASH
+                + f' {join} where {read} is not null',
+                word: CASH
+                + 'select max(o.amount) as n'
+                + LEFT_CASH
+                + f' {join.partition(" on ")[0]} on true '
+                f'where {read} is not null',
+                'IS NULL': CASH + 'select max(o.amount) as n' + LEFT_CASH + f' {join}',
+            },
+            {},
+            '',
+        )
+        for join, read, word in (
+            ('left join customers d on d.id = c.order_id', 'd.id', 'customers.id ='),
+            ('left join payments p2 on p2.id = c.id', 'p2.method', '.id = '),
+        )
+    ),
+    (
+        CASH
+        + 'select max(o.amount) as n'
+        + LEFT_CASH
+        + ' left join c c2 on c2.id = c.id where c2.id is not null',
+        {
+            "'cash'": ANY_METHOD
+            + 'select max(o.amount) as n'
+            + LEFT_CASH
+            + ' left join c c2 on c2.id = c.id where c2.id is not null',
+            'order_id': CASH + 'select max(o.amount) as n from orders o left join c on true '
+            'left join c c2 on c2.id = c.id where c2.id is not null',
+            '.id = ': CASH
+            + 'select max(o.amount) as n'
+            + LEFT_CASH
+            + ' left join c c2 on true where c2.id is not null',
+            'IS NULL': CASH + 'select max(o.amount) as n' + LEFT_CASH + ' left join c c2 on c2.id = c.id',
+        },
+        {},
+        '',
+    ),
+    *(
+        (
+            # DuckDB's top-n forms list an order once each time it is read.
+            CASH + f'select {value} as n' + LEFT_CASH,
+            {'LEFT JOIN ON': ANY_METHOD + f'select {value} as n' + LEFT_CASH},
+            {},
+            '',
+        )
+        for value in (
+            'max(o.amount, 6)',
+            'min(o.amount, 6)',
+            'arg_max(o.id, o.amount, 6)',
+            'min_by(o.id, o.amount, 6)',
+        )
+    ),
     (
         # DuckDB's PRODUCT, as SUM, follows how many times each order is read.
         CASH + 'select product(o.amount) as n' + LEFT_CASH,
@@ -1663,6 +1724,18 @@ def test_a_value_the_same_however_many_times_a_row_is_read_is_shaped_by_which_ro
     filter or the grouping reads the side that can find no row. Over a ROWS frame, how many times
     matters too."""
     _check_shaping(sql, shaping, not_shaping, key)
+
+
+def test_a_chain_of_left_joins_a_filter_reads_the_end_of_decides_which_rows_are_read() -> None:
+    """Each left join of a chain whose last side a filter reads decides, through the ONs after it,
+    whether an order is read, and so shapes a ``MAX`` of the orders, however long the chain."""
+    chain = ' '.join(f'left join c c{i} on c{i}.id = c{i - 1}.id' for i in range(1, 50))
+    statement = one(
+        CASH + f'select max(o.amount) as n from orders o left join c c0 on c0.order_id = o.id {chain} '
+        'where c49.id is null'
+    )
+    assert len(statement.conditions) == 52
+    assert statement.shaped_by['n'] == list(range(52))
 
 
 def test_a_value_that_reads_columns_keeps_the_clauses_on_its_way() -> None:
