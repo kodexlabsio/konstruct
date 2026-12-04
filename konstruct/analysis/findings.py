@@ -965,13 +965,15 @@ GAP_REASONS = {
 
 def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
     """The columns of models and built tables the lineage could not follow, told by the relations
-    whose SQL could not be analysed, renders a macro Konstruct does not know in its select list or
-    selects * from relations whose columns are unknown. A literal, a constant or ``COUNT(*)`` has no upstream column either, but its expression says
-    what it is, and a column only dbt's YAML documents is not built at all: neither is a gap. Nor
-    is a column only inferred from what reads it, which the relation may not have. In ``root``, a
-    dbt project read from its files whose packages are not installed is named, as the models that
-    call a package's macro are the ones that could not be analysed or render a macro it does not
-    know."""
+    whose SQL could not be analysed, renders a macro Konstruct does not know in a select list or
+    selects * from relations whose columns are unknown. A literal, a constant or ``COUNT(*)`` has
+    no upstream column either, but its expression says what it is, and a column only dbt's YAML
+    documents is not built at all: neither is a gap. Nor is a column only inferred from what reads
+    it, which the relation may not have. A column whose expression reaches no column (``?``) has
+    none. In ``root``, a dbt project read from its files whose packages are not installed is named
+    when one of the relations, or one upstream of them, could not be analysed or renders a macro
+    Konstruct does not know, as the models that call a package's macro are those."""
+    from konstruct.core.sql import UNRESOLVED
     from konstruct.outputs.report import analyse
 
     by_owner: dict[str, list[Node]] = {}
@@ -980,7 +982,7 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
         owner = graph.parent_of(column)
         if (
             column.name
-            and 'expression' not in column.attrs
+            and column.attrs.get('expression', UNRESOLVED) == UNRESOLVED
             and not column.attrs.get('inferred')
             and owner is not None
             and owner.attrs.get('partial_lineage') in GAP_REASONS
@@ -1013,7 +1015,7 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
         f'{", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]}, so {total} of {its} columns {"has" if total == 1 else "have"} no '
         f'upstream column: {listed}'
     )
-    if (counts['failed'] or counts['macro']) and root is not None:
+    if root is not None and _unrendered_upstream(graph, [owners[o] for o in order]):
         uninstalled = _uninstalled_packages(graph, root)
         if uninstalled:
             text += (
@@ -1021,6 +1023,22 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
                 'not rendered: run dbt deps, or set [dbt] fetch_packages = true in konstruct.toml'
             )
     return Finding('gap', text, 'see why', f'konstruct explain {shlex.quote(labels[0])}', labels[:3])
+
+
+def _unrendered_upstream(graph: Graph, relations: list[Node]) -> bool:
+    """Whether the SQL of one of ``relations``, or of a relation upstream of one, could not be
+    analysed or renders a macro Konstruct does not know: what an uninstalled package's macro
+    gives, which leaves the relations it feeds with columns of unknown origin too."""
+    stack, seen = [r.id for r in relations], {r.id for r in relations}
+    while stack:
+        node = graph.nodes[stack.pop()]
+        if node.attrs.get('partial_lineage') in ('failed', 'macro'):
+            return True
+        for edge in graph.in_edges(node.id, 'feeds'):
+            if edge.source not in seen and edge.source in graph.nodes:
+                seen.add(edge.source)
+                stack.append(edge.source)
+    return False
 
 
 def _uninstalled_packages(graph: Graph, root: Path) -> list[str]:
