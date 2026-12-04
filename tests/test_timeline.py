@@ -1143,6 +1143,15 @@ def test_a_snapshot_dbt_disables_is_left_out(
             {},
             '"shop"."main_snapshots"."kept"',
         ),
+        # With a profile's schema too: the models read from files are in main, and so is a snapshot.
+        (
+            'snapshots:\n  shop:\n    +target_schema: "{{ target.schema }}_snapshots"\n',
+            '',
+            {
+                'profiles.yml': 'shop:\n  target: prod\n  outputs:\n    prod: {type: postgres, schema: analytics}\n'
+            },
+            '"shop"."main_snapshots"."kept"',
+        ),
         (
             'snapshots:\n  shop:\n    +target_schema: snaps\n',
             "{{ config(target_schema=target.schema ~ '_x') }}",
