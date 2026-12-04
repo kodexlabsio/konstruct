@@ -611,6 +611,29 @@ def test_a_model_read_from_its_files_depends_on_the_source_it_reads(tmp_path: Pa
     assert tmp_path / 'models' / 'staging' / '__sources.yml' in dbt.files_behind(tmp_path, manifest, model)
 
 
+def test_a_model_read_from_its_files_has_the_columns_of_the_source_it_reads(tmp_path: Path) -> None:
+    """Without a manifest, the source a model reads feeds it, and the columns its YAML documents
+    are what the model's SQL is read with: a window over every column of the source gives the model
+    each of them, derived from the source's own."""
+    small_shop(tmp_path)
+    (tmp_path / 'models' / 'staging' / 'stg_ranked.sql').write_text(
+        "select *, rank() over (partition by name order by id) as position from {{ source('ecom', 'raw_customers') }}\n"
+    )
+    config = load_config(tmp_path)
+    config.run_dbt = False
+    graph = build(config).graph
+    source, model = 'source.shop.ecom.raw_customers', 'model.shop.stg_ranked'
+    assert [e.source for e in graph.in_edges(model, 'feeds')] == [source]
+    assert {
+        c.name: sorted(e.target for e in graph.out_edges(c.id, 'derived_from'))
+        for c in graph.columns_of(model)
+    } == {
+        'id': [f'{source}#id'],
+        'name': [f'{source}#name'],
+        'position': [f'{source}#id', f'{source}#name'],
+    }
+
+
 def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Path) -> None:
     """The warning names the model's file, the line and the dialect, not the parser's classes."""
     small_shop(tmp_path)
