@@ -907,7 +907,7 @@ def test_the_reach_is_of_the_column_that_reaches_the_most(tmp_path: Path) -> Non
     from konstruct.analysis.query import impact
 
     assert impact(graph, 'subscriptions.quantity').summary() == (
-        '9 columns and 10 relations (1 through a join or filter) downstream.'
+        '9 columns and 10 relations (1 of them reads the column in a join or filter) downstream.'
     )
 
 

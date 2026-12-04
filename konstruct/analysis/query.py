@@ -229,7 +229,13 @@ class Walk:
         joined = len(self.joins_and_filters)
         counts = [
             _plural(count, noun)
-            + (f' ({joined} through a join or filter)' if noun == 'relation' and joined else '')
+            # A relation that also derives a column from the target is among them, so they read
+            # it in a join or filter, not only through one.
+            + (
+                f' ({joined} of them {"reads" if joined == 1 else "read"} the column in a join or filter)'
+                if noun == 'relation' and joined
+                else ''
+            )
             for count, noun in (
                 (len(self.columns), 'column'),
                 (len(self.reached_relations), 'relation'),
