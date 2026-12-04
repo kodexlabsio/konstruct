@@ -576,40 +576,72 @@ def test_a_repository_from_github_is_read_without_the_users_dbt_settings(
 
 
 # Every cross-database macro dbt gives a model, written for each adapter whose dialect Konstruct
-# reads, must parse in that dialect: a model that does not loses all its lineage.
+# reads, must parse in that dialect with the lineage of each column it reads: a model that does not
+# parse loses all its lineage, and a form the dialect reads otherwise (a date read as a unit word)
+# loses a column's.
 BUILTINS = [
-    "{{ dbt.date_trunc('month', 'created_at') }}",
-    "{{ dbt.dateadd('day', 3, 'created_at') }}",
-    "{{ dbt.dateadd('month', var('n', 3), 'created_at') }}",
-    "{{ dbt.datediff('created_at', 'updated_at', 'day') }}",
-    "{{ dbt.last_day('created_at', 'month') }}",
-    "{{ dbt.cast('amount', dbt.type_string()) }}",
-    "{{ dbt.safe_cast('amount', dbt.type_float()) }}",
-    "{{ dbt.concat(['id', 'amount']) }}",
-    "{{ dbt.hash('id') }}",
-    "{{ dbt.split_part('id', \"','\", 1) }}",
-    "{{ dbt.replace('id', \"'x'\", \"'y'\") }}",
-    "{{ dbt.length('id') }}",
-    "{{ dbt.right('id', 2) }}",
-    "{{ dbt.position(\"'x'\", 'id') }}",
-    "{{ dbt.any_value('id') }}",
-    "{{ dbt.bool_or('amount') }}",
-    "{{ dbt.listagg('id', \"','\") }}",
-    'cast(amount as {{ dbt.type_int() }})',
-    'cast(amount as {{ dbt.type_bigint() }})',
-    'cast(amount as {{ dbt.type_numeric() }})',
-    'cast(amount as {{ dbt.type_boolean() }})',
-    'cast(amount as {{ dbt.type_timestamp() }})',
-    'cast(amount as {{ api.Column.string_type(255) }})',
+    ("{{ dbt.date_trunc('month', 'created_at') }}", {'created_at'}),
+    ("{{ dbt.dateadd('day', 3, 'created_at') }}", {'created_at'}),
+    ("{{ dbt.dateadd('month', var('n', 3), 'created_at') }}", {'created_at'}),
+    ("{{ dbt.datediff('created_at', 'updated_at', 'day') }}", {'created_at', 'updated_at'}),
+    ("{{ dbt.datediff('created_at', 'updated_at', 'month') }}", {'created_at', 'updated_at'}),
+    ("{{ dbt.datediff('created_at', 'updated_at', 'week') }}", {'created_at', 'updated_at'}),
+    ("{{ dbt.datediff('created_at', 'updated_at', 'hour') }}", {'created_at', 'updated_at'}),
+    ("{{ dbt.last_day('created_at', 'month') }}", {'created_at'}),
+    ("{{ dbt.cast('amount', dbt.type_string()) }}", {'amount'}),
+    ("{{ dbt.safe_cast('amount', dbt.type_float()) }}", {'amount'}),
+    ("{{ dbt.concat(['id', 'amount']) }}", {'id', 'amount'}),
+    ("{{ dbt.hash('id') }}", {'id'}),
+    ("{{ dbt.split_part('id', \"','\", 1) }}", {'id'}),
+    ("{{ dbt.replace('id', \"'x'\", \"'y'\") }}", {'id'}),
+    ("{{ dbt.length('id') }}", {'id'}),
+    ("{{ dbt.right('id', 2) }}", {'id'}),
+    ("{{ dbt.position(\"'x'\", 'id') }}", {'id'}),
+    ("{{ dbt.any_value('id') }}", {'id'}),
+    ("{{ dbt.bool_or('amount') }}", {'amount'}),
+    ("{{ dbt.listagg('id', \"','\") }}", {'id'}),
+    ('cast(amount as {{ dbt.type_int() }})', {'amount'}),
+    ('cast(amount as {{ dbt.type_bigint() }})', {'amount'}),
+    ('cast(amount as {{ dbt.type_numeric() }})', {'amount'}),
+    ('cast(amount as {{ dbt.type_boolean() }})', {'amount'}),
+    ('cast(amount as {{ dbt.type_timestamp() }})', {'amount'}),
+    ('cast(amount as {{ api.Column.string_type(255) }})', {'amount'}),
 ]
+
+
+def upstreams(graph: Graph, model: str) -> dict[str, set[str]]:
+    """The names of the columns each of the model's columns is derived from."""
+    return {
+        column.name: {edge.target.rsplit('#', 1)[1] for edge in graph.out_edges(column.id, 'derived_from')}
+        for column in graph.columns_of(model)
+    }
+
+
+# The adapters Konstruct writes no forms of its own for are given DuckDB's, and the dialects of these
+# read DuckDB's ``date_diff('<part>', a, b)`` with the second date as a unit word.
+DATEDIFF_MISREAD = {'fabric', 'mysql', 'oracle', 'sqlite', 'sqlserver', 'synapse'}
+
+
+def _macro_lineage(root: Path, kind: str, builtins: list[tuple[str, set[str]]]) -> None:
+    columns = ',\n'.join(f'    {expression} as c{at}' for at, (expression, _) in enumerate(builtins))
+    cross_database(root, f"select\n{columns}\nfrom {{{{ source('raw', 'orders') }}}}\n")
+    typed(root, kind)
+    found = upstreams(built(root), 'model.transit.checks')
+    assert found == {f'c{at}': read for at, (_, read) in enumerate(builtins)}
 
 
 @pytest.mark.parametrize('kind', sorted(set(DIALECTS) - {'postgresql'}))
 def test_every_cross_database_macro_parses_for_each_adapter(tmp_path: Path, kind: str) -> None:
-    columns = ',\n'.join(f'    {expression} as c{at}' for at, expression in enumerate(BUILTINS))
-    cross_database(tmp_path, f"select\n{columns}\nfrom {{{{ source('raw', 'orders') }}}}\n")
-    typed(tmp_path, kind)
-    assert traced(built(tmp_path), 'model.transit.checks') == (len(BUILTINS), len(BUILTINS))
+    misread = kind in DATEDIFF_MISREAD
+    _macro_lineage(tmp_path, kind, [b for b in BUILTINS if not (misread and 'dbt.datediff' in b[0])])
+
+
+@pytest.mark.xfail(
+    strict=True, reason="these adapters are given DuckDB's datediff, which their dialects misread"
+)
+@pytest.mark.parametrize('kind', sorted(DATEDIFF_MISREAD))
+def test_datediff_keeps_both_dates_for_an_adapter_without_forms_of_its_own(tmp_path: Path, kind: str) -> None:
+    _macro_lineage(tmp_path, kind, [b for b in BUILTINS if 'dbt.datediff' in b[0]])
 
 
 def _repository(root: Path, kind: str, model: str) -> Path:

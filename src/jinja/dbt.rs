@@ -504,6 +504,110 @@ impl Family {
             },
         }
     }
+
+    /// `dbt.datediff(first_date, second_date, datepart)`, written so that the dialect the adapter
+    /// is read in takes both dates as dates, or `None` for a part the adapter's macro refuses to
+    /// compile.
+    fn datediff(self, first: &str, second: &str, datepart: &str) -> Option<String> {
+        Some(match self {
+            Family::Plain | Family::Spark => format!("date_diff('{datepart}', {first}, {second})"),
+            // dbt-adapters' default, which Snowflake keeps and Redshift writes again.
+            Family::Redshift | Family::Snowflake => {
+                format!("datediff({datepart}, {first}, {second})")
+            }
+            Family::BigQuery => format!(
+                "datetime_diff(cast({second} as datetime), cast({first} as datetime), {datepart})"
+            ),
+            Family::Postgres => postgres_datediff(first, second, datepart)?,
+            // dbt-trino and dbt-athena compile a part they do not take only to nothing, as
+            // `execute` is false.
+            Family::Trino => trino_datediff(first, second, datepart).unwrap_or_default(),
+            // dbt-teradata writes `(second - first) <part>(4)`, which sqlglot's Teradata reader
+            // does not parse; the cast to an interval of the part reads both dates.
+            Family::Teradata => {
+                let date = |text: &str| {
+                    if text.starts_with('\'') {
+                        format!("cast({text} as date)")
+                    } else {
+                        text.to_string()
+                    }
+                };
+                format!(
+                    "cast(({} - {}) as interval {datepart})",
+                    date(second),
+                    date(first)
+                )
+            }
+        })
+    }
+}
+
+/// dbt-postgres's `datediff`, which counts the boundaries of the part crossed between two dates.
+fn postgres_datediff(first: &str, second: &str, datepart: &str) -> Option<String> {
+    let parts = |part: &str, kind: &str| {
+        format!("date_part('{part}', ({second})::{kind}) - date_part('{part}', ({first})::{kind})")
+    };
+    let floored = |part: &str| {
+        format!(
+            "floor(date_part('{part}', ({second})::timestamp)) - floor(date_part('{part}', ({first})::timestamp))"
+        )
+    };
+    let within = |part: &str| postgres_datediff(first, second, part);
+    Some(match datepart {
+        "year" => format!("({})", parts("year", "date")),
+        "quarter" => format!("({} * 4 + {})", within("year")?, parts("quarter", "date")),
+        "month" => format!("({} * 12 + {})", within("year")?, parts("month", "date")),
+        "day" => format!("(({second})::date - ({first})::date)"),
+        "week" => format!(
+            "({} / 7 + case when date_part('dow', ({first})::timestamp) <= date_part('dow', ({second})::timestamp) then case when {first} <= {second} then 0 else -1 end else case when {first} <= {second} then 1 else 0 end end)",
+            within("day")?
+        ),
+        "hour" => format!("({} * 24 + {})", within("day")?, parts("hour", "timestamp")),
+        "minute" => format!(
+            "({} * 60 + {})",
+            within("hour")?,
+            parts("minute", "timestamp")
+        ),
+        "second" => format!("({} * 60 + {})", within("minute")?, floored("second")),
+        "millisecond" => format!(
+            "({} * 60000 + {})",
+            within("minute")?,
+            floored("millisecond")
+        ),
+        "microsecond" => format!(
+            "({} * 60000000 + {})",
+            within("minute")?,
+            floored("microsecond")
+        ),
+        _ => return None,
+    })
+}
+
+/// dbt-trino's `datediff`, which dbt-athena repeats.
+fn trino_datediff(first: &str, second: &str, datepart: &str) -> Option<String> {
+    let parts = |function: &str| {
+        format!("{function}(CAST({second} AS TIMESTAMP)) - {function}(CAST({first} AS TIMESTAMP))")
+    };
+    let within = |part: &str| trino_datediff(first, second, part);
+    Some(match datepart {
+        "year" => format!("({})", parts("year")),
+        "quarter" => format!("({} * 4) + {}", within("year")?, parts("quarter")),
+        "month" => format!("({} * 12) + {}", within("year")?, parts("month")),
+        "day" => format!(
+            "((to_milliseconds((CAST(CAST({second} AS TIMESTAMP) AS DATE) - CAST(CAST({first} AS TIMESTAMP) AS DATE)))) / 86400000)"
+        ),
+        "week" => format!(
+            "({} / 7 + case when dow(CAST({first} AS TIMESTAMP)) <= dow(CAST({second} AS TIMESTAMP)) then case when {first} <= {second} then 0 else -1 end else case when {first} <= {second} then 1 else 0 end end)",
+            within("day")?
+        ),
+        "hour" => format!("({} * 24 + {})", within("day")?, parts("hour")),
+        "minute" => format!("({} * 60 + {})", within("hour")?, parts("minute")),
+        "second" => format!("({} * 60 + {})", within("minute")?, parts("second")),
+        "millisecond" => {
+            format!("(to_milliseconds((CAST({second} AS TIMESTAMP) - CAST({first} AS TIMESTAMP))))")
+        }
+        _ => return None,
+    })
 }
 
 /// `api`: what a model asks of dbt's API, which is only the adapter's column types; the rest of
@@ -624,7 +728,9 @@ impl Object for DbtBuiltins {
             Ok(Value::from(match name {
                 "date_trunc" => self.0.date_trunc(&text(0), &text(1)),
                 "dateadd" => self.0.dateadd(&text(0), &text(1), &text(2)),
-                "datediff" => format!("date_diff('{}', {}, {})", text(2), text(0), text(1)),
+                "datediff" => self.0.datediff(&text(0), &text(1), &text(2)).ok_or_else(|| {
+                    type_error(format!("Unsupported datepart for macro datediff: '{}'", text(2)))
+                })?,
                 "last_day" => format!("last_day({})", text(0)),
                 "cast" => format!("cast({} as {})", text(0), text(1)),
                 "safe_cast" => format!("try_cast({} as {})", text(0), text(1)),
