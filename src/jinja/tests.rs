@@ -797,6 +797,8 @@ fn date_trunc_is_written_as_the_adapter_writes_it() {
         "snowflake",
         "databricks",
         "spark",
+        "trino",
+        "athena",
         "duckdb",
         "default",
     ] {
@@ -809,6 +811,10 @@ fn date_trunc_is_written_as_the_adapter_writes_it() {
     assert_eq!(
         rendered_for("bigquery", sql),
         "timestamp_trunc(cast(c as timestamp), month)"
+    );
+    assert_eq!(
+        rendered_for("teradata", sql),
+        "trunc(cast(c AS DATE), 'month')"
     );
 }
 
@@ -896,15 +902,15 @@ fn the_type_macros_give_the_adapters_type_names_with_or_without_the_dbt_prefix()
     for (adapter, expected) in [
         (
             "postgres",
-            "TEXT|TEXT|INT|bigint|FLOAT|numeric(28,6)|TIMESTAMP|BOOLEAN",
+            "TEXT|TEXT|integer|bigint|float|numeric(28,6)|timestamp|boolean",
         ),
         (
             "redshift",
-            "TEXT|TEXT|INT|bigint|FLOAT|numeric(28,6)|TIMESTAMP|BOOLEAN",
+            "TEXT|TEXT|integer|bigint|float|numeric(28,6)|timestamp|boolean",
         ),
         (
             "snowflake",
-            "TEXT|TEXT|INT|bigint|FLOAT|numeric(28,6)|TIMESTAMP|BOOLEAN",
+            "TEXT|TEXT|integer|bigint|float|numeric(28,6)|timestamp|boolean",
         ),
         (
             "bigquery",
@@ -917,6 +923,18 @@ fn the_type_macros_give_the_adapters_type_names_with_or_without_the_dbt_prefix()
         (
             "spark",
             "STRING|STRING|INT|bigint|FLOAT|decimal(28,6)|TIMESTAMP|BOOLEAN",
+        ),
+        (
+            "trino",
+            "varchar|varchar|integer|bigint|double|decimal(28, 6)|timestamp|boolean",
+        ),
+        (
+            "athena",
+            "VARCHAR|VARCHAR|INTEGER|bigint|DOUBLE|DECIMAL(38,6)|timestamp|boolean",
+        ),
+        (
+            "teradata",
+            "varchar|varchar|integer|bigint|float|numeric(28,6)|timestamp|boolean",
         ),
         (
             "duckdb",
@@ -948,8 +966,15 @@ fn translate_type_gives_the_adapters_type_name() {
     let sql = "{{ api.Column.translate_type('string') }}|{{ api.Column.translate_type('integer') }}|{{ api.Column.translate_type('Decimal') }}|{{ api.Column.numeric_type('numeric', 10, 2) }}";
     assert_eq!(
         rendered_for("snowflake", sql),
-        "TEXT|INT|Decimal|numeric(10,2)"
+        "TEXT|integer|Decimal|numeric(10,2)"
     );
+    assert_eq!(
+        rendered_for("teradata", sql),
+        "TEXT|integer|Decimal|numeric(10,2)"
+    );
+    let named = "{{ api.Column.translate_type('float') }}|{{ api.Column.translate_type('text') }}|{{ api.Column.translate_type('string') }}";
+    assert_eq!(rendered_for("trino", named), "DOUBLE|text|VARCHAR");
+    assert_eq!(rendered_for("athena", named), "float|VARCHAR|VARCHAR");
     assert_eq!(
         rendered_for("bigquery", sql),
         "string|INT64|Decimal|numeric"
@@ -982,6 +1007,21 @@ fn column_types_of_the_api_follow_dbt_adapters() {
     assert_eq!(
         rendered_for("databricks", sql),
         "character varying(255)|decimal|decimal(12,4)"
+    );
+    assert_eq!(
+        rendered_for("teradata", sql),
+        "character varying(255)|numeric|numeric(12,4)"
+    );
+    for adapter in ["trino", "athena"] {
+        assert_eq!(
+            rendered_for(adapter, sql),
+            "varchar(255)|numeric|numeric(12,4)",
+            "{adapter}"
+        );
+    }
+    assert_eq!(
+        rendered_for("athena", "{{ api.Column.string_type(0) }}"),
+        "varchar"
     );
 }
 
