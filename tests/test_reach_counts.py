@@ -78,7 +78,10 @@ def test_every_surface_counts_a_columns_reach_alike(
     subject = re.search(r'a change to (\S+) reaches', reach)
     assert subject is not None
     report = (jaffle_built_graph / 'konstruct-out' / 'REPORT.md').read_text()
-    assert f'- **reach**: {reach.split(None, 1)[1]}\n' in report
+    # REPORT.md puts the names in code spans and escapes the rest: the same line without its markup.
+    line = next(line for line in report.splitlines() if line.startswith('- **reach**: '))
+    plain = re.sub(r'\\(.)', r'\1', line.replace('`', ''))
+    assert plain == f'- **reach**: {reach.split(None, 1)[1]}'.replace('`', '')
     refs = tuple(dict.fromkeys((subject[1], *COLUMNS)))
     answers = tool(jaffle_built_graph, refs)
     for ref in refs:
