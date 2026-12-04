@@ -271,8 +271,8 @@ def test_the_skills_describe_real_output(jaffle_repo: Path, capsys: pytest.Captu
 
     _, out = claims.run('explain', 'customer_ltv.lifetime_value')
     claims.hold('reconcile', out, 'In terms of sources', 'Sources', 'Step by step')
-    for clause in ('WHERE', 'JOIN ON', 'GROUP BY'):
-        assert f'`{clause}`' in toolkit.skill('reconcile') and re.search(rf'\n +(LEFT )?{clause}  ', out)
+    for clause in ('filtered by', 'joined on', 'grouped by'):
+        assert f'`{clause}`' in toolkit.skill('reconcile') and re.search(rf'\n +(left )?{clause}  ', out)
 
     _, out = claims.run('define', 'lifetime', 'value')
     # Each field of a definition is a line that starts with its name.

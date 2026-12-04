@@ -62,8 +62,8 @@ Compare the two outputs part by part:
 
 - the line under "In terms of sources": the whole formula over source columns;
 - "Sources": the source columns each reads;
-- "Step by step": each column on the way with the `WHERE`, `JOIN ON` and `GROUP BY` that shape its
-  rows. A difference in grain (what is grouped by) or in a filter explains most disagreements.
+- "Step by step": each column on the way with the clauses that shape its rows, as lines that start
+  `filtered by`, `joined on` (or `left joined on`) and `grouped by`. A difference in grain (what is grouped by) or in a filter explains most disagreements.
 
 `konstruct trace <table.column>` lists the upstream columns and the "Columns that filter or join
 its relation", and the tasks that build it; a side that is built by another schedule may simply be
