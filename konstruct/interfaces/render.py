@@ -1819,9 +1819,11 @@ def trust_lines(result: Trust, style: Style) -> Lines:
         summary = 'Not trusted: there was no record to remove'
     covers = ', '.join(result.files) if result.files else 'nothing (no connections or paths)'
     projects = ', '.join(result.dbt_projects)
+    macros = ', '.join(f'{m["project"]}: {m["path"]} ({m["leads"]})' for m in result.macro_paths)
     rows: list[tuple[str, Cell]] = [
         ('covers', covers),
         ('reads', f'{", ".join(result.variables)} from the environment' if result.variables else ''),
+        ('reads macros', (macros if result.trusted else f'{macros}, once trusted') if macros else ''),
         (
             'runs dbt',
             (f'in {projects}' if result.trusted else f'in {projects}, once trusted') if projects else '',
