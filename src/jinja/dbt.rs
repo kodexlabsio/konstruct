@@ -52,6 +52,85 @@ pub struct Unparsed {
     pub macros: Vec<String>,
 }
 
+/// How many templates call a macro of each file in [`Unparsed`]: what a warning about the file
+/// counts, read from each template's text alone, as a call in a comment counts too.
+pub struct Callers {
+    /// Each macro name that did not parse, and the files (indexes into the unparsed files) that
+    /// declare it.
+    owners: HashMap<String, Vec<usize>>,
+    counts: Vec<usize>,
+}
+
+impl Callers {
+    pub fn new(unparsed: &[Unparsed]) -> Callers {
+        let mut owners: HashMap<String, Vec<usize>> = HashMap::new();
+        for (at, file) in unparsed.iter().enumerate() {
+            for name in &file.macros {
+                owners.entry(name.clone()).or_default().push(at);
+            }
+        }
+        Callers {
+            owners,
+            counts: vec![0; unparsed.len()],
+        }
+    }
+
+    /// Counts `template` once for each file it calls a macro of. Each name is looked up once,
+    /// however often the template calls it, so a template costs its length plus the files its
+    /// names lead to, and never their product.
+    pub fn add(&mut self, template: &str) {
+        if self.owners.is_empty() {
+            return;
+        }
+        let names: HashSet<&str> = called_names(template).collect();
+        let files: HashSet<usize> = names
+            .into_iter()
+            .filter_map(|name| self.owners.get(name))
+            .flatten()
+            .copied()
+            .collect();
+        for at in files {
+            self.counts[at] += 1;
+        }
+    }
+
+    /// The count of each unparsed file, in their order.
+    pub fn counts(&self) -> &[usize] {
+        &self.counts
+    }
+}
+
+/// The names `template` calls, by their plain names or a namespace (`name(`, `shop.name (`), as a
+/// model calls a macro, in one pass; read from the text alone, so a call in a comment counts.
+fn called_names(template: &str) -> impl Iterator<Item = &str> {
+    let bytes = template.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            if !word(bytes[at]) {
+                at += 1;
+                continue;
+            }
+            let start = at;
+            while at < bytes.len() && word(bytes[at]) {
+                at += 1;
+            }
+            if bytes[start].is_ascii_digit() {
+                continue; // a number, or a word that starts with a digit, names no macro
+            }
+            let mut next = at;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if bytes.get(next) == Some(&b'(') {
+                return Some(&template[start..at]);
+            }
+        }
+        None
+    })
+}
+
 /// The macro files of each package, and the project's own.
 pub struct Macros {
     /// The packages' names and their macro files, in the order they are read.
@@ -1110,29 +1189,58 @@ fn load(
 /// The project's macro `name` (`ref` or `source`) made to resolve as dbt's own `builtin` where it
 /// cannot be followed: a call of it that fails, stands in for what the sandbox does not know (a
 /// method of dbt's Relation, a var with no value) or gives nothing is counted in `missed` and
-/// resolves as `builtin` does. A call made while the override runs (one that calls itself, where
-/// dbt would recurse without end) resolves as `builtin` at once, so each call a template makes is
-/// followed, and counted, once.
+/// resolves as `builtin` does. A call the override makes of itself is followed as any other,
+/// except one with the arguments of a call still running, where dbt would recurse without end:
+/// that one resolves as `builtin` at once. Only the calls a template makes are counted.
 fn overridden(name: &str, own: Value, builtin: Value, missed: Rc<Cell<usize>>) -> Value {
-    let running = Rc::new(Cell::new(false));
+    // The arguments of each call of the override that is running, outermost first.
+    let running: Rc<RefCell<Vec<Arguments>>> = Rc::default();
     native(name, move |call, args, kwargs| {
-        if running.get() {
+        let again = running.borrow().iter().any(|given| given.are(args, kwargs));
+        if again {
             return call.call_value(&builtin, args, kwargs);
         }
-        running.set(true);
+        running.borrow_mut().push(Arguments {
+            args: args.to_vec(),
+            kwargs: kwargs.to_vec(),
+        });
         let followed = call.call_known(&own, args, kwargs);
-        running.set(false);
+        running.borrow_mut().pop();
         let followed = followed
             .filter(|value| !matches!(value, Value::Undefined | Value::None))
             .filter(|value| !value.text().trim().is_empty());
         match followed {
             Some(value) => Ok(value),
             None => {
-                missed.set(missed.get() + 1);
+                // A call the override makes resolves as dbt's own when it is not followed, but
+                // the template made only the outermost one.
+                if running.borrow().is_empty() {
+                    missed.set(missed.get() + 1);
+                }
                 call.call_value(&builtin, args, kwargs)
             }
         }
     })
+}
+
+/// The arguments of a call.
+struct Arguments {
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+}
+
+impl Arguments {
+    /// Whether a call with `args` and `kwargs` is given the same arguments, in Jinja's equality.
+    fn are(&self, args: &[Value], kwargs: &Kwargs) -> bool {
+        self.args.len() == args.len()
+            && self.args.iter().zip(args).all(|(a, b)| a.equals(b))
+            && self.kwargs.len() == kwargs.len()
+            && self.kwargs.iter().all(|(name, value)| {
+                kwargs
+                    .iter()
+                    .any(|(other, given)| other == name && value.equals(given))
+            })
+    }
 }
 
 impl Renderer {

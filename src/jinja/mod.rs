@@ -20,7 +20,7 @@ pub mod python;
 mod stack;
 pub mod value;
 
-pub use dbt::{MacroFile, MacroFiles, Macros, Renderer, Tables, Unparsed};
+pub use dbt::{Callers, MacroFile, MacroFiles, Macros, Renderer, Tables, Unparsed};
 pub use eval::Error;
 
 #[cfg(test)]
