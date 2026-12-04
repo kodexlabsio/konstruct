@@ -1205,17 +1205,25 @@ def test_a_snapshot_block_in_a_comment_or_a_raw_block_is_no_snapshot(tmp_path: P
     assert "'order_id'" in nodes['snapshot.shop.orders_snapshot']['raw_code']
 
 
-def test_a_comment_opened_in_a_raw_block_hides_no_snapshot_or_config(tmp_path: Path) -> None:
-    """Raw blocks and comments are read in one pass from the start, as dbt reads them: ``{#`` in a
-    raw block is text, not the start of a comment, so neither the snapshot after it nor the
-    ``config()`` of a model after it is hidden."""
-    opened = '{% raw %}{#{% endraw %}'
+@pytest.mark.parametrize(
+    ('opened', 'closed'),
+    [('{% raw %}{#{% endraw %}', '{# x #}'), ('{{ "{#" }}', '{{ "#}" }}'), ("{% set o = '{#' %}", '#}')],
+)
+def test_a_comment_opened_in_a_raw_block_hides_no_snapshot_or_config(
+    tmp_path: Path, opened: str, closed: str
+) -> None:
+    """Raw blocks, comments and tags are read in one pass from the start, as dbt reads them: ``{#``
+    in a raw block or in the string of an expression or a statement is text, not the start of a
+    comment, so neither the snapshot after it nor the ``config()`` of a model after it is hidden."""
     project = _project(
         tmp_path,
         **{
             'models/orders.sql': 'select 1 as order_id\n',
-            'models/retired.sql': opened + '{{ config(enabled=false) }}select 2 as n{# x #}\n',
-            'snapshots/hidden.sql': opened + '{% snapshot hidden %}select 3 as n{% endsnapshot %}{# x #}\n',
+            'models/retired.sql': opened + '{{ config(enabled=false) }}select 2 as n' + closed + '\n',
+            'snapshots/hidden.sql': opened
+            + '{% snapshot hidden %}select 3 as n{% endsnapshot %}'
+            + closed
+            + '\n',
         },
     )
     nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project).manifest['nodes']
