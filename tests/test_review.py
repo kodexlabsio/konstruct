@@ -4058,6 +4058,67 @@ def test_a_filter_moved_past_the_window_that_decides_the_rows_is_said_beside_ano
     ], [(c.name, c.rows_removed, c.rows_added) for c in result.changes]
 
 
+NAMED_WINDOW = 'window w as (partition by customer_id order by id desc)'
+# Each case: the models before the number as they were, the change, which moves a filter out of
+# the query of a window named in a WINDOW clause (printed ``OVER w``, with no parenthesis) into the
+# number's own query, and the numbers it moves.
+PAST_A_NAMED_WINDOW: dict[str, tuple[dict[str, str], dict[str, str], list[str]]] = {
+    'read_by_its_formula': (
+        {
+            'ranked': f"select *, lag(amount) over w as prev from {{{{ ref('raw_orders') }}}} "
+            f"where status = 'paid' {NAMED_WINDOW}",
+            'fct': "select sum(prev) as prev_total from {{ ref('ranked') }}",
+        },
+        {
+            'ranked': f"select *, lag(amount) over w as prev from {{{{ ref('raw_orders') }}}} {NAMED_WINDOW}",
+            'fct': "select sum(prev) as prev_total from {{ ref('ranked') }} where status = 'paid'",
+        },
+        ['prev total (fct)'],
+    ),
+    'read_by_its_filter': (
+        {
+            'ranked': f"select *, row_number() over w as rn from {{{{ ref('raw_orders') }}}} "
+            f"where status = 'paid' {NAMED_WINDOW}",
+            'fct': TOP_COUNTED.replace("'top'", "'ranked'") + ' where rn = 1',
+        },
+        {
+            'ranked': f"select *, row_number() over w as rn from {{{{ ref('raw_orders') }}}} {NAMED_WINDOW}",
+            'fct': TOP_COUNTED.replace("'top'", "'ranked'") + " where rn = 1 and status = 'paid'",
+        },
+        ['order count (fct)', 'revenue (fct)'],
+    ),
+}
+
+
+@pytest.mark.parametrize('case', list(PAST_A_NAMED_WINDOW))
+def test_a_filter_moved_past_a_named_window_is_said(tmp_path: Path, case: str) -> None:
+    """A window named in a WINDOW clause decides the rows as one written in place does: a filter
+    moved from before it to after it changes the number."""
+    models, change, named = PAST_A_NAMED_WINDOW[case]
+    seeds = {'raw_orders': ORDERS}
+    views = {name: sql for name, sql in models.items() if name != 'fct'}
+    moved = {name: sql for name, sql in change.items() if name != 'fct'}
+    assert _duck(tmp_path, seeds, views, models['fct']) != _duck(
+        tmp_path, seeds, views | moved, change['fct']
+    )
+    files = {'seeds/raw_orders.csv': ORDERS} | {f'models/{n}.sql': s + '\n' for n, s in models.items()}
+    result = _shop(tmp_path / 'shop', files, {f'models/{n}.sql': s + '\n' for n, s in change.items()}).review(
+        'main'
+    )
+    assert sorted(c.name for c in result.changes if c.name.endswith('(fct)')) == named, [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
+
+
+def test_a_window_is_known_by_what_the_sql_is_not_by_its_text() -> None:
+    from konstruct.analysis.review import _windowed
+
+    assert _windowed({'formula': 'SUM(LAG(orders.amount) OVER w)'}, 'duckdb')
+    assert _windowed({'rows': ['WHERE: (ROW_NUMBER() OVER w) = 1']}, 'duckdb')
+    assert not _windowed({'rows': ["WHERE: orders.note = 'OVER (x'"]}, 'duckdb')
+    assert not _windowed({'formula': 'SUM(orders.amount)', 'rows': ['WHERE: orders.status = 1']}, 'duckdb')
+
+
 def test_many_numbers_past_a_model_unread_leave_the_declared_number_in_the_comment(tmp_path: Path) -> None:
     """Every number computed past a model that could not be read is named, by model, after the
     declared numbers, so a pull request comment still shows the declared number that changes."""
