@@ -590,6 +590,8 @@ def gap_project(root: Path, *, star: bool = True, broken: bool = True) -> Projec
     )
     if star:
         (models / 'wide.sql').write_text('select * from raw.events')
+        # A column only a reader names, which the star may or may not give: a guess, never a gap.
+        (models / 'reader.sql').write_text("select guessed from {{ ref('wide') }}")
     if broken:
         (models / 'broken.sql').write_text('select sum( as total from')
     project = Project(root)
@@ -613,6 +615,8 @@ def test_a_gap_is_a_column_whose_sql_could_not_be_followed(tmp_path: Path) -> No
     assert graph.nodes['model.shop.broken'].attrs['partial_lineage'] == 'failed'
     assert graph.nodes['model.shop.wide'].attrs['partial_lineage'] == 'star'
     assert 'partial_lineage' not in graph.nodes['model.shop.stg'].attrs
+    guessed = graph.column('model.shop.wide', 'guessed')
+    assert guessed is not None and guessed.attrs.get('inferred')
 
 
 @pytest.mark.parametrize(
