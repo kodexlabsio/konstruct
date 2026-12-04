@@ -2721,6 +2721,7 @@ DIM_CUSTOMERS = {
     [
         pytest.param('{unique: {config: {enabled: false}}}', True, id='disabled in its config'),
         pytest.param('{unique: {enabled: false}}', True, id='disabled by its own key'),
+        pytest.param('{unique: {arguments: {enabled: false}}}', True, id='disabled under its arguments'),
         pytest.param("{unique: {config: {enabled: 'False'}}}", True, id='disabled as text'),
         pytest.param('{unique: {enabled: false, config: {enabled: true}}}', False, id='its config wins'),
         pytest.param('{unique: {enabled: true, config: {enabled: false}}}', True, id='its config disables'),
