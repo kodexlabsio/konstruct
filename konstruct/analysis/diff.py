@@ -1,7 +1,9 @@
 """`konstruct diff`: what a change does to the data stack, column by column, before it is merged.
 
 For every dbt model, SQL file and Airflow DAG file that differs between a base commit and the
-working tree (or a head commit), Konstruct analyses both versions and compares each output column's
+working tree (or a head commit), and every dbt model whose rendered SQL a changed macro or project
+setting alters, Konstruct analyses both versions, each rendered with its own commit's macros and
+read against the columns its own models upstream make, and compares each output column's
 canonical expression (CTEs, subqueries and aliases inlined down to physical columns, so formatting,
 renamed CTEs and reordered columns do not count as changes) and the join, filter and grouping
 conditions. It then reports:
@@ -16,12 +18,14 @@ conditions. It then reports:
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import functools
 import json
 import re
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -972,8 +976,6 @@ class Context:
         packages: Mapping[Path, Sequence[Package]] | None = None,
         user_settings: bool = True,
     ) -> None:
-        from konstruct.inputs.jinja import Renderer
-
         self.graph = graph
         self.root = root
         self.dialect = graph.meta.get('dialect')
@@ -983,9 +985,19 @@ class Context:
         self.items: dict[str, dict[str, Any]] = {}
         self.renderers: dict[str, Renderer] = {}
         self.projects: dict[str, dbt.DbtProject] = {}
+        self.packages = packages or {}
         found = _configured(root)
-        configured = found.dbt_target if found is not None else None
-        given = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
+        self.target = found.dbt_target if found is not None else None
+        self.vars = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
+        self.dbt: list[tuple[dbt.DbtProject, dict[str, Any] | None]] = []
+        """Each dbt project, with dbt's manifest of it, or None where its models are read from its
+        files."""
+        self.ref: str | None = None
+        """The commit whose dbt models this context reads (:meth:`at`); None for the working tree,
+        which the graph was built from."""
+        self.trees: list[tuple[Path, Path]] = [(root.resolve(), root)]
+        """Where the files of the side this context reads are: the folder under the project that
+        each is, and the folder its files are read from."""
         for project in dbt.find_projects(root):
             project.user_settings = user_settings
             try:
@@ -994,29 +1006,109 @@ class Context:
                 if project.manifest_path.exists():
                     continue
                 # No manifest: the models are read from their files, as the build reads them.
-                from konstruct.inputs.dbt_commit import files_manifest
-                from konstruct.inputs.dialect import profile_type, render_adapter
+                self.dbt.append((project, None))
+                manifest = self._files_manifest(project)
+            else:
+                self.dbt.append((project, manifest))
+            self._read(project, manifest, self.packages.get(project.root.resolve()))
 
-                manifest = files_manifest(
-                    project,
-                    target=dbt.target_name(project, configured),
-                    packages=(packages or {}).get(project.root.resolve()),
-                    vars=given,
-                    adapter=render_adapter(profile_type(project, configured)),
-                )
-            renderer = Renderer(
-                project.root,
-                manifest,
-                macro_paths=project.macro_paths,
-                target_name=dbt.target_name(project, configured),
-                packages=(packages or {}).get(project.root.resolve()),
-                vars=given,
-            )
-            for node_id, item in manifest.get('nodes', {}).items():
-                self.manifests[node_id] = manifest
-                self.items[node_id] = item
-                self.renderers[node_id] = renderer
-                self.projects[node_id] = project
+    def _files_manifest(self, project: dbt.DbtProject) -> dict[str, Any]:
+        from konstruct.inputs.dbt_commit import files_manifest
+        from konstruct.inputs.dialect import profile_type, render_adapter
+
+        return files_manifest(
+            project,
+            target=dbt.target_name(project, self.target),
+            packages=self.packages.get(project.root.resolve()),
+            vars=self.vars,
+            adapter=render_adapter(profile_type(project, self.target)),
+        )
+
+    def _read(
+        self, project: dbt.DbtProject, manifest: dict[str, Any], packages: Sequence[Package] | None
+    ) -> None:
+        """Read the models of ``project`` from ``manifest``, rendered with its macros and
+        ``packages`` (else those installed in it)."""
+        from konstruct.inputs.jinja import Renderer
+
+        renderer = Renderer(
+            project.root,
+            manifest,
+            macro_paths=project.macro_paths,
+            target_name=dbt.target_name(project, self.target),
+            packages=packages,
+            vars=self.vars,
+        )
+        for node_id, item in manifest.get('nodes', {}).items():
+            self.manifests[node_id] = manifest
+            self.items[node_id] = item
+            self.renderers[node_id] = renderer
+            self.projects[node_id] = project
+
+    def at(self, ref: str, stack: contextlib.ExitStack[Any]) -> Context:
+        """This context with the dbt models as the commit ``ref`` holds them: each project's files
+        at the commit, written to a temporary tree that ``stack`` removes, its manifest made from
+        them as the world at a commit is (:func:`~konstruct.inputs.dbt_commit.manifest_at`), and
+        its models rendered with the commit's own macros and settings, and the packages installed
+        or fetched now, which git does not hold. The schema is the graph's until :func:`diff` gives
+        it what the commit's version of a model it compares makes."""
+        from konstruct.inputs.dbt_commit import installed_packages, manifest_at, project_at
+
+        other = copy.copy(self)
+        other.schema = dict(self.schema)
+        other.manifests, other.items, other.renderers, other.projects = {}, {}, {}, {}
+        other.dbt, other.trees, other.ref = [], [], ref
+        top = Path(run_git(self.root, 'rev-parse', '--show-toplevel').strip()).resolve()
+        for project, compiled in self.dbt:
+            if not project.root.resolve().is_relative_to(top):
+                continue  # a project outside the repository has no version at a commit
+            there = stack.enter_context(project_at(project, top, ref, _rendered_from))
+            if there is None:
+                continue
+            other.dbt.append((there, compiled))
+            other.trees.append((project.root.resolve(), there.root))
+            fetched = self.packages.get(project.root.resolve())
+            if compiled is None:
+                manifest = self._files_manifest(there)
+            else:
+                manifest = manifest_at(
+                    compiled,
+                    None,
+                    there,
+                    packages=installed_packages(project),
+                    target=dbt.target_name(there, self.target),
+                    fetched=fetched,
+                    vars=self.vars,
+                ).manifest
+            other._read(there, manifest, fetched if fetched is not None else _installed(project, there))
+        return other
+
+    def text(self, node: Node) -> str | None:
+        """The text of the file ``node`` is read from at this context's side, None where it has
+        none."""
+        if not node.path:
+            return None
+        path = (self.root / node.path).resolve()
+        for folder, files in sorted(self.trees, key=lambda t: len(t[0].parts), reverse=True):
+            if path.is_relative_to(folder):
+                found = files / path.relative_to(folder)
+                try:
+                    return found.read_text(encoding='utf-8') if found.is_file() else None
+                except (OSError, UnicodeDecodeError):
+                    return None
+        return None
+
+    def made(self, relation: str | None, statement: StatementLineage | None) -> None:
+        """Take ``relation`` to have the columns ``statement`` gives it at this context's side,
+        as the relations downstream of it read it there; the types the graph knows are kept. The
+        working tree's columns are the graph's, which this leaves as they are."""
+        if self.ref is None or not relation or statement is None or not statement.columns:
+            return
+        known = {name.lower(): kind for name, kind in self.schema.get(relation, {}).items()}
+        columns = {name: known.get(name.lower(), 'UNKNOWN') for name in statement.columns}
+        if {name.lower() for name in columns} != set(known):
+            self.schema = {**self.schema, relation: columns}
+            self.guessed = [r for r in self.guessed if r != relation]
 
     def _schema(self) -> dict[str, dict[str, str]]:
         schema: dict[str, dict[str, str]] = {}
@@ -1078,6 +1170,182 @@ class Context:
         )
 
 
+class _Sides:
+    """The contexts the two sides of a diff read their dbt models in, each made when it is first
+    needed: the base's from its commit's files (:meth:`Context.at`), and the head's from the
+    working tree, which the graph was built from, where the head is the working tree or the commit
+    checked out in it unchanged, else from its commit's files."""
+
+    def __init__(
+        self, context: Context, base: str, head: str | None, stack: contextlib.ExitStack[Any]
+    ) -> None:
+        self.context = context
+        self.commits = (base, head)
+        self.stack = stack
+
+    @functools.cached_property
+    def base(self) -> Context:
+        return self.context.at(self.commits[0], self.stack)
+
+    @functools.cached_property
+    def head(self) -> Context:
+        head = self.commits[1]
+        if head is None or _checked_out(self.context.root, head):
+            return self.context
+        return self.context.at(head, self.stack)
+
+
+def _checked_out(root: Path, commit: str) -> bool:
+    """Whether the working tree of the project at ``root`` is ``commit``, with no change to a file
+    git tracks."""
+    return (
+        run_git(root, 'rev-parse', 'HEAD', check=False).strip() == commit
+        and not run_git(root, 'status', '--porcelain', '--untracked-files=no', '--', '.').strip()
+    )
+
+
+def _rendered_from(project: dbt.DbtProject, settings: frozenset[str]) -> Callable[[str], bool]:
+    """Whether a file of ``project`` (a path from its root) is one its models are read and
+    rendered from: its settings, the SQL and YAML of its models, snapshots, seeds and macros, the
+    CSV of its seeds, whose headers name their columns, and the settings and macros of the packages
+    a commit holds installed. Its tests, analyses and other data are not."""
+    root = project.root.resolve()
+    folders = [
+        base.resolve().relative_to(root).as_posix()
+        for kind in ('model', 'snapshot', 'seed', 'macro')
+        for base in project.paths.get(kind, [])
+        if base.resolve().is_relative_to(root)
+    ]
+
+    def needed(name: str) -> bool:
+        if name in settings:
+            return True
+        if name.startswith('dbt_packages/'):
+            parts = name.split('/')
+            return (len(parts) == 3 and parts[2] == 'dbt_project.yml') or (
+                len(parts) > 3 and parts[2] == 'macros' and name.endswith('.sql')
+            )
+        return name.endswith(('.sql', '.yml', '.yaml', '.csv')) and any(
+            folder == '.' or name.startswith(folder + '/') for folder in folders
+        )
+
+    return needed
+
+
+def _installed(project: dbt.DbtProject, there: dbt.DbtProject) -> list[Package] | None:
+    """The packages installed in ``project``'s ``dbt_packages/`` now, as the renderer reads them
+    there, for its version at a commit, where git does not hold them; None where the commit holds
+    its own, or none are installed. A package that is a link, or leads outside the project, is not
+    read, as the renderer reads none."""
+    from konstruct.inputs.packages import Package
+
+    folder = project.root / 'dbt_packages'
+    if (there.root / 'dbt_packages').exists() or folder.is_symlink() or not folder.is_dir():
+        return None
+    root = project.root.resolve()
+    return [
+        Package(package.name, package, (package / 'macros',), f'dbt_packages/{package.name}')
+        for package in sorted(folder.iterdir())
+        if package.is_dir() and not package.is_symlink() and package.resolve().is_relative_to(root)
+    ]
+
+
+def _rendered_anew(
+    sides: _Sides, files: Mapping[str, str], compared: set[str]
+) -> list[tuple[Node, str, str]]:
+    """The dbt models whose files the change leaves alone (none of ``compared``) and whose SQL it
+    renders otherwise, through a macro, the project's settings or its packages, each with its file's
+    text at the base and at the head. Only a project where the change alters one of those is rendered at both sides."""
+    from konstruct.inputs.dbt_commit import settings_files
+
+    context = sides.context
+    top = Path(run_git(context.root, 'rev-parse', '--show-toplevel').strip()).resolve()
+    graph = context.graph
+    found = []
+    for project, _ in context.dbt:
+        root = project.root.resolve()
+        macros = [m.resolve() for m in project.macro_paths or [project.root / 'macros']]
+        settings = settings_files(project)
+        reached = False
+        for path in files:
+            where = top / path
+            if not where.is_relative_to(root):
+                continue
+            inside = where.relative_to(root).as_posix()
+            if (
+                inside in settings
+                or inside.startswith('dbt_packages/')
+                or (inside.endswith('.sql') and any(where.is_relative_to(m) for m in macros))
+            ):
+                reached = True
+                break
+        if not reached:
+            continue
+        for node in graph.relations():
+            if (
+                node.kind not in ('model', 'snapshot')
+                or 'dbt' not in node.origins
+                or not node.path
+                or node.path in compared
+                or not (context.root / node.path).resolve().is_relative_to(root)
+                or node.id not in sides.base.items
+                or node.id not in sides.head.items
+            ):
+                continue
+            before, after = sides.base.text(node), sides.head.text(node)
+            if before is None or after is None:
+                continue
+            if node.kind == 'snapshot':
+                name = str(sides.head.items[node.id].get('name') or node.id.rsplit('.', 1)[-1])
+                was, now = _snapshot_block(before, name), _snapshot_block(after, name)
+                if was is None or now is None:
+                    continue
+            else:
+                was, now = before, after
+            old, new = sides.base.model_sql(node, was)[0], sides.head.model_sql(node, now)[0]
+            if old != new and _tokens(old, context.dialect) != _tokens(new, context.dialect):
+                found.append((node, before, after))
+    return found
+
+
+def _tokens(sql: str, dialect: Any) -> list[tuple[Any, str]] | str:
+    """The tokens of ``sql`` in ``dialect``, which two renders that differ only in whitespace and
+    comments share; the text itself where it does not tokenise."""
+    from sqlglot.dialects.dialect import Dialect
+    from sqlglot.errors import SqlglotError
+
+    try:
+        tokens = Dialect.get_or_raise(dialect if isinstance(dialect, str) else None).tokenize(sql)
+    except (SqlglotError, ValueError):
+        return sql
+    return [(token.token_type, token.text) for token in tokens]
+
+
+def _depths(graph: Graph) -> dict[str, int]:
+    """How far each relation is from the relations nothing feeds, by the graph's ``feeds`` edges:
+    each comes after every one upstream of it. A cycle is cut where it is met."""
+    depth: dict[str, int] = {}
+    for start in graph.relations():
+        if start.id in depth:
+            continue
+        stack = [(start.id, False)]
+        visiting: set[str] = set()
+        while stack:
+            node_id, ready = stack.pop()
+            if ready:
+                visiting.discard(node_id)
+                depth[node_id] = 1 + max(
+                    (depth.get(e.source, 0) for e in graph.in_edges(node_id, 'feeds')), default=-1
+                )
+                continue
+            if node_id in depth or node_id in visiting:
+                continue
+            visiting.add(node_id)
+            stack.append((node_id, True))
+            stack += [(e.source, False) for e in graph.in_edges(node_id, 'feeds') if e.source not in depth]
+    return depth
+
+
 def diff(
     graph: Graph,
     root: Path,
@@ -1115,6 +1383,9 @@ def diff(
     # The packages installed in a project are not compared, wherever dbt installs them.
     installs = [i.resolve() for p in dbt.find_projects(root) for i in p.installs]
     top = repository.resolve()
+    # The models and SQL files are compared once every file is seen, upstream first, so that each
+    # side reads what is downstream against the columns its own version of what is upstream makes.
+    compared: list[tuple[str, Node | None, str | None, str | None]] = []
     for path in sorted(files):
         relative = Path(path)
         if set(relative.parts) & dbt.SKIP_DIRS or any((top / relative).is_relative_to(i) for i in installs):
@@ -1130,10 +1401,9 @@ def diff(
         if in_project in covered:
             continue
         if models:
-            for model in models:
-                result.relations.append(compare_model(context, model, in_project, before, after))
+            compared += [(in_project, model, before, after) for model in models]
         elif in_project.endswith('.sql') and (nodes or before or after):
-            result.relations.extend(compare_sql_file(context, in_project, before, after))
+            compared.append((in_project, None, before, after))
         elif Path(in_project).name in DEFINITION_FILES and (before or after):
             definitions_change = compare_definitions(in_project, before, after)
             if definitions_change.changed_any or definitions_change.approved_changed:
@@ -1148,7 +1418,33 @@ def diff(
             result.dags.extend(_compare_dag_file(context, repository / path, in_project, before, after))
         else:
             result.other.append(in_project)
+    with contextlib.ExitStack() as stack:
+        sides = _Sides(context, base, head, stack)
+        rendered = _rendered_anew(sides, files, {path for path, *_ in compared})
+        compared += [(model.path or '', model, was, now) for model, was, now in rendered]
+        depth = _depths(graph)
+
+        def upstream_first(item: tuple[int, tuple[str, Node | None, str | None, str | None]]) -> int:
+            where, unit = item[1][0], item[1][1]
+            found = [depth.get(n.id, 0) for n in ([unit] if unit is not None else by_path.get(where, []))]
+            return min(found, default=0)
+
+        made: list[tuple[str, int, int, RelationChange]] = []
+        for at, (where, unit, was, now) in sorted(enumerate(compared), key=upstream_first):
+            if unit is not None:
+                made.append((where, at, 0, compare_model(sides.head, unit, where, was, now, sides.base)))
+            else:
+                changes = compare_sql_file(sides.head, where, was, now, sides.base)
+                made += [(where, at, i, change) for i, change in enumerate(changes)]
+    # A model reached only through a macro is listed where it changed, or could not be read.
+    reached = {model.id for model, *_ in rendered}
+    result.relations += [
+        change
+        for _, _, _, change in sorted(made, key=lambda m: m[:3])
+        if change.node_id not in reached or change.changed or change.unread
+    ]
     touched = [n for p in files for n in by_path.get(project_path(p, prefix), [])]
+    touched += [graph.nodes[r.node_id] for r in result.relations if r.node_id in reached]
     result.selection = select_for(graph, result, touched)
     result.paths = sorted({project_path(p, prefix) for p in files} - {''})
     return result
@@ -1310,10 +1606,17 @@ def _status(before: str | None, after: str | None) -> str:
 
 
 def compare_model(
-    context: Context, node: Node, path: str, before: str | None, after: str | None
+    context: Context,
+    node: Node,
+    path: str,
+    before: str | None,
+    after: str | None,
+    base: Context | None = None,
 ) -> RelationChange:
-    """How the dbt model ``node`` changed between two versions of its file, column by column. A
-    snapshot is its own block of the file, which may hold others."""
+    """How the dbt model ``node`` changed between two versions of its file, column by column, the
+    version ``before`` read in ``base`` (the base's macros and upstream columns) where it is given,
+    else in ``context`` as the head is. A snapshot is its own block of the file, which may hold
+    others."""
     from konstruct.core.sql import LINEAGE_FAILED
 
     if node.kind == 'snapshot':
@@ -1328,13 +1631,13 @@ def compare_model(
         read=bool(context.graph.out_edges(node.id, 'feeds')),
     )
     statements = {}
-    for side, text in (('before', before), ('after', after)):
+    for side, text, reading in (('before', before, base or context), ('after', after, context)):
         if text is None:
             continue
-        sql, catalog, schema = context.model_sql(node, text)
+        sql, catalog, schema = reading.model_sql(node, text)
         selects = [
             s
-            for s in context.lineage(sql, catalog, schema, node.relation, node)
+            for s in reading.lineage(sql, catalog, schema, node.relation, node)
             if s.kind in ('select', 'unparsed')
         ]
         # A query that parses is compared, whatever it warns of (a star it cannot expand): only
@@ -1360,6 +1663,9 @@ def compare_model(
         change.note = f'could not compare the {side} version: {reason}'
         change.unread['base' if side == 'before' else 'head'] = reason
     change.before = statements.get('before')
+    if base is not None:
+        base.made(node.relation, change.before)
+        context.made(node.relation, statements.get('after'))
     if change.unread:
         # A version that cannot be read has unknown columns, not none: nothing is removed or added.
         return change
@@ -1384,9 +1690,10 @@ def _snapshot_block(text: str | None, name: str) -> str | None:
 
 
 def compare_sql_file(
-    context: Context, path: str, before: str | None, after: str | None
+    context: Context, path: str, before: str | None, after: str | None, base: Context | None = None
 ) -> list[RelationChange]:
-    """How each relation a SQL file builds changed between two versions of the file. A version
+    """How each relation a SQL file builds changed between two versions of the file, ``before``
+    read in ``base`` (the base's upstream columns) where it is given, else in ``context``. A version
     that does not parse, or a statement whose column lineage failed, is a relation that could not
     be read at that side: its columns are unknown, never removed or unchanged."""
     from konstruct.core.sql import LINEAGE_FAILED, strip_templating
@@ -1394,10 +1701,10 @@ def compare_sql_file(
     sides: dict[str, dict[str, StatementLineage]] = {'before': {}, 'after': {}}
     # Why each relation, or the whole file (under None), could not be read at a side.
     unread: dict[str, dict[str | None, str]] = {'before': {}, 'after': {}}
-    for side, text in (('before', before), ('after', after)):
+    for side, text, reading in (('before', before, base or context), ('after', after, context)):
         if text is None:
             continue
-        for statement in context.lineage(strip_templating(text), None, None, None):
+        for statement in reading.lineage(strip_templating(text), None, None, None):
             failed = [e for e in statement.errors if e.startswith(LINEAGE_FAILED)]
             if statement.kind == 'unparsed':
                 unread[side][None] = statement.errors[0] if statement.errors else 'it does not parse'
@@ -1428,6 +1735,9 @@ def compare_sql_file(
             change.status = 'modified'
             changes.append(change)
             continue
+        if base is not None:
+            base.made(target, old)
+            context.made(target, new)
         _compare_statements(context, change, node, old, new, before if old else None, after if new else None)
         changes.append(change)
     return changes
