@@ -1294,6 +1294,38 @@ def test_a_changed_file_no_model_is_read_from_is_never_an_all_clear(
     assert said in result.markdown()
 
 
+@pytest.mark.parametrize(
+    ('settings', 'folder', 'after', 'side'),
+    [
+        # A model deleted from a package installed in the repository was one dbt built at the base.
+        ('', 'dbt_packages', None, 'base'),
+        # dbt before 1.0 installed packages in dbt_modules/, and packages-install-path moves them.
+        ('', 'dbt_modules', 'select 4 as n\n', 'base and head'),
+        ('packages-install-path: vendor\n', 'vendor', 'select 4 as n\n', 'base and head'),
+        ('packages-install-path: vendor\n', 'vendor', None, 'base'),
+    ],
+)
+def test_a_changed_or_deleted_model_of_a_package_wherever_it_is_installed_is_not_read(
+    tmp_path: Path, settings: str, folder: str, after: str | None, side: str
+) -> None:
+    """A model of an installed package is not compared, wherever dbt installs packages
+    (``packages-install-path``, by default ``dbt_packages``, or ``dbt_modules`` before dbt 1.0),
+    and whether the change edits or deletes it: the review names it as not read."""
+    path = f'{folder}/totals/models/two_up.sql'
+    files = {
+        'dbt_project.yml': f"name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\n{settings}",
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        f'{folder}/totals/dbt_project.yml': "name: totals\nversion: '1.0'\nconfig-version: 2\n",
+        path: 'select 3 as n\n',
+    }
+    result = _shop(tmp_path / 'shop', files, {path: after}).review('main')
+    assert [(u['path'], u['side'], u.get('package')) for u in result.unreadable] == [
+        (path, side, f'{folder}/totals')
+    ]
+    assert not result.quiet
+
+
 def test_the_changed_models_of_an_installed_package_are_one_line_for_each_package(tmp_path: Path) -> None:
     """An upgraded package changes many of its models at once: the comment names each package once,
     with how many of its files changed, rather than a line for each file."""

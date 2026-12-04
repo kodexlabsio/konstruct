@@ -1576,15 +1576,15 @@ def _unread_files(
             for k in ('model', 'snapshot')
             for b in project.paths.get(k, [])
         ]
-        installed = project.root / 'dbt_packages'
-        for folder in sorted(installed.iterdir()) if installed.is_dir() else []:
-            read_in = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
-            if read_in is not None:
-                bases += [
-                    (b.resolve(), _PACKAGE_NOT_READ, None, folder.resolve())
-                    for k in ('model', 'snapshot')
-                    for b in read_in.paths.get(k, [])
-                ]
+        for installed in project.installs:
+            for folder in sorted(installed.iterdir()) if installed.is_dir() else []:
+                read_in = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
+                if read_in is not None:
+                    bases += [
+                        (b.resolve(), _PACKAGE_NOT_READ, None, folder.resolve())
+                        for k in ('model', 'snapshot')
+                        for b in read_in.paths.get(k, [])
+                    ]
     read = {str(r.path) for r in changed.relations}
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
     candidates = []
@@ -1593,7 +1593,7 @@ def _unread_files(
             relative = (top / path).relative_to(here).as_posix()
         except ValueError:
             continue
-        if status == 'D' or not relative.endswith('.sql') or relative in read:
+        if not relative.endswith('.sql') or relative in read:
             continue
         where = next(
             (
@@ -1625,7 +1625,10 @@ def _unread_files(
         sides = [
             side
             for side in ('base', 'head')
-            if not (side == 'base' and status == 'A') and (side, relative) not in disabled
+            # A file is at the base unless the change adds it, and at the head unless it deletes it.
+            if not (side == 'base' and status == 'A')
+            and not (side == 'head' and status == 'D')
+            and (side, relative) not in disabled
         ]
         if sides:
             entry = {
