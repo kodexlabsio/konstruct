@@ -3956,3 +3956,40 @@ def test_a_column_computed_over_a_window_moves_no_filter_across_what_decides_the
     assert [c.name for c in result.changes if c.name.endswith('(fct)')] == [], [
         (c.name, c.rows_removed, c.rows_added) for c in result.changes
     ]
+
+
+COLLATED_ATTENDANCE = "select code collate nocase as code, day, present from {{ ref('raw_att') }}\n"
+
+
+@pytest.mark.parametrize('inside', [False, True])
+def test_a_grouping_unique_under_its_own_collation_keeps_every_row(tmp_path: Path, inside: bool) -> None:
+    """A grouping by a key a model upstream of it collates (``code collate nocase``) has one row per
+    key under that collation, which the join compares by: a left join to it, or a filter inside one,
+    keeps every row of the numbers over the join."""
+    joined = (
+        "with last_days as (select code, max(day) as last_day from {{ ref('stg_att') }} WHERE group by code)\n"
+        "select g.id, g.code, g.active, g.w, l.last_day from {{ ref('raw_groups') }} g "
+        'left join last_days l on l.code = g.code\n'
+    )
+    base = (
+        joined.replace('WHERE', '')
+        if inside
+        else "select g.id, g.code, g.active, g.w from {{ ref('raw_groups') }} g\n"
+    )
+    head = joined.replace('WHERE', 'where present = 1' if inside else '')
+    seeds = {'raw_groups': NUMBERED_GROUPS, 'raw_att': CODED}
+    fct = GROUP_COUNTS + 'group by active\n'
+    staged = {'stg_att': COLLATED_ATTENDANCE}
+    assert _duck(tmp_path, seeds, staged | {'base_groups': base}, fct) == _duck(
+        tmp_path, seeds, staged | {'base_groups': head}, fct
+    )
+    files = {f'seeds/{name}.csv': text for name, text in seeds.items()}
+    files |= {
+        'models/stg_att.sql': COLLATED_ATTENDANCE,
+        'models/base_groups.sql': base,
+        'models/fct.sql': fct,
+    }
+    result = _shop(tmp_path / 'shop', files, {'models/base_groups.sql': head}).review('main')
+    assert [c.name for c in result.changes if c.name.endswith('(fct)')] == [], [
+        (c.name, c.rows_removed, c.rows_added) for c in result.changes
+    ]
