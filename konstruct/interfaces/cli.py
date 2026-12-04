@@ -710,6 +710,7 @@ def cmd_verify(args: argparse.Namespace, console: Console) -> int:
     for given, what in (
         (args.base, '--base picks the change --effect reviews'),
         (args.seeds, '--seeds is the data --effect runs on'),
+        (args.synthesise, '--synthesise makes the data --effect runs on'),
         (args.json_file, '--json-file keeps what --effect prints'),
         (args.comment, '--comment writes what --effect finds as a pull request comment'),
         (
@@ -729,6 +730,13 @@ def cmd_verify(args: argparse.Namespace, console: Console) -> int:
         return 2
     if args.seeds and args.warehouse:
         console.error('--seeds and --warehouse both say what to run on; give one')
+        return 2
+    if args.synthesise and not args.base:
+        console.error('--synthesise runs the change a pull request makes; add --base')
+        return 2
+    if args.synthesise and (args.seeds or args.warehouse):
+        other = '--seeds' if args.seeds else '--warehouse'
+        console.error(f'--synthesise and {other} both say what to run on; give one')
         return 2
     if args.laws and (args.mutate or args.why or args.effect):
         other = '--mutate' if args.mutate else '--why' if args.why else '--effect'
@@ -849,16 +857,30 @@ def _effect(project: Project, args: argparse.Namespace, console: Console) -> int
     """`verify --effect`: the release notes, with each change run before and after on today's data."""
     if not args.json:
         console.info(
-            'running each changed model as it was before and after; this reads the warehouse but never writes to it'
+            'making small source tables and running each changed model as it was before and after on them; '
+            'no warehouse is read'
+            if args.synthesise
+            else 'running each changed model as it was before and after; this reads the warehouse but never '
+            'writes to it'
         )
     if args.base:
         from konstruct.analysis.diff import DiffError
 
-        data = "the project's seeds" if args.seeds else "today's data"
+        data = (
+            "the project's seeds"
+            if args.seeds
+            else 'the smallest data that shows each change'
+            if args.synthesise
+            else "today's data"
+        )
         try:
             with console.progress(f'Running the change from {args.base} on {data}'):
                 reviewed = project.review_effect(
-                    args.base, warehouse=args.warehouse, seeds=args.seeds, max_rows=_rows(args, 1_000_000)
+                    args.base,
+                    warehouse=args.warehouse,
+                    seeds=args.seeds,
+                    synthesise=args.synthesise,
+                    max_rows=_rows(args, 1_000_000),
                 )
         except DiffError as error:
             console.error(str(error))
@@ -2533,6 +2555,13 @@ def parser() -> argparse.ArgumentParser:
         action='store_true',
         help="with --effect --base: run on a DuckDB made from the project's dbt seeds, with its models built "
         'on them, instead of a warehouse',
+    )
+    affecting.add_argument(
+        '--synthesise',
+        action='store_true',
+        help='with --effect --base: make the data instead of reading it: for each column of each changed '
+        'model, prove it cannot change or find the smallest source rows on which the base and the head '
+        'differ; no warehouse, seeds or secret is needed',
     )
     affecting.add_argument(
         '--format',

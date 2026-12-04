@@ -2388,6 +2388,7 @@ class Project:
         head: str | None = None,
         warehouse: str | Path | None = None,
         seeds: bool = False,
+        synthesise: bool = False,
         max_rows: int = 1_000_000,
     ) -> Review:
         """The review, with what each change of meaning does on the data.
@@ -2406,6 +2407,11 @@ class Project:
             seeds: Run on a DuckDB file made in a temporary directory from the project's dbt seeds,
                 with every dbt model built on them from its files as they are now, instead of a
                 warehouse: no connection and no secret is needed.
+            synthesise: Make the data instead (:mod:`konstruct.analysis.synthesis`): for each
+                column of each dbt model the change alters, and of each model a number is measured
+                at, prove that it cannot change, or find the smallest source rows on which the base
+                and the head give different values, or say that the search found no difference;
+                ``Review.examples`` holds the verdicts. No warehouse, seed or secret is read.
             max_rows: The most rows copied from any table, or with ``seeds``, compared of any
                 model.
 
@@ -2426,7 +2432,13 @@ class Project:
 
         if seeds and warehouse:
             raise query.QueryError('give a warehouse or the seeds, not both')
+        if synthesise and (seeds or warehouse):
+            raise query.QueryError('give a warehouse, the seeds or synthesise, one of them')
         result = self.review(base, head)
+        if synthesise:
+            from konstruct.analysis.review import synthesised
+
+            return synthesised(result, self.graph, self.root, ontology=self.ontology())
         if not any(c.target is not None or c.column_id is not None for c in result.changes):
             return result  # nothing to run, so no warehouse is opened
         if not seeds:
