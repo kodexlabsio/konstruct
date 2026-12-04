@@ -318,6 +318,19 @@ def test_the_target_whose_type_is_read(
     assert built(tmp_path).meta['dialect'] == expected
 
 
+def test_the_first_profiles_file_that_has_the_profile_is_the_one_read(tmp_path: Path) -> None:
+    """As dbt reads them: a later profiles.yml is not consulted for a target the first lacks."""
+    transit(tmp_path, QUOTED)
+    (tmp_path / 'profiles.yml').write_text(
+        'transit:\n  target: prod\n  outputs:\n    dev: {type: bigquery}\n'
+    )
+    (tmp_path / 'home' / '.dbt').mkdir(parents=True)
+    (tmp_path / 'home' / '.dbt' / 'profiles.yml').write_text(
+        'transit:\n  target: prod\n  outputs:\n    prod: {type: snowflake}\n'
+    )
+    assert built(tmp_path).meta['dialect'] == 'bigquery'
+
+
 def test_the_profiles_target_is_not_in_the_outputs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
