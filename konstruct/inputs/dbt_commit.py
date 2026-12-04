@@ -116,6 +116,7 @@ def manifest_at(
     files = project_files(project, keep)
     compiled = compiled_from is not None and compile_inputs(project, keep) == compiled_from
     changed: set[str] = set()
+    rewritten: list[str] = []
     gone: dict[str, dict[str, Any]] = {}
     covered: set[str] = set()
     headers: dict[str, dict[str, Any]] = {}
@@ -142,8 +143,8 @@ def manifest_at(
                 continue
             if raw.strip() != str(item.get('raw_code') or '').strip():
                 changed.add(node_id)
+                rewritten.append(node_id)
                 item['raw_code'] = raw
-                item['depends_on'] = _depends_on(raw, nodes, sources, own, item.get('depends_on'))
                 item['config'] = {**(item.get('config') or {}), **_config_call(raw)}
         if kind in _RELATIONS:
             item['columns'] = {}
@@ -197,9 +198,14 @@ def manifest_at(
     def built(path: str, raw: str) -> bool:
         return enabled.model(path, raw, declared.get(Path(path).stem))
 
-    # The commit's sources before its new models, whose dependencies name them.
     _sources(sources, documents, own, like, render)
-    _new_nodes(nodes, sources, project, files, covered, own, like, built)
+    rewritten += _new_nodes(nodes, project, files, covered, own, like, built)
+    # A model's dependencies once the commit's sources and new nodes are in, so that it depends on a
+    # source or a model the commit adds, and on no source the commit's YAML no longer declares.
+    names = _relation_names(nodes)
+    for node_id in rewritten:
+        item = nodes[node_id]
+        item['depends_on'] = _depends_on(item['raw_code'], nodes, sources, own, item.get('depends_on'), names)
     result.unsure_enabled = sorted(enabled.unsure)
     for node_id in gone.keys() & nodes.keys():
         # The same model in another folder: still the model dbt configured today.
@@ -508,16 +514,16 @@ def _relation_name(
 
 def _new_nodes(
     nodes: dict[str, Any],
-    sources: dict[str, Any],
     project: dbt.DbtProject,
     files: dict[str, str],
     covered: set[str],
     own: str,
     like: dict[str, Any],
     built: Callable[[str, str], bool] = lambda path, raw: True,
-) -> None:
+) -> list[str]:
     """A node for each model SQL file and seed CSV file the manifest has no node for, but the models
-    ``built`` (given a model's path and SQL) says dbt disables, which dbt's manifest leaves out."""
+    ``built`` (given a model's path and SQL) says dbt disables, which dbt's manifest leaves out.
+    Returns the models added, whose dependencies the caller gives them."""
     root = project.root.resolve()
     added: list[str] = []
     for kind, suffix in (('model', '.sql'), ('seed', '.csv')):
@@ -555,9 +561,7 @@ def _new_nodes(
             else:
                 item['columns'] = _header(text)
             nodes[unique_id] = item
-    # Dependencies once every new node is in, so a model may ref one whose file sorts after its own.
-    for unique_id in added:
-        nodes[unique_id]['depends_on'] = _depends_on(nodes[unique_id]['raw_code'], nodes, sources, own, None)
+    return added
 
 
 def _header(text: str) -> dict[str, Any]:
