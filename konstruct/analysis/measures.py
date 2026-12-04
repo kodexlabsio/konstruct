@@ -17,7 +17,7 @@ from sqlglot import exp
 
 from konstruct.core.sql import PARSE_ERRORS
 
-__all__ = ['amount', 'is_amount_type', 'not_amount_type', 'uncommented']
+__all__ = ['amount', 'is_amount_type', 'nature', 'not_amount_type', 'uncommented']
 
 # Types whose values are not amounts.
 NOT_AMOUNTS = (
@@ -144,6 +144,45 @@ def amount(formula: str | None, dialect: str | None, *, name: str = '', data_typ
         # A MIN or MAX, or arithmetic, named for a moment (first_order_date) is that moment.
         return False
     return verdict
+
+
+# Words of a declared type that name what its values are, when they are not amounts.
+_NATURES: tuple[tuple[str, str], ...] = (('BOOL', 'flag'), ('DATE', 'moment'), ('TIME', 'moment'))
+_NATURES += (('CHAR', 'text'), ('TEXT', 'text'), ('STRING', 'text'))
+# Values that are true or false.
+_FLAGS: tuple[type[exp.Expr], ...] = (exp.Predicate, exp.Not, exp.Connector, exp.Boolean)
+_FLAGS += (exp.LogicalOr, exp.LogicalAnd)
+
+
+def nature(
+    formula: str | None, dialect: str | None, *, name: str = '', data_type: str | None = None
+) -> str | None:
+    """What a column named ``name``, of ``data_type`` when declared, computed by ``formula`` holds:
+    ``amount`` (:func:`amount`), ``moment``, ``flag`` or ``text``, or None when neither its type,
+    its formula nor its name says. A declared type settles it; otherwise a name for a moment
+    (``payment_at``) makes a value that is no amount a moment."""
+    upper = (data_type or '').upper()
+    for word, said in _NATURES:
+        if word in upper:
+            return said
+    if amount(formula, dialect, name=name, data_type=data_type):
+        return 'amount'
+    tree = _parse(formula, dialect)
+    node = _unwrap(tree) if tree is not None else None
+    if node is not None and _moment(node):
+        return 'moment'
+    cast = node.to if isinstance(node, exp.Cast) else None
+    if isinstance(node, _FLAGS) or (cast is not None and cast.is_type(exp.DataType.Type.BOOLEAN)):
+        return 'flag'
+    if node is not None and (
+        _text(node)
+        or (isinstance(node, exp.Literal) and node.is_string)
+        or (cast is not None and cast.is_type(*exp.DataType.TEXT_TYPES))
+    ):
+        return 'text'
+    if _MOMENT.search(name):
+        return 'moment'
+    return None
 
 
 def _parse(formula: str | None, dialect: str | None) -> exp.Expr | None:
