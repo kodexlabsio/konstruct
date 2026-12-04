@@ -436,6 +436,7 @@
  "python konstruct.Project.review_effect head": "keyword str | None = None",
  "python konstruct.Project.review_effect max_rows": "keyword int = 1000000",
  "python konstruct.Project.review_effect seeds": "keyword bool = False",
+ "python konstruct.Project.review_effect synthesise": "keyword bool = False",
  "python konstruct.Project.review_effect warehouse": "keyword str | Path | None = None",
  "python konstruct.Project.root": "property Path",
  "python konstruct.Project.search": "method",

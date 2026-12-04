@@ -32,7 +32,7 @@ and a `graph.json` written by a newer Konstruct raises {class}`konstruct.FormatE
 | `konstruct.inputs` | `dbt`, `dbt_commit` (a dbt manifest as a commit's files are), `jinja`, `airflow`, `dagster`, `spark`, `looker`, `powerbi`, `loaders`, `ingestion`, `hcl`, `warehouse`, `usage` |
 | `konstruct.engine` | `build`, `config`, `worker`, `snapshot` (a commit's files, and the user's private cache) |
 | `konstruct.semantics` | `definitions`, `vocabulary`, `ontology`, `world`, `world_facts` (the world as facts to compare), `ossie`, `rows` (whether a composed formula counts its column's rows), `registry` |
-| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `review`, `seeds`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure` |
+| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `review`, `seeds`, `synthesis`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure` |
 | `konstruct.outputs` | `report`, `html`, `export`, `compiled` (the ontology as tables, relationships and metrics for the platform exports), `owl`, `semantic_view`, `metric_view`, `odcs` |
 | `konstruct.interfaces` | `cli`, `project`, `mcp_server`, `skill`, `console`, `status` |
 | `konstruct.plugins` | `api` (the plugin API: protocols and types), `registry` (finding, enabling and loading plugins) |
@@ -218,6 +218,7 @@ print([(e.commit.by, [c.headline() for c in e.changes]) for e in timeline.entrie
 print(project.timeline_effect('v1.4').release_notes())
 
 review = project.review_effect('origin/main', seeds=True)  # the pull request comment, with its data effect
+review = project.review_effect('origin/main', synthesise=True)  # each column proved unchanged or shown to change, on data Konstruct makes
 print([(c.name, c.what(), c.departs) for c in review.changes])
 print(review.markdown())
 
