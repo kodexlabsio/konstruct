@@ -26,6 +26,7 @@ from sqlglot.errors import OptimizeError, ParseError, SqlglotError, TokenError
 from sqlglot.lineage import Node as LineageNode
 from sqlglot.lineage import lineage, to_node
 from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer.resolver import Resolver
 from sqlglot.optimizer.scope import Scope, build_scope
 from sqlglot.schema import MappingSchema
 
@@ -56,6 +57,8 @@ LINEAGE_FAILED = 'column lineage failed'
 # Marks a select item added so that a star passes a column on by name.
 PASSED_ON = 'konstruct_passed_on'
 _WRITTEN = 'konstruct_written'
+# Marks a join written with USING, which qualify writes as an ON.
+_USING = 'konstruct_using'
 PARTIAL_COLUMNS = (STAR_UNKNOWN, LINEAGE_FAILED)
 """How the errors of a statement whose columns may not be all its relation has begin."""
 UNRESOLVED = '?'
@@ -947,6 +950,9 @@ def _column_lineage(
     # parses that name again as SQL, so a name such as "a;b" reads as two statements and sqlglot
     # raises a TypeError rather than one of its own errors. Only the call is guarded, so that a
     # TypeError in Konstruct's own code below still raises.
+    for join in query.find_all(exp.Join):
+        if join.args.get('using'):
+            join.meta[_USING] = True
     try:
         qualified = qualify(query, **qualify_kwargs)
     except TypeError as error:
@@ -958,6 +964,7 @@ def _column_lineage(
     for inner in scope.traverse():
         _spell_out_group_by_all(inner.expression)
         _select_through_laterals(inner)
+        _using_after_commas(inner, schema)
     result.macros = _unnamed_macros(scope, dialect)
     counts = Readings(scope, Canonical(dialect, default_catalog, default_db).key).counts()
     most = max(counts.items(), key=lambda item: (item[1], item[0]), default=None)
@@ -2382,6 +2389,36 @@ def _join_groups(query: exp.Expr) -> list[tuple[exp.Expr, list[exp.Join]]]:
         else:
             groups[-1][1].append(join)
     return groups
+
+
+def _using_after_commas(scope: Scope, schema: MappingSchema) -> None:
+    """Compare the columns of a USING after a comma with the relations after that comma, as a
+    JOIN binds tighter than a comma (:func:`_join_groups`): ``a, c JOIN b USING (id)`` is
+    ``c.id = b.id``. qualify writes a USING as an ON that compares the first relation of the whole
+    FROM that has the column, ``a.id = b.id``. A column an earlier USING since the comma joined is
+    the COALESCE of the relations it joined, as qualify writes it."""
+    resolver: Resolver | None = None
+    for start, joins in _join_groups(scope.expression)[1:]:
+        before = [str(start.this.alias_or_name)]
+        joined: dict[str, list[str]] = {}
+        for join in joins:
+            name = str(join.this.alias_or_name)
+            on = join.args.get('on')
+            if join.meta.get(_USING) and on is not None:
+                resolver = resolver or Resolver(scope, schema)
+                for equal in on.flatten() if isinstance(on, exp.And) else [on]:
+                    column = equal.expression
+                    if not isinstance(equal, exp.EQ) or not isinstance(column, exp.Column):
+                        continue
+                    tables = joined.get(column.name) or [
+                        next((t for t in before if column.name in resolver.get_source_columns(t)), before[-1])
+                    ]
+                    sides = [exp.column(column.name, table=t) for t in tables]
+                    equal.set('this', sides[0] if len(sides) == 1 else exp.func('coalesce', *sides))
+                    if not join.is_semi_or_anti_join:
+                        joined[column.name] = [*tables, name]
+                scope.clear_cache()
+            before.append(name)
 
 
 def _first_relation(start: exp.Expr, joins: list[exp.Join]) -> str:

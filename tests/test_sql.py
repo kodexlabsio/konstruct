@@ -2812,6 +2812,46 @@ def test_the_columns_of_a_join_using_are_references() -> None:
     assert set(result.references) == {(ORDERS, 'id'), (PAYMENTS, 'id')}
 
 
+USING_TABLES = {
+    'db.main.a': {'id': 'int', 'x': 'int'},
+    'db.main.b': {'id': 'int', 'y': 'int'},
+    'db.main.c': {'id': 'int', 'z': 'int'},
+}
+USING_ROWS = (
+    'create table a as select * from (values (1, 10), (2, 20)) v(id, x); '
+    'create table b as select * from (values (1, 100), (3, 300)) v(id, y); '
+    'create table c as select * from (values (3, 1000), (4, 4000)) v(id, z)'
+)
+
+
+@pytest.mark.parametrize('join', ['join', 'left join', 'right join'])
+def test_a_join_using_after_a_comma_compares_the_relation_after_the_comma(join: str) -> None:
+    """A JOIN binds tighter than a comma: ``a, c JOIN b USING (id)`` is ``a`` with every row of
+    ``c JOIN b USING (id)``, so it keeps the rows ``ON c.id = b.id`` keeps, as DuckDB shows, and
+    records what that ON records. sqlglot compares the first relation of the FROM, ``a.id = b.id``.
+    Where a comma binds as a CROSS JOIN does (BigQuery, Spark), the USING compares the columns of
+    the joins before it, the first of them that has the column, as before."""
+    using = f'select a.x, c.z, b.y from a, c {join} b using (id)'
+    connection = duckdb.connect()
+    connection.execute(USING_ROWS)
+
+    def rows(sql: str) -> list[tuple[Any, ...]]:
+        return sorted(connection.execute(sql).fetchall(), key=repr)
+
+    on = using.replace('using (id)', 'on {}.id = b.id')
+    assert rows(using) == rows(on.format('c')) != rows(on.format('a'))
+    for dialect in ('duckdb', 'postgres', 'snowflake', 'bigquery', 'spark'):
+        first = 'a' if Dialect.get_or_raise(dialect).parser_class.JOINS_HAVE_EQUAL_PRECEDENCE else 'c'
+        found, written = (one(sql, schema=USING_TABLES, dialect=dialect) for sql in (using, on.format(first)))
+        assert f'{join.upper()} ON: db.main.{first}.id = db.main.b.id' in found.conditions, dialect
+        assert (found.conditions, found.row_conditions, found.shaped_by, found.nullable) == (
+            written.conditions,
+            written.row_conditions,
+            written.shaped_by,
+            written.nullable,
+        ), dialect
+
+
 def test_guessing_the_relation_of_a_column_in_a_subquery_is_reported() -> None:
     sql = "select o.id from orders o where exists (select 1 from payments where order_id = o.id and status = 'x')"
     warning = (
