@@ -278,7 +278,7 @@ def manifest_at(
             else:
                 attached = by_name.get((test.resource, test.owner))
             # dbt lists a test its config disables apart from its nodes, and never runs it.
-            if attached is not None and enabled.truth(test.config.get('enabled', True)):
+            if attached is not None and test.enabled(enabled.rendered):
                 _test(nodes, own, path, attached, test, by_name, by_source)
     _semantic_layer(written, documents, own, files, nodes, sources, enabled)
     for node_id, header in headers.items():
@@ -1362,13 +1362,7 @@ class _Enabled:
         return self(section, path, entry)
 
     def truth(self, value: Any) -> bool:
-        if isinstance(value, bool):
-            return value
-        if not isinstance(value, str):
-            return value is not None and value != 0
-        if '{{' in value or '{%' in value:
-            value = self.rendered(value)
-        return value.strip().lower() not in ('false', 'no', 'off', '0')
+        return dbt.truth(value, self.rendered)
 
     def rendered(self, text: str) -> str:
         """``text`` rendered as a model's templates are (:attr:`render`); ``true``, which reads as

@@ -613,6 +613,11 @@ class TestDeclaration:
     Konstruct read them before it read the configs dbt allows beside them as config, so that the
     ids in a graph stay as they were."""
 
+    def enabled(self, rendered: Callable[[str], str] | None = None) -> bool:
+        """Whether dbt runs and lists the test, by its ``enabled`` config, a template rendered by
+        ``rendered`` (read as enabled without it): dbt neither runs nor lists one turned off."""
+        return truth(self.config.get('enabled', True), rendered)
+
     @property
     def short(self) -> str:
         """The test's name without its package (``unique_combination_of_columns``)."""
@@ -665,6 +670,18 @@ def yaml_tests(data: Any) -> list[TestDeclaration]:
                     if isinstance(column, dict) and column.get('name'):
                         add('source', owner, str(column['name']), declared(column))
     return found
+
+
+def truth(value: Any, rendered: Callable[[str], str] | None = None) -> bool:
+    """Whether dbt reads a config such as ``enabled`` as true: text but ``false``, ``no``, ``off``
+    and ``0``, a template as ``rendered`` gives it (true without it), and a null as false."""
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        return value is not None and value != 0
+    if '{{' in value or '{%' in value:
+        value = rendered(value) if rendered is not None else 'true'
+    return value.strip().lower() not in ('false', 'no', 'off', '0')
 
 
 TEST_CONFIG = (
