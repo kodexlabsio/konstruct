@@ -1472,6 +1472,24 @@ _AFTER_AGGREGATING = (
 """Conditions that apply after a query aggregates or computes its windows, to the rows it returns."""
 
 
+_COUNTED = ('LIMIT', 'OFFSET')
+"""Conditions that leave a number of rows that follows from the number they see, whichever rows."""
+
+
+def _one_row(query: exp.Expr) -> bool:
+    """Whether ``query`` aggregates with no GROUP BY, HAVING or QUALIFY, so gives one row however
+    many it reads."""
+    return (
+        isinstance(query, exp.Select)
+        and not any(query.args.get(key) for key in ('group', 'having', 'qualify'))
+        and any(
+            isinstance(node, exp.AggFunc)
+            for item in query.selects
+            for node in item.walk(prune=lambda n: isinstance(n, (exp.Window, exp.Query)))
+        )
+    )
+
+
 def _row_conditions(
     node: LineageNode,
     canon: Canonical,
@@ -1518,19 +1536,21 @@ def _shaped_by(
 ) -> frozenset[str]:
     """The filters of every query a column's value is computed through that hold on any of its
     inputs: each decides some of the rows the value is made from. Unlike
-    :func:`_row_conditions`, a filter on one input of two counts, and one below an aggregate too."""
+    :func:`_row_conditions`, a filter on one input of two counts, and one below an aggregate too.
+    A value with no input, as ``COUNT(*)``, is shaped by the rows its query reads
+    (:meth:`Canonical.rows_read`)."""
     if id(node) in memo:
         return memo[id(node)]
     if id(node) in seen:
         return frozenset()  # a cycle: claim nothing
     query = node.source if isinstance(node.source, exp.Query) else None
     found: set[str] = set()
-    children: list[LineageNode | None] = [*node.downstream] or [None]
-    for child in children:
+    if query is not None and not node.downstream:
+        found |= canon.rows_read(id(query))
+    for child in node.downstream:
         if query is not None:
             found |= canon.held(id(query), child)
-        if child is not None:
-            found |= _shaped_by(child, canon, memo, seen | {id(node)})
+        found |= _shaped_by(child, canon, memo, seen | {id(node)})
     memo[id(node)] = frozenset(found)
     return memo[id(node)]
 
@@ -3053,6 +3073,44 @@ class Canonical:
                     continue
             found.add(text)
         return frozenset(found)
+
+    def rows_read(self, query: int) -> frozenset[str]:
+        """The conditions that shape a value of ``query`` that reads no column, as ``COUNT(*)``,
+        ``1`` or ``ROW_NUMBER() OVER ()``: it follows how many rows the query reads, which each of
+        its conditions but an ORDER BY can change, and each of those of the CTEs, subqueries and set
+        operation branches it reads rows from. Below a condition that picks some rows over others,
+        which rows reach it matters too, so every condition does, as for a value read from them."""
+        scope = self.scopes.get(query)
+        found: set[str] = set()
+        if scope is not None:
+            self._rows_read(scope, False, False, found, set())
+        return frozenset(found)
+
+    def _rows_read(
+        self, scope: Scope, which: bool, counted: bool, found: set[str], seen: set[tuple[int, bool]]
+    ) -> None:
+        """Add to ``found`` the conditions of ``scope`` and of the scopes it reads rows from that
+        decide which rows it gives (``which``), or else how many: of its own rows if ``counted``, or
+        of those it reads, which an aggregate with no GROUP BY makes one row of."""
+        if (id(scope), which) in seen:
+            return
+        seen.add((id(scope), which))
+        texts = {text for text, _ in self._wheres.get(id(scope.expression), ())}
+        if not which:
+            labels = {text: text.partition(': ')[0].partition(' BEFORE ')[0] for text in texts}
+            # The order a LIMIT picks rows in never changes how many it picks.
+            texts = {text for text in texts if labels[text] != 'ORDER BY'}
+            if counted and _one_row(scope.expression) and 'ROWS FROM' not in labels.values():
+                found.update(text for text in texts if labels[text] in _COUNTED)
+                return
+            which = any(labels[text] not in _COUNTED for text in texts)
+        found |= texts
+        for inner in [
+            *scope.set_operation_scopes,
+            *(source for _, source in scope.selected_sources.values()),
+        ]:
+            if isinstance(inner, Scope):
+                self._rows_read(inner, which, True, found, seen)
 
     def reference(self, scope: Scope | None, alias: str | None) -> str:
         """The path segment of the reference to a CTE referenced more than once that ``alias`` in

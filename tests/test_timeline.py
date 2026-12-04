@@ -1916,6 +1916,25 @@ def test_a_filter_in_a_cte_a_column_never_reads_is_not_among_its_rows(tmp_path: 
     assert filtered not in world.resolved(world.metrics['Order count'])['rows']
 
 
+def test_a_filter_in_a_cte_a_count_reads_rows_from_is_among_its_rows(tmp_path: Path) -> None:
+    """A count of rows reads no column of the CTE it counts, but its rows are the CTE's: the
+    CTE's filter is among the metric's rows."""
+    from konstruct import Project
+
+    (tmp_path / 'konstruct.toml').write_text('dialect = "duckdb"\n')
+    (tmp_path / 'c.sql').write_text(
+        "create table main.c as\nwith t as (select * from raw.orders where status = 'paid')\n"
+        'select count(*) as n from t\n'
+    )
+    (tmp_path / 'definitions.yml').write_text(
+        'terms:\n  - name: Paid orders\n    kind: measure\n    columns: [main.c.n]\n'
+    )
+    project = Project(tmp_path)
+    project.build()
+    world = world_of(project.graph, root=tmp_path)
+    assert world.resolved(world.metrics['Paid orders'])['rows'] == ["WHERE: raw.orders.status = 'paid'"]
+
+
 def test_a_relations_conditions_are_held_once_and_long_ones_by_their_digest(shop: Path) -> None:
     """Every metric of a relation shares its conditions: a world holds each once and the metrics
     list them by id; a condition too long to hold in full is held by its clause and digest. Two
