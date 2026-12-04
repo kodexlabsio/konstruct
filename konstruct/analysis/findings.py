@@ -29,9 +29,10 @@ more, in this order:
   reach names; never a column with no name, nor one only what reads it names on a relation SQL
   builds, which the reach does not start from either;
 * ``gap``: the models and built tables whose SQL could not be analysed, renders a macro Konstruct
-  does not know or selects * from relations whose columns are unknown, with how many of their columns that leaves with no
-  upstream column, and whether the project's dbt packages are not installed; none for a literal,
-  a constant, ``COUNT(*)`` or a column only dbt's YAML documents.
+  does not know or selects * from relations whose columns are unknown, with how many of their
+  columns that leaves with no upstream column, and whether the dbt packages of their projects are
+  not installed; none for a literal, a constant, ``COUNT(*)`` or a column only dbt's YAML
+  documents.
 
 Each kind but ``conflict`` gives at most one finding. A finding that cannot be made (a file an
 earlier run wrote that this Konstruct cannot read) is left out with a note, never raised. After
@@ -1007,9 +1008,10 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
     no upstream column either, but its expression says what it is, and a column only dbt's YAML
     documents is not built at all: neither is a gap. Nor is a column only inferred from what reads
     it, which the relation may not have. A column whose expression reaches no column (``?``) has
-    none. In ``root``, a dbt project read from its files whose packages are not installed is named
-    when one of the relations, or one upstream of them, could not be analysed or renders a macro
-    Konstruct does not know, as the models that call a package's macro are those."""
+    none. In ``root``, the dbt project of such a relation, read from its files, whose packages are
+    not installed is named when one of the relations, or one upstream of them, could not be
+    analysed or renders a macro Konstruct does not know, as the models that call a package's macro
+    are those."""
     from konstruct.core.sql import UNRESOLVED
     from konstruct.outputs.report import analyse
 
@@ -1048,12 +1050,17 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
     total, its = len(labels), 'its' if len(order) == 1 else 'their'
     shown = labels[:3] + ([f'{total - 3} more'] if total > 3 else [])
     listed = shown[0] if len(shown) == 1 else ', '.join(shown[:-1]) + f' and {shown[-1]}'
+    reasons = ', '.join(parts[:-1]) + ' and ' + parts[-1] if len(parts) > 1 else parts[0]
     text = (
-        f'{", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]}, so {total} of {its} columns {"has" if total == 1 else "have"} no '
-        f'upstream column: {listed}'
+        f'{reasons}, so {total} of {its} columns {"has" if total == 1 else "have"} no upstream column: '
+        f'{listed}'
     )
-    if root is not None and _unrendered_upstream(graph, [owners[o] for o in order]):
-        uninstalled = _uninstalled_packages(graph, root)
+    unrendered = _unrendered_upstream(graph, [owners[o] for o in order]) if root is not None else []
+    if root is not None and unrendered:
+        # The projects of the gap's relations and of what left them unfollowed, never one of
+        # seeds alone, such as a package's integration tests.
+        projects = {str(r.attrs.get('package')) for r in [*owners.values(), *unrendered]}
+        uninstalled = _uninstalled_packages(graph, root, projects)
         if uninstalled:
             text += (
                 f'; the dbt packages of {" and ".join(uninstalled)} are not installed, so their macros are '
@@ -1062,25 +1069,27 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
     return Finding('gap', text, 'see why', f'konstruct explain {shlex.quote(labels[0])}', labels[:3])
 
 
-def _unrendered_upstream(graph: Graph, relations: list[Node]) -> bool:
-    """Whether the SQL of one of ``relations``, or of a relation upstream of one, could not be
-    analysed or renders a macro Konstruct does not know: what an uninstalled package's macro
-    gives, which leaves the relations it feeds with columns of unknown origin too."""
+def _unrendered_upstream(graph: Graph, relations: list[Node]) -> list[Node]:
+    """``relations`` and the relations upstream of them whose SQL could not be analysed or renders
+    a macro Konstruct does not know: what an uninstalled package's macro gives, which leaves the
+    relations it feeds with columns of unknown origin too."""
+    found = []
     stack, seen = [r.id for r in relations], {r.id for r in relations}
     while stack:
         node = graph.nodes[stack.pop()]
         if node.attrs.get('partial_lineage') in ('failed', 'macro'):
-            return True
+            found.append(node)
         for edge in graph.in_edges(node.id, 'feeds'):
             if edge.source not in seen and edge.source in graph.nodes:
                 seen.add(edge.source)
                 stack.append(edge.source)
-    return False
+    return found
 
 
-def _uninstalled_packages(graph: Graph, root: Path) -> list[str]:
-    """The dbt projects in ``root`` whose models were read from their files, by the graph's record
-    of its sources, that name packages neither installed in ``dbt_packages/`` nor fetched."""
+def _uninstalled_packages(graph: Graph, root: Path, projects: set[str]) -> list[str]:
+    """The dbt projects of ``projects`` in ``root`` whose models were read from their files, by
+    the graph's record of its sources, that name packages neither installed in ``dbt_packages/``
+    nor fetched."""
     from konstruct.inputs import packages
 
     names = []
@@ -1088,6 +1097,7 @@ def _uninstalled_packages(graph: Graph, root: Path) -> list[str]:
         note, path = str(source.get('note', '')), source.get('path')
         if (
             source.get('input') == 'dbt'
+            and str(source.get('name')) in projects
             and isinstance(path, str)
             and 'models read from their files' in note
             and 'dbt packages fetched' not in note
