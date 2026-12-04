@@ -543,7 +543,9 @@ def test_only_the_dbt_project_is_checked_out(tmp_path: Path, github: Path) -> No
         (['acme/nothing#7'], 'acme/nothing could not be read: it is private or does not exist'),
         (['acme/shop#8'], 'acme/shop has no pull request 8'),
         ([PULL, '--project-dir', 'elsewhere'], 'acme/shop#7 has no dbt_project.yml in elsewhere'),
-        ([PULL, '--max-size', '1', '--timeout', '1'], None),
+        # The review takes about 0.5 s, and up to twice that with every core busy, as with
+        # pytest-xdist: the time it is given leaves room for that.
+        ([PULL, '--max-size', '1', '--timeout', '5'], None),
     ],
 )
 def test_what_cannot_be_reviewed_is_said_plainly(
