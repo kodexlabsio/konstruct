@@ -1214,16 +1214,17 @@ def _rows(
     return _Rows(tuple(shown), tuple((kind, counts[kind]) for kind in order if counts[kind]), hidden)
 
 
-_AND_TOKENS = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"|`[^`]*`|[()\[\]]|\b(?:CASE|END|BETWEEN)\b| AND ")
+_AND_TOKENS = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"|`[^`]*`|[()\[\]]|\b(?:CASE|END|BETWEEN)\b| AND | OR ")
 """What tells an AND between two conditions: a quoted string or name, which it may be inside, a
-bracket or a ``CASE ... END``, which it may be inside, a ``BETWEEN``, whose AND it may be, or the
-AND."""
+bracket or a ``CASE ... END``, which it may be inside, a ``BETWEEN``, whose AND it may be, the AND,
+or an OR, which binds less tightly than it."""
 
 
 def _and_parts(text: str) -> list[str] | None:
     """The parts of ``text`` joined with AND outside brackets, quotes and ``CASE ... END``, as
     written: the AND of a ``BETWEEN`` is part of its condition. None where its brackets do not
-    close."""
+    close, or where an OR outside them makes the whole one condition: ``a AND b OR c`` is ``(a AND
+    b) OR c``."""
     # The BETWEENs whose AND is still to come, at each depth of brackets.
     parts, open_betweens, start = [], [0], 0
     for token in _AND_TOKENS.finditer(text):
@@ -1241,6 +1242,8 @@ def _and_parts(text: str) -> list[str] | None:
         elif found == ' AND ' and len(open_betweens) == 1:
             parts.append(text[start : token.start()])
             start = token.end()
+        elif found == ' OR ' and len(open_betweens) == 1:
+            return None
     return [*parts, text[start:]] if len(open_betweens) == 1 else None
 
 
@@ -1250,7 +1253,13 @@ def _conjuncts(condition: str) -> tuple[str, ...]:
     brackets around it: Konstruct writes an inner join's ON a condition at a time and an outer
     join's whole. It is read as text: parsing every ON of a large review is slow; an ON whose
     brackets do not close is one condition."""
-    on = _bare(condition)
+    return _on_conjuncts(_bare(condition))
+
+
+@functools.lru_cache(maxsize=4096)
+def _on_conjuncts(on: str) -> tuple[str, ...]:
+    """The conditions the text of a join's ON ``on``, without its label, joins with AND, as
+    :func:`_conjuncts`: its text after a label is read whole, a ``': '`` in a string included."""
     parts = _and_parts(on) if ' AND ' in on else None
     return tuple(_unbracketed(part) for part in parts or [on])
 
@@ -3010,7 +3019,7 @@ def _row_changes(graph: Graph, changed: Diff) -> list[dict[str, Any]]:
             f'LEFT JOIN: {side.strip().rpartition(".")[0]}'
             for c in relation.conditions_added
             if c.startswith('LEFT JOIN ON: ')
-            for part in _conjuncts(c.partition(': ')[2])
+            for part in _conjuncts(c)
             if part.count(' = ') == 1
             for side in part.split(' = ')
             if '.' in side.strip()
@@ -4231,7 +4240,7 @@ def _collated_on(keying: Mapping[int, set[str]], conditions: list[str]) -> bool:
         for i, keys in keying.items()
         if conditions[i].startswith('LEFT JOIN')
         for key in keys
-        for part in _conjuncts(key.partition(': ')[2])
+        for part in _conjuncts(key)
         for side in part.split(' = ')
     )
 
@@ -4272,8 +4281,8 @@ def _pairs(on: str) -> list[list[str]]:
     keys of one side can match one row of the other."""
     return [
         [_uncast_name(side) for side in part.split(' = ')]
-        for part in _conjuncts(on)
-        if part.count(' = ') == 1 and not _COLLATE.search(part)
+        for part in _on_conjuncts(on)
+        if part.count(' = ') == 1 and ' OR ' not in part and not _COLLATE.search(part)
     ]
 
 
