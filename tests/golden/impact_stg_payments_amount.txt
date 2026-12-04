@@ -1,5 +1,6 @@
 Downstream of stg_payments.amount (model, DOUBLE)
-8 columns, 4 relations (1 of them reads the column in a join or filter), 5 tests, 1 exposure, 2 tasks and 2 business terms downstream.
+8 columns, 4 relations, 5 tests, 1 exposure, 2 tasks and 2 business terms downstream.
+1 of the relations reads the column in a join or filter.
 
 Lineage
   stg_payments.amount                                model  DOUBLE  models/staging/stg_payments.sql

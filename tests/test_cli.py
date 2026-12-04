@@ -65,10 +65,11 @@ def test_query_commands(jaffle_built_graph: Path, capsys: pytest.CaptureFixture[
     project = str(jaffle_built_graph)
     code, out, _ = run(capsys, 'impact', 'stg_payments.amount', '-C', project)
     assert code == 0
-    assert out.splitlines()[:2] == [
+    # The summary is the one --json and the MCP tool give; the text says which relations only join.
+    assert out.splitlines()[:3] == [
         'Downstream of stg_payments.amount (model, DOUBLE)',
-        '8 columns, 4 relations (1 of them reads the column in a join or filter), 5 tests, 1 exposure, 2 tasks and 2 business '
-        'terms downstream.',
+        '8 columns, 4 relations, 5 tests, 1 exposure, 2 tasks and 2 business terms downstream.',
+        '1 of the relations reads the column in a join or filter.',
     ]
     code, out, _ = run(capsys, '-C', project, 'trace', 'orders.amount', '--json')
     assert code == 0 and json.loads(out)['direction'] == 'upstream'

@@ -251,6 +251,12 @@ def walk_lines(walk: Walk, style: Style) -> Lines:
     lines = [header(title, target.label, target.relation_kind or target.kind, target.data_type)]
     lines += _note(style, target.description)
     lines += _summary(style, walk.summary())
+    joined = len(walk.joins_and_filters)
+    if joined:
+        # Counted among the relations by the summary, which --json and the MCP tool give as it is;
+        # a relation that also derives a column from it is one of them.
+        verb = 'reads' if joined == 1 else 'read'
+        lines += _summary(style, f'{joined} of the relations {verb} the column in a join or filter.')
     lineage = _lineage(walk, style)
     if lineage:
         lines += [blank(), section('Lineage'), *lineage]
