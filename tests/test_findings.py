@@ -911,9 +911,7 @@ def test_the_reach_is_of_the_column_that_reaches_the_most(tmp_path: Path) -> Non
     assert finding.text == 'a change to subscriptions.quantity reaches 9 columns and 10 relations'
     from konstruct.analysis.query import impact
 
-    assert impact(graph, 'subscriptions.quantity').summary() == (
-        '9 columns and 10 relations (1 of them reads the column in a join or filter) downstream.'
-    )
+    assert impact(graph, 'subscriptions.quantity').summary() == ('9 columns and 10 relations downstream.')
 
 
 def test_seeds_and_an_empty_warehouse_do_not_advertise_verify(tmp_path: Path) -> None:
