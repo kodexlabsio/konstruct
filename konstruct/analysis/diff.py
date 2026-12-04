@@ -574,7 +574,8 @@ def _yaml_facts(text: str | None) -> dict[str, Any]:
     data = yamlio.load(text or '') or {}
     if not isinstance(data, dict):
         return facts
-    for test in dbt.yaml_tests(data):
+    # A test turned off is gone, as dbt neither runs nor lists it.
+    for test in filter(dbt.TestDeclaration.enabled, dbt.yaml_tests(data)):
         where = f'{test.owner}.{test.column}' if test.column else test.owner
         # A source's tests are named apart from a model's: source.table is not model.column.
         facts['tests'].add(f'{"source " if test.resource == "source" else ""}{where}: {test.label}')

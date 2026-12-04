@@ -560,6 +560,37 @@ def test_yaml_changes_appear_in_the_diff(repo: Path) -> None:
     assert '- test removed: ltv.total: not_null' in result.markdown()
 
 
+@pytest.mark.parametrize(
+    'off',
+    [
+        '{not_null: {config: {enabled: false}}}',
+        '{not_null: {enabled: false}}',
+        '{not_null: {arguments: {enabled: false}}}',
+        "{not_null: {config: {enabled: 'False'}}}",
+    ],
+)
+def test_a_test_turned_off_is_removed_in_the_diff(repo: Path, off: str) -> None:
+    """dbt neither runs nor lists a test its ``enabled`` config turns off, so turning one off
+    removes it, as deleting it does, and turning it on again adds it."""
+    from konstruct.analysis.diff import compare_yaml
+
+    schema = 'version: 2\nmodels:\n  - name: ltv\n    columns:\n      - name: total\n        tests: [%s]\n'
+    (repo / 'schema.yml').write_text(schema % 'not_null')
+    git(repo, 'add', 'schema.yml')
+    git(repo, 'commit', '-qm', 'tests')
+    (repo / 'schema.yml').write_text(schema % off)
+    result = Project(repo).diff(base='HEAD')
+    assert result.summary() == '1 dbt test removed.'
+    assert 'test removed: ltv.total: not_null' in str(result)
+    assert compare_yaml('schema.yml', schema % off, schema % 'not_null').tests_added == [
+        'ltv.total: not_null'
+    ]
+    # A config that does not turn it off changes no test.
+    assert not compare_yaml(
+        'schema.yml', schema % 'not_null', schema % '{not_null: {severity: warn}}'
+    ).changed
+
+
 def test_a_character_json_escapes_as_a_surrogate_pair_is_read_in_a_diff(repo: Path) -> None:
     """``json.dumps`` and Jinja's ``tojson`` write a character past the Basic Multilingual Plane
     as an escaped surrogate pair, which is the character, not two lone halves."""
