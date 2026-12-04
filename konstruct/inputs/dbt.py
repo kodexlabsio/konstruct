@@ -1161,9 +1161,9 @@ def load(
         )
     for path, names, total, callers in found['unparsed_macros']:
         graph.warn(f'dbt: {project.name}: {_unparsed(path, graph_root, names, total, callers)}')
-    for name, calls in found['unfollowed_overrides']:
+    for name, cause, calls in found['unfollowed_overrides']:
         graph.warn(
-            f"dbt: {project.name}: the project's macro {name}() reads what Konstruct cannot know, so "
+            f"dbt: {project.name}: the project's macro {name}() {_UNFOLLOWED[cause]}, so "
             f'{calls} call{"" if calls == 1 else "s"} of it resolve{"s" if calls == 1 else ""} as '
             f"dbt's own {name}()"
         )
@@ -1203,6 +1203,21 @@ def load(
         packages=frozenset(known),
         adapter=named_adapter,
     )
+
+
+# Why calls of a project's override of ref() or source() were not followed, as the renderer
+# names it, in the words of the warning.
+_UNFOLLOWED = {
+    'unknown': 'reads what Konstruct cannot know',
+    'depth': (
+        'calls an override of ref() or source() more than 8 deep, as one that sends each name on to '
+        'another without end does'
+    ),
+    'arguments': (
+        'calls an override of ref() or source() with more than 8 arguments, or one that is not text '
+        'of up to 1,024 bytes, a number, a boolean or none'
+    ),
+}
 
 
 def _unparsed(path: str, graph_root: Path, names: list[str], total: int, callers: int) -> str:

@@ -106,7 +106,7 @@ def test_an_override_that_cannot_be_followed_resolves_as_dbt_s_own(tmp_path: Pat
     )
     renderer = Renderer(tmp_path, MANIFEST)
     assert renderer.render_known("{{ source('app', 'events') }}") == ('"db"."raw"."events"', True)
-    assert renderer.unfollowed == [('source', 1)]
+    assert renderer.unfollowed == [('source', 'unknown', 1)]
 
 
 def test_keep_chooses_which_macro_files_are_read(tmp_path: Path) -> None:

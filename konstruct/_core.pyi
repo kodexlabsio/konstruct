@@ -590,9 +590,10 @@ class Renderer:
         """The macro files with macros that did not parse, each with those macros' names; the
         file's other macros are defined, as dbt reads each top-level block of a file on its own."""
     @property
-    def unfollowed(self) -> list[tuple[str, int]]:
+    def unfollowed(self) -> list[tuple[str, str, int]]:
         """The project's overrides of ``ref`` and ``source`` with calls that could not be followed
-        and resolved as dbt's own instead, each with how many, over every render so far."""
+        and resolved as dbt's own instead, each with why (``unknown``, ``depth`` or
+        ``arguments``) and how many, over every render so far."""
     def __init__(
         self,
         project_root: StrPath,
