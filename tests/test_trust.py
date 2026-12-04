@@ -471,6 +471,29 @@ def test_trust_covers_where_a_path_setting_leads(tmp_path: Path) -> None:
     assert trust.check(root).trusted
 
 
+def test_trust_covers_the_macro_paths_above_the_folder_built(tmp_path: Path) -> None:
+    """A dbt project's macro paths above the folder built, read only once it is trusted, are
+    listed and recorded with where each leads: one added after trust withdraws it."""
+    home = tmp_path / 'home'
+    (home / '.git').mkdir(parents=True)
+    for name in ('private', 'other'):
+        (home / name / 'macros').mkdir(parents=True)
+    root = home / 'Downloads' / 'stranger'
+    root.mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text("name: shop\nmacro-paths: [macros, '../../private/macros']\n")
+    assert Project(root).trust().files == ['dbt_project.yml']
+    assert trust.check(root).trusted
+    (root / 'dbt_project.yml').write_text(
+        "name: shop\nmacro-paths: [macros, '../../private/macros', '../../other/macros']\n"
+    )
+    assert trust.check(root).state == 'changed'
+    # Macro paths in the folder built are not part of the record, so they can change freely.
+    (root / 'dbt_project.yml').write_text(
+        "name: shop\nmacro-paths: [macros, '../../private/macros', other]\n"
+    )
+    assert trust.check(root).trusted
+
+
 def test_a_listed_repositorys_connections_are_in_the_fingerprint(
     tmp_path: Path, listener: Listener, secret: str
 ) -> None:

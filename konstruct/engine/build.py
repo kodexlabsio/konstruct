@@ -972,14 +972,22 @@ class Builder:
             self.watch_read(project.root / 'dbt_project.yml', project.found)
             for warning in project.warnings:
                 self.graph.warn(warning)
-            if project.above and self.config.trusted:
+            if self.config.repository is not None:
+                # A build from GitHub fetches the dbt project's folder alone: nothing above it is
+                # there to read, trusted or not.
+                for above in project.above:
+                    self.graph.warn(
+                        f'dbt: {project.name}: macro-paths names {above}, above the dbt project, '
+                        'which a build from GitHub does not fetch, so it is not read'
+                    )
+            elif project.above and self.config.trusted:
                 project.read_above()
-            for above in project.above:
-                self.graph.warn(
-                    f'dbt: {project.name}: macro-paths names {above}, above the folder Konstruct '
-                    'builds, so it is read only once the project is trusted'
-                )
-            if project.above:
+            elif project.above:
+                for above in project.above:
+                    self.graph.warn(
+                        f'dbt: {project.name}: macro-paths names {above}, above the folder Konstruct '
+                        'builds, so it is read only once the project is trusted'
+                    )
                 self.untrusted.append(f'the macro paths above the build in {project.name}')
             self.watch(*project.source_paths)
             self.watch(*repository_profiles(self.config, [project]))
