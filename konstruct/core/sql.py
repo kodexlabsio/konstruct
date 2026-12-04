@@ -1589,12 +1589,18 @@ def _counts_rows(expression: exp.Expr) -> bool | None:
 
 def _repeats_matter(scope: Scope, which: bool) -> bool:
     """Whether which rows ``scope`` gives, or what they hold where they are read (``which``),
-    follows how many times each row it reads is read: through a LIMIT, OFFSET, HAVING, QUALIFY,
-    sample or EXCEPT ALL, or a value that counts the rows it reads."""
+    follows how many times each row it reads is read: through a LIMIT, OFFSET, sample or EXCEPT
+    ALL, a HAVING or QUALIFY that counts rows (:func:`_first_rows_kept`), or a value that counts
+    the rows it reads."""
     query = scope.expression
     if isinstance(query, exp.Except) and not query.args.get('distinct'):
         return True
-    if any(query.args.get(key) for key in ('limit', 'offset', 'having', 'qualify', 'sample')):
+    if any(query.args.get(key) for key in ('limit', 'offset', 'sample')):
+        return True
+    if any(
+        isinstance(clause := query.args.get(key), exp.Expr) and _counts_rows(_first_rows_kept(clause))
+        for key in ('having', 'qualify')
+    ):
         return True
     return which and isinstance(query, exp.Select) and any(_counts_rows(item) for item in query.selects)
 
@@ -2497,6 +2503,38 @@ def _first_relation(start: exp.Expr, joins: list[exp.Join]) -> str:
     return str(kept)
 
 
+def _drops_rows(join: exp.Join) -> bool:
+    """Whether ``join`` can drop a row of the relations before it for what the columns it reads
+    hold, NULL among them: an inner, CROSS, SEMI or ANTI join, or one of a table function, which
+    gives no row of an empty list. A LEFT, RIGHT or FULL JOIN keeps every row before it, or with a
+    RIGHT JOIN every row of what it joins."""
+    return not join.side or (join.kind or '').upper() in ('SEMI', 'ANTI')
+
+
+def _first_rows_kept(condition: exp.Expr) -> exp.Expr:
+    """``condition``, a HAVING or QUALIFY, with each test that keeps the first row of a window's
+    partition (``ROW_NUMBER() OVER (...) = 1``) taken as TRUE: a row read twice is the first row
+    once, or two equal rows are, so it keeps the same values however many times a row is read."""
+
+    def first(node: exp.Expr) -> exp.Expr:
+        if isinstance(node, (exp.EQ, exp.LTE, exp.LT)):
+            window, bound = node.this, node.expression
+            if isinstance(node, exp.EQ) and isinstance(bound, exp.Window):
+                window, bound = bound, window
+            limit = 2 if isinstance(node, exp.LT) else 1
+            if (
+                isinstance(window, exp.Window)
+                and isinstance(window.this, (exp.RowNumber, exp.Rank, exp.DenseRank))
+                and isinstance(bound, exp.Literal)
+                and bound.is_int
+                and int(bound.name) == limit
+            ):
+                return exp.true()
+        return node
+
+    return condition.copy().transform(first)
+
+
 def _ons_hold(scope: Scope) -> dict[int, tuple[frozenset[str] | None, frozenset[str] | None]]:
     """For each join of ``scope`` (by id), the aliases whose values its ON holds on, and those whose
     values it shapes, None for every alias. Joins nest to the left: ``a JOIN c ON p RIGHT JOIN b ON
@@ -2510,42 +2548,48 @@ def _ons_hold(scope: Scope) -> dict[int, tuple[frozenset[str] | None, frozenset[
     which finds its rows by what that side holds, NULL where the ON found none. It is not taken to
     hold there: the later ON can find a row for a NULL, as ``COALESCE`` can. A FULL JOIN keeps
     every row of both its sides, and its ON shapes neither's values. Where a clause after the join
-    that can drop rows reads an alias that is NULL where the ON finds no row, as a WHERE, an inner
-    or RIGHT JOIN's ON, or another clause that reads the side of a left join
-    (:func:`_repeating_joins`) does, or one picks rows by how many there are
-    (:func:`_repeats_matter`), the ON decides which rows of every side are kept, and shapes every
-    alias: even where the clause keeps the rows it found none for, as ``c.id IS NULL`` does, it
-    drops the others."""
+    that can drop the rows an alias is NULL on reads it (:func:`_drops_rows`), the ON decides which
+    rows of every side are kept, and shapes every alias: even where the clause keeps the rows it
+    found none for, as ``c.id IS NULL`` does, it drops the others. So it does where a LIMIT or the
+    like picks rows by how many there are. A RIGHT JOIN keeps every row of what it joins, and so
+    decides only which rows of the relations before it are kept. A GROUP BY, a DISTINCT, a FULL
+    JOIN and a LEFT JOIN of a LATERAL subquery or a table function keep a row of every row."""
     query = scope.expression
     position = {id(join): i for i, join in enumerate(query.args.get('joins') or [])}
-    # For each alias, the position of the last join other than a LEFT JOIN that reads it, each of
-    # which drops the rows it is NULL on, or one past them all where another clause reads it.
-    last_read = {
+    # For each alias, the position of the last join that drops the rows it is NULL on, or one past
+    # them all where a filter reads it.
+    dropped_at = {
         alias: i
         for i, join in enumerate(query.args.get('joins') or [])
-        if not _plain_left(join)
+        if _drops_rows(join)
         for alias in _aliases_read([join])
     }
-    last_read |= dict.fromkeys(_clauses_read(query, False), len(position))
-    picked = _repeats_matter(scope, False) or '' in last_read  # '' may be any alias
+    filters = [query.args.get(key) for key in ('where', 'having', 'qualify')]
+    dropped_at |= dict.fromkeys(_aliases_read(filters), len(position))
+    picked = _repeats_matter(scope, False) or '' in dropped_at  # '' may be any alias
     found: dict[int, tuple[frozenset[str] | None, frozenset[str] | None]] = {}
     for start, joins in _join_groups(query):
         before = [start.this.alias_or_name]
         made: dict[int, frozenset[str] | None] = {}
         # For each ON that holds on some aliases only, those that are NULL where it finds no row,
-        # from the join at the position given on.
+        # from the join at the position given on, and the RIGHT JOINs that read them.
         nulls: dict[int, tuple[set[str], int]] = {}
+        rights: dict[int, list[int]] = {}
         for join in joins:
             side = (join.side or '').upper()
             alias = join.this.alias_or_name
             at = position[id(join)]
+            read = _aliases_read([join])
+            if side == 'RIGHT':
+                for k, (aliases, _) in nulls.items():
+                    if not aliases.isdisjoint(read):
+                        rights.setdefault(k, []).append(id(join))
             if side in ('RIGHT', 'FULL'):
                 nulls |= {k: (set(before), at) for k, v in made.items() if v is None}
                 made = {k: frozenset(before) if v is None else v for k, v in made.items()}
             else:
-                on = _aliases_read([join.args.get('on')])
                 for aliases, _ in nulls.values():
-                    if not aliases.isdisjoint(on):
+                    if not aliases.isdisjoint(read):
                         aliases.add(alias)
             made[id(join)] = {
                 'LEFT': frozenset({alias}),
@@ -2562,10 +2606,13 @@ def _ons_hold(scope: Scope) -> dict[int, tuple[frozenset[str] | None, frozenset[
                 found[k] = (v, None)
                 continue
             aliases, since = nulls[k]
-            # A clause after the join that drops the rows those aliases are NULL on, or keeps only
-            # those, decides through the ON which rows of every side are kept.
-            dropped = picked or any(last_read.get(a, -1) > since for a in aliases)
-            found[k] = (v, None if dropped else frozenset(aliases) if v else v)
+            if picked or any(dropped_at.get(a, -1) > since for a in aliases):
+                found[k] = (v, None)
+                continue
+            shaped = set(aliases) if v else set()
+            for right in rights.get(k, ()):
+                shaped |= aliases | nulls[right][0]
+            found[k] = (v, frozenset(shaped))
     return found
 
 
