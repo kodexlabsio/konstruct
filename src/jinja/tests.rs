@@ -1169,3 +1169,119 @@ fn trino_athena_and_teradata_write_the_macros_their_readers_parse() {
         "STRING|INT64|FLOAT64"
     );
 }
+
+#[test]
+fn a_projects_override_of_dbts_macro_is_what_dbt_dispatches_to() {
+    // dbt's own macros dispatch through `adapter.dispatch(name, 'dbt')`, which searches the project
+    // before dbt: the project's `<adapter>__x`, else its `default__x`, replaces dbt's form, by the
+    // plain name, with the prefix and through `adapter.dispatch` alike.
+    let own = "{% macro postgres__datediff(a, b, p) %}my_pg_dd({{ b }}, {{ p }}){% endmacro %}\
+               {% macro default__type_string() %}my_default_text{% endmacro %}";
+    let calls = [
+        "{{ datediff('created_at', 'updated_at', 'day') }}",
+        "{{ dbt.datediff('created_at', 'updated_at', 'day') }}",
+        "{{ dbt.datediff(datepart='day', first_date='created_at', second_date='updated_at') }}",
+        "{{ adapter.dispatch('datediff', 'dbt')('created_at', 'updated_at', 'day') }}",
+    ];
+    for adapter in ["postgres", "redshift"] {
+        let renderer = dispatching(own, &[], "prod", adapter, &[]);
+        for sql in calls {
+            assert_eq!(
+                renderer.render(sql).unwrap(),
+                "my_pg_dd(updated_at, day)",
+                "{adapter}: {sql}"
+            );
+        }
+    }
+    let snowflake = dispatching(own, &[], "prod", "snowflake", &[]);
+    for sql in calls {
+        assert_eq!(
+            snowflake.render(sql).unwrap(),
+            "datediff(day, created_at, updated_at)",
+            "{sql}"
+        );
+    }
+    for adapter in ["postgres", "snowflake", "bigquery", "default"] {
+        let renderer = dispatching(own, &[], "prod", adapter, &[]);
+        assert_eq!(
+            renderer
+                .render("{{ type_string() }}|{{ dbt.type_string() }}|{{ adapter.dispatch('type_string', 'dbt')() }}")
+                .unwrap(),
+            "my_default_text|my_default_text|my_default_text",
+            "{adapter}"
+        );
+    }
+}
+
+#[test]
+fn dbts_macro_without_an_override_is_dbts_own_through_adapter_dispatch() {
+    let renderer = dispatching("", &[], "prod", "snowflake", &[]);
+    let (text, guesses) = renderer
+        .render_guessed(
+            "{{ adapter.dispatch('datediff', 'dbt')('a', 'b', 'day') }}|{{ adapter.dispatch('type_string', macro_namespace='dbt')() }}",
+        )
+        .unwrap();
+    assert_eq!(text, "datediff(day, a, b)|TEXT");
+    assert_eq!(guesses, 0);
+}
+
+#[test]
+fn a_plain_macro_named_like_dbts_is_not_what_dbt_dispatches_to() {
+    // dbt's dispatch looks only for `<prefix>__datediff`: a project's `datediff` replaces the plain
+    // name, which the model calls, but not `dbt.datediff` or `adapter.dispatch('datediff', 'dbt')`.
+    let own = "{% macro datediff(a, b, p) %}PLAIN{% endmacro %}";
+    let renderer = dispatching(own, &[("pk", own)], "prod", "snowflake", &[]);
+    assert_eq!(
+        renderer
+            .render("{{ datediff('a', 'b', 'day') }}|{{ dbt.datediff('a', 'b', 'day') }}|{{ adapter.dispatch('datediff', 'dbt')('a', 'b', 'day') }}")
+            .unwrap(),
+        "PLAIN|datediff(day, a, b)|datediff(day, a, b)"
+    );
+}
+
+#[test]
+fn dbts_macro_is_dispatched_along_the_search_order_of_the_dbt_namespace() {
+    // `dispatch: [{macro_namespace: dbt, search_order: [shop, pk, dbt]}]` lets a package replace
+    // dbt's form; without it the package is not searched, and dbt's own ends the search.
+    let pk = "{% macro postgres__datediff(a, b, p) %}pk_dd({{ a }}){% endmacro %}\
+              {% macro default__listagg(measure, delimiter_text, order_by_clause, limit_num) %}pk_agg({{ measure }}, {{ delimiter_text }}, {{ limit_num }}){% endmacro %}";
+    let sql =
+        "{{ dbt.datediff('a', 'b', 'day') }}|{{ datediff('a', 'b', 'day') }}|{{ listagg('c') }}";
+    let ordered = dispatching(
+        "",
+        &[("pk", pk)],
+        "prod",
+        "postgres",
+        &[("dbt", &["shop", "pk", "dbt"])],
+    );
+    assert_eq!(
+        ordered.render(sql).unwrap(),
+        "pk_dd(a)|pk_dd(a)|pk_agg(c, ',', None)"
+    );
+    let unordered = dispatching("", &[("pk", pk)], "prod", "postgres", &[]);
+    assert_eq!(
+        unordered.render(sql).unwrap(),
+        "((b)::date - (a)::date)|((b)::date - (a)::date)|string_agg(c, ',')"
+    );
+    let after = dispatching(
+        "",
+        &[("pk", pk)],
+        "prod",
+        "postgres",
+        &[("dbt", &["shop", "dbt", "pk"])],
+    );
+    assert_eq!(after.render(sql).unwrap(), unordered.render(sql).unwrap());
+    // The project, first in the order, is searched before the package.
+    let own = "{% macro default__datediff(a, b, p) %}mine({{ a }}){% endmacro %}";
+    let both = dispatching(
+        own,
+        &[("pk", pk)],
+        "prod",
+        "postgres",
+        &[("dbt", &["shop", "pk", "dbt"])],
+    );
+    assert_eq!(
+        both.render("{{ dbt.datediff('a', 'b', 'day') }}").unwrap(),
+        "mine(a)"
+    );
+}
