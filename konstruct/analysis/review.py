@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import functools
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -301,6 +301,10 @@ class MeaningChange:
     """Its column whose relation is built at both sides on the seeds."""
     traced: bool = field(default=False, repr=False, compare=False)
     """Whether a column that holds it is in the graph, so the models on its way are known."""
+    formula_files: list[str] = field(default_factory=list, repr=False, compare=False)
+    """The files of :attr:`files` the trace of its columns reaches, through what they are computed
+    from and the columns that filter their rows: its formula is composed from these, not from the
+    models only the walk of its rows to source reaches."""
     direct: bool = field(default=False, repr=False, compare=False)
     """Whether the change alters the model that computes it, not only models on its way."""
     cast_only: bool = field(default=False, repr=False, compare=False)
@@ -881,9 +885,10 @@ class Review:
     numbers was checked: ``path``, ``relation``, ``side`` (``base``, ``head`` or ``base and head``)
     and ``reason``."""
     unchecked: list[str] = field(default_factory=list)
-    """The numbers Konstruct proposed at the base that it no longer proposes at the head though
-    their column is still there (a measure the change adds over it now holds it), so they were not
-    compared: no all clear while any is."""
+    """The numbers that were not compared, each named with why: one Konstruct proposed at the base
+    that it no longer proposes at the head though its column is still there (a measure the change
+    adds over it now holds it), and one computed from a model that could not be read at one side.
+    No all clear while any is."""
     rows: list[dict[str, Any]] = field(default_factory=list)
     """The models whose row logic (a join or filter condition) the change alters, where no number
     the review lists shows it, and whose rows reach columns: ``relation``, ``path``, ``added`` and
@@ -1527,8 +1532,7 @@ def review(
     # A model unread at one side only: what reads it is composed so far at that side and in full
     # at the other, so its numbers read as changed whether or not they are. Unread at both, they
     # are composed alike at both, and compared.
-    unreadable_paths = {str(r['path']) for r in unreadable if r['side'] != 'base and head'}
-    skipped = 0
+    unreadable_paths = {str(r['path']): r for r in unreadable if r['side'] != 'base and head'}
     # A number's formula or rows change through a file of the change on its way, or through what
     # reaches every model without being on any way: a macro, the project's configuration, a source's
     # YAML. With none of those changed, a number with no altered model on its way reads differently
@@ -1562,10 +1566,28 @@ def review(
         )
         if meaning is None or any(c.rpartition('.')[0] in unchecked for c in meaning.columns):
             continue
-        if set(meaning.files) & unreadable_paths:
+        lost = [unreadable_paths[f] for f in meaning.files if f in unreadable_paths]
+        if lost and 'formula' in meaning.fields and not set(meaning.formula_files) & set(unreadable_paths):
+            # Unread on the way of its rows alone: its formula is composed alike at both sides, so
+            # a change of it is still said, and its rows, composed so far at one side, are not.
+            formula = _meaning(
+                graph,
+                _without_rows(item),
+                altered,
+                dialect if isinstance(dialect, str) else None,
+                changed,
+                renames,
+                head_side,
+            )
+            if formula is not None:
+                meaning, lost = formula, []
+        if lost:
             # Computed from a model that could not be read at one side: it reads columns that side
-            # does not know, which the comment says were not checked.
-            skipped += 1
+            # does not know, so it is named as not checked.
+            sides = ' and '.join(f'{r["relation"]} at the {r["side"]}' for r in lost)
+            result.unchecked.append(
+                f'{meaning.name} is computed from {sides}, which could not be read, so it was not checked'
+            )
             continue
         if (
             meaning.traced
@@ -1576,11 +1598,6 @@ def review(
         ):
             continue
         result.changes.append(meaning)
-    if skipped:
-        result.notes.append(
-            f'{skipped} number{"s" if skipped != 1 else ""} computed from a changed model that could not '
-            f'be read at one side {"were" if skipped != 1 else "was"} not checked'
-        )
     result.changes.sort(key=MeaningChange.rank)
     shown = {f for c in result.changes for f in c.files}
     result.rows = [
@@ -1589,6 +1606,16 @@ def review(
         if row['path'] not in shown and row['relation'] not in unchecked
     ]
     return result
+
+
+def _without_rows(change: WorldChange) -> WorldChange:
+    """``change`` with the rows of its number set aside at both sides, as the same."""
+    return replace(
+        change,
+        before={**(change.before or {}), 'rows': []},
+        after={**(change.after or {}), 'rows': []},
+        fields={k: v for k, v in change.fields.items() if k != 'rows'},
+    )
 
 
 def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[str, Any]]:
@@ -2939,6 +2966,7 @@ def _measure(
     from konstruct.analysis.release_notes import Change
 
     files: dict[str, None] = {}
+    formula_files: dict[str, None] = {}
     readers: dict[str, Reader] = {}
     candidates: list[tuple[Node, Node | None, list[Node]]] = []
     for label in sorted(result.columns):
@@ -2955,6 +2983,7 @@ def _measure(
             owner = graph.parent_of(node) if node is not None and node.kind == 'column' else node
             if owner is not None:
                 reached.setdefault(owner.id, owner)
+        traced = {_path(n) for n in reached.values() if n.id in altered}
         if pinner is not None:
             # A trace stops at the columns that filter or group a relation, so a count of rows
             # (``count(*)``), computed from no column, reaches none of the models its rows come
@@ -2966,6 +2995,7 @@ def _measure(
         if not touched:
             continue
         files.update(dict.fromkeys(_path(n) for n in touched))
+        formula_files.update(dict.fromkeys(traced))
         candidates.append((column, parent, touched))
         downstream: list[Node | None] = [parent]
         # A dbt exposure reads a whole model, so the exposures fed by each relation reached count
@@ -2986,6 +3016,7 @@ def _measure(
                 readers[exposure.id] = _reader(graph, exposure)
     result.readers = sorted(readers.values(), key=lambda r: r.name.lower())
     result.files = sorted(f for f in files if f)
+    result.formula_files = sorted(f for f in formula_files if f)
     if not candidates:
         return
     # Measured where the data shows the most: at a column whose own model the change alters, and
