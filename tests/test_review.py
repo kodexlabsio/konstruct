@@ -1467,6 +1467,28 @@ def test_a_model_disabled_by_the_vars_of_the_konstruct_toml_at_the_root_is_not_n
     assert result.quiet
 
 
+def test_a_model_dbt_builds_for_the_target_of_the_profile_in_dbt_profiles_dir_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether dbt builds a changed model at a commit is read for the target of the profiles.yml
+    dbt reads first, the one in ``DBT_PROFILES_DIR``, as the commit holds it: a model built for
+    that target at the base and disabled by the change is named as not read at the base."""
+    monkeypatch.delenv('DBT_TARGET', raising=False)
+    monkeypatch.setenv('DBT_PROFILES_DIR', 'ci')
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    gated = "{{ config(enabled=target.name == 'ci') }}\nselect 3 as n\n"
+    shop = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'ci/profiles.yml': 'shop:\n  target: ci\n  outputs:\n    ci: {type: duckdb, path: shop.duckdb}\n',
+        'models/gated.sql': gated,
+    }
+    change = {'models/gated.sql': gated.replace("'ci'", "'nightly'").replace('3', '4')}
+    result = _shop(tmp_path / 'shop', shop, change).review('main')
+    assert [(u['path'], u['side']) for u in result.unreadable] == [('models/gated.sql', 'base')]
+    assert not result.quiet
+
+
 def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
