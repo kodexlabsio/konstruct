@@ -1565,7 +1565,9 @@ def _counts_rows(expression: exp.Expr) -> bool | None:
                 return True  # a named window's frame is not here to read
             found = False
         elif isinstance(node, (exp.AggFunc, exp.RowNumber)):
-            if not isinstance(node, _SPARED_BY_REPEATS) and not isinstance(node.this, exp.Distinct):
+            spared = isinstance(node, _SPARED_BY_REPEATS) or isinstance(node.this, exp.Distinct)
+            # DuckDB's top-n forms, as MAX(x, 3), list a row once each time it is read.
+            if not spared or node.args.get('count'):
                 return True
             found = False
         elif isinstance(node, exp.Anonymous) and node.name.upper() in _COUNTING_CALLS:
@@ -1588,8 +1590,9 @@ def _repeats_matter(scope: Scope, which: bool) -> bool:
 def _repeating_joins(scope: Scope, which: bool) -> dict[int, exp.Join]:
     """The left joins of ``scope``, by the ``id`` of what each joins, that decide only how many
     times each row of the other side is read: those of a relation, CTE or subquery whose columns
-    no other clause of the query reads, nor, where what its rows hold is read (``which``), its
-    select list. Every row of the other side is read once whatever the joined side gives."""
+    no other clause of the query reads, nor the ON of another such join that is read, nor, where
+    what its rows hold is read (``which``), its select list. Every row of the other side is read
+    once whatever the joined side gives."""
     query = scope.expression
     joins = [
         join
@@ -1611,13 +1614,25 @@ def _repeating_joins(scope: Scope, which: bool) -> dict[int, exp.Join]:
         skipped.discard('order')  # it picks the row of each key by the order
     parts = [value for key, value in query.args.items() if key not in skipped]
     parts += [join for join in query.args.get('joins') or [] if join not in joins]
-    read = {
-        column.table
-        for part in parts
-        for value in (part if isinstance(part, list) else [part])
-        if isinstance(value, exp.Expr)
-        for column in value.find_all(exp.Column)
-    }
+
+    def aliases(parts: Iterable[Any]) -> set[str]:
+        return {
+            column.table
+            for part in parts
+            for value in (part if isinstance(part, list) else [part])
+            if isinstance(value, exp.Expr)
+            for column in value.find_all(exp.Column)
+        }
+
+    read = aliases(parts)
+    # The ON of a left join whose side is read reads the sides it names in turn: which rows they
+    # give decides which rows that side gives.
+    ons = {join.this.alias_or_name: aliases([join.args.get('on'), join.args.get('using')]) for join in joins}
+    stack = [alias for alias in read if alias in ons]
+    while stack:
+        for alias in ons.pop(stack.pop(), set()) - read:
+            read.add(alias)
+            stack.append(alias)
     if '' in read:
         return {}  # a column of no alias may be of any side
     return {id(join.this): join for join in joins if join.this.alias_or_name not in read}
