@@ -1284,7 +1284,44 @@ def test_a_changed_file_no_model_is_read_from_is_never_an_all_clear(
     result = _shop(tmp_path / 'shop', files, {path: after}).review('main')
     assert not result.quiet
     assert [(u['path'], u['side']) for u in result.unreadable] == [(path, 'base and head')]
-    assert f'Konstruct could not read `{path}` at the base and head' in result.markdown()
+    assert (path.startswith('dbt_packages/')) is ('package' in result.unreadable[0])
+    said = (
+        'its changed file `models/two_up.sql`'
+        if path.startswith('dbt_packages/')
+        else f'`{path}` at the base and head'
+    )
+    assert said in result.markdown()
+
+
+def test_the_changed_models_of_an_installed_package_are_one_line_for_each_package(tmp_path: Path) -> None:
+    """An upgraded package changes many of its models at once: the comment names each package once,
+    with how many of its files changed, rather than a line for each file."""
+    project = "version: '1.0'\nconfig-version: 2\n"
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'dbt_packages/totals/dbt_project.yml': f'name: totals\n{project}',
+        'dbt_packages/dates/dbt_project.yml': f'name: dates\n{project}',
+    }
+    changed = [f'dbt_packages/totals/models/m{n}.sql' for n in range(5)] + [
+        'dbt_packages/dates/models/day.sql'
+    ]
+    files |= dict.fromkeys(changed, 'select 3 as n\n')
+    result = _shop(tmp_path / 'shop', files, dict.fromkeys(changed, 'select 4 as n\n')).review('main')
+    assert not result.quiet
+    assert (
+        sorted(u['package'] for u in result.unreadable)
+        == ['dbt_packages/dates'] + ['dbt_packages/totals'] * 5
+    )
+    lines = [line for line in result.markdown().splitlines() if line.startswith('- **Not checked:**')]
+    assert lines == [
+        '- **Not checked:** Konstruct does not compare the models of the installed package '
+        '`dbt_packages/dates`, so the numbers of its changed file `models/day.sql` were not checked.',
+        '- **Not checked:** Konstruct does not compare the models of the installed package '
+        '`dbt_packages/totals`, so the numbers of its 5 changed files (`models/m0.sql`, `models/m1.sql`, '
+        '`models/m2.sql` and 2 more) were not checked.',
+    ]
 
 
 OFF = '{{ config(enabled=false) }}\nselect 3 as n\n'
