@@ -534,9 +534,12 @@ impl Family {
     }
 
     /// `dbt.datediff(first_date, second_date, datepart)`, written so that the dialect the adapter
-    /// is read in takes both dates as dates, or `None` for a part the adapter's macro refuses to
-    /// compile.
+    /// is read in takes both dates as dates, or `None` for a part that names no date part (one
+    /// only dbt renders, as a var set to an `env_var`) or that the adapter's macro refuses.
     fn datediff(self, first: &str, second: &str, datepart: &str) -> Option<String> {
+        if !builtins::is_datepart(datepart) {
+            return None;
+        }
         Some(match self {
             Family::Plain | Family::Spark => format!("date_diff('{datepart}', {first}, {second})"),
             // dbt-adapters' default, which Snowflake keeps and Redshift writes again.
@@ -547,11 +550,7 @@ impl Family {
                 "datetime_diff(cast({second} as datetime), cast({first} as datetime), {datepart})"
             ),
             Family::Postgres => postgres_datediff(first, second, datepart)?,
-            // dbt-trino and dbt-athena compile a part they do not take only to nothing, as
-            // `execute` is false.
-            Family::Trino | Family::Athena => {
-                trino_datediff(first, second, datepart).unwrap_or_default()
-            }
+            Family::Trino | Family::Athena => trino_datediff(first, second, datepart)?,
             // dbt-teradata writes `(second - first) <part>(4)`, which sqlglot's Teradata reader
             // does not parse; the cast to an interval of the part reads both dates.
             Family::Teradata => {
@@ -757,6 +756,7 @@ const DBT_MACROS: &[(&str, &[&str], usize)] = &[
 /// a name that is not one of them.
 fn dbt_macro(
     family: Family,
+    call: &mut dyn Callable,
     name: &str,
     args: &[Value],
     kwargs: &Kwargs,
@@ -767,9 +767,15 @@ fn dbt_macro(
         Ok(Value::from(match name {
             "date_trunc" => family.date_trunc(&text(0), &text(1)),
             "dateadd" => family.dateadd(&text(0), &text(1), &text(2)),
-            "datediff" => family.datediff(&text(0), &text(1), &text(2)).ok_or_else(|| {
-                type_error(format!("Unsupported datepart for macro datediff: '{}'", text(2)))
-            })?,
+            // A part dbt would refuse, or render from what Konstruct cannot read, is a stand-in
+            // that reads both dates, so the model keeps its lineage and the render says it
+            // guessed.
+            "datediff" => family
+                .datediff(&text(0), &text(1), &text(2))
+                .unwrap_or_else(|| {
+                    call.guess();
+                    format!("konstruct_macro({}, {})", text(0), text(1))
+                }),
             "last_day" => format!("last_day({})", text(0)),
             "cast" => format!("cast({} as {})", text(0), text(1)),
             "safe_cast" => format!("try_cast({} as {})", text(0), text(1)),
@@ -827,12 +833,12 @@ impl Object for DbtBuiltins {
 
     fn method(
         &self,
-        _: &mut dyn Callable,
+        call: &mut dyn Callable,
         name: &str,
         args: &[Value],
         kwargs: &Kwargs,
     ) -> Option<Result<Value, Error>> {
-        dbt_macro(self.0, name, args, kwargs)
+        dbt_macro(self.0, call, name, args, kwargs)
     }
 }
 
@@ -1071,8 +1077,8 @@ impl Renderer {
         for &(name, ..) in DBT_MACROS {
             add(
                 name,
-                native(name, move |_, args, kwargs| {
-                    dbt_macro(family, name, args, kwargs).unwrap_or(Ok(Value::Undefined))
+                native(name, move |call, args, kwargs| {
+                    dbt_macro(family, call, name, args, kwargs).unwrap_or(Ok(Value::Undefined))
                 }),
             );
         }
