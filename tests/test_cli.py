@@ -67,7 +67,7 @@ def test_query_commands(jaffle_built_graph: Path, capsys: pytest.CaptureFixture[
     assert code == 0
     assert out.splitlines()[:2] == [
         'Downstream of stg_payments.amount (model, DOUBLE)',
-        '8 columns, 4 relations (1 through a join or filter), 5 tests, 1 exposure, 2 tasks and 2 business '
+        '8 columns, 4 relations (1 of them reads the column in a join or filter), 5 tests, 1 exposure, 2 tasks and 2 business '
         'terms downstream.',
     ]
     code, out, _ = run(capsys, '-C', project, 'trace', 'orders.amount', '--json')

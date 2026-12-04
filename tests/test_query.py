@@ -65,7 +65,7 @@ def test_impact_of_a_staging_column(project: Project) -> None:
     assert walk.total == 8 + 3 + 1 + 5 + 1 + 2 + 2
     assert (
         walk.summary()
-        == '8 columns, 4 relations (1 through a join or filter), 5 tests, 1 exposure, 2 tasks and 2 business '
+        == '8 columns, 4 relations (1 of them reads the column in a join or filter), 5 tests, 1 exposure, 2 tasks and 2 business '
         'terms downstream.'
     )
 
