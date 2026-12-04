@@ -253,19 +253,22 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         return result
 
     @view(apps, 'gate', annotations=UPDATES_OUTPUTS)
-    def gate(base: str | None = None) -> dict[str, Any]:
+    def gate(base: str | None = None, only_new: bool = False) -> dict[str, Any]:
         """The check a change must pass before you open a pull request: brings a copy of the graph
         up to date with the working tree and reports removed columns something still reads,
         approved definitions whose meaning changed, changed columns that compute a business idea
         differently from an existing one, data laws that held on all the data and that the change
         breaks, changed columns another repository pins in its konstruct.lock, and sensitive data
-        moved into a model or exposure not marked to hold it, each with what to do about it. Run it before proposing a change, fix what it reports, and run it again
-        until `passed` is true. It updates the copy from the files alone: it runs no dbt, connects
-        to no warehouse and leaves the project's graph as it is."""
+        moved into a model or exposure not marked to hold it, each with what to do about it. With
+        `only_new`, as `konstruct gate --only-new`, a conflicting definition the base has as well
+        does not fail it and is listed in `existing`. Run it before proposing a change, fix what it
+        reports, and run it once after each edit: with no file changed it gives the same answer.
+        It updates the copy from the files alone: it runs no dbt, connects to no warehouse and
+        leaves the project's graph as it is."""
         from konstruct.analysis.diff import DiffError
 
         try:
-            return run(lambda: gate_copy(project, base))
+            return run(lambda: gate_copy(project, base, only_new=only_new))
         except DiffError as error:
             raise _untrusted_error(str(error)) from error
 
@@ -824,9 +827,9 @@ class _GateCopy(Project):
         return self.laws_from_dir
 
 
-def gate_copy(project: Project, base: str | None) -> Gate:
+def gate_copy(project: Project, base: str | None, *, only_new: bool = False) -> Gate:
     """The gate over a copy of the project's graph in ``konstruct-out/.gate``, brought up to date
-    from the files alone, as the post-edit hook does.
+    from the files alone, as the post-edit hook does; ``only_new`` as for :meth:`Project.gate`.
 
     A change an agent makes can alter the connections too, so the update connects to no
     warehouse. Built into the project's own output directory, that build would replace the graph
@@ -851,7 +854,7 @@ def gate_copy(project: Project, base: str | None) -> Gate:
             project.path, out_dir=scratch, plugins=project.use_plugins, laws_dir=project.out_dir
         )
         checker.governance_from = project.out_dir / 'graph.json'
-        return checker.gate(base, run_dbt=False, warehouses=False)
+        return checker.gate(base, run_dbt=False, warehouses=False, only_new=only_new)
 
 
 def serve(root: Path, *, plugins: bool = True, prompts: bool = True) -> None:

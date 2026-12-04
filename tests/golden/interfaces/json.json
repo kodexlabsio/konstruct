@@ -901,6 +901,7 @@
  "json explain .terms[].role": "str",
  "json explain .terms[].source": "str",
  "json gate .base": "str",
+ "json gate .base_unread": "null",
  "json gate .changed": "int",
  "json gate .existing": "list",
  "json gate .findings": "list",

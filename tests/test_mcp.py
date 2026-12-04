@@ -508,10 +508,15 @@ def test_gate_updates_from_files_alone(tmp_path: Path, monkeypatch: pytest.Monke
         async with Client(build_server(root)) as client:
             result = await client.call_tool('gate', {'base': 'main'})
             assert not result.is_error
+            result = await client.call_tool('gate', {'base': 'main', 'only_new': True})
+            assert not result.is_error
 
     anyio.run(run)
     copy = (root / 'konstruct-out' / '.gate').resolve()
-    assert calls == [{'base': 'main', 'out_dir': copy, 'run_dbt': False, 'warehouses': False}]
+    # Every finding counts unless the agent asks, as `konstruct gate --only-new` does, for those
+    # the change brings.
+    called = {'base': 'main', 'out_dir': copy, 'run_dbt': False, 'warehouses': False}
+    assert calls == [called | {'only_new': False}, called | {'only_new': True}]
     assert (copy / '.gitignore').read_text() == '*\n'
 
 

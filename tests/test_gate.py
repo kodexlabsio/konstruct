@@ -318,6 +318,43 @@ def test_only_new_does_not_count_a_conflict_the_base_has_too(repo: Path) -> None
     assert not Project(repo).gate(base='HEAD', only_new=True).passed
 
 
+def test_only_new_stops_building_the_base_at_its_deadline(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A base that takes longer to build than ``base_by`` allows is stopped, as Ctrl-C would stop
+    it: every conflicting definition counts, and the result says why."""
+    import time
+
+    from konstruct.analysis import sensitivity
+    from konstruct.analysis.gate import Gate, gate
+
+    (repo / 'definitions.yml').write_text(DEFINITIONS.replace('status: approved', 'status: draft'))
+    second = 'create table b.ltv as select customer_id, sum(amount) as revenue from raw.orders group by customer_id'
+    (repo / 'sql' / 'b.sql').write_text(second)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-qm', 'a second ltv')
+    project = Project(repo)
+    project.build()
+    (repo / 'sql' / 'b.sql').unlink()
+    (repo / 'sql' / 'c.sql').write_text(second.replace('b.ltv', 'c.ltv'))
+    project.build(update=True)
+
+    def slow(*args: object, **kwargs: object) -> None:
+        time.sleep(30)
+
+    monkeypatch.setattr(sensitivity, 'base_graph', slow)
+    started = time.monotonic()
+    result = gate(project.graph, project.diff(base='HEAD'), root=repo, only_new=True, base_by=started + 0.5)
+    assert time.monotonic() - started < 10
+    assert [f.rule for f in result.findings] == ['conflicting-definition'] and not result.existing
+    assert result.base_unread == 'the base was not built in the time the gate had'
+    assert 'Every conflicting definition is counted: the base was not built' in result.markdown()
+    assert 'Every conflicting definition is counted' in str(result)
+    # The JSON says why as well, for --format json, --json-file and the MCP tool, and reads back.
+    assert result.to_dict()['base_unread'] == 'the base was not built in the time the gate had'
+    assert Gate.from_dict(result.to_dict()).base_unread == result.base_unread
+
+
 def test_only_new_counts_a_new_copy_of_a_conflicting_column(repo: Path) -> None:
     """A conflict is the base's when it is between the same two columns (a model the change
     renames keeps its columns): a new column that copies one side of a conflict the base has makes
