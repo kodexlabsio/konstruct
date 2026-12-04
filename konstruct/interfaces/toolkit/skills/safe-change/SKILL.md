@@ -44,11 +44,13 @@ columns, with the joins and filters on the way; keep what the change does not me
 ## 3. Gate
 
 ```bash
-konstruct gate
+konstruct gate --only-new
 ```
 
 The gate brings the graph up to date with the working tree, compares with the merge base with
-main (or `--base <ref>`) and exits 1 when the change must not be proposed. `Gate passed` means
+main (or `--base <ref>`) and exits 1 when the change must not be proposed. `--only-new` counts
+only what the change brings: a conflicting definition the base has as well is listed apart and
+does not fail it. `Gate passed` means
 there is nothing to fix. Otherwise it lists findings, each as `rule: message`, then its `file`
 and a `fix` line:
 
@@ -85,7 +87,8 @@ runs.
 
 ## 4. Fix and Repeat
 
-Fix each finding, then run `konstruct gate` again until it passes. When it passes, `konstruct diff`
+Fix each finding, then run `konstruct gate --only-new` again. It answers for the files as they
+are, so run it after an edit, not again without one. When it passes, `konstruct diff`
 summarises the change column by column for the pull request, and its last line is a column-aware
 `dbt build --select` that rebuilds only what the change affects.
 
