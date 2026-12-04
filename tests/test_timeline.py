@@ -1046,6 +1046,43 @@ def test_a_model_reads_the_projects_own_source_before_a_packages_of_the_same_nam
     assert x['depends_on']['nodes'] == ['source.shop.ecom.a']
 
 
+@pytest.mark.parametrize(
+    ('call', 'latest', 'version'),
+    [
+        ("ref('m', v=1)", 2, 1),
+        ("ref('m', version='1')", 2, 1),
+        ("ref('shop', 'm', v=2)", 1, 2),
+        ("ref('m')", 1, 1),
+        ("ref('m')", None, 2),
+    ],
+)
+def test_a_changed_model_depends_on_the_version_of_a_model_it_refs(
+    tmp_path: Path, call: str, latest: int | None, version: int
+) -> None:
+    """A ref to a versioned model names the version it asks for (``v`` or ``version``), or with
+    none, the model's latest version, else its highest, as dbt resolves it."""
+    project = _project(
+        tmp_path,
+        **{
+            'models/m_v1.sql': 'select 1 as a\n',
+            'models/m_v2.sql': 'select 2 as a\n',
+            'models/x.sql': f'select a from {{{{ {call} }}}}\n',
+        },
+    )
+    versions = {
+        f'model.shop.m.v{v}': {
+            **_model('m', raw_code=f'select {v} as a', original_file_path=f'models/m_v{v}.sql'),
+            'unique_id': f'model.shop.m.v{v}',
+            'version': v,
+            'latest_version': latest,
+        }
+        for v in (1, 2)
+    }
+    today = {'metadata': {'project_name': 'shop'}, 'nodes': {**versions, 'model.shop.x': _model('x')}}
+    x = manifest_at(today, None, project).manifest['nodes']['model.shop.x']
+    assert x['depends_on']['nodes'] == [f'model.shop.m.v{version}']
+
+
 def test_only_models_rendered_without_their_package_macros_are_named(tmp_path: Path) -> None:
     """The macros of installed packages are not in git: a model dbt's compiled SQL is kept for has
     them, and one rendered again at a commit does not."""
