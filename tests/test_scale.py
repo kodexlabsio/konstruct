@@ -776,3 +776,55 @@ def test_the_findings_a_build_ends_with_stay_fast(tmp_path: Path) -> None:
     assert [f.kind for f in result.findings] == ['reach', 'read']
     assert taken < 10, f'the findings took {taken:.1f}s of CPU'
     print(f'\n2000 models: the findings took {taken:.2f}s of CPU')
+
+
+def test_the_manifest_at_a_commit_resolves_dependencies_in_linear_time(tmp_path: Path) -> None:
+    """The dependencies of 8,000 models a commit changed, each reading two of 10,000 sources and the
+    model before it, are resolved through an index of the commit's relations and sources, so each
+    ``ref()`` and ``source()`` costs the same however many there are. CPU time of the whole
+    manifest, bounded at about five times what a laptop takes."""
+    from konstruct.inputs import dbt
+    from konstruct.inputs.dbt_commit import manifest_at
+
+    models, sources = 8000, 10000
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    tables = ''.join(f'      - name: t{j}\n' for j in range(sources))
+    (tmp_path / 'models' / 'sources.yml').write_text(
+        f'version: 2\nsources:\n  - name: raw\n    tables:\n{tables}'
+    )
+    nodes: dict[str, Any] = {}
+    for i in range(models):
+        reads = [f"{{{{ source('raw', 't{(i * k) % sources}') }}}}" for k in (7, 13)]
+        reads += [f"{{{{ ref('m{i - 1}') }}}}"] if i else []
+        (tmp_path / 'models' / f'm{i}.sql').write_text(f'select * from {" join ".join(reads)} using (id)\n')
+        nodes[f'model.shop.m{i}'] = {
+            'unique_id': f'model.shop.m{i}',
+            'resource_type': 'model',
+            'name': f'm{i}',
+            'package_name': 'shop',
+            'original_file_path': f'models/m{i}.sql',
+            'raw_code': 'select 1',
+            'relation_name': f'"wh"."main"."m{i}"',
+            'depends_on': {'nodes': [], 'macros': []},
+        }
+    today = {
+        'metadata': {'project_name': 'shop'},
+        'nodes': nodes,
+        'sources': {
+            f'source.shop.raw.t{j}': {'source_name': 'raw', 'name': f't{j}', 'package_name': 'shop'}
+            for j in range(sources)
+        },
+    }
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    started = cpu_seconds()
+    at = manifest_at(today, None, project).manifest
+    taken = cpu_seconds() - started
+    assert at['nodes']['model.shop.m5']['depends_on']['nodes'] == [
+        'model.shop.m4',
+        'source.shop.raw.t35',
+        'source.shop.raw.t65',
+    ]
+    assert taken < 5, f'the manifest at the commit took {taken:.1f}s of CPU'
+    print(f'\n{models} models, {sources} sources: the manifest at the commit took {taken:.2f}s of CPU')

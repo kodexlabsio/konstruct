@@ -204,10 +204,10 @@ def manifest_at(
     rewritten += _new_nodes(nodes, project, files, covered, own, like, built)
     # A model's dependencies once the commit's sources and new nodes are in, so that it depends on a
     # source or a model the commit adds, and on no source the commit's YAML no longer declares.
-    names = _relation_names(nodes)
+    refs = _Resolver(nodes, sources, own)
     for node_id in rewritten:
         item = nodes[node_id]
-        item['depends_on'] = _depends_on(item['raw_code'], nodes, sources, own, item.get('depends_on'), names)
+        item['depends_on'] = _depends_on(item['raw_code'], refs, item.get('depends_on'))
     result.unsure_enabled = sorted(enabled.unsure)
     for node_id in gone.keys() & nodes.keys():
         # The same model in another folder: still the model dbt configured today.
@@ -453,42 +453,43 @@ _ENABLED = (
 )
 
 
-def _depends_on(
-    raw: str,
-    nodes: dict[str, Any],
-    sources: dict[str, Any],
-    own: str,
-    today: Any,
-    names: dict[tuple[str, str], str] | None = None,
-) -> dict[str, Any]:
+def _depends_on(raw: str, refs: _Resolver, today: Any) -> dict[str, Any]:
     """What a model's SQL refers to: the nodes its ``ref()`` calls and ``source()`` calls name, with
-    the macros today's manifest says it calls. ``names`` is :func:`_relation_names` of ``nodes``,
-    for a caller that resolves many texts against the same nodes."""
-    names = _relation_names(nodes) if names is None else names
-    found: list[str] = []
-    for match in _CALL_REF.finditer(raw):
-        package, name = (match[1], match[2]) if match[2] else (own, match[1])
-        node = names.get((package, name)) or next((k for (_, n), k in names.items() if n == name), None)
-        if node is not None and node not in found:
-            found.append(node)
-    for match in _CALL_SOURCE.finditer(raw):
-        source = next(
-            (k for k, s in sources.items() if (s.get('source_name'), s.get('name')) == (match[1], match[2])),
-            None,
-        )
-        if source is not None and source not in found:
-            found.append(source)
+    the macros today's manifest says it calls."""
+    found = [refs.ref(m[1], m[2]) if m[2] else refs.ref(None, m[1]) for m in _CALL_REF.finditer(raw)]
+    found += [refs.source(m[1], m[2]) for m in _CALL_SOURCE.finditer(raw)]
     macros = (today or {}).get('macros') if isinstance(today, dict) else None
-    return {'nodes': found, 'macros': list(macros or [])}
+    return {'nodes': [n for n in dict.fromkeys(found) if n is not None], 'macros': list(macros or [])}
 
 
-def _relation_names(nodes: dict[str, Any]) -> dict[tuple[str, str], str]:
-    """The models, seeds and snapshots of ``nodes`` by package and name."""
-    return {
-        (str(i.get('package_name')), str(i.get('name'))): k
-        for k, i in nodes.items()
-        if i.get('resource_type') in _RELATIONS
-    }
+class _Resolver:
+    """The node a ``ref()`` call names and the source a ``source()`` call names among ``nodes`` and
+    ``sources``, each looked up in an index made once, so that resolving every model of a large
+    project costs as much as reading its calls."""
+
+    def __init__(self, nodes: dict[str, Any], sources: dict[str, Any], own: str) -> None:
+        self.own = own
+        self.relations: dict[tuple[str, str], str] = {}
+        """The models, seeds and snapshots by package and name."""
+        for node_id, item in nodes.items():
+            if item.get('resource_type') in _RELATIONS:
+                self.relations[(str(item.get('package_name')), str(item.get('name')))] = node_id
+        self.packages: dict[str, str] = {}
+        """The package a relation of each name is first in, for a name the package asked for lacks."""
+        for package, name in self.relations:
+            self.packages.setdefault(name, package)
+        self.sources: dict[tuple[str, str], str] = {}
+        for source_id, item in sources.items():
+            self.sources.setdefault((str(item.get('source_name')), str(item.get('name'))), source_id)
+
+    def ref(self, package: str | None, name: str) -> str | None:
+        """The node ``ref()`` names: in ``package`` (the project, when none is given), else in the
+        first package with a relation of that name."""
+        found = self.relations.get((package or self.own, name))
+        return found if found is not None else self.relations.get((self.packages.get(name, ''), name))
+
+    def source(self, source_name: str, name: str) -> str | None:
+        return self.sources.get((source_name, name))
 
 
 def _typical(nodes: dict[str, Any], own: str) -> dict[str, Any] | None:
@@ -818,11 +819,11 @@ def _semantic_layer(
             },
         )
 
-    names = _relation_names(nodes)
+    resolver = _Resolver(nodes, sources, own)
 
     def refs(*texts: Any) -> list[str]:
         text = ' '.join(t for t in texts if isinstance(t, str))
-        found = _depends_on(text, nodes, sources, own, None, names)
+        found = _depends_on(text, resolver, None)
         return list(found['nodes'])
 
     listing: dict[str, set[str]] = {section: set() for section, _ in _DECLARED}
