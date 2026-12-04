@@ -396,7 +396,7 @@ def _snapshots(text: str) -> list[tuple[str, str]]:
     """The name and body of each ``{% snapshot %}`` block of a file that dbt runs: not one a Jinja
     comment or a raw block holds. Those are blanked to find the blocks, and each body is taken from
     the text as written, comments and all, as dbt keeps it."""
-    blank = _RAW_BLOCK.sub(_blanked, _JINJA_COMMENT.sub(_blanked, text))
+    blank = _NOT_RUN.sub(_blanked, text)
     return [(m[1], text[m.start(2) : m.end(2)]) for m in _SNAPSHOT.finditer(blank)]
 
 
@@ -408,7 +408,7 @@ def _config_calls(raw: str) -> list[tuple[str, bool]]:
     """The text of each ``config(...)`` call of a model that dbt runs, with whether a block (an
     ``if``, a ``for``, a macro) holds it, so that it may not run. A Jinja comment or a raw block is
     not run, but a SQL comment is: dbt renders the Jinja inside it."""
-    text = _RAW_BLOCK.sub('', _JINJA_COMMENT.sub('', raw))
+    text = _NOT_RUN.sub('', raw)
     tags = []
     for tag in _TAG.finditer(text):
         word, rest = tag[1], tag[2]
@@ -421,8 +421,9 @@ def _config_calls(raw: str) -> list[tuple[str, bool]]:
     ]
 
 
-_JINJA_COMMENT = re.compile(r'{#.*?#}', re.DOTALL)
-_RAW_BLOCK = re.compile(r'{%-?\s*raw\s*-?%}.*?{%-?\s*endraw\s*-?%}', re.DOTALL)
+_NOT_RUN = re.compile(r'{#.*?#}|{%-?\s*raw\s*-?%}.*?{%-?\s*endraw\s*-?%}', re.DOTALL)
+"""A Jinja comment or a raw block, which dbt does not run, found in one pass from the start as
+Jinja reads them: ``{#`` inside a raw block is text, and a raw block inside a comment is comment."""
 _TAG = re.compile(r'{%-?\s*(\w+)(.*?)-?%}', re.DOTALL)
 _BLOCKS = frozenset({'if', 'for', 'macro', 'call', 'filter', 'with'})
 _GIVES_ENABLED = re.compile(r'\benabled\s*=|\*\*')
