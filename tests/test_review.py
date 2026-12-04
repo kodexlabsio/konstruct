@@ -1491,6 +1491,7 @@ def test_the_changed_models_of_an_installed_package_are_one_line_for_each_packag
 
 OFF = '{{ config(enabled=false) }}\nselect 3 as n\n'
 OFF_BY_TARGET = "{{ config(enabled=target.name == 'nightly') }}\nselect 3 as n\n"
+OFF_BY_ADAPTER = "{{ config(enabled=target.type != 'duckdb') }}\nselect 3 as n\n"
 OFF_IN_PROJECT = "name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\nmodels:\n  shop:\n    retired:\n      +enabled: false\n"
 
 
@@ -1499,14 +1500,15 @@ OFF_IN_PROJECT = "name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\n
     [
         ({}, OFF, OFF.replace('3', '4')),
         ({}, OFF_BY_TARGET, OFF_BY_TARGET.replace('3', '4')),
+        ({}, OFF_BY_ADAPTER, OFF_BY_ADAPTER.replace('3', '4')),
         ({'dbt_project.yml': OFF_IN_PROJECT}, 'select 3 as n\n', 'select 4 as n\n'),
     ],
 )
 def test_a_changed_model_dbt_disables_is_not_counted_as_not_read(
     tmp_path: Path, files: dict[str, str], before: str, after: str
 ) -> None:
-    """A changed model that dbt disables at both sides, by its ``config()`` (as the target reads it)
-    or by dbt_project.yml, is no model to read, so it does not keep the review from being quiet."""
+    """A changed model that dbt disables at both sides, by its ``config()`` (as the target and the
+    adapter of the profile read it) or by dbt_project.yml, is no model to read, so it does not keep the review from being quiet."""
     shop = {
         'seeds/raw_orders.csv': ORDERS,
         'models/customers.sql': READABLE,
@@ -1516,6 +1518,25 @@ def test_a_changed_model_dbt_disables_is_not_counted_as_not_read(
     result = _shop(tmp_path / 'shop', shop, {'models/retired.sql': after}).review('main')
     assert result.unreadable == []
     assert result.quiet
+
+
+def test_a_review_without_the_users_dbt_settings_reads_without_them_whether_dbt_disables_a_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A review read without the user's own dbt settings, as a fetched pull request is, tells
+    whether dbt disables a changed model without them too: ``DBT_TARGET`` does not enable a model
+    the profile's target disables at both sides."""
+    from konstruct.analysis.review import review
+
+    shop = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/retired.sql': OFF_BY_TARGET,
+    }
+    project = _shop(tmp_path / 'shop', shop, {'models/retired.sql': OFF_BY_TARGET.replace('3', '4')})
+    monkeypatch.setenv('DBT_TARGET', 'nightly')
+    result = review(project.graph, project.root, base='main', head='HEAD', user_settings=False)
+    assert result.unreadable == []
 
 
 @pytest.mark.parametrize(
