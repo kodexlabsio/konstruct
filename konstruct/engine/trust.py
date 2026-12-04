@@ -95,15 +95,15 @@ class Trust:
     dbt_projects: list[str] = field(default_factory=list)
     """The dbt projects Konstruct runs dbt in only once the project is trusted. The record does
     not cover their models and macros, which dbt runs with the user's environment."""
-    macro_paths: list[dict[str, str]] = field(default_factory=list)
-    """Each dbt project's macro path above the folder built, which the build reads only once the
-    project is trusted: its ``project``, the ``path`` as ``macro-paths`` writes it, and where it
-    ``leads``."""
     record: Path = field(default_factory=trust_file)
     """The user's file that records trust."""
     action: str = ''
     """What the call did: ``recorded``, ``unchanged`` (the same record was already there),
     ``revoked``, or empty for a check."""
+    macro_paths: list[dict[str, str]] = field(default_factory=list)
+    """Each dbt project's macro path above the folder built, which the build reads only once the
+    project is trusted: its ``project``, the ``path`` as ``macro-paths`` writes it, and where it
+    ``leads``."""
 
     @property
     def trusted(self) -> bool:
@@ -170,7 +170,7 @@ def trust(root: Path) -> Trust:
     }
     _write(records)
     state = 'environment' if trusted_by_environment() else 'trusted'
-    return Trust(config.root, state, digest, files, variables, projects, above, action=action)
+    return Trust(config.root, state, digest, files, variables, projects, action=action, macro_paths=above)
 
 
 def revoke(root: Path) -> Trust:
@@ -234,7 +234,7 @@ def _check(config: Config) -> Trust:
             state = 'untrusted'
         else:
             state = 'trusted' if record.get('sha256') == digest else 'changed'
-    return Trust(config.root, state, digest, files, variables, projects, above)
+    return Trust(config.root, state, digest, files, variables, projects, macro_paths=above)
 
 
 def _fingerprint(config: Config) -> tuple[str, list[str], list[str], list[str], list[dict[str, str]]]:
