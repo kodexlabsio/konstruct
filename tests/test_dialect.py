@@ -630,9 +630,12 @@ DATEDIFF_MISREAD = {'mysql', 'oracle', 'sqlite'}
 
 
 def _macro_lineage(root: Path, kind: str, builtins: list[tuple[str, set[str]]]) -> None:
+    """The lineage of each of ``builtins`` in a model rendered for the adapter ``kind``, or, for
+    none, with no profile, read in sqlglot's default dialect."""
     columns = ',\n'.join(f'    {expression} as c{at}' for at, (expression, _) in enumerate(builtins))
     cross_database(root, f"select\n{columns}\nfrom {{{{ source('raw', 'orders') }}}}\n")
-    typed(root, kind)
+    if kind:
+        typed(root, kind)
     found = upstreams(built(root), 'model.transit.checks')
     assert found == {f'c{at}': read for at, (_, read) in enumerate(builtins)}
 
@@ -656,9 +659,10 @@ def test_every_cross_database_macro_reads_the_same_without_the_dbt_prefix(tmp_pa
 
 
 @pytest.mark.xfail(
-    strict=True, reason="these adapters are given DuckDB's datediff, which their dialects misread"
+    strict=True,
+    reason="these adapters, and a project with none, are given DuckDB's datediff, which is misread",
 )
-@pytest.mark.parametrize('kind', sorted(DATEDIFF_MISREAD))
+@pytest.mark.parametrize('kind', [*sorted(DATEDIFF_MISREAD), ''])
 def test_datediff_keeps_both_dates_for_an_adapter_without_forms_of_its_own(tmp_path: Path, kind: str) -> None:
     _macro_lineage(tmp_path, kind, [b for b in BUILTINS if 'dbt.datediff' in b[0]])
 
