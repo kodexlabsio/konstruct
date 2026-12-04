@@ -34,6 +34,7 @@ import contextlib
 import functools
 import os
 import re
+import stat
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -1595,11 +1596,21 @@ def _unread_files(
                 if (top / path).is_relative_to(installed) and (top / path) != installed:
                     folders.add(installed / (top / path).relative_to(installed).parts[0])
             for folder in sorted(folders):
+                # A package is read from a regular file of its own folder, as a profile is
+                # (dbt.profile_paths), never through a link, which may lead outside the repository.
+                if folder.is_symlink():
+                    continue
                 written = folder / 'dbt_project.yml'
+                try:
+                    mode: int | None = os.lstat(written).st_mode
+                except OSError:
+                    mode = None
+                if mode is not None and not stat.S_ISREG(mode):
+                    continue
                 # A package the change removed is read from its dbt_project.yml at the base.
-                text = None if written.is_file() else file_at(top, base, written.relative_to(top).as_posix())
+                text = None if mode is not None else file_at(top, base, written.relative_to(top).as_posix())
                 read_in = (
-                    dbt.read_project(folder, text=text) if written.is_file() or text is not None else None
+                    dbt.read_project(folder, text=text) if mode is not None or text is not None else None
                 )
                 if read_in is not None:
                     bases += [
