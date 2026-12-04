@@ -30,6 +30,7 @@ model is run at both, and an altered model further upstream is named as not incl
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import re
@@ -42,7 +43,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
@@ -1569,7 +1570,8 @@ def _unread_files(
     installed in it, that no model or snapshot was read from, as the models the change alters that
     could not be read are: a change Konstruct did not read is no all clear. A file of the project is
     named for each side, of the commits ``base`` and ``head`` (None for the working tree), where it
-    is and dbt does not disable it there; one dbt disables at both is no model to read."""
+    is and that side read nothing from it: not one the base read a model or snapshot from, as one
+    the change disables, moves or deletes was, nor one dbt disables at the head."""
     from konstruct.analysis.diff import _configured, file_at, run_git
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import _snapshots
@@ -1603,14 +1605,18 @@ def _unread_files(
                         for k in ('model', 'snapshot')
                         for b in read_in.paths.get(k, [])
                     ]
-    read = {str(r.path) for r in changed.relations}
+    # The files each side read a model or snapshot from, or found to hold only what dbt disables
+    # there: those the diff compared, at both; at the base, those the commit's files hold, which its
+    # world is read from; at the head, those dbt disables, which the graph leaves out.
+    compared = {str(r.path) for r in changed.relations}
+    read = {'base': set(compared), 'head': set(compared)}
     candidates = []
     for path, status in sorted(changed.files.items()):
         try:
             relative = (top / path).relative_to(here).as_posix()
         except ValueError:
             continue
-        if not relative.endswith('.sql') or relative in read:
+        if not relative.endswith('.sql') or relative in compared:
             continue
         where = next(
             (
@@ -1620,11 +1626,8 @@ def _unread_files(
             ),
             None,
         )
-        # A file of the project the change deletes (or moves) was read at the base with the rest of
-        # the project; only a package's models are read from no side.
-        if where is not None and not (status == 'D' and where[2] is None):
+        if where is not None:
             candidates.append((relative, status, *where, path))
-    disabled: set[tuple[str, str]] = set()
     # The target and vars the build read, from the konstruct.toml at the root, as a diff reads them.
     settings = _configured(root)
     target = settings.dbt_target if settings is not None else None
@@ -1636,9 +1639,8 @@ def _unread_files(
             if c[3] is project
         ]
         at = project.root.resolve().relative_to(here)
-        for side, ref in (('base', base), ('head', head)):
-            for path in _disabled_at(project, top, ref, own, target, given):
-                disabled.add((side, (at / path).as_posix()))
+        read['base'] |= {(at / p).as_posix() for p in _read_at(project, top, base, own)}
+        read['head'] |= {(at / p).as_posix() for p in _disabled_at(project, top, head, own, target, given)}
     found = []
     for relative, status, reason, _, package, kind, path in candidates:
         sides = [
@@ -1647,7 +1649,7 @@ def _unread_files(
             # A file is at the base unless the change adds it, and at the head unless it deletes it.
             if not (side == 'base' and status == 'A')
             and not (side == 'head' and status == 'D')
-            and (side, relative) not in disabled
+            and relative not in read[side]
         ]
         if not sides:
             continue
@@ -1680,15 +1682,45 @@ def _disabled_at(
     """The files among ``paths`` (from the project's root) that hold only models or snapshots dbt
     disables at the commit ``ref``, or in the working tree with None, read as the build reads them:
     for the ``target`` configured and with the vars it was ``given``."""
-    import shutil
-    import tempfile
-
-    from konstruct.engine import snapshot
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import disabled
 
     if ref is None:
         return disabled(project, paths, target=dbt.target_name(project, target), vars=given)
+    with _project_at(project, top, ref, lambda there, settings: _needed(there, paths, settings)) as there:
+        return (
+            set()
+            if there is None
+            else disabled(there, paths, target=dbt.target_name(there, target), vars=given)
+        )
+
+
+def _read_at(project: DbtProject, top: Path, ref: str, paths: list[str]) -> set[str]:
+    """The files among ``paths`` (from the project's root) that the commit ``ref`` holds and its
+    world reads a model or snapshot from, as a manifest made from its files does, whether dbt builds
+    or disables what each holds (:func:`konstruct.inputs.dbt_commit.read_from`)."""
+    from konstruct.inputs.dbt_commit import read_from
+
+    with _project_at(project, top, ref, lambda there, settings: set(paths).__contains__) as there:
+        return set() if there is None else read_from(there, paths)
+
+
+@contextlib.contextmanager
+def _project_at(
+    project: DbtProject,
+    top: Path,
+    ref: str,
+    needed: Callable[[DbtProject, frozenset[str]], Callable[[str], bool]],
+) -> Iterator[DbtProject | None]:
+    """The dbt project as the commit ``ref`` holds it, in a temporary tree that holds its settings
+    and the files ``needed`` chooses (given the project there and its settings), or None where
+    the commit holds no dbt project there."""
+    import shutil
+    import tempfile
+
+    from konstruct.engine import snapshot
+    from konstruct.inputs import dbt
+
     tree = Path(tempfile.mkdtemp(prefix='konstruct-review-'))
     try:
         prefix = project.root.resolve().relative_to(top)
@@ -1697,10 +1729,9 @@ def _disabled_at(
         settings = _settings(project)
         snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=settings.__contains__)
         there = dbt.read_project(tree / 'commit' / prefix)
-        if there is None:
-            return set()
-        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=_needed(there, paths, settings))
-        return disabled(there, paths, target=dbt.target_name(there, target), vars=given)
+        if there is not None:
+            snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=needed(there, settings))
+        yield there
     finally:
         shutil.rmtree(tree, ignore_errors=True)
 

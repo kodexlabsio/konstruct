@@ -733,24 +733,46 @@ def disabled(
     render = _template_renderer(project, keep, target, fetched, vars)
     enabled = _Enabled.of(project, project.name, render, vars, fetched)
     models, snapshots = _declared(documents, 'models'), _declared(documents, 'snapshots')
+    found = set()
+    for path, kind in _read(project, files, paths).items():
+        text = files[path]
+        if kind == 'snapshot':
+            if not any(
+                enabled.snapshot(path, body, name, snapshots.get(name)) for name, body in _snapshots(text)
+            ):
+                found.add(path)
+        elif not enabled.model(path, text, models.get(Path(path).stem)):
+            found.add(path)
+    return found
+
+
+def read_from(
+    project: dbt.DbtProject, paths: Collection[str], keep: Callable[[Iterable[Path]], list[Path]] = list
+) -> set[str]:
+    """The files among ``paths`` (from the project's root) that a manifest made from the project's
+    files reads a model or snapshot from, whether dbt builds it or disables it: each model file of
+    the model paths, and each file of the snapshot paths that holds a snapshot block."""
+    return set(_read(project, project_files(project, keep), paths))
+
+
+def _read(project: dbt.DbtProject, files: Mapping[str, str], paths: Collection[str]) -> dict[str, str]:
+    """The files among ``paths`` that the project's ``files`` hold and a manifest made from them
+    reads, each with what it is read as: ``snapshot`` or ``model``."""
     root = project.root.resolve()
 
     def under(path: str, kind: str) -> bool:
         return any((root / path).is_relative_to(b.resolve()) for b in project.paths.get(kind, []))
 
-    found = set()
+    found = {}
     for path in paths:
         text = files.get(path)
         if text is None:
             continue
         if under(path, 'snapshot'):
-            blocks = _snapshots(text)
-            if blocks and not any(
-                enabled.snapshot(path, body, name, snapshots.get(name)) for name, body in blocks
-            ):
-                found.add(path)
-        elif under(path, 'model') and not enabled.model(path, text, models.get(Path(path).stem)):
-            found.add(path)
+            if _snapshots(text):
+                found[path] = 'snapshot'
+        elif under(path, 'model'):
+            found[path] = 'model'
     return found
 
 
