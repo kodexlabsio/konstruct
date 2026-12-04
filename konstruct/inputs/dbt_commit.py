@@ -1594,6 +1594,34 @@ def project_at(
         shutil.rmtree(tree, ignore_errors=True)
 
 
+def write_macro_paths(
+    project: dbt.DbtProject, there: dbt.DbtProject, top: Path, ref: str, trusted: bool
+) -> None:
+    """Write the macro files of the macro paths of ``there``, ``project`` as the commit ``ref``
+    holds it in a tree of its own (:func:`project_at`), that lie in the repository outside the
+    project's folder, as the build reads them: those in the folder built
+    (:attr:`~konstruct.inputs.dbt.DbtProject.boundary`), and those above it only once the project
+    is ``trusted``. The tree is the commit's repository, so every path in it stays in the
+    repository at ``top``."""
+    from konstruct.engine import snapshot
+
+    commit = there.repository or there.root
+    own = there.root.relative_to(commit)
+    try:
+        built = project.boundary.relative_to(top)
+    except ValueError:
+        built = own
+    for folder in there.macro_paths or []:
+        try:
+            named = Path(os.path.normpath(folder)).relative_to(commit)
+        except ValueError:
+            continue
+        if named.is_relative_to(own) or not (trusted or named.is_relative_to(built)):
+            continue
+        # A folder of its own, so writing it removes nothing the project's files wrote.
+        snapshot.write_tree(top, ref, named, commit, {}, only=lambda name: name.endswith('.sql'))
+
+
 SETTINGS = frozenset(
     {'dbt_project.yml', 'packages.yml', 'dependencies.yml', 'package-lock.yml', 'profiles.yml'}
 )

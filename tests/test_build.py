@@ -871,6 +871,29 @@ def test_only_a_trusted_project_reads_macro_paths_above_the_folder_built(
         'read only once the project is trusted'
     )
     assert (warning in graph.warnings) is not trusted
+    # A diff or a review renders a model with the macros the build read it with.
+    from konstruct.engine.trust import trusting
+
+    with trusting(trusted):
+        renderer = Context(graph, root).renderers['model.shop.told']
+    assert ('name as secret' in renderer.render("select {{ secret('name') }}")) is trusted
+
+
+def test_a_build_from_github_says_it_does_not_fetch_macro_paths_above_the_project(tmp_path: Path) -> None:
+    """A build from GitHub fetches the dbt project's folder alone, so a macro path above it is not
+    there, and the warning says so rather than advise trust, which such a build cannot have."""
+    clone = tmp_path / 'clone'
+    (clone / '.git').mkdir(parents=True)
+    root = _labelled_shop(clone / 'projects' / 'shop', "[macros, '../../dbt_macros']")
+    config = load_config(root, trusted=False)
+    config.run_dbt = False
+    config.repository = {'url': 'https://github.com/o/r', 'name': 'o/r', 'project': 'projects/shop'}
+    graph = build(config).graph
+    assert (
+        'dbt: shop: macro-paths names ../../dbt_macros, above the dbt project, which a build from GitHub '
+        'does not fetch, so it is not read'
+    ) in graph.warnings
+    assert not [w for w in graph.warnings if 'trust' in w and 'macro' in w], graph.warnings
 
 
 def test_a_macro_file_of_many_tags_that_never_end_is_read_in_linear_time(tmp_path: Path) -> None:

@@ -967,7 +967,9 @@ class Context:
     are the dbt packages Konstruct fetched for a project, by its resolved directory, which both
     sides of a model are rendered with; a project not among them reads those in its
     ``dbt_packages/``. Both sides read the project's ``[dbt] vars`` with the vars the graph's
-    build was given over them (:func:`konstruct.inputs.dbt.built_vars`)."""
+    build was given over them (:func:`konstruct.inputs.dbt.built_vars`), and the macro files
+    outside the folder built (a macro path above it, a link out of it) once the project is
+    trusted, as the build reads them."""
 
     def __init__(
         self,
@@ -976,6 +978,8 @@ class Context:
         packages: Mapping[Path, Sequence[Package]] | None = None,
         user_settings: bool = True,
     ) -> None:
+        from konstruct.engine import trust
+
         self.graph = graph
         self.root = root
         self.dialect = graph.meta.get('dialect')
@@ -998,8 +1002,16 @@ class Context:
         self.trees: list[tuple[Path, Path]] = [(root.resolve(), root)]
         """Where the files of the side this context reads are: the folder under the project that
         each is, and the folder its files are read from."""
+        # The macro files outside the folder built (above it, or a link out of it) are read as
+        # the build read them: once the project is trusted.
+        self.trusted = found is not None and trust.is_trusted(found)
+        self.keep: Callable[[Iterable[Path]], list[Path]] | None = (
+            (lambda files: list(files)) if self.trusted else None
+        )
         for project in dbt.find_projects(root):
             project.user_settings = user_settings
+            if self.trusted:
+                project.read_above()
             try:
                 manifest = json.loads(project.manifest_path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
@@ -1035,7 +1047,7 @@ class Context:
             project.root,
             manifest,
             macro_paths=project.macro_paths,
-            keep=dbt.macro_keep(project, None),
+            keep=dbt.macro_keep(project, self.keep),
             target_name=dbt.target_name(project, self.target),
             packages=packages,
             vars=self.vars,
@@ -1053,7 +1065,7 @@ class Context:
         its models rendered with the commit's own macros and settings, and the packages installed
         or fetched now, which git does not hold. The schema is the graph's until :func:`diff` gives
         it what the commit's version of a model it compares makes."""
-        from konstruct.inputs.dbt_commit import installed_packages, manifest_at, project_at
+        from konstruct.inputs.dbt_commit import installed_packages, manifest_at, project_at, write_macro_paths
 
         other = copy.copy(self)
         other.schema = dict(self.schema)
@@ -1066,6 +1078,7 @@ class Context:
             there = stack.enter_context(project_at(project, top, ref, _rendered_from))
             if there is None:
                 continue
+            write_macro_paths(project, there, top, ref, self.trusted)
             other.dbt.append((there, compiled))
             other.trees.append((project.root.resolve(), there.root))
             fetched = self.packages.get(project.root.resolve())

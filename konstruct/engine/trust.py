@@ -235,8 +235,9 @@ def _check(config: Config) -> Trust:
 def _fingerprint(config: Config) -> tuple[str, list[str], list[str], list[str]]:
     """The digest of everything in the project that carries a connection or a path: the
     connection settings of its configuration file, each path setting that leads outside the
-    project with where it leads, the repository's own profiles.yml files, and the same for each
-    repository it lists. Values are hashed as written, before any environment variable is read.
+    project with where it leads, each dbt project's macro paths above the folder built with where
+    each leads, the repository's own profiles.yml files, and the same for each repository it
+    lists. Values are hashed as written, before any environment variable is read.
     Also returns the files that content comes from, the variables it reads and the dbt projects."""
     files: list[str] = []
     variables: set[str] = set()
@@ -283,6 +284,16 @@ def _content(
             variables.update(v for text in _texts(given) for v in _PROFILE_VARIABLE.findall(text))
     found = dbt_projects(config)
     projects.extend(project.name for project in found)
+    for project in found:
+        # The macro paths above the folder built, read once trusted, with where each leads.
+        if project.above:
+            name = _name(project.root / 'dbt_project.yml', top)
+            content[name] = {
+                'macro paths above the project': [
+                    [entry, str((project.root / entry).resolve())] for entry in project.above
+                ]
+            }
+            files.append(name)
     for path in repository_profiles(config, found):
         name = _name(path, top)
         data_bytes = path.read_bytes()
