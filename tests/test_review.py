@@ -2113,7 +2113,7 @@ def test_the_same_condition_in_another_model_is_no_change_of_rows() -> None:
 
 def test_a_number_computed_from_a_model_that_cannot_be_read_is_not_compared(tmp_path: Path) -> None:
     """Its formula at the unread side reads columns that side does not know: the comment names the
-    model as not checked, and the notes count the numbers computed from it."""
+    model, and each number computed from it, as not checked."""
     files = {
         'seeds/raw_orders.csv': ORDERS,
         'models/customers.sql': READABLE,
@@ -2122,9 +2122,33 @@ def test_a_number_computed_from_a_model_that_cannot_be_read_is_not_compared(tmp_
     }
     result = _shop(tmp_path / 'shop', files, {'models/customers.sql': UNREADABLE}).review('main')
     assert result.unreadable and result.changes == [], [c.name for c in result.changes]
-    assert any('computed from a changed model that could not be read' in n for n in result.notes), (
-        result.notes
-    )
+    assert result.unchecked == [
+        'total value (top) is computed from customers at the head, which could not be read, so it '
+        'was not checked'
+    ], result.unchecked
+    assert 'total value (top)' in result.markdown() and not result.quiet
+
+
+def test_a_new_formula_is_said_past_a_model_unread_on_the_way_of_its_rows_alone(tmp_path: Path) -> None:
+    """A model unread at one side that only the walk of a number's rows to source reaches leaves
+    its formula composed alike at both sides: a new formula is still said, and the rows, composed
+    so far at that side, are not."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/c0.sql': "select * from {{ ref('raw_orders') }}\n",
+        'models/paid.sql': "select customer_id from {{ ref('c0') }} where status = 'paid'\n",
+        'models/top.sql': "select sum(o.amount) as revenue from {{ ref('raw_orders') }} o\n"
+        "where o.customer_id in (select customer_id from {{ ref('paid') }})\n",
+    }
+    change = {
+        'models/c0.sql': "select * from {{ ref('raw_orders') }} where (\n",
+        'models/top.sql': files['models/top.sql'].replace('sum(o.amount)', 'sum(o.amount * 2)'),
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert [r['relation'] for r in result.unreadable] == ['c0'], result.unreadable
+    found = {c.name: c for c in result.changes}
+    assert list(found) == ['revenue (top)'] and found['revenue (top)'].fields == ['formula'], found
+    assert result.unchecked == [], result.unchecked
 
 
 def test_an_entity_counted_by_its_key_spelt_another_way_is_the_same_count() -> None:
