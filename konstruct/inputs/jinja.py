@@ -182,6 +182,21 @@ class Renderer:
         macros, which it would replace for every model."""
         return list(self._core.clashes)
 
+    @property
+    def unparsed(self) -> list[tuple[str, list[str]]]:
+        """The macro files with macros that did not parse, each with those macros' names. dbt reads
+        each top-level ``{% macro %}`` block of a file on its own and nothing outside them, so a
+        tag outside every block costs nothing and the file's other macros are defined."""
+        return list(self._core.unparsed)
+
+    @property
+    def unfollowed(self) -> list[tuple[str, int]]:
+        """The project's overrides of ``ref`` and ``source`` with calls that could not be followed
+        (they failed, or read what the sandbox does not have, such as a method of dbt's Relation),
+        each with how many: those calls resolve as dbt's own ``ref`` or ``source``, which an
+        override reaches as ``builtins.ref`` and ``builtins.source``."""
+        return list(self._core.unfollowed)
+
     def render(self, sql: str) -> str:
         """The SQL of a model with its Jinja rendered. Raises ``ValueError`` for a template that does
         not parse or fails as it runs."""

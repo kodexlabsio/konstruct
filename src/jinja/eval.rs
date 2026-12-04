@@ -44,6 +44,11 @@ pub trait Callable {
         kwargs: &Kwargs,
     ) -> Result<Value, Error>;
 
+    /// `function` called as [`Callable::call_value`] calls it, or `None` where the call failed or
+    /// stood in for what the render does not know; such a call leaves no mark on the render (it is
+    /// not counted as a guess), as its caller resolves the call another way.
+    fn call_known(&mut self, function: &Value, args: &[Value], kwargs: &Kwargs) -> Option<Value>;
+
     /// dbt's `return(value)`: inside a macro, it ends the macro's call, which evaluates to
     /// `value`; outside one there is no call to end, and it is `value`.
     fn give_back(&mut self, value: Value) -> Result<Value, Error>;
@@ -902,6 +907,18 @@ impl Callable for Interp {
     fn ask_columns(&mut self, relation: String) {
         if !self.columns_asked.contains(&relation) {
             self.columns_asked.push(relation);
+        }
+    }
+
+    fn call_known(&mut self, function: &Value, args: &[Value], kwargs: &Kwargs) -> Option<Value> {
+        let (guesses, asked) = (self.guesses, self.columns_asked.len());
+        match self.call_value(function, args, kwargs) {
+            Ok(value) if self.guesses == guesses => Some(value),
+            _ => {
+                self.guesses = guesses;
+                self.columns_asked.truncate(asked);
+                None
+            }
         }
     }
 

@@ -1329,4 +1329,11 @@ DBT_READS: dict[str, str] = {
     # know the tag and fails the whole file.
     'macro_materialization_block': 'x',
     'pkg_materialization_is_a_macro': 'select A',
+    # dbt reads each top-level block of a macro file on its own and nothing outside them, where
+    # Jinja2 runs the whole file: a `{% set %}` outside every macro is not seen by one, and a block
+    # Jinja2 does not know (`{% docs %}`) costs no macro.
+    'pkg_top_level_set': 'select |',
+    'pkg_macro_with_docs_block_breaks_file': 'select A',
+    # `builtins.ref` is dbt's own ref, which Jinja2 does not define.
+    'builtins_ref': 'select x',
 }

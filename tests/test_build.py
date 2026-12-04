@@ -721,6 +721,57 @@ def test_a_model_read_from_its_files_has_the_columns_of_the_source_it_reads(tmp_
     }
 
 
+def test_a_macro_that_does_not_parse_is_named_with_the_models_that_call_it(tmp_path: Path) -> None:
+    """A macro file is read block by block, as dbt reads it: a separator tag between two macros
+    costs nothing, and a macro that does not parse costs only itself, named once with its file and
+    the number of models that call it."""
+    small_shop(tmp_path)
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'names.sql').write_text(
+        '{% macro label(c) %}{{ c }} as label{% endmacro %}\n{% ################ %}\n'
+        '{% macro broken(c) %}{{ c + }}{% endmacro %}\n'
+    )
+    source = "{{ source('ecom', 'raw_customers') }}"
+    (tmp_path / 'models' / 'labelled.sql').write_text(f"select {{{{ label('name') }}}} from {source}\n")
+    for name in ('first', 'second'):
+        (tmp_path / 'models' / f'{name}.sql').write_text(f"select id, {{{{ broken('id') }}}} from {source}\n")
+    config = load_config(tmp_path)
+    config.run_dbt = False
+    graph = build(config).graph
+    assert [c.name for c in graph.columns_of('model.shop.labelled')] == ['label']
+    assert [w for w in graph.warnings if 'names.sql' in w] == [
+        'dbt: shop: macros/names.sql: the macro broken does not parse; 2 models call it and are read '
+        'without it'
+    ]
+
+
+def test_an_override_of_source_konstruct_cannot_follow_resolves_as_dbt_s_own(tmp_path: Path) -> None:
+    """The usual override of ``source`` ends by calling ``builtins.source``; where it reads what
+    the sandbox does not have (a method of dbt's Relation), each call resolves as dbt's own
+    ``source()``, with a warning, so the model still reads the source."""
+    small_shop(tmp_path)
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'source.sql').write_text(
+        "{% macro source(source_name, table_name, database='delta') %}"
+        '{% set rel = builtins.source(source_name, table_name) %}'
+        "{% if target.name == 'prod' %}{% do return(rel.replace_path(database=database)) %}{% endif %}"
+        '{% do return(rel) %}{% endmacro %}'
+    )
+    config = load_config(tmp_path)
+    config.run_dbt = False
+    graph = build(config).graph
+    source, model = 'source.shop.ecom.raw_customers', 'model.shop.stg_customers'
+    assert [e.source for e in graph.in_edges(model, 'feeds')] == [source]
+    assert {
+        c.name: sorted(e.target for e in graph.out_edges(c.id, 'derived_from'))
+        for c in graph.columns_of(model)
+    } == {'customer_id': [f'{source}#id'], 'customer_name': [f'{source}#name']}
+    assert (
+        "dbt: shop: the project's macro source() reads what Konstruct cannot know, so 1 call of it "
+        "resolves as dbt's own source()"
+    ) in graph.warnings
+
+
 def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Path) -> None:
     """The warning names the model's file, the line and the dialect, not the parser's classes."""
     small_shop(tmp_path)

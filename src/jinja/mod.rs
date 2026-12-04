@@ -10,6 +10,7 @@
 //! `statement` and `env_var` stand in for what would reach them, and a name that starts with an
 //! underscore is not an attribute.
 
+mod blocks;
 mod builtins;
 pub mod dbt;
 pub mod eval;
@@ -19,7 +20,7 @@ pub mod python;
 mod stack;
 pub mod value;
 
-pub use dbt::{Macros, Renderer, Tables};
+pub use dbt::{MacroFile, MacroFiles, Macros, Renderer, Tables, Unparsed};
 pub use eval::Error;
 
 #[cfg(test)]
