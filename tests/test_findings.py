@@ -8,6 +8,7 @@ import shlex
 import shutil
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -705,6 +706,47 @@ def test_the_build_ends_with_the_findings(tmp_path: Path, capsys: pytest.Capture
     assert main(['build', str(root), '--json']) == 0
     data = json.loads(capsys.readouterr().out)
     assert [f['kind'] for f in data['findings']] == ['conflict', 'claim', 'reach', 'read']
+
+
+def test_only_the_cli_build_looks_for_conflicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Looking for conflicts compares pairs of candidate columns, which takes long on a large
+    project: ``Project.build()`` leaves them out of REPORT.md's findings and says so, and
+    ``konstruct build``, which prints them, makes them for REPORT.md too. Only the pairs with a
+    column bound to one of the project's own terms are compared, and with none, no pair is."""
+    from konstruct.analysis import conflicts
+    from konstruct.analysis import findings as module
+
+    looked: list[int] = []
+    compared: list[Any] = []
+    look, compare = module._conflicts, conflicts.find_conflicts
+
+    def looking(*args: Any, **kwargs: Any) -> Any:
+        looked.append(1)
+        return look(*args, **kwargs)
+
+    def comparing(*args: Any, **kwargs: Any) -> Any:
+        compared.append(kwargs.get('touching'))
+        return compare(*args, **kwargs)
+
+    monkeypatch.setattr(module, '_conflicts', looking)
+    root = tmp_path / 'shop'
+    project = make_shop(root, DECLARED)
+    report = (root / 'konstruct-out' / 'REPORT.md').read_text()
+    assert not looked and '- **conflict**' not in report
+    assert 'This build did not look for conflicts; `konstruct build` does.' in report
+    assert project.build().findings is not None and not looked
+    monkeypatch.setattr(conflicts, 'find_conflicts', comparing)
+    assert main(['--no-color', 'build', str(root)]) == 0
+    assert looked and '\nFindings\n  conflict  ' in capsys.readouterr().out
+    report = (root / 'konstruct-out' / 'REPORT.md').read_text()
+    assert '- **conflict**' in report and 'did not look for conflicts' not in report
+    assert compared and all(touching for touching in compared)
+    compared.clear()
+    (root / 'definitions.yml').unlink()
+    assert main(['--no-color', 'build', str(root)]) == 0
+    assert not compared
 
 
 def test_a_build_written_elsewhere_names_its_graph_in_every_command(

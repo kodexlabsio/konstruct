@@ -301,6 +301,7 @@ def render(graph: Graph, leads: TopFindings | None = None) -> str:
         *(_finding(f) for f in leads.findings),
         *([] if leads.findings else [leads.summary()]),
         *(_finding(f) for f in [leads.next] if f is not None),
+        *([] if leads.conflicts else ['', 'This build did not look for conflicts; `konstruct build` does.']),
         '',
         '## Summary',
         '',
