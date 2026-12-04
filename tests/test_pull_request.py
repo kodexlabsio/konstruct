@@ -155,6 +155,39 @@ def test_a_pull_request_is_reviewed_from_its_own_commits(
     assert list((tmp_path / 'tmp').iterdir()) == []
 
 
+def test_a_pull_request_is_read_without_the_users_dbt_settings(
+    tmp_path: Path, github: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The user's ``~/.dbt/profiles.yml`` chooses neither the dialect nor the adapter a fetched
+    pull request is built, rendered and compared with, at the head or the base."""
+    from konstruct.engine import build as engine
+    from konstruct.inputs import dialect
+
+    _served(tmp_path, github)
+    (tmp_path / 'home' / '.dbt').mkdir(parents=True)
+    (tmp_path / 'home' / '.dbt' / 'profiles.yml').write_text(
+        'shop:\n  target: mine\n  outputs:\n    mine: {type: bigquery}\n'
+    )
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.delenv('DBT_PROFILES_DIR', raising=False)
+    monkeypatch.delenv('DBT_TARGET', raising=False)
+    seen: list[tuple[bool, str | None]] = []
+    real = dialect.profile_type
+
+    def spy(project: Any, target: str | None) -> str | None:
+        kind = real(project, target)
+        seen.append((project.user_settings, kind))
+        return kind
+
+    monkeypatch.setattr(dialect, 'profile_type', spy)
+    monkeypatch.setattr(engine, 'profile_type', spy)
+    assert main(['-q', 'review', PULL, '--json']) == 0
+    capsys.readouterr()
+    assert seen
+    assert not [kind for _, kind in seen if kind == 'bigquery']
+    assert not [flag for flag, _ in seen if flag]
+
+
 def test_a_merged_pull_request_is_compared_with_main_as_it_was(
     tmp_path: Path, github: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
