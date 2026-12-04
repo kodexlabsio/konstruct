@@ -1340,6 +1340,8 @@ def test_a_snapshot_not_read_is_named_by_its_snapshot(tmp_path: Path) -> None:
     }
     result = _shop(tmp_path / 'shop', files, {path: blocks.replace('N', '4')}).review('main')
     assert [(u['path'], u['relation']) for u in result.unreadable] == [(path, 'kept'), (path, 'also_kept')]
+    # The comment names the package's changed file once, however many snapshots it holds.
+    assert 'so the numbers of its changed file `snapshots/history.sql` were not checked' in result.markdown()
 
 
 def test_the_changed_models_of_an_installed_package_are_one_line_for_each_package(tmp_path: Path) -> None:
@@ -1556,6 +1558,24 @@ def test_each_snapshot_of_a_file_with_several_is_compared_on_its_own(tmp_path: P
     assert not any(r.unread for r in changed.values())
     assert [(c.column, c.change) for c in changed['states'].columns] == [('is_paid', 'added')]
     assert changed['paid'].columns == []
+
+
+def test_each_snapshot_of_a_file_not_read_is_named_in_its_file(tmp_path: Path) -> None:
+    """A file of the project's snapshots that no snapshot was read from names each of its
+    snapshots in it, so a file that holds several is not named twice alike."""
+    shop = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'snapshots/snaps.sql': _snaps('status'),
+    }
+    change = {'snapshots/snaps.sql': _snaps('status').replace('config(', 'config(enabled=false, ')}
+    result = _shop(tmp_path / 'shop', shop, change).review('main')
+    lines = [line for line in result.markdown().splitlines() if line.startswith('- **Not checked:**')]
+    assert lines == [
+        f'- **Not checked:** Konstruct could not read `{name}` in `snapshots/snaps.sql` at the base '
+        '(no model or snapshot was read from it), so its numbers were not checked.'
+        for name in ('paid', 'states')
+    ]
 
 
 def test_a_changed_file_whose_name_git_quotes_is_reviewed(tmp_path: Path) -> None:
