@@ -844,6 +844,27 @@ def test_a_link_an_untrusted_build_leaves_out_of_a_folder_is_no_changed_input(tm
     assert changed_inputs(root / 'konstruct-out' / 'graph.json', graph) == ['macros/shared.sql']
 
 
+def test_the_links_an_untrusted_build_records_as_left_out_are_the_first_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past as many as it may note, the links left out that a build records are the first by name,
+    whatever order the folder lists them in, so graph.json is the same from one build to the next."""
+    import konstruct.engine.build as build_module
+
+    monkeypatch.setattr(build_module, 'MAX_WATCHED', 2)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'x.sql').write_text('{% macro x() %}1{% endmacro %}')
+    root = _labelled_shop(tmp_path / 'shop', '[macros]')
+    (root / 'macros').mkdir(exist_ok=True)
+    for name in ('d', 'b', 'c', 'a'):
+        (root / 'macros' / f'{name}.sql').symlink_to(outside / 'x.sql')
+    config = load_config(root, trusted=False)
+    config.run_dbt = False
+    graph = build(config).graph
+    assert graph.meta['watched_links_outside'] == ['macros/a.sql', 'macros/b.sql']
+
+
 @pytest.mark.parametrize('trusted', [False, True])
 def test_only_a_trusted_project_reads_macro_paths_above_the_folder_built(
     tmp_path: Path, trusted: bool
