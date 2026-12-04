@@ -361,8 +361,13 @@ impl Object for Adapter {
 /// other adapter, and an adapter this renderer cannot know, is given.
 #[derive(Clone, Copy, PartialEq)]
 enum Family {
-    /// DuckDB, an adapter no one named and any other: the portable SQL the renderer always wrote.
+    /// DuckDB and ClickHouse: the portable SQL the renderer always wrote, whose `date_diff` their
+    /// dialects read with both dates, as dbt-clickhouse's `dateDiff` is written.
     Plain,
+    /// An adapter no one named and any other Konstruct writes no forms of its own for (MySQL,
+    /// Oracle, SQLite, Glue): the portable SQL, except for `datediff`, which no portable form
+    /// writes so that every dialect reads both dates.
+    Other,
     /// Trino, whose `date_add` takes the part first, as a string.
     Trino,
     /// Athena, which writes dates as Trino does and names its types otherwise.
@@ -392,16 +397,17 @@ impl Family {
             "athena" => Family::Athena,
             "teradata" => Family::Teradata,
             "sqlserver" | "fabric" | "synapse" => Family::SqlServer,
-            _ => Family::Plain,
+            "duckdb" | "clickhouse" => Family::Plain,
+            _ => Family::Other,
         }
     }
 
     /// `api.Column.translate_type(name)`: dbt-adapters' `Column.TYPE_LABELS`, which names only
     /// `STRING`, or the adapter's own, and the name itself for a type it has no label for. Plain
-    /// keeps the names the renderer always gave.
+    /// and Other keep the names the renderer always gave.
     fn translate_type(self, name: &str) -> String {
         let labels: &[(&str, &str)] = match self {
-            Family::Plain | Family::SqlServer => &[
+            Family::Plain | Family::Other | Family::SqlServer => &[
                 ("STRING", "varchar"),
                 ("TIMESTAMP", "timestamp"),
                 ("FLOAT", "float"),
@@ -465,9 +471,10 @@ impl Family {
             (Family::Athena, "type_numeric") => Some("DECIMAL(38,6)"),
             // dbt-teradata's is `LONG VARCHAR`, which sqlglot's Teradata reader does not parse.
             (Family::Teradata, "type_string") => Some("varchar"),
-            (Family::Plain | Family::SqlServer | Family::BigQuery, "type_numeric") => {
-                Some("numeric")
-            }
+            (
+                Family::Plain | Family::Other | Family::SqlServer | Family::BigQuery,
+                "type_numeric",
+            ) => Some("numeric"),
             _ => None,
         };
         if let Some(own) = own {
@@ -510,7 +517,7 @@ impl Family {
     /// `dbt.dateadd(datepart, interval, from_date_or_timestamp)`.
     fn dateadd(self, datepart: &str, interval: &str, from: &str) -> String {
         match self {
-            Family::Plain | Family::SqlServer | Family::Teradata => {
+            Family::Plain | Family::Other | Family::SqlServer | Family::Teradata => {
                 format!("date_add({from}, interval ({interval}) {datepart})")
             }
             Family::Trino | Family::Athena => format!("date_add('{datepart}', {interval}, {from})"),
@@ -541,12 +548,15 @@ impl Family {
 
     /// `dbt.datediff(first_date, second_date, datepart)`, written so that the dialect the adapter
     /// is read in takes both dates as dates, or `None` for a part that names no date part (one
-    /// only dbt renders, as a var set to an `env_var`) or that the adapter's macro refuses.
+    /// only dbt renders, as a var set to an `env_var`) or that the adapter's macro refuses, and
+    /// for an adapter Konstruct writes no forms for: DuckDB's `date_diff('day', a, b)` is read
+    /// with `b` as a unit word in MySQL's, Oracle's and SQLite's dialects and sqlglot's default.
     fn datediff(self, first: &str, second: &str, datepart: &str) -> Option<String> {
         if !builtins::is_datepart(datepart) {
             return None;
         }
         Some(match self {
+            Family::Other => return None,
             Family::Plain | Family::Spark => format!("date_diff('{datepart}', {first}, {second})"),
             // dbt-adapters' default, which Snowflake, SQL Server, Fabric and Synapse keep and
             // Redshift writes again.
@@ -774,9 +784,9 @@ fn dbt_macro(
         Ok(Value::from(match name {
             "date_trunc" => family.date_trunc(&text(0), &text(1)),
             "dateadd" => family.dateadd(&text(0), &text(1), &text(2)),
-            // A part dbt would refuse, or render from what Konstruct cannot read, is a stand-in
-            // that reads both dates, so the model keeps its lineage and the render says it
-            // guessed.
+            // A part dbt would refuse, or render from what Konstruct cannot read, and an adapter
+            // Konstruct writes no form for, give a stand-in that reads both dates, so the model
+            // keeps its lineage and the render says it guessed.
             "datediff" => family
                 .datediff(&text(0), &text(1), &text(2))
                 .unwrap_or_else(|| {

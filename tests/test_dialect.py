@@ -623,10 +623,12 @@ def upstreams(graph: Graph, model: str) -> dict[str, set[str]]:
     }
 
 
-# The adapters Konstruct writes no forms of its own for are given DuckDB's, and the dialects of these
-# read DuckDB's ``date_diff('<part>', a, b)`` with the second date as a unit word. SQL Server, Fabric
-# and Synapse keep dbt-adapters' ``datediff(part, a, b)``, which T-SQL reads.
-DATEDIFF_MISREAD = {'mysql', 'oracle', 'sqlite'}
+# Every adapter whose dialect Konstruct reads, and a project whose profile names none, read in
+# sqlglot's default dialect. An adapter Konstruct writes no forms of its own for is given a
+# ``datediff`` that reads both dates whatever the dialect, as no portable form does: DuckDB's
+# ``date_diff('<part>', a, b)`` reads the second date as a unit word in MySQL, Oracle, SQLite and
+# sqlglot's default dialect.
+ADAPTERS = [*sorted(set(DIALECTS) - {'postgresql'}), '']
 
 
 def _macro_lineage(root: Path, kind: str, builtins: list[tuple[str, set[str]]]) -> None:
@@ -640,10 +642,9 @@ def _macro_lineage(root: Path, kind: str, builtins: list[tuple[str, set[str]]]) 
     assert found == {f'c{at}': read for at, (_, read) in enumerate(builtins)}
 
 
-@pytest.mark.parametrize('kind', sorted(set(DIALECTS) - {'postgresql'}))
+@pytest.mark.parametrize('kind', ADAPTERS)
 def test_every_cross_database_macro_parses_for_each_adapter(tmp_path: Path, kind: str) -> None:
-    misread = kind in DATEDIFF_MISREAD
-    _macro_lineage(tmp_path, kind, [b for b in BUILTINS if not (misread and 'dbt.datediff' in b[0])])
+    _macro_lineage(tmp_path, kind, BUILTINS)
 
 
 # dbt gives its own macros by their plain names too, through its global macro namespace: a model that
@@ -652,19 +653,9 @@ def test_every_cross_database_macro_parses_for_each_adapter(tmp_path: Path, kind
 BARE = [(expression.replace('dbt.', ''), read) for expression, read in BUILTINS if 'dbt.' in expression]
 
 
-@pytest.mark.parametrize('kind', sorted(set(DIALECTS) - {'postgresql'}))
+@pytest.mark.parametrize('kind', ADAPTERS)
 def test_every_cross_database_macro_reads_the_same_without_the_dbt_prefix(tmp_path: Path, kind: str) -> None:
-    misread = kind in DATEDIFF_MISREAD
-    _macro_lineage(tmp_path, kind, [b for b in BARE if not (misread and 'datediff' in b[0])])
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="these adapters, and a project with none, are given DuckDB's datediff, which is misread",
-)
-@pytest.mark.parametrize('kind', [*sorted(DATEDIFF_MISREAD), ''])
-def test_datediff_keeps_both_dates_for_an_adapter_without_forms_of_its_own(tmp_path: Path, kind: str) -> None:
-    _macro_lineage(tmp_path, kind, [b for b in BUILTINS if 'dbt.datediff' in b[0]])
+    _macro_lineage(tmp_path, kind, BARE)
 
 
 # A datediff part Konstruct cannot know (a var dbt renders from the environment) or one the adapter
