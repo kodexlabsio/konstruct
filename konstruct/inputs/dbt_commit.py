@@ -226,8 +226,13 @@ def manifest_at(
         if node_id in done or not isinstance(depends, dict) or not depends.get('nodes'):
             continue
         raw = str(item.get('raw_code') or '')
-        moved = {old: new for old, new in zip(before.named(raw), refs.named(raw), strict=True) if old != new}
-        following = [moved.get(n, n) for n in depends['nodes']]
+        calls = list(zip(before.named(raw), refs.named(raw), strict=True))
+        # A dependency is dropped when a call that named it names something else at the commit, and no
+        # call names it there: two calls may name one node today and two at the commit.
+        named = {new for _, new in calls}
+        dropped = {old for old, new in calls if old != new} - named
+        following = [n for n in depends['nodes'] if n not in dropped]
+        following += [new for old, new in calls if old != new]
         now = [
             n
             for n in dict.fromkeys(following)
