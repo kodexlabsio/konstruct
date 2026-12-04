@@ -1115,6 +1115,50 @@ def test_a_snapshot_dbt_disables_is_left_out(
     assert 'model.shop.orders' in nodes and 'snapshot.shop.kept' not in nodes
 
 
+@pytest.mark.parametrize(
+    ('config', 'block', 'files', 'relation'),
+    [
+        ('', '', {}, '"shop"."main"."kept"'),
+        ('snapshots:\n  shop:\n    +target_schema: snaps\n', '', {}, '"shop"."snaps"."kept"'),
+        (
+            'snapshots:\n  shop:\n    history:\n      +target_database: vault\n',
+            '',
+            {},
+            '"vault"."main"."kept"',
+        ),
+        ('snapshots:\n  shop:\n    +schema: hist\n', '', {}, '"shop"."main_hist"."kept"'),
+        ('', "{{ config(schema='hist') }}", {}, '"shop"."main_hist"."kept"'),
+        ('', "{{ config(target_schema='h', alias='kept_as') }}", {}, '"shop"."h"."kept_as"'),
+        ('', "{{ config(target_schema='h', unique_key='id' ~ '') }}", {}, '"shop"."h"."kept"'),
+        (
+            'snapshots:\n  shop:\n    +target_schema: snaps\n',
+            '',
+            {'snapshots/history.yml': 'snapshots:\n  - name: kept\n    config: {target_schema: yaml}\n'},
+            '"shop"."yaml"."kept"',
+        ),
+    ],
+)
+def test_a_snapshot_read_from_its_file_is_where_dbt_writes_it(
+    tmp_path: Path, config: str, block: str, files: dict[str, str], relation: str
+) -> None:
+    """A snapshot read from its file is in the database and schema dbt writes it to: its
+    ``target_schema`` as written, or a ``schema`` after the target's own (dbt's default
+    ``generate_schema_name``), under its ``alias``, from its ``config()``, else its YAML, else
+    dbt_project.yml. A ``config()`` with an argument only Jinja reads keeps its other arguments."""
+    body = f"{block}\nselect 1 as id from {{{{ ref('orders') }}}}\n"
+    project = _project(
+        tmp_path,
+        config,
+        **{
+            'models/orders.sql': 'select 1 as id\n',
+            'snapshots/history.sql': f'{{% snapshot kept %}}{body}{{% endsnapshot %}}\n',
+            **files,
+        },
+    )
+    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project).manifest['nodes']
+    assert nodes['snapshot.shop.kept']['relation_name'] == relation
+
+
 def test_a_snapshot_block_in_a_comment_or_a_raw_block_is_no_snapshot(tmp_path: Path) -> None:
     """dbt runs no block a Jinja comment or a ``{% raw %}`` block holds, so neither is a snapshot,
     and today's snapshot is the block dbt runs, though a commented one of its name comes first."""
