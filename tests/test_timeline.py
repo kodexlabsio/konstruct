@@ -964,6 +964,67 @@ def test_a_renamed_project_keeps_todays_package(tmp_path: Path) -> None:
     assert at.manifest['nodes']['model.shop.orders']['raw_code'] == 'select 3 as id'
 
 
+ECOM = 'version: 2\nsources:\n  - name: ecom\n    tables:\n{tables}'
+
+
+def _reading_a() -> dict[str, Any]:
+    """Today's manifest: model x reads the source ecom.a, the one source the YAML declares."""
+    return {
+        'metadata': {'project_name': 'shop'},
+        'nodes': {
+            'model.shop.x': _model(
+                'x',
+                raw_code="select id from {{ source('ecom', 'a') }}",
+                depends_on={'nodes': ['source.shop.ecom.a'], 'macros': ['macro.shop.cents']},
+            )
+        },
+        'sources': {
+            'source.shop.ecom.a': {
+                'unique_id': 'source.shop.ecom.a',
+                'resource_type': 'source',
+                'source_name': 'ecom',
+                'name': 'a',
+                'package_name': 'shop',
+                'relation_name': '"wh"."ecom"."a"',
+                'original_file_path': 'models/sources.yml',
+            }
+        },
+    }
+
+
+def test_a_changed_model_depends_on_the_source_and_model_new_at_its_commit(tmp_path: Path) -> None:
+    """A model whose file a commit changed depends on what its SQL at that commit reads, a source
+    and a model the commit adds among them, and keeps the macros today's manifest says it calls."""
+    project = _project(
+        tmp_path,
+        **{
+            'models/sources.yml': ECOM.format(tables='      - name: a\n      - name: b\n'),
+            'models/x.sql': "select id from {{ ref('y') }} join {{ source('ecom', 'b') }} using (id)\n",
+            'models/y.sql': 'select 1 as id\n',
+        },
+    )
+    x = manifest_at(_reading_a(), None, project).manifest['nodes']['model.shop.x']
+    assert x['depends_on'] == {
+        'nodes': ['model.shop.y', 'source.shop.ecom.b'],
+        'macros': ['macro.shop.cents'],
+    }
+
+
+def test_a_changed_model_does_not_depend_on_a_source_its_commit_no_longer_declares(tmp_path: Path) -> None:
+    """A source the commit's YAML no longer declares is not in its manifest, so no model depends on
+    it there, though a model's SQL names it."""
+    project = _project(
+        tmp_path,
+        **{
+            'models/sources.yml': ECOM.format(tables='      - name: b\n'),
+            'models/x.sql': "select id from {{ source('ecom', 'a') }} join {{ source('ecom', 'b') }} using (id)\n",
+        },
+    )
+    at = manifest_at(_reading_a(), None, project).manifest
+    assert sorted(at['sources']) == ['source.shop.ecom.b']
+    assert at['nodes']['model.shop.x']['depends_on']['nodes'] == ['source.shop.ecom.b']
+
+
 def test_only_models_rendered_without_their_package_macros_are_named(tmp_path: Path) -> None:
     """The macros of installed packages are not in git: a model dbt's compiled SQL is kept for has
     them, and one rendered again at a commit does not."""
