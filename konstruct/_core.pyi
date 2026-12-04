@@ -593,6 +593,8 @@ class Renderer:
         target_name: str | None = None,
         packages: Sequence[tuple[str, StrPath, Sequence[StrPath]]] | None = None,
         dispatch: Sequence[tuple[str, Sequence[str]]] | None = None,
+        target_schema: str | None = None,
+        target_database: str | None = None,
     ) -> None: ...
     @staticmethod
     def bare() -> Renderer:

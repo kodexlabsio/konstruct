@@ -921,6 +921,7 @@ class _TemplateRenderer:
         from konstruct.inputs.jinja import Renderer
 
         if self.made is None:
+            schema, database = dbt.target_location(self.project, self.target)
             self.made = Renderer(
                 self.project.root,
                 {'metadata': {'project_name': self.project.name}},
@@ -930,6 +931,8 @@ class _TemplateRenderer:
                 target_name=self.target,
                 packages=self.packages,
                 vars=self.vars,
+                target_schema=schema,
+                target_database=database,
             )
         return self.made
 
