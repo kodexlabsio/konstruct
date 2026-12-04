@@ -81,8 +81,8 @@ and a `fix` line:
   build warnings say why). Keep the mark unless the data's owner agrees.
 
 Add `--no-dbt` when dbt is not installed, and `--no-warehouse` to build from files alone. The
-MCP `gate` tool checks a copy of the graph instead, from files alone, and leaves `graph.json` as
-last built: after it, the other tools answer from the last build until `konstruct build --update`
+MCP `gate` tool (with `only_new: true`, as `konstruct gate --only-new`) checks a copy of the
+graph instead, from files alone, and leaves `graph.json` as last built: after it, the other tools answer from the last build until `konstruct build --update`
 runs.
 
 ## 4. Fix and Repeat

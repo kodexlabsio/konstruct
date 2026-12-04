@@ -44,6 +44,7 @@
  "mcp gate": "tool",
  "mcp gate _meta.ui.resourceUri": "ui://konstruct/gate",
  "mcp gate base": "null|string = None",
+ "mcp gate only_new": "boolean = False",
  "mcp history": "tool",
  "mcp history limit": "integer = 50",
  "mcp history ref": "string, required",

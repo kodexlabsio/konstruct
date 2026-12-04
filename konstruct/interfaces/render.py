@@ -756,6 +756,9 @@ def gate_lines(result: Gate, style: Style) -> Lines:
         ]
         facts: list[tuple[str, Cell]] = [('file', finding.path), ('fix', finding.fix)]
         lines += pairs(style, facts, width=4)
+    if result.base_unread:
+        said = f'Every conflicting definition is counted: {result.base_unread}.'
+        lines += [blank(), *paragraph(style, said, indent=0, role='dim')]
     if result.laws_from:
         lines += [blank(), *paragraph(style, f'Data laws: {result.laws_from}.', indent=0, role='dim')]
     return lines

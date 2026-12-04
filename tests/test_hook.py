@@ -204,7 +204,7 @@ def test_runs_the_gate_after_an_edit(
     reminder = hook.post_edit(event(repo, staging), remind=True)
     assert (
         reminder is not None
-        and 'Run `konstruct gate`' in reminder['hookSpecificOutput']['additionalContext']
+        and 'Run `konstruct gate --only-new`' in reminder['hookSpecificOutput']['additionalContext']
         and reminder['hookSpecificOutput']['additionalContext'].endswith(f'({UNTRUSTED_CONTENT})')
     )
 
@@ -304,6 +304,75 @@ def test_an_unchanged_tree_reuses_the_last_answer(repo: Path, monkeypatch: pytes
     with contextlib.suppress(Exception):  # the stand-in build leaves the old graph to gate
         hook.post_edit(event(repo, staging))
     assert builds
+
+
+def test_the_hook_counts_only_the_conflicts_an_edit_brings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hook gates as `konstruct gate --only-new` does: a conflicting definition the base has as
+    well, here between columns of a model the edit renames, is no reason to stop, and one the
+    edit brings is."""
+    from konstruct import Project
+
+    monkeypatch.delenv('CLAUDE_PROJECT_DIR', raising=False)
+    root = tmp_path / 'repo'
+    (root / 'sql').mkdir(parents=True)
+    every = 'create table a.ltv as select customer_id, sum(amount) as revenue from raw.orders group by customer_id'
+    paid = (
+        'create table b.ltv as select customer_id, sum(amount) as revenue from raw.orders '
+        "where status <> 'void' group by customer_id"
+    )
+    (root / 'sql' / 'a.sql').write_text(every)
+    (root / 'sql' / 'b.sql').write_text(paid)
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-q', '-m', 'Two revenues')
+    Project(root).build()
+    (root / 'sql' / 'b.sql').unlink()
+    renamed = root / 'sql' / 'c.sql'
+    renamed.write_text(paid.replace('b.ltv', 'c.ltv'))
+    answer = hook.post_edit(event(root, renamed))
+    assert answer is not None and 'decision' not in answer, answer
+    assert 'gate passed' in answer['hookSpecificOutput']['additionalContext']
+    renamed.write_text(paid.replace('b.ltv', 'c.ltv').replace('sum(amount)', 'sum(amount) * 2'))
+    answer = hook.post_edit(event(root, renamed))
+    assert answer is not None and answer['decision'] == 'block', answer
+    assert 'conflicting-definition' in answer['reason'] and '`konstruct gate --only-new`' in answer['reason']
+
+
+def test_the_hook_counts_every_conflict_when_the_base_takes_too_long(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The base the hook builds to tell what an edit brings has a deadline that leaves time to
+    answer: past it, every conflicting definition counts, as when the base cannot be built, and
+    the answer says so."""
+    from konstruct import Project
+
+    monkeypatch.delenv('CLAUDE_PROJECT_DIR', raising=False)
+    root = tmp_path / 'repo'
+    (root / 'sql').mkdir(parents=True)
+    every = 'create table a.ltv as select customer_id, sum(amount) as revenue from raw.orders group by customer_id'
+    paid = (
+        'create table b.ltv as select customer_id, sum(amount) as revenue from raw.orders '
+        "where status <> 'void' group by customer_id"
+    )
+    (root / 'sql' / 'a.sql').write_text(every)
+    (root / 'sql' / 'b.sql').write_text(paid)
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-q', '-m', 'Two revenues')
+    Project(root).build()
+    (root / 'sql' / 'b.sql').unlink()
+    edited = root / 'sql' / 'c.sql'
+    edited.write_text(paid.replace('b.ltv', 'c.ltv'))
+    # The base has the same conflict, but no time is left to build it once the head is gated.
+    monkeypatch.setattr(hook, 'TIMEOUT', hook._MARGIN)
+    answer = hook.post_edit(event(root, edited))
+    assert answer is not None and answer['decision'] == 'block', answer
+    assert 'conflicting-definition' in answer['reason']
+    assert 'Every conflicting definition is counted: the base was not built in the time' in answer['reason']
 
 
 def test_another_konstruct_or_another_plugin_is_checked_again(

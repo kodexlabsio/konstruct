@@ -1020,6 +1020,7 @@ EMPTY.update(
 UNFILLED: dict[str, str] = {
     'json release-notes .changes[].effect': 'release-notes runs no SQL; verify --effect fills it',
     'json release-notes .warehouse': 'release-notes runs no SQL; verify --effect fills it',
+    'json gate .base_unread': 'only --only-new with a base it cannot build fills it (tests/test_gate.py)',
     **{
         f'json timeline .entries[].changes[].{side}.{fact}': (
             "only verify's checks of keys and relationships fill it"

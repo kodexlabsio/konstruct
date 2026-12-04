@@ -78,6 +78,10 @@ class Gate:
     name_only: list[Finding] = field(default_factory=list)
     """With ``name_only_listed``, the conflicting definitions between columns that share only a
     name, which are listed and do not stop the change."""
+    base_unread: str | None = None
+    """With ``only_new``, why the conflicting definitions the base has as well are not known, so
+    that every finding counts: the base could not be built from its files, or not in the time the
+    gate had."""
 
     @property
     def passed(self) -> bool:
@@ -129,6 +133,8 @@ class Gate:
                 f'{"them" if count != 1 else "it"} (`konstruct gate` without `--only-new` lists '
                 f'{"them" if count != 1 else "it"}).',
             ]
+        if self.base_unread:
+            lines += ['', f'Every conflicting definition is counted: {self.base_unread}.']
         if self.name_only:
             count = len(self.name_only)
             lines += [
@@ -155,6 +161,7 @@ class Gate:
             'changed': self.changed,
             'existing': [{**asdict(f), 'fix': f.fix} for f in self.existing],
             'name_only': [{**asdict(f), 'fix': f.fix} for f in self.name_only],
+            'base_unread': self.base_unread,
         }
 
     @classmethod
@@ -175,6 +182,7 @@ class Gate:
             laws_from=data.get('laws_from'),
             existing=read(data.get('existing')),
             name_only=read(data.get('name_only')),
+            base_unread=data.get('base_unread'),
         )
 
 
@@ -223,6 +231,7 @@ def gate(
     measure_conflicts_only: bool = False,
     only_new: bool = False,
     name_only_listed: bool = False,
+    base_by: float | None = None,
 ) -> Gate:
     """The gate for ``diff``, given the graph at the head: every check that ``plugins`` (default:
     Konstruct's own checks) runs. A plugin's check that raises, returns something other than
@@ -239,7 +248,9 @@ def gate(
     only a name or are one measure at another grain. With ``only_new``, a conflicting definition
     the base, built from its files, has as well, between the same two columns (a column of a model
     the change renames standing for what it was) with the same idea and differences, does not
-    stop the change: it is kept in :attr:`Gate.existing`. When the base cannot be built, every finding counts. With
+    stop the change: it is kept in :attr:`Gate.existing`. When the base cannot be built, or not by
+    ``base_by`` (a time on :func:`time.monotonic`'s clock), every finding counts, and
+    :attr:`Gate.base_unread` says why. With
     ``name_only_listed``, a conflicting definition between columns that share only a name does not
     stop the change either: it is kept in :attr:`Gate.name_only`."""
     from konstruct.plugins.registry import Plugins
@@ -258,8 +269,10 @@ def gate(
     for plugin in registry.failed('checks'):
         result.findings.append(_failure(plugin, f'cannot run: {plugin.error}'))
     if only_new and root is not None and any(f.rule == CONFLICTING for f in result.findings):
-        held = _held_at_base(graph, root, diff, measure_conflicts_only)
-        if held is not None:
+        held = _held_at_base(graph, root, diff, measure_conflicts_only, base_by)
+        if isinstance(held, str):
+            result.base_unread = held
+        else:
             old = {(f.message, f.path) for f, key in _conflicting(context) if _is_held(key, *held)}
             result.existing = [
                 f for f in result.findings if f.rule == CONFLICTING and (f.message, f.path) in old
@@ -278,23 +291,37 @@ CONFLICTING = 'conflicting-definition'
 
 
 def _held_at_base(
-    graph: Graph, root: Path, diff: Diff, measure_conflicts_only: bool
-) -> tuple[set[tuple[Any, ...]], dict[str, str]] | None:
+    graph: Graph, root: Path, diff: Diff, measure_conflicts_only: bool, by: float | None = None
+) -> tuple[set[tuple[Any, ...]], dict[str, str]] | str:
     """The conflicting definitions the base has among the columns the change alters, each as
     :func:`_conflict_key` keys it, with the name of each column of them the head no longer has;
-    None when the base cannot be built from its files."""
-    from konstruct.inputs.dbt import built_vars
+    why not, when the base cannot be built from its files, or not by ``by`` (on
+    :func:`time.monotonic`'s clock)."""
+    import time
+    from contextlib import nullcontext
 
-    previous = sensitivity.base_graph(
-        root, diff.base_commit or diff.base, sensitivity.base_cache(), vars=built_vars(graph)
-    )
-    if previous is None:
-        return None
-    # The columns of the same names as those the change alters, so that a column of a model the
-    # change renames or moves is compared with what it was.
-    names = {n.name for i in _changed_columns(graph, diff) if (n := graph.nodes.get(i)) is not None}
-    touching = {n.id for n in previous.nodes.values() if n.kind == 'column' and n.name in names}
-    conflicts = find_conflicts(previous, touching=touching)
+    from konstruct.inputs.dbt import built_vars
+    from konstruct.interfaces.github import FetchError, time_limit
+
+    late = 'the base was not built in the time the gate had'
+    left = None if by is None else by - time.monotonic()
+    if left is not None and left <= 0:
+        return late
+    try:
+        # Stopped as Ctrl-C would stop it, so the build's workers and files are let go of.
+        with nullcontext() if left is None else time_limit(left, 'the base'):
+            previous = sensitivity.base_graph(
+                root, diff.base_commit or diff.base, sensitivity.base_cache(), vars=built_vars(graph)
+            )
+            if previous is None:
+                return 'the base could not be built from its files'
+            # The columns of the same names as those the change alters, so that a column of a
+            # model the change renames or moves is compared with what it was.
+            names = {n.name for i in _changed_columns(graph, diff) if (n := graph.nodes.get(i)) is not None}
+            touching = {n.id for n in previous.nodes.values() if n.kind == 'column' and n.name in names}
+            conflicts = find_conflicts(previous, touching=touching)
+    except FetchError:
+        return late
     if measure_conflicts_only:
         conflicts = replace(conflicts, conflicts=conflicts.measures)
     keys = {_conflict_key(conflict, _dialect(previous)) for conflict in conflicts.conflicts}
