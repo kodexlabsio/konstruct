@@ -1750,14 +1750,17 @@ def test_a_model_dbt_disables_for_the_target_of_the_profile_in_dbt_profiles_dir_
     assert result.quiet
 
 
-@pytest.mark.parametrize(('built', 'trusted'), [('shop', True), ('.', False)])
+@pytest.mark.parametrize(('built', 'trusted'), [('shop', True), ('shop', False), ('.', False)])
 def test_whether_dbt_disables_a_changed_model_reads_the_macro_paths_elsewhere_in_the_repository(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built: str, trusted: bool
 ) -> None:
     """A model enabled by a macro of a macro path beside the dbt project (``../shared``) is read
     with that macro, at a commit and in the working tree, as the build reads it: once the project
     is trusted where the path is above the folder built, and always where it is in that folder. A
-    model the build disables is then no model to read."""
+    model the build disables is then no model to read. Until the project is trusted, a commit's
+    macros above the folder built are not read either: the model is kept, as the build keeps it,
+    and its change read at both sides; where the build leaves it out, whether dbt disables it at a
+    commit is not known, so it is not checked."""
     if trusted:
         monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
     root = tmp_path / 'repo'
@@ -1781,12 +1784,25 @@ def test_whether_dbt_disables_a_changed_model_reads_the_macro_paths_elsewhere_in
     commit(root, 'Change the shop', 'Sam', '2026-02-01T10:00:00+00:00')
     project = Project(root / built)
     project.build(run_dbt=False, warehouses=False)
+    reads_above = trusted or built == '.'
     assert 'customers' in {n.name for n in project.graph.relations()}
-    assert 'gated' not in {n.name for n in project.graph.relations()}
+    assert ('gated' in {n.name for n in project.graph.relations()}) != reads_above
     for head in (None, 'HEAD'):
         result = project.review('main', head=head)
         assert result.unreadable == [], head
         assert result.quiet, head
+        assert result.diff is not None
+        changed = [(r.label, c.column) for r in result.diff.relations for c in r.columns]
+        assert changed == ([] if reads_above else [('gated', 'n')]), head
+    # A working tree that disables the model leaves it out of the build, so whether dbt disables it
+    # at the head commit is read from that commit, with the macros above the folder built only once
+    # the project is trusted: until then it is not known, and the model is not checked.
+    (root / 'shop/models/gated.sql').write_text('{{ config(enabled=false) }}\nselect 5 as n\n')
+    project.build(run_dbt=False, warehouses=False)
+    assert 'gated' not in {n.name for n in project.graph.relations()}
+    result = project.review('main', head='HEAD')
+    unchecked = [(u['relation'], u['side']) for u in result.unreadable]
+    assert unchecked == ([] if reads_above else [('gated', 'head')])
 
 
 def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
