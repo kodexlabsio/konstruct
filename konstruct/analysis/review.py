@@ -880,7 +880,7 @@ class Review:
     unreadable: list[dict[str, Any]] = field(default_factory=list)
     """The models the change alters whose file Konstruct could not read at a side, so none of their
     numbers was checked: ``path``, ``relation``, ``side`` (``base``, ``head`` or ``base and head``)
-    and ``reason``."""
+    and ``reason``, with ``package`` (its directory) for a file of an installed package."""
     unchecked: list[str] = field(default_factory=list)
     """The numbers that were not compared, each named with why: one Konstruct proposed at the base
     that it no longer proposes at the head though its column is still there (a measure the change
@@ -1163,7 +1163,25 @@ class Review:
         lines = [f'### Konstruct: {self.title()}', '']
         if self.unread and self.changes:
             lines += [f'**Not checked:** {self._unread()}.', '']
+        packages: dict[str, list[str]] = {}
         for item in self.unreadable:
+            if 'package' in item:
+                packages.setdefault(item['package'], []).append(item['path'])
+        for package, paths in sorted(packages.items()):
+            named = [code(Path(p).relative_to(package).as_posix()) for p in paths]
+            more = f' and {len(named) - 3} more' if len(named) > 3 else ''
+            files = (
+                f'changed file {named[0]}'
+                if len(named) == 1
+                else f'{len(named)} changed files ({", ".join(named[:3])}{more})'
+            )
+            lines.append(
+                f'- **Not checked:** Konstruct does not compare the models of the installed package '
+                f'{code(package)}, so the numbers of its {files} were not checked.'
+            )
+        for item in self.unreadable:
+            if 'package' in item:
+                continue
             what = (
                 f'the new model {code(item["path"])}'
                 if item.get('new')
@@ -1541,19 +1559,21 @@ def _unread_files(
     from konstruct.inputs import dbt
 
     here = root.resolve()
-    bases: list[tuple[Path, str, DbtProject | None]] = []
+    bases: list[tuple[Path, str, DbtProject | None, Path | None]] = []
     for project in dbt.find_projects(root):
         bases += [
-            (b.resolve(), _NOT_READ, project) for k in ('model', 'snapshot') for b in project.paths.get(k, [])
+            (b.resolve(), _NOT_READ, project, None)
+            for k in ('model', 'snapshot')
+            for b in project.paths.get(k, [])
         ]
         installed = project.root / 'dbt_packages'
         for folder in sorted(installed.iterdir()) if installed.is_dir() else []:
-            package = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
-            if package is not None:
+            read_in = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
+            if read_in is not None:
                 bases += [
-                    (b.resolve(), _PACKAGE_NOT_READ, None)
+                    (b.resolve(), _PACKAGE_NOT_READ, None, folder.resolve())
                     for k in ('model', 'snapshot')
-                    for b in package.paths.get(k, [])
+                    for b in read_in.paths.get(k, [])
                 ]
     read = {str(r.path) for r in changed.relations}
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
@@ -1566,15 +1586,20 @@ def _unread_files(
         if status == 'D' or not relative.endswith('.sql') or relative in read:
             continue
         where = next(
-            ((why, project) for b, why, project in bases if (here / relative).is_relative_to(b)), None
+            (
+                (why, project, package)
+                for b, why, project, package in bases
+                if (here / relative).is_relative_to(b)
+            ),
+            None,
         )
         if where is not None:
             candidates.append((relative, status, *where))
     disabled: set[tuple[str, str]] = set()
-    for project in {id(p): p for _, _, _, p in candidates if p is not None}.values():
+    for project in {id(p): p for _, _, _, p, _ in candidates if p is not None}.values():
         own = [
             (here / r).relative_to(project.root.resolve()).as_posix()
-            for r, _, _, p in candidates
+            for r, _, _, p, _ in candidates
             if p is project
         ]
         at = project.root.resolve().relative_to(here)
@@ -1582,21 +1607,22 @@ def _unread_files(
             for path in _disabled_at(project, top, ref, own, graph):
                 disabled.add((side, (at / path).as_posix()))
     found = []
-    for relative, status, reason, _ in candidates:
+    for relative, status, reason, _, package in candidates:
         sides = [
             side
             for side in ('base', 'head')
             if not (side == 'base' and status == 'A') and (side, relative) not in disabled
         ]
         if sides:
+            entry = {
+                'path': relative,
+                'relation': Path(relative).stem,
+                'side': ' and '.join(sides),
+                'reason': reason,
+                'new': status == 'A',
+            }
             found.append(
-                {
-                    'path': relative,
-                    'relation': Path(relative).stem,
-                    'side': ' and '.join(sides),
-                    'reason': reason,
-                    'new': status == 'A',
-                }
+                entry if package is None else {**entry, 'package': package.relative_to(here).as_posix()}
             )
     return found
 
