@@ -1372,18 +1372,82 @@ fn an_override_of_ref_or_source_calls_dbt_s_own_through_builtins() {
 
 #[test]
 fn a_file_of_macro_tags_that_never_end_loads_in_linear_time() {
-    let mut own = String::new();
-    let mut count = 0;
-    while own.len() < 10 * 1024 * 1024 {
-        own.push_str(&format!("{{% macro m{count}(a) %}}\n"));
-        count += 1;
-    }
-    let started = std::time::Instant::now();
-    let found = renderer(&own, &[]);
-    let elapsed = started.elapsed();
-    assert_eq!(found.unparsed().len(), 1);
-    assert_eq!(found.unparsed()[0].macros.len(), count);
-    assert!(elapsed.as_secs_f64() < 5.0, "{elapsed:?}");
+    // A ratio of two sizes, so a slow build or an emulated machine does not fail it: four times
+    // the tags take about four times as long, where a quadratic read takes sixteen.
+    let load = |size: usize| {
+        let mut own = String::new();
+        let mut count = 0;
+        while own.len() < size {
+            own.push_str(&format!("{{% macro m{count}(a) %}}\n"));
+            count += 1;
+        }
+        let fastest = (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let found = renderer(&own, &[]);
+                let elapsed = started.elapsed();
+                assert_eq!(found.unparsed().len(), 1);
+                assert_eq!(found.unparsed()[0].macros.len(), count);
+                elapsed
+            })
+            .min()
+            .unwrap();
+        fastest.as_secs_f64()
+    };
+    let (small, large) = (load(256 * 1024), load(1024 * 1024));
+    assert!(large < small * 10.0, "{small} s, then {large} s");
+}
+
+#[test]
+fn a_template_s_calls_are_counted_in_time_linear_in_its_names_and_files() {
+    // Each file declares the same macro and the template calls it again and again: each name is
+    // looked up once, so many files cost no more for each call.
+    let count = |files: usize| {
+        let unparsed: Vec<super::Unparsed> = (0..files)
+            .map(|at| super::Unparsed {
+                path: format!("macros/m{at}.sql"),
+                macros: vec!["m".to_string()],
+            })
+            .collect();
+        let template = format!("{{# {}1 #}} select 1 as c", "m(".repeat(200_000));
+        let fastest = (0..3)
+            .map(|_| {
+                let mut callers = super::Callers::new(&unparsed);
+                let started = std::time::Instant::now();
+                callers.add(&template);
+                let elapsed = started.elapsed();
+                assert_eq!(callers.counts(), vec![1; files]);
+                elapsed
+            })
+            .min()
+            .unwrap();
+        fastest.as_secs_f64()
+    };
+    let (few, many) = (count(10), count(1_000));
+    assert!(many < few * 10.0, "{few} s, then {many} s");
+}
+
+#[test]
+fn an_override_follows_a_call_it_makes_of_itself_with_other_arguments() {
+    // ref('old') calls ref('mid'), which the override sends to dbt's own ref('orders'): dbt gives
+    // orders, and so does the render, not dbt's own ref('mid').
+    let own = "{% macro ref(m) %}\
+        {%- if m == 'old' -%}{{ return(ref('mid')) }}{%- endif -%}\
+        {%- if m == 'mid' -%}{{ return(builtins.ref('orders')) }}{%- endif -%}\
+        {{ return(builtins.ref(m)) }}{% endmacro %}";
+    let found = renderer(own, &[]);
+    assert_eq!(
+        found.render("select id from {{ ref('old') }}").unwrap(),
+        "select id from \"db\".\"main\".\"orders\""
+    );
+    assert!(found.unfollowed().is_empty());
+    // A cycle through other arguments ends where the same arguments come round again.
+    let cycle = renderer(
+        "{% macro ref(m) %}{{ return(ref('orders' if m == 'old' else 'old')) }}{% endmacro %}",
+        &[],
+    );
+    assert_eq!(cycle.render("{{ ref('old') }}").unwrap(), "old");
+    assert!(cycle.unfollowed().is_empty());
 }
 
 #[test]
