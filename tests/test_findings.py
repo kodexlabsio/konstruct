@@ -912,6 +912,18 @@ def test_a_model_built_from_columns_only_the_warehouse_knows_is_a_gap(tmp_path: 
     assert 'the SQL that builds it asks the warehouse for the columns of a relation' in text
 
 
+def test_a_model_file_too_large_to_be_a_model_is_not_read_for_its_macros(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file is read again, on the build's thread, only to name the macros in the warning: one
+    larger than any model's is not, and the warning does without the names."""
+    from konstruct.engine import build
+
+    monkeypatch.setattr(build, 'MACRO_SCAN_LIMIT', 100)
+    warning = fivetran_project(tmp_path).graph.nodes['model.shop.stg_accounts'].attrs['lineage_warning']
+    assert ' in place of a macro Konstruct does not know, ' in warning
+
+
 def test_a_gap_below_sql_that_could_not_be_analysed_says_when_the_packages_are_not_installed(
     tmp_path: Path,
 ) -> None:
