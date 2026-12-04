@@ -906,6 +906,27 @@ def test_a_build_written_elsewhere_names_its_graph_in_every_command(
         assert [f['command'] for f in data['findings']] + [data['next']['command']] == printed
 
 
+def test_next_opens_only_a_graph_html_this_build_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``next`` opens graph.html only when this build wrote it: one an earlier build left would
+    draw another graph, and the build removes it."""
+    from konstruct.engine.build import build
+    from konstruct.engine.config import load_config
+
+    root = tmp_path / 'shop'
+    make_shop(root, DECLARED)
+    monkeypatch.chdir(root)
+    first = build(load_config(root)).findings
+    assert first is not None and first.next is not None
+    config = load_config(root)
+    config.html = False
+    result = build(config)
+    assert result.findings is not None and result.findings.next is None
+    assert '**next**' not in (root / 'konstruct-out' / 'REPORT.md').read_text()
+    assert not (root / 'konstruct-out' / 'graph.html').exists()
+
+
 def test_a_build_run_from_another_directory_names_its_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
