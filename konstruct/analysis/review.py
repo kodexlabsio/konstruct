@@ -1604,7 +1604,9 @@ def _unread_files(
             ),
             None,
         )
-        if where is not None:
+        # A file of the project the change deletes (or moves) was read at the base with the rest of
+        # the project; only a package's models are read from no side.
+        if where is not None and not (status == 'D' and where[2] is None):
             candidates.append((relative, status, *where, path))
     disabled: set[tuple[str, str]] = set()
     # The target and vars the build read, from the konstruct.toml at the root, as a diff reads them.
