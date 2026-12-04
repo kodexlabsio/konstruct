@@ -77,6 +77,12 @@ class DbtProject:
     default ``dbt_packages``), and ``dbt_modules``, where dbt installed them before 1.0."""
 
     @property
+    def repository_root(self) -> Path:
+        """The top of the repository the project is in, which its macro paths may lead anywhere
+        in (:func:`repository_root`, from :attr:`repository` or else the project's root)."""
+        return repository_root(self.repository or self.root)
+
+    @property
     def macro_paths(self) -> list[Path] | None:
         """The folders dbt reads macros from, as ``macro-paths`` names them whatever they are
         called; None when the paths were not read, for the renderer's default ``macros/``."""
@@ -208,6 +214,7 @@ def read_project(root: Path, repository: Path | None = None, text: str | None = 
     paths: dict[str, list[Path]] = {}
     warnings = []
     outside: list[str] = []
+    top: Path | None = None
     for key, default in (
         ('model-paths', ['models']),
         ('seed-paths', ['seeds']),
@@ -220,6 +227,13 @@ def read_project(root: Path, repository: Path | None = None, text: str | None = 
         for entry in listed if isinstance(listed, list) else []:
             if not isinstance(entry, str):
                 continue
+            if _leaves(entry) and key == 'macro-paths':
+                # A monorepo's projects share macros from a folder beside them
+                # (``../../dbt_macros``): one in the same repository is read, as dbt reads it.
+                top = top or repository_root(repository or root)
+                if _stays_in(root, entry, top):
+                    kept.append(root / entry)
+                    continue
             if _leaves(entry):
                 warnings.append(f'dbt: {name}: {key} names {entry}, outside the project, so it is not read')
                 outside.append(entry)
@@ -251,9 +265,58 @@ def _leaves(entry: str) -> bool:
     """Whether a path in dbt_project.yml leads outside the project: it is absolute (or names a
     drive), or climbs out with ``..``. A project's own folders are inside it, so such a path is
     never read, trusted or not: it would have the build walk a folder elsewhere on the machine and
-    record every file there."""
+    record every file there. The one exception is a macro path that stays in the project's
+    repository (:func:`_stays_in`): models, seeds and the rest are keyed by their paths in the
+    project, which one outside it has none of."""
     path = PurePath(entry)
     return bool(path.anchor) or PurePath(os.path.normpath(path)).parts[:1] == (os.pardir,)
+
+
+def repository_root(start: Path) -> Path:
+    """The top of the git repository ``start`` is in: the nearest folder, ``start`` or one above
+    it, that holds ``.git`` (a folder, or the file of a worktree); ``start`` itself, resolved,
+    where none does. Found from the folders alone: git is not run."""
+    here = start.resolve()
+    for folder in (here, *here.parents):
+        if os.path.lexists(folder / '.git'):
+            return folder
+    return here
+
+
+def _stays_in(root: Path, entry: str, top: Path) -> bool:
+    """Whether a relative path in dbt_project.yml, from the project's ``root``, is in the
+    repository whose top is ``top``, both as written and once its links are followed."""
+    if PurePath(entry).anchor:
+        return False
+    named = Path(os.path.normpath(root.resolve() / entry))
+    return named.is_relative_to(top) and _resolves_within(root / entry, top)
+
+
+def _resolves_within(path: Path, top: Path) -> bool:
+    """Whether ``path``, once its links are followed, is ``top`` or under it."""
+    try:
+        return path.resolve().is_relative_to(top)
+    except (OSError, RuntimeError):
+        return False
+
+
+def macro_keep(
+    project: DbtProject, keep: Callable[[Iterable[Path]], list[Path]] | None
+) -> Callable[[Iterable[Path]], list[Path]]:
+    """What chooses the project's macro files: a file in the project's repository, once its links
+    are followed, is read, as its macro paths may lead anywhere in it
+    (:attr:`DbtProject.repository_root`); ``keep`` chooses among the rest (a link out of the
+    repository, read only when the project is trusted), and without it none of them is read."""
+    top = project.repository_root
+
+    def kept(files: Iterable[Path]) -> list[Path]:
+        listed = list(files)
+        inside = {f for f in listed if _resolves_within(f, top)}
+        rest = [f for f in listed if f not in inside]
+        chosen = set(keep(rest)) if keep is not None and rest else set()
+        return [f for f in listed if f in inside or f in chosen]
+
+    return kept
 
 
 DEFAULT_TARGET = 'prod'
@@ -1041,7 +1104,7 @@ def load(
         graph_root,
         dialect,
         project.macro_paths,
-        keep,
+        macro_keep(project, keep),
         variables,
         named,
         packages=None if packages is None else [p.spec() for p in packages],

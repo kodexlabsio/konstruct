@@ -772,6 +772,47 @@ def test_an_override_of_source_konstruct_cannot_follow_resolves_as_dbt_s_own(tmp
     ) in graph.warnings
 
 
+def test_macro_paths_may_lead_elsewhere_in_the_repository_but_never_out_of_it(tmp_path: Path) -> None:
+    """A project in a folder of a repository may read macros from another folder of the same
+    repository (``../../dbt_macros``), as monorepos of dbt projects do; a path that leads out of
+    the repository, named or through a link, is still not read, and nor is a macro file that is a
+    link out of it while the project is untrusted."""
+    from konstruct.inputs import dbt
+
+    repository = tmp_path / 'repository'
+    (repository / '.git').mkdir(parents=True)
+    (repository / 'dbt_macros').mkdir()
+    (repository / 'dbt_macros' / 'label.sql').write_text('{% macro label(c) %}{{ c }} as label{% endmacro %}')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret.sql').write_text('{% macro secret(c) %}{{ c }} as secret{% endmacro %}')
+    (repository / 'dbt_macros' / 'linked.sql').symlink_to(outside / 'secret.sql')
+    (repository / 'escape').symlink_to(outside, target_is_directory=True)
+    root = repository / 'projects' / 'shop'
+    root.mkdir(parents=True)
+    small_shop(root)
+    (root / 'dbt_project.yml').write_text(
+        "name: shop\nprofile: shop\nmacro-paths: [macros, '../../dbt_macros', '../../../outside', '../../escape']\n"
+    )
+    source = "{{ source('ecom', 'raw_customers') }}"
+    (root / 'models' / 'labelled.sql').write_text(f"select {{{{ label('name') }}}} from {source}\n")
+    (root / 'models' / 'told.sql').write_text(f"select {{{{ secret('name') }}}} from {source}\n")
+    project = dbt.read_project(root, root)
+    assert project is not None and project.macro_paths == [root / 'macros', root / '../../dbt_macros']
+    config = load_config(root)
+    config.run_dbt = False
+    graph = build(config).graph
+    assert [c.name for c in graph.columns_of('model.shop.labelled')] == ['label']
+    assert 'secret' not in {c.name for c in graph.columns_of('model.shop.told')}
+    for entry in ('../../../outside', '../../escape'):
+        assert (
+            f'dbt: shop: macro-paths names {entry}, outside the project, so it is not read' in graph.warnings
+        )
+    watched = [f['path'] for f in graph.meta['watched_files']]
+    assert '../../dbt_macros/label.sql' in watched
+    assert not [p for p in watched if 'outside' in p or 'secret' in p], watched
+
+
 def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Path) -> None:
     """The warning names the model's file, the line and the dialect, not the parser's classes."""
     small_shop(tmp_path)
