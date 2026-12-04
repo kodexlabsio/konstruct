@@ -345,8 +345,8 @@ def profile_target(
     expand: Callable[[Path], bool] | None = None,
 ) -> ProfileTarget | None:
     """The target of the project's dbt profile, the one reader of it: from the first profiles.yml
-    (:func:`profile_paths`) that has the profile, as dbt reads them. The target is ``configured``
-    (``[dbt] target``), else ``DBT_TARGET``, else the profile's ``target``, else :data:`DBT_DEFAULT_TARGET`. ``expand`` says of each file whether
+    (:func:`profile_paths`) that has the profile, where dbt reads only the first that exists.
+    The target is ``configured`` (``[dbt] target``), else ``DBT_TARGET``, else the profile's ``target``, else :data:`DBT_DEFAULT_TARGET`. ``expand`` says of each file whether
     its ``env_var()`` calls may read the environment (by default none may): an unexpanded value
     is kept as written, and a target's name written as a template names none."""
     if not project.profile:
