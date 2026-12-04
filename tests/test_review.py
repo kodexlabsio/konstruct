@@ -1387,6 +1387,50 @@ def test_a_packages_folder_that_leads_outside_the_repository_is_not_read(
     assert not [root for root, _ in read if root.resolve().is_relative_to(outside)]
 
 
+@pytest.mark.parametrize('link', ['dbt_packages/totals/dbt_project.yml', 'dbt_packages/totals'])
+def test_a_package_that_is_a_link_in_the_commit_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    """A package whose dbt_project.yml the commit holds as a link to a file outside the repository,
+    or whose folder is a link to one outside it, is not read through the link: no file outside the
+    repository is opened."""
+    outside = tmp_path / 'outside'
+    (outside / 'models').mkdir(parents=True)
+    (outside / 'dbt_project.yml').write_text("name: totals\nversion: '1.0'\nconfig-version: 2\n")
+    root = tmp_path / 'shop'
+    files = {
+        '.gitignore': 'target/\nkonstruct-out/\n*.duckdb\n*.wal\nlogs/\n',
+        'dbt_project.yml': "name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\n",
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'dbt_packages/totals/models/a.sql': 'select 3 as n\n',
+    }
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    if link.endswith('.yml'):
+        (root / link).symlink_to(outside / 'dbt_project.yml')
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(root, 'checkout', '-q', '-b', 'change')
+    (root / 'dbt_packages/totals/models/a.sql').write_text('select 4 as n\n')
+    commit(root, 'Change the package', 'Sam', '2026-02-01T10:00:00+00:00')
+    if not link.endswith('.yml'):
+        # The package's folder in the working tree, a link out of the repository.
+        shutil.rmtree(root / link)
+        (root / link).symlink_to(outside, target_is_directory=True)
+    project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    read = _projects_read(monkeypatch)
+    project.review('main', head='HEAD')
+    assert not [
+        root
+        for root, text in read
+        if root.resolve().is_relative_to(outside)
+        or (text is None and (root / 'dbt_project.yml').is_symlink())
+    ]
+
+
 def test_a_snapshot_not_read_is_named_by_its_snapshot(tmp_path: Path) -> None:
     """An entry for a file no model or snapshot was read from names the relation it builds, as the
     other entries do: a model by its file, a snapshot by its block, each block of a file that
