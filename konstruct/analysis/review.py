@@ -1565,14 +1565,16 @@ def _listed(diff: Diff) -> str:
 
 
 def _unread_files(
-    root: Path, changed: Diff, graph: Graph, base: str, head: str | None
+    root: Path, changed: Diff, graph: Graph, base: str, head: str | None, user_settings: bool = True
 ) -> list[dict[str, Any]]:
     """The changed SQL files in the model or snapshot paths of a dbt project, or of a package
     installed in it, that no model or snapshot was read from, as the models the change alters that
     could not be read are: a change Konstruct did not read is no all clear. A file of the project is
     named for each side, of the commits ``base`` and ``head`` (None for the working tree), where it
     is and that side read nothing from it: not one the base read a model or snapshot from, as one
-    the change disables, moves or deletes was, nor one dbt disables at the head."""
+    the change disables, moves or deletes was, nor one dbt disables at the head. With
+    ``user_settings`` false, the projects are read without the user's own dbt settings, as the
+    review reads both sides."""
     from konstruct.analysis.diff import _configured, file_at, run_git
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import _snapshots
@@ -1581,6 +1583,7 @@ def _unread_files(
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
     bases: list[tuple[Path, str, DbtProject | None, Path | None, str]] = []
     for project in dbt.find_projects(root):
+        project.user_settings = user_settings
         bases += [
             (b.resolve(), _NOT_READ, project, None, k)
             for k in ('model', 'snapshot')
@@ -1694,18 +1697,20 @@ def _disabled_at(
 ) -> set[str]:
     """The files among ``paths`` (from the project's root) that hold only models or snapshots dbt
     disables at the commit ``ref``, or in the working tree with None, read as the build reads them:
-    for the ``target`` configured and with the vars it was ``given``."""
+    for the ``target`` configured, the adapter of that side's profile and with the vars it was
+    ``given``."""
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import disabled
+    from konstruct.inputs.dialect import profile_type, render_adapter
+
+    def read(side: DbtProject) -> set[str]:
+        adapter = render_adapter(profile_type(side, target))
+        return disabled(side, paths, target=dbt.target_name(side, target), vars=given, adapter=adapter)
 
     if ref is None:
-        return disabled(project, paths, target=dbt.target_name(project, target), vars=given)
+        return read(project)
     with _project_at(project, top, ref, lambda there, settings: _needed(there, paths, settings)) as there:
-        return (
-            set()
-            if there is None
-            else disabled(there, paths, target=dbt.target_name(there, target), vars=given)
-        )
+        return set() if there is None else read(there)
 
 
 def _read_at(project: DbtProject, top: Path, ref: str, paths: list[str]) -> set[str]:
@@ -1741,8 +1746,10 @@ def _project_at(
         # The project's own settings first, which say where the rest of what is read lies.
         settings = _settings(project)
         snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=settings.__contains__)
-        there = dbt.read_project(tree / 'commit' / prefix)
+        there = dbt.read_project(tree / 'commit' / prefix, tree / 'commit')
         if there is not None:
+            # The commit's profile is read as the project's is, with or without the user's settings.
+            there.user_settings = project.user_settings
             snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=needed(there, settings))
         yield there
     finally:
@@ -1868,7 +1875,7 @@ def review(
     ]
     base_commit = resolve_ref(root, base_ref)
     head_commit = resolve_ref(root, head) if head else None
-    unreadable += _unread_files(root, changed, graph, base_commit, head_commit)
+    unreadable += _unread_files(root, changed, graph, base_commit, head_commit, user_settings)
     result = Review(
         base=changed.base,
         head=changed.shown_head,
