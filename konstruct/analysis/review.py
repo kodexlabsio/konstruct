@@ -949,7 +949,7 @@ class Review:
         if self.unread:
             found += '; the dbt models could not be read'
         if self.unreadable:
-            found += f'; {_models(len(self.unreadable))} could not be read'
+            found += f'; {self._not_read(new=False)[0]} could not be read'
         for part in self._unchecked(declared or inferred):
             found += f'; {part}'
         if self.rows:
@@ -978,6 +978,18 @@ class Review:
             'notes': self.notes,
         }
 
+    def _not_read(self, *, new: bool = True) -> tuple[str, int]:
+        """What could not be read, as the comment names it, and how many: each changed model of
+        the project (with ``new``, called new where each is), and each installed package once,
+        however many of its files changed."""
+        own = [u for u in self.unreadable if 'package' not in u]
+        packages = len({u['package'] for u in self.unreadable if 'package' in u})
+        added = sum(1 for u in own if u.get('new'))
+        said = [_models(len(own), 'new') if new and added == len(own) else _models(len(own))] if own else []
+        if packages:
+            said.append(f'{packages} installed package{"s" if packages != 1 else ""}')
+        return ' and '.join(said), len(own) + packages
+
     def _unread(self) -> str:
         return (
             f'the dbt models could not be read (none in {", ".join(code(p) for p in self.unread)}, which has no target/manifest.json), '
@@ -999,9 +1011,7 @@ class Review:
                 return found[:1].upper() + found[1:]
             parts = []
             if self.unreadable:
-                count = len(self.unreadable)
-                new = sum(1 for u in self.unreadable if u.get('new'))
-                which = _models(count, 'new') if new == count else _models(count)
+                which, count = self._not_read()
                 parts.append(
                     f'{which} could not be read, so {"its" if count == 1 else "their"} numbers '
                     'were not checked'
