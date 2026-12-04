@@ -97,10 +97,10 @@ The plugin needs the `konstruct` command on the `PATH`, and bundles:
 
 ## The Hook
 
-After the agent writes or edits a `.sql` file, a YAML file under one of a dbt project's resource paths (`model-paths`, `seed-paths`, `snapshot-paths`, `analysis-paths`, `macro-paths` and `test-paths`, or dbt's defaults), `dbt_project.yml`, a `definitions.yml` or an Ossie model, the plugin's PostToolUse hook runs `konstruct hook post-edit`. It brings a copy of the graph up to date and runs the gate:
+After the agent writes or edits a `.sql` file, a YAML file under one of a dbt project's resource paths (`model-paths`, `seed-paths`, `snapshot-paths`, `analysis-paths`, `macro-paths` and `test-paths`, or dbt's defaults), `dbt_project.yml`, a `definitions.yml` or an Ossie model, the plugin's PostToolUse hook runs `konstruct hook post-edit`. It brings a copy of the graph up to date and runs the gate as `konstruct gate --only-new` does, so a conflicting definition the base has as well does not stop the edit; the base is built from its files only while the hook has time left to answer, and past that every conflicting definition counts and the answer says so:
 
 - when the gate passes, the agent gets a one-line note;
-- when it fails, the agent gets the findings, each with its fix, next to the result of its edit, and is told to fix them before it proposes the change;
+- when it fails, the agent gets the findings, each with its fix, next to the result of its edit, and is told to fix them before it proposes the change, and that the hook runs the gate again after its next edit;
 - when the build warns about the edited file (SQL it cannot parse, YAML it cannot read), the agent is told, since the gate may not see all of the change;
 - other files (including anything under a directory whose name starts with a dot, such as `.github`), and repositories with no Konstruct graph, are ignored; a dbt project or a repository with a `konstruct.toml` that has no graph yet gets a reminder to run `konstruct build`.
 

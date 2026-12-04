@@ -2,8 +2,9 @@
 
 ``post-edit`` reads Claude Code's PostToolUse event on standard input. When the edited file is
 SQL, dbt YAML, a definitions file or an Ossie model in a repository Konstruct has built, it
-brings a copy of the graph up to date and runs the gate, and prints what the agent should know
-as hook JSON on standard output: nothing for other files or other repositories, a one-line note
+brings a copy of the graph up to date and runs the gate as ``konstruct gate --only-new`` does (a
+conflicting definition the base has as well does not stop the edit), and prints what the agent
+should know as hook JSON on standard output: nothing for other files or other repositories, a one-line note
 when the gate passes, and the findings, as a ``block`` decision, when it fails.
 
 The update never runs dbt and connects to no warehouse: a hook runs after every edit, unasked, so
@@ -305,7 +306,8 @@ def post_edit(event: dict[str, Any], *, remind: bool = False) -> dict[str, Any] 
             return _marked(
                 _context(
                     f'Konstruct: {path.resolve().relative_to(start).as_posix()} changed, and this repository has no '
-                    'Konstruct graph yet. Run `konstruct build`, then `konstruct gate` before proposing the change.'
+                    'Konstruct graph yet. Run `konstruct build`, then `konstruct gate --only-new` before proposing the '
+                    'change.'
                 )
             )
         return None
@@ -316,7 +318,8 @@ def post_edit(event: dict[str, Any], *, remind: bool = False) -> dict[str, Any] 
     if remind:
         return _marked(
             _context(
-                f'Konstruct: {shown} changed. Run `konstruct gate` before proposing the change, and fix what it reports.'
+                f'Konstruct: {shown} changed. Run `konstruct gate --only-new` before proposing the change, and fix '
+                'what it reports.'
             )
         )
     return _gate(root, out_dir, path, shown)
@@ -334,6 +337,7 @@ def _gate(root: Path, out_dir: Path, path: Path, shown: str) -> dict[str, Any]:
     from konstruct.plugins.registry import Plugins
 
     scratch = out_dir / '.hook'
+    begun = time.monotonic()
     try:
         scratch.mkdir(exist_ok=True)
         # The copy is Konstruct's working space: keep it out of commits.
@@ -344,7 +348,7 @@ def _gate(root: Path, out_dir: Path, path: Path, shown: str) -> dict[str, Any]:
                 return _marked(
                     _context(
                         f'Konstruct: another hook is still running the gate, so the edit to {shown} was '
-                        'not checked. Run `konstruct gate` before proposing the change.'
+                        'not checked. Run `konstruct gate --only-new` before proposing the change.'
                     )
                 )
             started = time.monotonic()
@@ -391,7 +395,19 @@ def _gate(root: Path, out_dir: Path, path: Path, shown: str) -> dict[str, Any]:
                 diff = checker.diff()
                 laws, laws_from = recorded(root, out_dir)
                 unlawful = laws_from if laws is None else None
-                result = gate(checker.graph, diff, plugins=plugins, laws=laws, laws_from=laws_from)
+                # Only what the edit brings stops it, as the agent's instructions run the gate.
+                result = gate(
+                    checker.graph,
+                    diff,
+                    plugins=plugins,
+                    laws=laws,
+                    laws_from=laws_from,
+                    root=root,
+                    only_new=True,
+                    # The base is built too, to tell what the edit brings: by when leaves time to
+                    # answer, and past it every finding counts.
+                    base_by=begun + TIMEOUT - _MARGIN,
+                )
             notes: dict[str, list[str]] = {}
             for relation in diff.relations:
                 if relation.note:
@@ -408,8 +424,8 @@ def _gate(root: Path, out_dir: Path, path: Path, shown: str) -> dict[str, Any]:
     except (DiffError, QueryError, ConfigError, OSError) as error:
         return _marked(
             _context(
-                f'Konstruct could not run the gate after the edit to {shown} ({error}). Run `konstruct gate` '
-                'before proposing the change.'
+                f'Konstruct could not run the gate after the edit to {shown} ({error}). Run '
+                '`konstruct gate --only-new` before proposing the change.'
             )
         )
     return _answer(path, shown, result.passed, str(result), notes, unlawful)
@@ -438,8 +454,8 @@ def _answer(
         lines += [f'- {problem}' for problem in unread]
     lines += [
         '',
-        'If the change is not finished, carry on, and fix these before proposing it. Run `konstruct gate` '
-        'to check again.',
+        'If the change is not finished, carry on, and fix these before proposing it. This hook runs '
+        '`konstruct gate --only-new` again after each edit; with no file changed it gives the same answer.',
     ]
     return _marked({'decision': 'block', 'reason': '\n'.join(lines)})
 
@@ -461,7 +477,7 @@ def main(event_name: str, *, remind: bool = False, stdin: Any = None, stdout: An
         answer = _marked(
             _context(
                 f'Konstruct could not run the gate after this edit ({type(error).__name__}: {error}). Run '
-                '`konstruct gate` before proposing the change.'
+                '`konstruct gate --only-new` before proposing the change.'
             )
         )
     if answer is not None:
