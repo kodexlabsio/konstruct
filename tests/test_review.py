@@ -2724,15 +2724,19 @@ DIM_CUSTOMERS = {
         pytest.param('{unique: {arguments: {enabled: false}}}', True, id='disabled under its arguments'),
         pytest.param("{unique: {config: {enabled: 'False'}}}", True, id='disabled as text'),
         pytest.param('{unique: {enabled: false, config: {enabled: true}}}', False, id='its config wins'),
-        pytest.param('{unique: {enabled: true, config: {enabled: false}}}', True, id='its config disables'),
+        pytest.param('{unique: {config: {enabled: null}}}', False, id='a null enabled'),
+        pytest.param(
+            '{unique: {enabled: false, config: {severity: error}}}', False, id='a config without enabled'
+        ),
     ],
 )
 def test_a_disabled_unique_test_says_nothing_of_the_joined_rows(
     tmp_path: Path, test: str, counted: bool
 ) -> None:
-    """dbt neither runs nor lists a test its ``enabled`` config turns off, given in its ``config``
-    or as its own key (the config winning): it shows no key unique, so a left join to it may repeat
-    rows."""
+    """dbt neither runs nor lists a test its ``enabled`` config turns off, given in its ``config``,
+    beside its arguments or under them: it shows no key unique, so a left join to it may repeat
+    rows. A false ``enabled`` beside the arguments gives way to the test's ``config`` whenever it
+    has one, as in dbt 1.12, which keeps the test when that config does not give ``enabled``."""
     files = {
         'models/schema.yml': SHOP_SOURCES,
         'models/mart_customers.sql': MART,
