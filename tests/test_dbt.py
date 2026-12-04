@@ -1361,6 +1361,36 @@ def test_a_model_whose_enabled_needs_a_var_given_is_kept_without_it(
     assert kept == unsure
 
 
+@pytest.mark.parametrize(
+    ('config_call', 'read'),
+    [
+        # A hook is a string dbt renders when it runs the hook, not when it reads the config:
+        # the }} inside it does not end the call, so the call gives no enabled.
+        ('{{\n  config(\n    materialized="table",\n    post_hook="{{ no_such_macro() }}"\n  )\n}}\n', True),
+        ("{{ config(post_hook='{{ expose(chains = \\'[\"a\"]\\') }}') }}\n", True),
+        # An enabled after such a string is the call's own.
+        ('{{ config(post_hook="{{ no_such_macro() }}", enabled=false) }}\n', False),
+    ],
+)
+def test_a_template_in_a_config_string_does_not_end_the_call(
+    tmp_path: Path, config_call: str, read: bool
+) -> None:
+    """A model whose config() has a hook written as a template, as most of a large project's models
+    do, is not one whose enabled Konstruct cannot tell: whether dbt enables it is decided."""
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'claims.sql').write_text(config_call + 'select id from {{ ref("orders") }}')
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    kept: list[str] = []
+    nodes = files_manifest(project, list, unsure=kept)['nodes']
+    assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
+    assert kept == []
+
+
 def test_a_var_given_as_a_template_is_not_known(tmp_path: Path) -> None:
     """dbt renders the text of a var given with --vars or [dbt] vars as Jinja, as it renders one in
     dbt_project.yml, so Konstruct's sandbox does not take the template's text for its value: the
