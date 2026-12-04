@@ -375,6 +375,9 @@ enum Family {
     BigQuery,
     /// Spark and Databricks.
     Spark,
+    /// SQL Server, Fabric and Synapse, which keep dbt-adapters' `datediff` and are otherwise
+    /// written in the portable form.
+    SqlServer,
 }
 
 impl Family {
@@ -388,6 +391,7 @@ impl Family {
             "trino" => Family::Trino,
             "athena" => Family::Athena,
             "teradata" => Family::Teradata,
+            "sqlserver" | "fabric" | "synapse" => Family::SqlServer,
             _ => Family::Plain,
         }
     }
@@ -397,7 +401,7 @@ impl Family {
     /// keeps the names the renderer always gave.
     fn translate_type(self, name: &str) -> String {
         let labels: &[(&str, &str)] = match self {
-            Family::Plain => &[
+            Family::Plain | Family::SqlServer => &[
                 ("STRING", "varchar"),
                 ("TIMESTAMP", "timestamp"),
                 ("FLOAT", "float"),
@@ -461,7 +465,9 @@ impl Family {
             (Family::Athena, "type_numeric") => Some("DECIMAL(38,6)"),
             // dbt-teradata's is `LONG VARCHAR`, which sqlglot's Teradata reader does not parse.
             (Family::Teradata, "type_string") => Some("varchar"),
-            (Family::Plain | Family::BigQuery, "type_numeric") => Some("numeric"),
+            (Family::Plain | Family::SqlServer | Family::BigQuery, "type_numeric") => {
+                Some("numeric")
+            }
             _ => None,
         };
         if let Some(own) = own {
@@ -504,7 +510,7 @@ impl Family {
     /// `dbt.dateadd(datepart, interval, from_date_or_timestamp)`.
     fn dateadd(self, datepart: &str, interval: &str, from: &str) -> String {
         match self {
-            Family::Plain | Family::Teradata => {
+            Family::Plain | Family::SqlServer | Family::Teradata => {
                 format!("date_add({from}, interval ({interval}) {datepart})")
             }
             Family::Trino | Family::Athena => format!("date_add('{datepart}', {interval}, {from})"),
@@ -542,8 +548,9 @@ impl Family {
         }
         Some(match self {
             Family::Plain | Family::Spark => format!("date_diff('{datepart}', {first}, {second})"),
-            // dbt-adapters' default, which Snowflake keeps and Redshift writes again.
-            Family::Redshift | Family::Snowflake => {
+            // dbt-adapters' default, which Snowflake, SQL Server, Fabric and Synapse keep and
+            // Redshift writes again.
+            Family::Redshift | Family::Snowflake | Family::SqlServer => {
                 format!("datediff({datepart}, {first}, {second})")
             }
             Family::BigQuery => format!(

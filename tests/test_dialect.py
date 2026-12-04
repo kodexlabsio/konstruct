@@ -624,8 +624,9 @@ def upstreams(graph: Graph, model: str) -> dict[str, set[str]]:
 
 
 # The adapters Konstruct writes no forms of its own for are given DuckDB's, and the dialects of these
-# read DuckDB's ``date_diff('<part>', a, b)`` with the second date as a unit word.
-DATEDIFF_MISREAD = {'fabric', 'mysql', 'oracle', 'sqlite', 'sqlserver', 'synapse'}
+# read DuckDB's ``date_diff('<part>', a, b)`` with the second date as a unit word. SQL Server, Fabric
+# and Synapse keep dbt-adapters' ``datediff(part, a, b)``, which T-SQL reads.
+DATEDIFF_MISREAD = {'mysql', 'oracle', 'sqlite'}
 
 
 def _macro_lineage(root: Path, kind: str, builtins: list[tuple[str, set[str]]]) -> None:
