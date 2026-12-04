@@ -912,6 +912,24 @@ def test_a_model_built_from_columns_only_the_warehouse_knows_is_a_gap(tmp_path: 
     assert 'the SQL that builds it asks the warehouse for the columns of a relation' in text
 
 
+def test_the_warning_of_a_macro_konstruct_does_not_know_is_clipped(tmp_path: Path) -> None:
+    """A macro's name and its placeholder, which holds its arguments, can be of any length: the
+    warning explain prints clips each, with an ellipsis."""
+    name = 'm' * 20_000
+    (tmp_path / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'models' / 'stg.sql').write_text("select id from {{ source('raw', 'orders') }}")
+    (tmp_path / 'models' / 'wide.sql').write_text(
+        f"select {{{{ pkg.{name}('{'s' * 2_000}') }}}} from {{{{ ref('stg') }}}}"
+    )
+    project = Project(tmp_path)
+    project.build()
+    warning = project.graph.nodes['model.shop.wide'].attrs['lineage_warning']
+    assert len(warning) < 500
+    assert f'pkg.{"m" * 73}..., a macro Konstruct does not know' in warning
+    assert f'holds KONSTRUCT_MACRO({"s" * 181}... in place of' in warning
+
+
 def test_a_model_file_too_large_to_be_a_model_is_not_read_for_its_macros(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

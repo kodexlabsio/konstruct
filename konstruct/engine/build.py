@@ -3035,8 +3035,12 @@ _UNRENDERED = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
 
 def _columns_warning(relations: Sequence[str]) -> str:
     """What says a model's template asked the warehouse for the columns of ``relations``, which
-    Konstruct's sandbox does not have."""
-    named = relations[0] if len(relations) == 1 else f'{", ".join(relations[:-1])} and {relations[-1]}'
+    Konstruct's sandbox does not have, the first three named and each clipped, as the warning is
+    printed."""
+    shown = [_clipped(r, 200) for r in relations[:3]] + (
+        [f'{len(relations) - 3} more'] if len(relations) > 3 else []
+    )
+    named = shown[0] if len(shown) == 1 else f'{", ".join(shown[:-1])} and {shown[-1]}'
     return (
         f'The template asks the warehouse for the columns of {named} (adapter.get_columns_in_relation), '
         'which Konstruct has none of without the SQL dbt compiled, so the columns it builds from them, '
@@ -3044,9 +3048,18 @@ def _columns_warning(relations: Sequence[str]) -> str:
     )
 
 
+def _clipped(text: str, limit: int) -> str:
+    """``text``, or its first ``limit`` characters with an ellipsis when it is longer."""
+    return text if len(text) <= limit else text[: limit - 3] + '...'
+
+
 def _macro_warning(placeholder: str, names: list[str]) -> str:
     """What says a select list holds ``placeholder`` for a macro Konstruct does not know, named
-    when the model's file calls one of ``names``."""
+    when the model's file calls one of ``names``. Each name and the placeholder are clipped, as the
+    warning is printed: a model can call a macro of any name, and the placeholder holds the
+    macro's arguments, such as a whole STRUCT."""
+    names = [_clipped(name, 80) for name in names]
+    placeholder = _clipped(placeholder, 200)
     known = (
         f'{names[0]}, a macro Konstruct does not know'
         if len(names) == 1
