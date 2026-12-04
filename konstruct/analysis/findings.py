@@ -26,8 +26,8 @@ more, in this order:
   reaches counted as ``konstruct impact`` counts it;
 * ``read``: the column read most directly, by the columns derived from it and the relations that
   join or filter on it, as REPORT.md's Most used columns counts it, when it is not the column the
-  reach names; never a column with no name, nor one only inferred from what reads it on a
-  relation whose columns are all known;
+  reach names; never a column with no name, nor one only what reads it names on a relation SQL
+  builds, which the reach does not start from either;
 * ``gap``: the columns of models and built tables the lineage could not follow, as the SQL that
   builds them could not be analysed or selects * from relations whose columns are unknown; none
   for a literal, a constant, ``COUNT(*)`` or a column only dbt's YAML documents.
@@ -836,6 +836,24 @@ def _own(graph: Graph) -> Callable[[Node], bool]:
     return own
 
 
+def _phantom(graph: Graph, column: Node) -> bool:
+    """Whether ``column`` may be no column at all: it has no name, or only what reads it names it
+    (no SQL builds it, so it has no expression and no upstream column) on a relation SQL builds,
+    which a quoted string or a segment of a path read as a column can make. A column a query reads
+    from a relation no SQL builds, such as a raw table only queries name, is one the lineage found."""
+    from konstruct.outputs.report import ROOT_KINDS, _is_produced
+
+    if not column.name:
+        return True
+    # The build marks inferred every column it adds, those a model's SQL builds among them.
+    if not column.attrs.get('inferred') or 'expression' in column.attrs:
+        return False
+    if graph.out_edges(column.id, 'derived_from'):
+        return False
+    owner = graph.parent_of(column)
+    return owner is not None and owner.kind not in ROOT_KINDS and _is_produced(graph, owner)
+
+
 def _reach(graph: Graph) -> Finding | None:
     """The project's own column whose change reaches the most exposures, then the most of the
     project's own columns. A column's change reaches everything a change to a column it reads
@@ -862,6 +880,7 @@ def _reach(graph: Graph) -> Finding | None:
             if n.kind == 'column'
             and (readers := graph.in_edges(n.id, 'derived_from'))
             and owned(n)
+            and not _phantom(graph, n)
             and not any(owned(graph.nodes.get(e.target)) for e in graph.out_edges(n.id, 'derived_from'))
         ),
         key=lambda item: (-item[0], -item[1], item[2]),
@@ -900,25 +919,12 @@ def _reach(graph: Graph) -> Finding | None:
 def _most_read(graph: Graph, named: set[str]) -> Finding | None:
     """The column read most directly, as REPORT.md's Most used columns counts it: the columns
     derived from it and the relations that join or filter on it. None when another finding already
-    names it, as the reach does a column it starts from. A column with no name is never it, nor
-    one only inferred from what reads it (no SQL builds it) on a relation whose columns are all
-    known, such as a segment of a path read as a column: when one of those is read more, the
-    finding names the column read most of the rest and compares it with none. A column inferred on a relation whose
-    columns are only guessed, such as a raw table that only queries name, is one the lineage
-    found."""
+    names it, as the reach does a column it starts from. A column that may be no column at all
+    (:func:`_phantom`) is never it: when one of those is read more, the finding names the column
+    read most of the rest and compares it with none."""
     from konstruct.outputs.report import hubs
 
-    def real(column: Node) -> bool:
-        if not column.name:
-            return False
-        # The build marks inferred every column it adds, those a model's SQL builds among them.
-        built = 'expression' in column.attrs or graph.out_edges(column.id, 'derived_from')
-        if not column.attrs.get('inferred') or built:
-            return True
-        owner = graph.parent_of(column)
-        return owner is None or bool(owner.attrs.get('columns_guessed'))
-
-    ranked = hubs(graph, 1, keep=real)
+    ranked = hubs(graph, 1, keep=lambda column: not _phantom(graph, column))
     if not ranked or graph.label(ranked[0][0]) in named:
         return None
     column, count = ranked[0]
