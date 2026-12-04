@@ -457,19 +457,36 @@ def rewrite(
 
     result = tree.transform(replace)
     if write and write != dialect:
+        if write == 'duckdb':
+            result = integer_division(result)
         # A model whose translation sqlglot marks unsupported is skipped, not run with other semantics.
         return result.sql(dialect=write, unsupported_level=ErrorLevel.RAISE), seen
     return result.sql(dialect=dialect), seen
 
 
-def _run(con: Any, sql: str) -> tuple[list[str], list[tuple[Any, ...]]]:
+def integer_division(tree: exp.Expr) -> exp.Expr:
+    """``tree`` with each division its dialect makes an integer division of two integers
+    (Postgres, Redshift, T-SQL, Trino and others, which sqlglot marks typed) written as DuckDB's
+    ``//``, which divides the same way: an integer by an integer to an integer, truncated towards
+    zero, and any other numbers to a fraction, as DuckDB's ``/`` always does."""
+    from sqlglot import exp
+
+    for division in list(tree.find_all(exp.Div)):
+        if division.args.get('typed'):
+            division.replace(exp.IntDiv(this=division.left, expression=division.right))
+    return tree
+
+
+def _run(con: Any, sql: str, *, limit: int | None = None) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """The output of ``sql``, its column names and rows; with ``limit``, at most one row more than
+    ``limit``, so an output too large to hold is known by its length and never read whole."""
     # The warehouse is attached read-only, but a statement could DETACH it and ATTACH its file
     # again with writes, which the sandbox allows: whatever built it, only one query that reads
     # is ever run on the connection.
     _read_only(sql)
     cursor = con.execute(sql)
     names = [d[0].lower() for d in cursor.description]
-    return names, cursor.fetchall()
+    return names, cursor.fetchall() if limit is None else cursor.fetchmany(limit + 1)
 
 
 @lru_cache(maxsize=256)

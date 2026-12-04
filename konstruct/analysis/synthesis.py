@@ -30,10 +30,12 @@ budget, which is not a proof.
 
 Only queries Konstruct composed are run, each one query that only reads
 (:func:`~konstruct.analysis.verify.read_only_query`), on tables Konstruct made, in a DuckDB with
-no file, URL or extension access, a memory limit and one thread. No project code is imported and
-no warehouse is opened. Types come from the dbt seed files where the source is a seed, else are
+no file, URL or extension access, a memory limit and no disk to spill to, one thread, and outputs
+of at most :data:`OUTPUT_ROWS` rows; one clock for the model stops any of its queries, on any
+connection, that runs past its time. No project code is imported and no warehouse is opened. Types come from the dbt seed files where the source is a seed, else are
 inferred from how the SQL uses each column and from its name, and are repaired until both queries
-bind; the queries run with DuckDB's semantics, translated from the project's dialect by sqlglot.
+bind; only a seed's types are taken as the warehouse's in a proof. The queries run with DuckDB's
+semantics, translated from the project's dialect by sqlglot, and every verdict says so.
 """
 
 from __future__ import annotations
@@ -75,7 +77,10 @@ __all__ = [
 DATABASES = 2000
 """The most candidate databases searched for one model."""
 SECONDS = 5.0
-"""The most seconds the search of one model takes, its proof and smallest examples aside."""
+"""The most seconds the search of one model takes; cutting its examples down takes at most as long
+again, and a query still running :data:`GRACE` seconds past that is stopped."""
+GRACE = 5.0
+"""The seconds a model's last query may run past its budget before it is interrupted."""
 MAX_ROWS = 3
 """The most rows of one source table in a candidate database."""
 SEED = 20260412
@@ -83,12 +88,17 @@ SEED = 20260412
 MINIMISE = 400
 """The most runs spent cutting down one column's example."""
 MEMORY_LIMIT = '256MB'
-"""The most memory the DuckDB of one model may use."""
+"""The most memory the DuckDB of one model may use; a query that needs more fails, never writing
+to disk."""
+OUTPUT_ROWS = 10_000
+"""The most rows a query's output may have: one with more fails, never read whole into memory."""
 
 ROWS = '(rows)'
 """What the verdict on a model's rows is named by: whether the same keys have rows at both sides."""
 
 _SCHEMA = 'kp_src'
+_SEMANTICS = 'under DuckDB semantics'
+"""What every verdict holds under: the queries are translated to DuckDB's SQL and run there."""
 """The schema the synthesised source tables are made in: no CTE of a model can name it."""
 
 INTEGER, DOUBLE, TEXT, DATE, TIMESTAMP, BOOLEAN = (
@@ -133,6 +143,8 @@ class Example:
     when the key has more than one row."""
     after: Any
     """What the head gives there."""
+    minimised: bool = True
+    """Whether the example was cut down as far as it goes; False when the time ran out first."""
 
     @property
     def rows(self) -> int:
@@ -146,6 +158,7 @@ class Example:
             'key': self.key,
             'before': self.before,
             'after': self.after,
+            'minimised': self.minimised,
         }
 
     def text(self, column: str) -> str:
@@ -155,10 +168,14 @@ class Example:
         count = self.rows
         data = f'with {count} row{"s" if count != 1 else ""} ({shown})' if count else 'with every table empty'
         at = ' for ' + ', '.join(f'{k} {_shown(v)}' for k, v in self.key.items()) if self.key else ''
+        cut = '' if self.minimised else ' (the time ran out before it was cut down)'
         if column == ROWS:
             after = 'none' if self.after == 0 else str(self.after)
-            return f'{data} the base gives {self.before} row{"s" if self.before != 1 else ""}{at} and the head gives {after}'
-        return f'{data} the base gives {_values(self.before)} and the head gives {_values(self.after)}{at}'
+            rows = f'{self.before} row{"s" if self.before != 1 else ""}'
+            return f'{data} the base gives {rows}{at} and the head gives {after}{cut}'
+        return (
+            f'{data} the base gives {_values(self.before)} and the head gives {_values(self.after)}{at}{cut}'
+        )
 
 
 @dataclass
@@ -185,9 +202,10 @@ class ColumnSynthesis:
     def text(self) -> str:
         name = 'the rows' if self.column == ROWS else self.column
         if self.status == 'unchanged':
-            return f'{name} cannot change ({self.proof})'
+            return f'{name} cannot change {_SEMANTICS} ({self.proof})'
         if self.status == 'changes' and self.example is not None:
-            return f'{name} change{"" if self.column == ROWS else "s"}: {self.example.text(self.column)}'
+            verb = 'change' if self.column == ROWS else 'changes'
+            return f'{name} {verb} {_SEMANTICS}: {self.example.text(self.column)}'
         return f'{name}: no difference found within the budget (not proved)'
 
 
@@ -235,17 +253,24 @@ class ModelSynthesis:
         if self.skipped:
             return f'{self.model}: not synthesised, {self.skipped}'
         counts = self.counts()
-        rows = next((c for c in self.columns if c.column == ROWS), None)
+        rows = next((c.status for c in self.columns if c.column == ROWS), None)
+
+        def named(count: int, status: str) -> str:
+            columns = f'{count} column{"s" if count != 1 else ""}'
+            if rows != status:
+                return columns
+            return f'the rows and {columns}' if count else 'the rows'
+
         parts = []
-        if rows is not None and rows.status == 'changes':
-            parts.append('rows appear or disappear')
-        if counts['changes']:
-            parts.append(f'{counts["changes"]} column{"s" if counts["changes"] != 1 else ""} change')
-        if counts['unchanged']:
-            parts.append(f'{counts["unchanged"]} cannot change (proved)')
-        if counts['unknown']:
+        if counts['changes'] or rows == 'changes':
+            change = 'changes' if counts['changes'] == 1 and rows != 'changes' else 'change'
+            parts.append(f'{named(counts["changes"], "changes")} {change} {_SEMANTICS}')
+        if counts['unchanged'] or rows == 'unchanged':
+            parts.append(f'{named(counts["unchanged"], "unchanged")} cannot change {_SEMANTICS} (proved)')
+        if counts['unknown'] or rows == 'unknown':
             parts.append(
-                f'{counts["unknown"]} showed no difference in {self.databases:,} databases (not proved)'
+                f'{named(counts["unknown"], "unknown")} showed no difference in {self.databases:,} '
+                'databases (not proved)'
             )
         return f'{self.model}: ' + ('; '.join(parts) or 'no column')
 
@@ -256,7 +281,7 @@ class ModelSynthesis:
             'the rows' if c.column == ROWS else c.column for c in self.columns if c.status == 'unchanged'
         ]
         if proved:
-            lines.append(f'cannot change (proved): {", ".join(proved)}')
+            lines.append(f'cannot change {_SEMANTICS} (proved): {", ".join(proved)}')
         unknown = [
             'the rows' if c.column == ROWS else c.column for c in self.columns if c.status == 'unknown'
         ]
@@ -475,15 +500,14 @@ def _usage(
                     compared(name, value)
                 continue
             if isinstance(parent, exp.Cast):
+                # A cast changes values only from a wider type: a fraction cut to an integer, a
+                # time of day dropped from a date. The column is made of that wider type, so the
+                # values a cast changes are among those searched.
                 to = parent.to.this
-                if to in exp.DataType.INTEGER_TYPES:
-                    hint(name, INTEGER, 3)
-                elif to in exp.DataType.REAL_TYPES:
+                if to in exp.DataType.INTEGER_TYPES or to in exp.DataType.REAL_TYPES:
                     hint(name, DOUBLE, 3)
                 elif to in exp.DataType.TEXT_TYPES:
                     hint(name, TEXT, 1)
-                elif to == exp.DataType.Type.DATE:
-                    hint(name, DATE, 3)
                 elif to in exp.DataType.TEMPORAL_TYPES:
                     hint(name, TIMESTAMP, 3)
                 elif to == exp.DataType.Type.BOOLEAN:
@@ -653,22 +677,93 @@ Database = dict[str, list[tuple[Any, ...]]]
 Output = tuple[list[str], list[tuple[Any, ...]]]
 
 
+class _OutOfTime(Exception):
+    """The model's queries ran past its budget and were stopped."""
+
+
+class _Clock:
+    """The time one model may take, on every connection its queries run on: the search stops at
+    :attr:`search`, cutting the examples down at :attr:`examples`, and a query still running
+    :data:`GRACE` seconds after that is interrupted, as is any the model starts after it."""
+
+    def __init__(self, seconds: float) -> None:
+        started = time.monotonic()
+        self.seconds = seconds
+        self.search = started + seconds
+        self.examples = started + 2 * seconds
+        self.stopped = False
+        self._connections: set[Any] = set()
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(2 * seconds + GRACE, self._stop)
+        self._timer.daemon = True
+        self._timer.start()
+
+    @property
+    def limit(self) -> float:
+        return 2 * self.seconds + GRACE
+
+    def _stop(self) -> None:
+        self.stopped = True
+        # A query started between the check before it and the first interrupt is caught by the
+        # next: interrupt every open connection until each is closed.
+        for _ in range(600):
+            with self._lock:
+                open_now = list(self._connections)
+            if not open_now:
+                return
+            for con in open_now:
+                with contextlib.suppress(Exception):
+                    con.interrupt()
+            time.sleep(0.1)
+
+    def opened(self, con: Any) -> None:
+        with self._lock:
+            self._connections.add(con)
+
+    def closed(self, con: Any) -> None:
+        with self._lock:
+            self._connections.discard(con)
+
+    def check(self) -> None:
+        if self.stopped:
+            raise _OutOfTime
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+
 class _Lab:
     """An in-memory DuckDB holding the synthesised source tables, where both queries run."""
 
-    def __init__(self, tables: Mapping[str, Mapping[str, _Column]], queries: Sequence[str]) -> None:
+    def __init__(
+        self, tables: Mapping[str, Mapping[str, _Column]], queries: Sequence[str], clock: _Clock
+    ) -> None:
         import duckdb
 
+        clock.check()
         self.tables = tables
         self.queries = list(queries)
+        self.clock = clock
+        self.failure = ''
+        """Why the last run failed, when it did."""
         self.con = duckdb.connect()
-        self.con.execute(f"SET memory_limit = '{MEMORY_LIMIT}'")
-        self.con.execute('SET threads = 1')
-        self.con.execute(f'CREATE SCHEMA {_SCHEMA}')
-        for name, columns in tables.items():
-            listed = ', '.join(f'{quote(c.name)} {c.type}' for c in columns.values()) or '"__kp_none" INTEGER'
-            self.con.execute(f'CREATE TABLE {_SCHEMA}.{quote(name)} ({listed})')
-        _sandbox(self.con)
+        clock.opened(self.con)
+        try:
+            self.con.execute(f"SET memory_limit = '{MEMORY_LIMIT}'")
+            # In memory with no temporary directory, a query past the memory limit fails rather
+            # than spilling to files in the working directory.
+            self.con.execute("SET temp_directory = ''")
+            self.con.execute('SET threads = 1')
+            self.con.execute(f'CREATE SCHEMA {_SCHEMA}')
+            for name, columns in tables.items():
+                listed = (
+                    ', '.join(f'{quote(c.name)} {c.type}' for c in columns.values()) or '"__kp_none" INTEGER'
+                )
+                self.con.execute(f'CREATE TABLE {_SCHEMA}.{quote(name)} ({listed})')
+            _sandbox(self.con)
+        except BaseException:
+            self.close()
+            raise
         self.loaded: Database = {}
 
     def load(self, database: Database) -> None:
@@ -686,21 +781,33 @@ class _Lab:
             self.loaded[name] = list(rows)
 
     def run(self, database: Database) -> list[Output] | None:
-        """Both queries' outputs on ``database``, or None where either fails on it."""
+        """Both queries' outputs on ``database``, or None where either fails on it (its reason in
+        :attr:`failure`). Raises :class:`_OutOfTime` once the model's time is up."""
         import duckdb
 
-        self.load(database)
-        outputs = []
-        for query in self.queries:
-            try:
-                outputs.append(_run(self.con, query))
-            except duckdb.InterruptException:
-                raise
-            except duckdb.Error:
-                return None
-        return outputs
+        try:
+            self.clock.check()
+            self.load(database)
+            outputs = []
+            for query in self.queries:
+                self.clock.check()
+                try:
+                    names, rows = _run(self.con, query, limit=OUTPUT_ROWS)
+                except duckdb.InterruptException:
+                    raise
+                except duckdb.Error as error:
+                    self.failure = str(error)
+                    return None
+                if len(rows) > OUTPUT_ROWS:
+                    self.failure = f'a query returns more than {OUTPUT_ROWS:,} rows'
+                    return None
+                outputs.append((names, rows))
+            return outputs
+        except duckdb.InterruptException as error:
+            raise _OutOfTime from error
 
     def close(self) -> None:
+        self.clock.closed(self.con)
         self.con.close()
 
 
@@ -877,54 +984,63 @@ class _Search:
             return None
         return _differences(outputs, self.key, [column]).get(column)
 
-    def minimise(self, database: Database, column: str, deadline: float) -> tuple[Database, tuple[Any, ...]]:
+    def minimise(
+        self, database: Database, column: str, deadline: float
+    ) -> tuple[Database, tuple[Any, ...], bool]:
         """The smallest database found from ``database`` that still shows ``column`` differ: tables
-        emptied, rows dropped one at a time, then each value made simpler, until none helps."""
+        emptied, rows dropped one at a time, then each value made simpler, until none helps; and
+        whether it got that far before ``deadline`` or its runs ran out."""
         current = {t: list(r) for t, r in database.items()}
         found = self.check(current, column)
         assert found is not None
         runs = 0
+
+        def attempt(trial: Database) -> tuple[Any, ...] | None:
+            nonlocal runs
+            if runs >= MINIMISE or time.monotonic() >= deadline:
+                raise _Spent
+            runs += 1
+            return self.check(trial, column)
+
         changed = True
-        while changed and runs < MINIMISE and time.monotonic() < deadline:
-            changed = False
-            # A whole table first, then row by row: two rows may each be needed only without the
-            # other (a fan-out shown by both against none).
-            for table in list(current):
-                if len(current[table]) > 1:
-                    trial = {**current, table: []}
-                    runs += 1
-                    result = self.check(trial, column)
-                    if result is not None:
-                        current, found, changed = trial, result, True
-            for table in list(current):
-                index = 0
-                while index < len(current[table]):
-                    trial = {**current, table: current[table][:index] + current[table][index + 1 :]}
-                    runs += 1
-                    result = self.check(trial, column)
-                    if result is not None:
-                        current, found, changed = trial, result, True
-                    else:
-                        index += 1
-            for table, columns in self.tables.items():
-                names = list(columns)
-                for row_index in range(len(current[table])):
-                    for col_index, name in enumerate(names):
-                        value = current[table][row_index][col_index]
-                        for simpler in self._simpler(table, name, value):
-                            row = list(current[table][row_index])
-                            row[col_index] = simpler
-                            rows = list(current[table])
-                            rows[row_index] = tuple(row)
-                            trial = {**current, table: rows}
-                            runs += 1
-                            result = self.check(trial, column)
-                            if result is not None:
-                                current, found, changed = trial, result, True
-                                break
-                            if runs >= MINIMISE:
-                                break
-        return current, found
+        try:
+            while changed:
+                changed = False
+                # A whole table first, then row by row: two rows may each be needed only without
+                # the other (a fan-out shown by both against none).
+                for table in list(current):
+                    if len(current[table]) > 1:
+                        trial = {**current, table: []}
+                        result = attempt(trial)
+                        if result is not None:
+                            current, found, changed = trial, result, True
+                for table in list(current):
+                    index = 0
+                    while index < len(current[table]):
+                        trial = {**current, table: current[table][:index] + current[table][index + 1 :]}
+                        result = attempt(trial)
+                        if result is not None:
+                            current, found, changed = trial, result, True
+                        else:
+                            index += 1
+                for table, columns in self.tables.items():
+                    names = list(columns)
+                    for row_index in range(len(current[table])):
+                        for col_index, name in enumerate(names):
+                            value = current[table][row_index][col_index]
+                            for simpler in self._simpler(table, name, value):
+                                row = list(current[table][row_index])
+                                row[col_index] = simpler
+                                rows = list(current[table])
+                                rows[row_index] = tuple(row)
+                                trial = {**current, table: rows}
+                                result = attempt(trial)
+                                if result is not None:
+                                    current, found, changed = trial, result, True
+                                    break
+        except _Spent:
+            return current, found, False
+        return current, found, True
 
     def _simpler(self, table: str, column: str, value: Any) -> list[Any]:
         """The values simpler than ``value`` for the column, simplest first: the start of its pool
@@ -974,6 +1090,10 @@ def _cast(value: Any, kind: str) -> Any:
     return None
 
 
+class _Spent(Exception):
+    """Cutting an example down has used its time or its runs."""
+
+
 # Proof
 
 
@@ -1001,6 +1121,12 @@ def _prove(
     names = list(dict.fromkeys([*key, column] if column != ROWS else key))
     forms = [_canonical(_cut(t, names) if names else t, schema) for t in trees]
     if forms[0] is None or forms[1] is None:
+        return None
+    # DuckDB's `//`, which a dialect's integer division is written as
+    # (:func:`~konstruct.analysis.verify.integer_division`), divides integers to an integer and
+    # other numbers to a fraction: which, the types the query runs on decide, and a proof does
+    # not know them. Such a column is searched, never proved.
+    if any(f is not None and next(f.find_all(exp.IntDiv), None) is not None for f in forms):
         return None
     texts = [f.sql(dialect='duckdb') for f in forms if f is not None]
     if texts[0] == texts[1]:
@@ -1035,7 +1161,10 @@ def _prove(
     except (ValueError, SqlglotError):
         return None
     if verdict.equal:
-        return f'the same formula by the identity test (error at most {verdict.error_bound:.0e})'
+        return (
+            'the same formula by the identity test, up to floating-point rounding '
+            f'(error at most {verdict.error_bound:.0e})'
+        )
     return None
 
 
@@ -1060,9 +1189,37 @@ def synthesise_queries(
     columns of each source table with their types where they are known, ``types`` the type of a
     column known otherwise (from a seed file); the rest are found from the SQL. ``key`` names the
     output columns rows are matched by. ``tests`` gives the ``unique`` and ``not_null`` tests that
-    hold a source column, which every database searched keeps."""
+    hold a source column, which every database searched keeps. Only the types of ``tables`` and
+    ``types`` are taken as the warehouse's in a proof: a type found from the SQL is a guess."""
     started = time.monotonic()
+    clock = _Clock(seconds)
     result = ModelSynthesis(model)
+    try:
+        _synthesise_queries(result, base, head, tables, key, types, tests, databases, seed, clock)
+    except _OutOfTime:
+        stopped = f'its queries ran past {clock.limit:g} seconds and were stopped'
+        if result.columns:
+            result.notes.append(stopped)
+        else:
+            result.skipped = stopped
+    finally:
+        clock.cancel()
+        result.seconds = time.monotonic() - started
+    return result
+
+
+def _synthesise_queries(
+    result: ModelSynthesis,
+    base: str,
+    head: str,
+    tables: Mapping[str, Mapping[str, str]] | None,
+    key: Sequence[str],
+    types: Mapping[str, Mapping[str, str]] | None,
+    tests: Mapping[str, Mapping[str, set[str]]] | None,
+    databases: int,
+    seed: int,
+    clock: _Clock,
+) -> None:
     trees = [sqlglot.parse_one(sql, dialect='duckdb') for sql in (base, head)]
     sources = sorted(
         {t.name for tree in trees for t in tree.find_all(exp.Table) if t.db == _SCHEMA} | set(tables or {})
@@ -1098,23 +1255,43 @@ def synthesise_queries(
                     column.hints.most_common(1)[0][0] if column.hints else _by_name(column.name)
                 )
     _join_types(columns, pairs, back, types or {})
-    result.notes += _repair(columns, [t.sql(dialect='duckdb') for t in trees])
+    queries = [t.sql(dialect='duckdb') for t in trees]
+    result.notes += _repair(columns, queries, clock)
     result.tables = {t: {c.name: c.type for c in cs.values()} for t, cs in columns.items()}
     try:
-        lab = _Lab(columns, [t.sql(dialect='duckdb') for t in trees])
+        lab = _Lab(columns, queries, clock)
+    except _OutOfTime:
+        raise
     except Exception as error:  # a table that cannot be made is a model not synthesised
         result.skipped = f'the source tables could not be made: {_reason(error)}'
-        return result
+        return
     try:
         empty = lab.run({})
         if empty is None:
-            result.skipped = 'the queries do not run on the source tables Konstruct made'
-            return result
+            result.skipped = (
+                f'the queries do not run on the source tables Konstruct made: {_first(lab.failure)}'
+            )
+            return
         names = [n for n in empty[1][0] if n in empty[0][0]]
         new_names = [n for n in empty[1][0] if n not in empty[0][0]]
         key = [k for k in key if k in names]
         result.key = key
-        schema = {_SCHEMA: {t: {c.name: c.type for c in cs.values()} for t, cs in columns.items()}}
+        # A proof may rely only on the types the warehouse has: those given, or read from a seed
+        # file. A guessed type would let the canonical form drop a cast that changes values.
+        warehouse = {
+            (t, n.lower()): k.upper()
+            for given_types in (tables or {}, types or {})
+            for t, cs in given_types.items()
+            for n, k in cs.items()
+        }
+        schema = {
+            _SCHEMA: {
+                t: {
+                    c.name: c.type if warehouse.get((t, c.name)) == c.type else 'UNKNOWN' for c in cs.values()
+                }
+                for t, cs in columns.items()
+            }
+        }
         open_columns: list[str] = []
         for name in [ROWS, *names]:
             proof = _prove(trees, name, key, schema)
@@ -1124,11 +1301,11 @@ def synthesise_queries(
                 open_columns.append(name)
         if new_names:
             result.notes.append(f'only the head has {", ".join(new_names)}, so they are not compared')
-        examples = _search(lab, columns, key, open_columns, databases, seconds, seed, result)
+        examples = _search(lab, columns, key, open_columns, databases, seed, clock, result)
         for name in open_columns:
             if name in examples:
-                database, difference = examples[name]
-                example = _example(columns, database, key, difference)
+                database, difference, complete = examples[name]
+                example = _example(columns, database, key, difference, complete)
                 result.columns.append(ColumnSynthesis(name, 'changes', example=example))
             else:
                 result.columns.append(ColumnSynthesis(name, 'unknown'))
@@ -1137,7 +1314,7 @@ def synthesise_queries(
         # A column proved the same that the search shows to differ would be a fault in the proof.
         proved = [c.column for c in result.columns if c.status == 'unchanged']
         if proved:
-            for database, _ in examples.values():
+            for database, _, _ in examples.values():
                 outputs = lab.run(database)
                 if outputs is not None:
                     contradicted = _differences(outputs, key, proved)
@@ -1149,8 +1326,10 @@ def synthesise_queries(
                             )
     finally:
         lab.close()
-        result.seconds = time.monotonic() - started
-    return result
+
+
+def _first(error: str) -> str:
+    return error.strip().splitlines()[0][:160] if error.strip() else 'no reason given'
 
 
 def _search(
@@ -1159,25 +1338,28 @@ def _search(
     key: Sequence[str],
     names: Sequence[str],
     databases: int,
-    seconds: float,
     seed: int,
+    clock: _Clock,
     result: ModelSynthesis,
-) -> dict[str, tuple[Database, tuple[Any, ...]]]:
-    """The smallest database found for each of ``names`` that differs."""
-    found: dict[str, tuple[Database, tuple[Any, ...]]] = {}
+) -> dict[str, tuple[Database, tuple[Any, ...], bool]]:
+    """The smallest database found for each of ``names`` that differs, with whether it was cut
+    down as far as it goes."""
+    found: dict[str, tuple[Database, tuple[Any, ...], bool]] = {}
     if not names:
         return found
     rng = random.Random(seed)
     search = _Search(lab, columns, key, rng)
-    deadline = time.monotonic() + seconds
-    timer = threading.Timer(seconds * 4 + 10, lab.con.interrupt)
-    timer.start()
     first: dict[str, Database] = {}
+    tried = 0
     try:
-        candidates = iter(search.starters())
-        tried = 0
-        while tried < databases and time.monotonic() < deadline and len(first) < len(names):
-            database = next(candidates, None) or search.database()
+        # The starting databases are always tried, however short the time: they show most changes.
+        starters = search.starters()
+        while (
+            tried < databases
+            and len(first) < len(names)
+            and (tried < len(starters) or time.monotonic() < clock.search)
+        ):
+            database = starters[tried] if tried < len(starters) else search.database()
             tried += 1
             outputs = lab.run(database)
             if outputs is None:
@@ -1187,24 +1369,28 @@ def _search(
         result.databases = tried
         # Each column's example is cut down on its own: what is smallest for one is not for another.
         for column, database in first.items():
-            found[column] = search.minimise(database, column, time.monotonic() + seconds)
+            smallest, difference, complete = search.minimise(database, column, clock.examples)
             # Run again on a fresh connection: an example is reported only when it holds there too.
-            again = _Lab(columns, lab.queries)
+            again = _Lab(columns, lab.queries, clock)
             try:
-                outputs = again.run(found[column][0])
-                if outputs is None or column not in _differences(outputs, key, [column]):
-                    del found[column]
-                    result.notes.append(f'the example for {column} did not hold when run again')
+                outputs = again.run(smallest)
             finally:
                 again.close()
-    except Exception as error:  # an interrupted or failing search keeps what it found
-        import duckdb
-
-        if not isinstance(error, duckdb.Error):
-            raise
-        result.notes.append(f'the search stopped: {_reason(error)}')
-    finally:
-        timer.cancel()
+            if outputs is None or column not in _differences(outputs, key, [column]):
+                result.notes.append(f'the example for {column} did not hold when run again')
+                continue
+            found[column] = (smallest, difference, complete)
+    except _OutOfTime:
+        result.databases = result.databases or tried
+        unchecked = [c for c in first if c not in found]
+        result.notes.append(
+            f'the queries ran past {clock.limit:g} seconds and were stopped'
+            + (
+                f'; a difference in {", ".join(unchecked)} was found but not checked again'
+                if unchecked
+                else ''
+            )
+        )
     return found
 
 
@@ -1213,6 +1399,7 @@ def _example(
     database: Database,
     key: Sequence[str],
     difference: tuple[Any, ...],
+    minimised: bool = True,
 ) -> Example:
     at, before, after = difference
     tables = {
@@ -1221,7 +1408,7 @@ def _example(
         if rows
     }
     shown_key = {k: _plain(v) for k, v in zip(key, at, strict=True)}
-    return Example(tables, shown_key, _plain(before), _plain(after))
+    return Example(tables, shown_key, _plain(before), _plain(after), minimised)
 
 
 def _join_types(
@@ -1276,29 +1463,28 @@ def _blamed(error: str) -> str:
     return error
 
 
-def _repair(columns: Mapping[str, dict[str, _Column]], queries: Sequence[str]) -> list[str]:
+def _repair(columns: Mapping[str, dict[str, _Column]], queries: Sequence[str], clock: _Clock) -> list[str]:
     """Change the types guessed for the source columns until both queries bind on empty tables:
     a column the error names first, then any, each to the other types in turn."""
     import duckdb
 
     def error() -> str | None:
         try:
-            lab = _Lab(columns, queries)
+            lab = _Lab(columns, queries, clock)
+        except duckdb.InterruptException as failed:
+            raise _OutOfTime from failed
         except duckdb.Error as failed:
             return str(failed)
         try:
-            for query in queries:
-                try:
-                    _run(lab.con, query)
-                except duckdb.Error as failed:
-                    return str(failed)
-            return None
+            return None if lab.run({}) is not None else lab.failure
         finally:
             lab.close()
 
     current = error()
     attempts = 0
-    while current is not None and attempts < 120:
+    # Another type helps a query that does not bind, not one that needs too much memory or
+    # returns too many rows.
+    while current is not None and attempts < 120 and not _UNTYPED.search(current):
         blamed = _blamed(current)
         mentioned = [
             c
@@ -1331,6 +1517,9 @@ def _repair(columns: Mapping[str, dict[str, _Column]], queries: Sequence[str]) -
     )
 
 
+_UNTYPED = re.compile(r'Out of Memory|more than [\d,]+ rows')
+
+
 def _reason(error: BaseException) -> str:
     first = str(error).strip().splitlines()[0][:160] if str(error).strip() else ''
     return f'{type(error).__name__}: {first}' if first else type(error).__name__
@@ -1347,6 +1536,7 @@ def synthesise(
     *,
     keys: Mapping[str, Sequence[str]] | None = None,
     commits: tuple[str, str | None] | None = None,
+    rendered: Iterable[Node] = (),
     databases: int = DATABASES,
     seconds: float = SECONDS,
     seed: int = SEED,
@@ -1356,7 +1546,9 @@ def synthesise(
     ``head``), None where it does not exist there. ``keys`` gives the key columns of a model by its
     name. With ``commits``, the base and the head commit (None for the working tree), each side's
     models are rendered with that commit's own macros and settings, as ``konstruct diff`` renders
-    them; without, both with the working tree's."""
+    them; without, both with the working tree's. Each of ``rendered``, models whose own file may
+    be the same at both sides (one that calls a macro the change alters), is synthesised too where
+    its SQL renders differently at the two."""
     from konstruct.analysis.diff import Context, _Sides
 
     context = Context(graph, Path(root))
@@ -1366,7 +1558,26 @@ def synthesise(
             contexts = {'base': sides.base, 'head': sides.head}
         else:
             contexts = {'base': context, 'head': context}
-        return _synthesise(graph, contexts, models, texts, keys, databases, seconds, seed)
+        listed = {m.id: m for m in models}
+        for node in rendered:
+            if node.id not in listed and _renders_apart(contexts, node, texts):
+                listed[node.id] = node
+        return _synthesise(graph, contexts, listed.values(), texts, keys, databases, seconds, seed)
+
+
+def _renders_apart(contexts: Mapping[str, Any], node: Node, texts: Callable[[Node, str], str | None]) -> bool:
+    """Whether ``node``'s SQL renders differently at the base and at the head (or renders at
+    only one of them)."""
+    rendered: list[str] = []
+    for side in ('base', 'head'):
+        text = texts(node, side)
+        if text is None:
+            return True
+        try:
+            rendered.append(str(contexts[side].model_sql(node, text)[0]))
+        except Exception:  # a model that does not render is left to the synthesis to name
+            return True
+    return rendered[0] != rendered[1]
 
 
 def _synthesise(
@@ -1498,6 +1709,20 @@ def _safe_calls(tree: exp.Expr) -> exp.Expr:
     return tree.transform(replace)
 
 
+def _last(relation: str) -> str:
+    return relation.split('.')[-1].strip('"`').lower()
+
+
+def _seed(graph: Graph, relation: str, seeds: Mapping[str, list[Node]]) -> Node | None:
+    """The dbt seed that loads ``relation``: the seed it is, or, for a source read through
+    ``source()`` in a schema the seeds are not loaded to, the one seed of the same name."""
+    node = graph.node_for_relation(relation)
+    if node is not None and node.kind == 'seed':
+        return node
+    named = seeds.get(_last(relation), [])
+    return named[0] if len(named) == 1 else None
+
+
 def _compose(
     graph: Graph, contexts: Mapping[str, Any], model: Node, texts: Callable[[Node, str], str | None]
 ) -> tuple[list[str], dict[str, dict[str, str]], dict[str, str]]:
@@ -1509,6 +1734,10 @@ def _compose(
     from konstruct.core.sql import PLACEHOLDER
 
     upstream = _upstream(graph, [model])
+    seeds: dict[str, list[Node]] = {}
+    for node in graph.relations():
+        if node.kind == 'seed' and node.relation:
+            seeds.setdefault(_last(str(node.relation)), []).append(node)
     names: dict[str, str] = {}
     seed_types: dict[str, dict[str, str]] = {}
     queries = []
@@ -1569,8 +1798,8 @@ def _compose(
                 while name in taken:
                     name, number = f'{short}_{number}', number + 1
                 names[key] = name
-                seed = graph.node_for_relation(key)
-                if seed is not None and seed.kind == 'seed':
+                seed = _seed(graph, key, seeds)
+                if seed is not None:
                     text = texts(seed, side)
                     if text is not None:
                         seed_types[name] = _seed_types(text)

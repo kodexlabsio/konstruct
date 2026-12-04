@@ -269,6 +269,7 @@ def test_the_review_of_a_pull_request_carries_its_examples(
         'key': {'order_id': 1},
         'before': 0.02,
         'after': 0.01,
+        'minimised': True,
     }
     assert {c for c, v in verdicts.items() if v['status'] == 'unchanged'} == {
         ROWS,
@@ -288,8 +289,173 @@ def test_synthesise_is_one_of_the_data_effects_sources(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(['-C', str(tmp_path), 'verify', '--effect', '--synthesise']) == 2
-    assert '--synthesise runs the change a pull request makes add --base' in ' '.join(capsys.readouterr().err.split())
+    assert '--synthesise runs the change a pull request makes add --base' in ' '.join(
+        capsys.readouterr().err.split()
+    )
     assert main(['-C', str(tmp_path), 'verify', '--effect', '--base', 'main', '--synthesise', '--seeds']) == 2
-    assert '--synthesise and --seeds both say what to run on give one' in ' '.join(capsys.readouterr().err.split())
+    assert '--synthesise and --seeds both say what to run on give one' in ' '.join(
+        capsys.readouterr().err.split()
+    )
     assert main(['-C', str(tmp_path), 'verify', '--synthesise']) == 2
-    assert '--synthesise makes the data --effect runs on add --effect' in ' '.join(capsys.readouterr().err.split())
+    assert '--synthesise makes the data --effect runs on add --effect' in ' '.join(
+        capsys.readouterr().err.split()
+    )
+
+
+def test_a_cast_is_proved_away_only_on_a_type_a_seed_gives() -> None:
+    """A cast of a column whose type Konstruct guessed may change its values: the guess says
+    nothing of the warehouse's type, so the cast is not proved redundant, and an amount of 2.5 cut
+    to an integer shows it. The type a seed file gives is known, and the same cast is then proved
+    to change nothing."""
+    base = (
+        'SELECT id, order_id, CAST(amount AS INTEGER) AS amount, CAST(paid_at AS DATE) AS paid_on '
+        f'FROM {PAYMENTS}'
+    )
+    head = f'SELECT id, order_id, amount, paid_at AS paid_on FROM {PAYMENTS}'
+    guessed = synthesise_queries(base, head, key=['id'], databases=300, seconds=30)
+    assert _verdicts(guessed)['amount'] == 'changes'
+    assert _verdicts(guessed)['paid_on'] != 'unchanged'
+    seeded = synthesise_queries(
+        base,
+        head,
+        key=['id'],
+        types={'payments': {'amount': 'INTEGER', 'paid_at': 'DATE'}},
+        databases=300,
+        seconds=30,
+    )
+    assert _verdicts(seeded)['amount'] == 'unchanged'
+    assert _verdicts(seeded)['paid_on'] == 'unchanged'
+
+
+def test_a_division_of_integers_keeps_the_projects_dialect() -> None:
+    """Postgres divides an integer by an integer to an integer, which DuckDB's `/` does not: the
+    SQL translated for DuckDB keeps the integer division, so `amount / 100` and `amount / 100.0`
+    are not proved alike, and on integer amounts they differ."""
+    from konstruct.analysis.verify import rewrite
+
+    def postgres(sql: str) -> str:
+        return rewrite(sql, {'payments': PAYMENTS}, None, None, 'postgres', 'duckdb')[0]
+
+    base, head = (postgres(f'SELECT id, amount / {d} AS amount FROM payments') for d in ('100', '100.0'))
+    con = duckdb.connect()
+    assert con.execute(postgres('SELECT 7 / 2 AS a, -7 / 2 AS b, 7.0 / 2 AS c')).fetchall() == [(3, -3, 3.5)]
+    guessed = synthesise_queries(base, head, key=['id'], databases=300, seconds=30)
+    assert _verdicts(guessed)['amount'] != 'unchanged'
+    typed = synthesise_queries(
+        base, head, key=['id'], types={'payments': {'amount': 'INTEGER'}}, databases=300, seconds=30
+    )
+    example = _example(typed, 'amount')
+    assert (example['before'], example['after']) == (0, 0.01)
+    assert 'under DuckDB semantics' in typed.columns[-1].text()
+
+
+def test_a_proof_by_the_identity_test_says_it_holds_up_to_rounding() -> None:
+    result = synthesise_queries(
+        f'SELECT id, amount * 3 AS x FROM {PAYMENTS}',
+        f'SELECT id, amount + amount + amount AS x FROM {PAYMENTS}',
+        key=['id'],
+    )
+    (x,) = [c for c in result.columns if c.column == 'x']
+    assert x.status == 'unchanged' and x.proof is not None
+    assert 'up to floating-point rounding' in x.proof
+
+
+def test_a_query_that_runs_away_is_stopped_on_every_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One clock for the model stops a query wherever it runs, while the types are repaired as
+    much as in the search; a query that needs more memory than the limit fails rather than writing
+    to disk; and an output too large to hold is a failure, not rows read into memory."""
+    import time
+
+    monkeypatch.chdir(tmp_path)
+    started = time.monotonic()
+    runaway = f'SELECT id, (SELECT COUNT(*) FROM range(1000000000000)) AS x FROM {PAYMENTS}'
+    result = synthesise_queries(runaway, f'SELECT id, 1 AS x FROM {PAYMENTS}', key=['id'], seconds=1)
+    assert time.monotonic() - started < 20
+    assert result.skipped is not None and 'seconds' in result.skipped, result.skipped
+    spilled = synthesise_queries(
+        f'SELECT id, (SELECT COUNT(DISTINCT range) FROM range(30000000)) AS x FROM {PAYMENTS}',
+        f'SELECT id, 1 AS x FROM {PAYMENTS}',
+        key=['id'],
+        seconds=1,
+    )
+    assert spilled.skipped is not None
+    assert list(tmp_path.iterdir()) == []
+    large = synthesise_queries(
+        f'SELECT range AS id FROM range(2000000) UNION ALL SELECT id FROM {PAYMENTS}',
+        'SELECT range AS id FROM range(2000000)',
+        seconds=1,
+    )
+    assert large.skipped is not None and '10,000 rows' in large.skipped, large.skipped
+
+
+def test_an_example_the_time_did_not_cut_down_is_still_shown() -> None:
+    """The first databases tried show the change at once; with no time left to cut the example
+    down it is shown as found, marked so, rather than the column called unproved."""
+    result = synthesise_queries(
+        f'SELECT order_id, SUM(amount) AS total FROM {PAYMENTS} GROUP BY order_id',
+        f'SELECT order_id, SUM(DISTINCT amount) AS total FROM {PAYMENTS} GROUP BY order_id',
+        key=['order_id'],
+        seconds=0,
+    )
+    example = _example(result, 'total')
+    assert example['minimised'] is False
+    assert 'the time ran out before it was cut down' in result.lines()[0]
+
+
+def test_the_summary_counts_what_the_lines_list() -> None:
+    sql = f'SELECT id, amount, status FROM {PAYMENTS}'
+    result = synthesise_queries(sql, sql, key=['id'])
+    assert result.summary() == 'model: the rows and 3 columns cannot change under DuckDB semantics (proved)'
+    assert result.lines() == ['cannot change under DuckDB semantics (proved): the rows, id, amount, status']
+
+
+def test_a_macro_change_is_synthesised_with_types_from_the_seed_a_source_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pull request that changes only a macro changes every model whose SQL renders it; a source
+    read through `source()` that a seed of the same name loads takes the seed file's types."""
+    root = tmp_path / 'shop'
+    shutil.copytree(Path(__file__).parents[1] / 'examples' / 'jaffle_shop', root)
+    (root / 'macros').mkdir()
+    (root / 'macros' / 'dollars.sql').write_text(
+        '{% macro to_dollars(column) %}{{ column }} / 100{% endmacro %}\n'
+    )
+    (root / 'models' / 'staging' / 'sources.yml').write_text(
+        'version: 2\nsources:\n  - name: raw\n    tables:\n      - name: raw_payments\n'
+    )
+    payments = root / 'models' / 'staging' / 'stg_payments.sql'
+    payments.write_text(
+        payments.read_text()
+        .replace("{{ ref('raw_payments') }}", "{{ source('raw', 'raw_payments') }}")
+        .replace('amount / 100 as amount', "{{ to_dollars('amount') }} as amount")
+    )
+    git(root, 'init', '-q', '-b', 'main')
+    (root / '.gitignore').write_text('konstruct-out/\n*.duckdb\n')
+    commit(root, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    (root / 'macros' / 'dollars.sql').write_text(
+        '{% macro to_dollars(column) %}round({{ column }} / 100){% endmacro %}\n'
+    )
+    commit(root, 'Round to whole dollars', 'Ada', '2026-01-06T10:00:00+00:00')
+    Project(root).build()
+    capsys.readouterr()
+    arguments = [
+        '--no-color',
+        '-q',
+        '-C',
+        str(root),
+        'verify',
+        '--effect',
+        '--base',
+        'HEAD~1',
+        '--synthesise',
+    ]
+    assert main([*arguments, '--json']) == 0
+    document = json.loads(capsys.readouterr().out)
+    (staged,) = [m for m in document['examples'] if m['model'] == 'stg_payments']
+    assert staged['tables']['raw_payments']['amount'] == 'INTEGER'
+    verdicts = {c['column']: c for c in staged['columns']}
+    assert verdicts['amount']['status'] == 'changes'
+    assert main(arguments) == 0
+    assert '&#8288;' not in capsys.readouterr().out
