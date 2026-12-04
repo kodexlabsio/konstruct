@@ -1937,6 +1937,51 @@ def test_a_right_join_whose_on_the_canonical_form_folds_a_filter_into_fails_once
     assert check(graph, marketing, history=False).passed
 
 
+RAW_TABLES = """create table raw.customers as select customer_id, region from src.customers;
+create table raw.orders as select customer_id, amount from src.orders;
+create table raw.payments as select customer_id, amount from src.payments;
+"""
+USING_AFTER_A_COMMA = """create table main.ltv as
+select o.customer_id, sum(p.amount) as total from raw.customers c, raw.orders o
+join raw.payments p using (customer_id) where c.region = 'north' group by o.customer_id
+"""
+
+
+def test_a_join_using_after_a_comma_the_canonical_form_compares_otherwise_fails_once_and_changes_nothing(
+    repositories: tuple[Path, Path],
+) -> None:
+    """Canonical form 9 compares the columns of a USING after a comma with the relation after the
+    comma, which a JOIN binds to first: a pin locked in form 8, which compared the first relation
+    of the FROM, reads differently only in how it is printed, so the check asks once for a re-lock
+    and reports no change to it."""
+    finance, marketing = repositories
+    # Applied before ltv.sql, which the build reads after, so that the columns are known.
+    (finance / 'base.sql').write_text(RAW_TABLES)
+    (finance / 'ltv.sql').write_text(USING_AFTER_A_COMMA)
+    graph = build(marketing)
+    lock(graph, marketing)
+    text = (marketing / FILE_NAME).read_text()
+    now = '"JOIN ON: src.orders.customer_id = src.payments.customer_id"'
+    assert now in text
+    form_eight = text.replace(now, now.replace('src.orders.', 'src.customers.'))
+    # Had the form stayed the same, the pin locked with the first relation compared would read as
+    # changed.
+    (marketing / FILE_NAME).write_text(form_eight)
+    same_form = check(graph, marketing, history=False)
+    assert [(c.column, c.reasons) for c in same_form.changes] == [
+        ('main.ltv.customer_id', ['conditions']),
+        ('main.ltv.total', ['conditions']),
+    ]
+    eight = CANONICAL.replace(f'konstruct-{CANONICAL_FORM}/', 'konstruct-8/')
+    assert eight != CANONICAL
+    (marketing / FILE_NAME).write_text(form_eight.replace(CANONICAL, eight))
+    result = check(graph, marketing, history=False)
+    assert result.changes == [] and result.relock == 2 and not result.passed
+    assert f'written with canonical form {eight}' in result.summary()
+    assert lock(graph, marketing, update=True).lockfile.canonical == CANONICAL
+    assert check(graph, marketing, history=False).passed
+
+
 SELF_JOINED = (
     'create table main.pairs as select {o}.id, sum({p}.amount) as total from raw.orders {o} '
     'join raw.orders {p} on {on} group by {o}.id'
