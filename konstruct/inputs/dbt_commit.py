@@ -214,8 +214,14 @@ def manifest_at(
             return enabled.snapshot(path, raw, name, snapshots.get(name))
         return enabled.model(path, raw, declared.get(name))
 
+    def configured(path: str, name: str) -> dict[str, Any]:
+        """Where a snapshot is written, as its YAML says, else dbt_project.yml, rendered."""
+        given = snapshots.get(name)
+        merged = {**enabled.settings('snapshots', path, name), **(given if isinstance(given, dict) else {})}
+        return {k: _rendered(merged[k], render, None) for k in _WRITTEN_TO if merged.get(k) is not None}
+
     _sources(sources, documents, own, like, render)
-    rewritten += _new_nodes(nodes, project, files, covered, own, like, built)
+    rewritten += _new_nodes(nodes, project, files, covered, own, like, built, configured)
     # A model's dependencies once the commit's sources and new nodes are in, so that it depends on a
     # source or a model the commit adds, and on no source the commit's YAML no longer declares.
     _latest_versions(nodes, documents, own)
@@ -406,23 +412,57 @@ _VAR_READ = re.compile(r'\bvar\(\s*([\'"])(.+?)\1')
 
 
 def _config_call(raw: str) -> dict[str, Any]:
-    """The literal arguments of a model's ``{{ config(...) }}``, read as Python syntax and never run."""
+    """The literal arguments of a model's ``{{ config(...) }}``, each read on its own, as a literal
+    and never run, so that one only Jinja reads (``'a' ~ var('b')``) leaves the others. ``true``,
+    ``false`` and ``none`` are Jinja's literals as their capitalised forms are."""
     found: dict[str, Any] = {}
     for text, _ in _config_calls(raw):
-        try:
-            call = ast.parse(text, mode='eval').body
-        except (SyntaxError, ValueError, RecursionError):
-            continue
-        if not isinstance(call, ast.Call):
-            continue
-        for keyword in call.keywords:
-            if keyword.arg is None:
+        for argument in _arguments(text[text.index('(') + 1 : text.rindex(')')]):
+            keyword = _KEYWORD.match(argument)
+            if keyword is None:
                 continue
             try:
-                found[keyword.arg] = ast.literal_eval(keyword.value)
+                found[keyword[1]] = _literal(keyword[2])
             except (ValueError, TypeError, SyntaxError, RecursionError):
                 continue
     return found
+
+
+_KEYWORD = re.compile(r'\s*([A-Za-z_]\w*)\s*=(?!=)(.*)', re.DOTALL)
+_JINJA_LITERALS = {'true': True, 'false': False, 'none': None, 'True': True, 'False': False, 'None': None}
+
+
+def _arguments(text: str) -> list[str]:
+    """The arguments of a call, split at each comma outside brackets and quotes."""
+    found, depth, start, quote, escaped = [], 0, 0, '', False
+    for at, char in enumerate(text):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == quote:
+                quote = ''
+        elif char in '\'"':
+            quote = char
+        elif char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+        elif char == ',' and depth == 0:
+            found.append(text[start:at])
+            start = at + 1
+    return [*found, text[start:]]
+
+
+class _JinjaLiterals(ast.NodeTransformer):
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        return ast.Constant(_JINJA_LITERALS[node.id]) if node.id in _JINJA_LITERALS else node
+
+
+def _literal(text: str) -> Any:
+    """A literal of Python or Jinja syntax, never run."""
+    return ast.literal_eval(_JinjaLiterals().visit(ast.parse(text.strip(), mode='eval')))
 
 
 def _config_enabled(raw: str) -> str | None:
@@ -696,11 +736,14 @@ def _new_nodes(
     own: str,
     like: dict[str, Any],
     built: Callable[[str, str, str, str], bool] = lambda kind, path, raw, name: True,
+    configured: Callable[[str, str], dict[str, Any]] = lambda path, name: {},
 ) -> list[str]:
     """A node for each model SQL file, seed CSV file and snapshot block of a snapshot SQL file the
     manifest has no node for, but the models and snapshots ``built`` (given the kind, the file's
-    path, the SQL and the name) says dbt disables, which dbt's manifest leaves out. Returns the
-    models and snapshots added, whose dependencies the caller gives them."""
+    path, the SQL and the name) says dbt disables, which dbt's manifest leaves out. A snapshot's
+    configuration is what ``configured`` (given its file's path and its name) says its YAML and
+    dbt_project.yml give it, under what its ``config()`` gives. Returns the models and snapshots
+    added, whose dependencies the caller gives them."""
     root = project.root.resolve()
     added: list[str] = []
     for kind, suffix in (('model', '.sql'), ('seed', '.csv'), ('snapshot', '.sql')):
@@ -740,18 +783,27 @@ def _new_nodes(
                     item['columns'] = _header(raw)
                     nodes[unique_id] = item
                     continue
-                config = {**item['config'], **_config_call(raw)}
                 if not built(kind, relative, raw, name):
                     continue
+                given = configured(relative, name) if kind == 'snapshot' else {}
+                config = {**item['config'], **given, **_config_call(raw)}
                 if kind == 'snapshot':
-                    # Before dbt 1.9 a snapshot names its schema and database as target_schema and
-                    # target_database.
-                    schema = config.get('target_schema') or config.get('schema')
+                    # A target_schema (before dbt 1.9) is the schema as written; a schema is put
+                    # after the target's own, as dbt's default generate_schema_name does.
+                    custom = config.get('schema')
+                    schema = config.get('target_schema') or (
+                        '_'.join(str(part) for part in (like.get('schema'), custom) if part)
+                        if custom
+                        else None
+                    )
                     database = config.get('target_database') or config.get('database')
+                    schema, database = (str(v) if v else None for v in (schema, database))
+                    alias = str(config.get('alias') or name)
                     item.update(
+                        alias=alias,
                         schema=schema or item['schema'],
                         database=database or item['database'],
-                        relation_name=_relation_name(like, name, schema, database),
+                        relation_name=_relation_name(like, alias, schema, database),
                     )
                 item.update(raw_code=raw, language='sql', config=config)
                 nodes[unique_id] = item
@@ -1406,5 +1458,8 @@ def compile_inputs(
             found[name] = path.read_text(encoding='utf-8', errors='replace')
     return found
 
+
+_WRITTEN_TO = ('target_schema', 'target_database', 'schema', 'database', 'alias')
+"""The settings that say where a snapshot is written."""
 
 _PACKAGE_FILES = ('dbt_project.yml', 'packages.yml', 'dependencies.yml', 'package-lock.yml')
