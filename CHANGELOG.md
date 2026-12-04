@@ -1,3 +1,21 @@
+## v0.13.45 (2026-12-04)
+
+### Fix
+
+- Name five of the unread models a number is computed past, then count the rest
+- Know a window named in a WINDOW clause as one that decides a number's rows
+- Collapse the numbers past a model unread after every number that changes
+- Say the window functions once for a condition that stands before two windows
+- Know a relation past a model unread by its name in full, not its last part
+- List the numbers past a model unread by model, after the declared numbers
+- Find the window that decides a number's rows by the place its own condition lists
+- Take a grouping by a key collated before it as one row per key under the collation
+- Compare where a filter stands only against a window or limit that decides the number
+- Compare no formula composed only part way past a model unread at one side
+- Read a join on a key a model upstream collates as one that can repeat rows
+- Compare where a filter stands against a window or a limit that decides the number
+- Name each number set aside for a model unread at one side, and say its new formula
+
 ## v0.13.44 (2026-12-04)
 
 ### Fix
