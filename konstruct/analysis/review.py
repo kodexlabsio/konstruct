@@ -1829,7 +1829,7 @@ def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[
         node = graph.nodes.get(str(relation.node_id)) if relation.node_id else None
         now = [str(c) for c in node.attrs.get('conditions') or []] if node is not None else list(kept)
         was = [c for c in now if c not in relation.conditions_added] + list(relation.conditions_removed)
-        steps = _deciding({'rows': was}, {'rows': now})
+        steps = _deciding({'rows': was}, {'rows': now}, dialect)
         old = _condition_keys(relation.conditions_removed, renumbered, steps)
         new = _condition_keys(kept, renumbered, steps)
         removed, added = _renamed(
@@ -2116,7 +2116,7 @@ def _meaning(
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
     renumbered = _renumbered(was.get('rows'), now.get('rows'))
-    steps = _deciding(was, now)
+    steps = _deciding(was, now, dialect)
     old_rows = _condition_keys(was.get('rows'), renumbered, steps)
     new_rows = _condition_keys(now.get('rows'), renumbered, steps)
     removed, added = [r for r in old_rows if r not in new_rows], [r for r in new_rows if r not in old_rows]
@@ -2228,7 +2228,7 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
         return set(was.get('columns') or []) <= set(now.get('columns') or [])
     if fact == 'rows':
         renumbered = _renumbered(was.get('rows'), now.get('rows'))
-        steps = _deciding(was, now)
+        steps = _deciding(was, now, dialect)
         old, new = (
             _condition_keys(was.get('rows'), renumbered, steps),
             _condition_keys(now.get('rows'), renumbered, steps),
@@ -3165,13 +3165,29 @@ class _Deciding(NamedTuple):
     """Of the limits: a LIMIT's or an OFFSET's, by the steps its own label lists."""
 
 
-def _read_steps(facts: Mapping[str, Any]) -> _Deciding:
+_OVER = re.compile(r'\bOVER\b', re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=4096)
+def _reads_window(sql: str, dialect: str | None) -> bool:
+    """Whether ``sql``, a formula or the body of a condition, calls a window function, over a
+    window written in place or one a WINDOW clause names (``OVER w``, with no parenthesis). SQL
+    that cannot be read may, when it says ``OVER``, which every window function does."""
+    from sqlglot import exp
+
+    if not _OVER.search(sql):
+        return False
+    tree = _parsed(_plain(sql), dialect)
+    return tree is None or tree.find(exp.Window) is not None
+
+
+def _read_steps(facts: Mapping[str, Any], dialect: str | None) -> _Deciding:
     """Where the windows and limits that decide the number of ``facts`` (its ``rows`` and
     ``formula``) stand (:class:`_Deciding`). A window that only computes a column the number does
     not read decides nothing."""
     windows: set[int] | None = set()
     limits: set[int] = set()
-    if 'OVER (' in str(facts.get('formula') or '').upper():
+    if _reads_window(str(facts.get('formula') or ''), dialect):
         windows = None
     for row in dict.fromkeys(str(r) for r in facts.get('rows') or []):
         clause, _, after = row.partition(': ')[0].partition(' BEFORE ')
@@ -3181,31 +3197,31 @@ def _read_steps(facts: Mapping[str, Any]) -> _Deciding:
         elif clause == 'QUALIFY':
             if windows is not None:
                 windows.add(place)
-        elif 'OVER (' in row.upper():
+        elif _reads_window(row.partition(': ')[2], dialect):
             windows = None
     return _Deciding(None if windows is None else frozenset(windows), frozenset(limits))
 
 
-def _deciding(was: Mapping[str, Any], now: Mapping[str, Any]) -> _Deciding:
+def _deciding(was: Mapping[str, Any], now: Mapping[str, Any], dialect: str | None) -> _Deciding:
     """Where the windows and limits that decide the number stand at either side
     (:func:`_read_steps`): where a condition stands against those is compared, and against any
     others is not."""
-    before, after = _read_steps(was), _read_steps(now)
-    if not (_windowed(was) and _windowed(now)):
+    before, after = _read_steps(was, dialect), _read_steps(now, dialect)
+    if not (_windowed(was, dialect) and _windowed(now, dialect)):
         # A window added to the query keeps the rows the filters before it keep.
         return _Deciding(frozenset(), before.limits | after.limits)
     windows = None if before.windows is None or after.windows is None else before.windows | after.windows
     return _Deciding(windows, before.limits | after.limits)
 
 
-def _windowed(facts: Mapping[str, Any]) -> bool:
+def _windowed(facts: Mapping[str, Any], dialect: str | None) -> bool:
     """Whether the way of the number of ``facts`` has a window: a condition stands against one,
-    or reads one, or its formula does."""
+    or reads one, or its formula does (:func:`_reads_window`)."""
     rows = [str(r) for r in facts.get('rows') or []]
-    return 'OVER (' in str(facts.get('formula') or '').upper() or any(
+    return _reads_window(str(facts.get('formula') or ''), dialect) or any(
         'WINDOW' in row.partition(': ')[0].partition(' BEFORE ')[2].split(', ')
         or row.startswith('QUALIFY')
-        or 'OVER (' in row.upper()
+        or _reads_window(row.partition(': ')[2], dialect)
         for row in rows
     )
 
