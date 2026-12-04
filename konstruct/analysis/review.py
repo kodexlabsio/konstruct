@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.release_notes import Change
     from konstruct.analysis.verify import Engine
     from konstruct.core.sql import StatementLineage
+    from konstruct.inputs.dbt import DbtProject
     from konstruct.inputs.packages import Package
     from konstruct.semantics.ontology import Ontology
     from konstruct.semantics.world_facts import WorldChange
@@ -1528,31 +1529,35 @@ def _listed(diff: Diff) -> str:
 # Building the review
 
 
-def _unread_files(root: Path, changed: Diff) -> list[dict[str, Any]]:
+def _unread_files(
+    root: Path, changed: Diff, graph: Graph, base: str, head: str | None
+) -> list[dict[str, Any]]:
     """The changed SQL files in the model or snapshot paths of a dbt project, or of a package
-    installed in it, that no model or snapshot was read from at either side, as the models the
-    change alters that could not be read are: a change Konstruct did not read is no all clear."""
+    installed in it, that no model or snapshot was read from, as the models the change alters that
+    could not be read are: a change Konstruct did not read is no all clear. A file of the project is
+    named for each side, of the commits ``base`` and ``head`` (None for the working tree), where it
+    is and dbt does not disable it there; one dbt disables at both is no model to read."""
     from konstruct.analysis.diff import run_git
     from konstruct.inputs import dbt
 
     here = root.resolve()
-    bases: list[tuple[Path, str]] = []
+    bases: list[tuple[Path, str, DbtProject | None]] = []
     for project in dbt.find_projects(root):
         bases += [
-            (b.resolve(), _NOT_READ) for kind in ('model', 'snapshot') for b in project.paths.get(kind, [])
+            (b.resolve(), _NOT_READ, project) for k in ('model', 'snapshot') for b in project.paths.get(k, [])
         ]
         installed = project.root / 'dbt_packages'
         for folder in sorted(installed.iterdir()) if installed.is_dir() else []:
             package = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
             if package is not None:
                 bases += [
-                    (b.resolve(), _PACKAGE_NOT_READ)
-                    for kind in ('model', 'snapshot')
-                    for b in package.paths.get(kind, [])
+                    (b.resolve(), _PACKAGE_NOT_READ, None)
+                    for k in ('model', 'snapshot')
+                    for b in package.paths.get(k, [])
                 ]
     read = {str(r.path) for r in changed.relations}
     top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
-    found = []
+    candidates = []
     for path, status in sorted(changed.files.items()):
         try:
             relative = (top / path).relative_to(here).as_posix()
@@ -1560,18 +1565,69 @@ def _unread_files(root: Path, changed: Diff) -> list[dict[str, Any]]:
             continue
         if status == 'D' or not relative.endswith('.sql') or relative in read:
             continue
-        reason = next((why for base, why in bases if (here / relative).is_relative_to(base)), None)
-        if reason is not None:
+        where = next(
+            ((why, project) for b, why, project in bases if (here / relative).is_relative_to(b)), None
+        )
+        if where is not None:
+            candidates.append((relative, status, *where))
+    disabled: set[tuple[str, str]] = set()
+    for project in {id(p): p for _, _, _, p in candidates if p is not None}.values():
+        own = [
+            (here / r).relative_to(project.root.resolve()).as_posix()
+            for r, _, _, p in candidates
+            if p is project
+        ]
+        at = project.root.resolve().relative_to(here)
+        for side, ref in (('base', base), ('head', head)):
+            for path in _disabled_at(project, top, ref, own, graph):
+                disabled.add((side, (at / path).as_posix()))
+    found = []
+    for relative, status, reason, _ in candidates:
+        sides = [
+            side
+            for side in ('base', 'head')
+            if not (side == 'base' and status == 'A') and (side, relative) not in disabled
+        ]
+        if sides:
             found.append(
                 {
                     'path': relative,
                     'relation': Path(relative).stem,
-                    'side': 'head' if status == 'A' else 'base and head',
+                    'side': ' and '.join(sides),
                     'reason': reason,
                     'new': status == 'A',
                 }
             )
     return found
+
+
+def _disabled_at(project: DbtProject, top: Path, ref: str | None, paths: list[str], graph: Graph) -> set[str]:
+    """The files among ``paths`` (from the project's root) that hold only models or snapshots dbt
+    disables at the commit ``ref``, or in the working tree with None, read as the build reads them:
+    for the target and with the vars it was given."""
+    import shutil
+    import tempfile
+
+    from konstruct.analysis.diff import _configured
+    from konstruct.engine import snapshot
+    from konstruct.inputs import dbt
+    from konstruct.inputs.dbt_commit import disabled
+
+    found = _configured(project.root)
+    target = found.dbt_target if found is not None else None
+    given = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
+    if ref is None:
+        return disabled(project, paths, target=dbt.target_name(project, target), vars=given)
+    tree = Path(tempfile.mkdtemp(prefix='konstruct-review-'))
+    try:
+        prefix = project.root.resolve().relative_to(top)
+        snapshot.write_tree(top, ref, prefix, tree / 'commit')
+        there = dbt.read_project(tree / 'commit' / prefix)
+        if there is None:
+            return set()
+        return disabled(there, paths, target=dbt.target_name(there, target), vars=given)
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
 
 
 _NOT_READ = 'no model or snapshot was read from it'
@@ -1631,7 +1687,9 @@ def review(
         for r in changed.relations
         if r.unread
     ]
-    unreadable += _unread_files(root, changed)
+    base_commit = resolve_ref(root, base_ref)
+    head_commit = resolve_ref(root, head) if head else None
+    unreadable += _unread_files(root, changed, graph, base_commit, head_commit)
     result = Review(
         base=changed.base,
         head=changed.shown_head,
@@ -1641,8 +1699,8 @@ def review(
         unread=unread,
         unreadable=unreadable,
         notes=notes,
-        base_commit=resolve_ref(root, base_ref),
-        head_commit=resolve_ref(root, head) if head else None,
+        base_commit=base_commit,
+        head_commit=head_commit,
         diff=changed,
     )
     has_seeds = any(n.kind == 'seed' and 'dbt' in n.origins for n in graph.relations())

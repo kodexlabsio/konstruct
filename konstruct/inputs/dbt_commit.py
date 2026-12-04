@@ -195,18 +195,7 @@ def manifest_at(
     render = _template_renderer(
         project, keep, target, fetched, vars, (manifest.get('metadata') or {}).get('adapter_type')
     )
-    declared = {
-        str(entry['name']): entry.get('config')
-        for _, data in documents
-        for entry in data.get('models') or []
-        if isinstance(entry, dict) and entry.get('name')
-    }
-    snapshots = {
-        str(entry['name']): entry.get('config')
-        for _, data in documents
-        for entry in data.get('snapshots') or []
-        if isinstance(entry, dict) and entry.get('name')
-    }
+    declared, snapshots = _declared(documents, 'models'), _declared(documents, 'snapshots')
     enabled = _Enabled.of(project, own, render, vars, fetched)
 
     def built(kind: str, path: str, raw: str, name: str) -> bool:
@@ -676,6 +665,54 @@ def _default(project: dbt.DbtProject, own: str) -> dict[str, Any]:
 
 FILES_ONLY = 'files only'
 """What the manifest made from a project's files alone (:func:`files_manifest`) says made it."""
+
+
+def disabled(
+    project: dbt.DbtProject,
+    paths: Collection[str],
+    keep: Callable[[Iterable[Path]], list[Path]] = list,
+    *,
+    target: str = dbt.DEFAULT_TARGET,
+    fetched: Sequence[Package] | None = None,
+    vars: Mapping[str, Any] | None = None,
+) -> set[str]:
+    """The files among ``paths`` (from the project's root) that hold only what dbt disables: a
+    model file of the model paths whose model it disables, or a file of the snapshot paths each of
+    whose snapshots it disables, as a manifest made from the project's files leaves them out."""
+    files = project_files(project, keep)
+    documents = _documents(project, files)
+    render = _template_renderer(project, keep, target, fetched, vars)
+    enabled = _Enabled.of(project, project.name, render, vars, fetched)
+    models, snapshots = _declared(documents, 'models'), _declared(documents, 'snapshots')
+    root = project.root.resolve()
+
+    def under(path: str, kind: str) -> bool:
+        return any((root / path).is_relative_to(b.resolve()) for b in project.paths.get(kind, []))
+
+    found = set()
+    for path in paths:
+        text = files.get(path)
+        if text is None:
+            continue
+        if under(path, 'snapshot'):
+            blocks = _snapshots(text)
+            if blocks and not any(
+                enabled.snapshot(path, body, name, snapshots.get(name)) for name, body in blocks
+            ):
+                found.add(path)
+        elif under(path, 'model') and not enabled.model(path, text, models.get(Path(path).stem)):
+            found.add(path)
+    return found
+
+
+def _declared(documents: list[tuple[str, dict[str, Any]]], section: str) -> dict[str, Any]:
+    """The ``config`` of each entry of a section of the YAML (``models`` or ``snapshots``), by name."""
+    return {
+        str(entry['name']): entry.get('config')
+        for _, data in documents
+        for entry in data.get(section) or []
+        if isinstance(entry, dict) and entry.get('name')
+    }
 
 
 def files_manifest(
