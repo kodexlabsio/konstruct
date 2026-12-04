@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import re
 import shutil
 from collections.abc import Mapping
@@ -1368,6 +1369,25 @@ def test_a_changed_file_whose_name_git_quotes_is_reviewed(tmp_path: Path) -> Non
     result = project.review('main', head='HEAD')
     assert result.diff is not None and [r.path for r in result.diff.relations] == ['models/café.sql']
     assert not result.quiet
+
+
+def test_a_changed_file_whose_name_is_not_utf8_is_left_out(tmp_path: Path) -> None:
+    """A changed or untracked file named with bytes that are not UTF-8 is not one Konstruct can
+    name: it is left out, as a commit's files are, and the rest of the change is still compared."""
+    from konstruct.analysis.diff import changed_files
+
+    change = {'models/orders.sql': READABLE.replace('group by', "where status = 'paid' group by")}
+    project = _shop(
+        tmp_path / 'shop', {'seeds/raw_orders.csv': ORDERS, 'models/orders.sql': READABLE}, change
+    )
+    # A name of bytes, as a file system that is not UTF-8 may hold.
+    (project.root / os.fsdecode(b'caf\xe9.txt')).write_text('committed\n')
+    git(project.root, 'add', '-A')
+    commit(project.root, 'Add a note', 'Sam', '2026-02-02T10:00:00+00:00')
+    (project.root / os.fsdecode(b'th\xe9.txt')).write_text('untracked\n')
+    assert changed_files(project.root, 'main', None) == {'models/orders.sql': 'M'}
+    result = project.review('main')
+    assert result.diff is not None and [r.path for r in result.diff.relations] == ['models/orders.sql']
 
 
 DEV_ONLY = (

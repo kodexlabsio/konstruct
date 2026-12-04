@@ -61,6 +61,23 @@ def run_git(root: Path, *args: str, check: bool = True) -> str:
     return result.stdout
 
 
+def _fields(root: Path, *args: str) -> list[str | None]:
+    """The NUL-ended fields ``git`` run in ``root`` prints (``-z``), read as bytes: a field that is
+    not UTF-8, the name of a file Konstruct cannot name, is None, so the caller leaves it out as
+    a commit's files are (``snapshot.write_tree``). A failure raises :class:`DiffError`."""
+    result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, check=False)
+    if result.returncode != 0:
+        said = (result.stderr or result.stdout).decode(errors='replace').strip()
+        raise DiffError(f'git {" ".join(args)} failed: {said}')
+    fields: list[str | None] = []
+    for raw in result.stdout.split(b'\0'):
+        try:
+            fields.append(raw.decode('utf-8'))
+        except UnicodeDecodeError:
+            fields.append(None)
+    return fields
+
+
 DATE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$')
 
 
@@ -128,18 +145,18 @@ def default_base(root: Path) -> str:
 def changed_files(root: Path, base: str, head: str | None) -> dict[str, str]:
     """Paths (relative to the repository) mapped to A, M, D or R, between base and head or the
     working tree including untracked files. Each path is as written, never quoted the way git
-    quotes one with a byte outside ASCII or a tab in it."""
+    quotes one with a byte outside ASCII or a tab in it; a path that is not UTF-8 is left out."""
     # -z: fields end with NUL and no path is quoted, whatever core.quotePath says.
     args = ['diff', '--name-status', '-z', '--no-renames', check_ref(base)] + (
         [check_ref(head)] if head else []
     )
-    fields = run_git(root, *args).split('\0')
+    fields = _fields(root, *args)
     changes: dict[str, str] = {}
     for status, path in zip(fields[::2], fields[1::2], strict=False):
-        if path:
+        if status and path:
             changes[path] = status[:1]
     if head is None:
-        for path in run_git(root, 'ls-files', '-z', '--others', '--exclude-standard').split('\0'):
+        for path in _fields(root, 'ls-files', '-z', '--others', '--exclude-standard'):
             if path:
                 changes.setdefault(path, 'A')
     return changes
