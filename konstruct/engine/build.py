@@ -1024,8 +1024,8 @@ class Builder:
         then the first project's profile's when nothing else named one. An adapter type, the
         manifest's or the profile's, whose dialect Konstruct does not read is warned of once for
         each project. Each model whose dialect is not the build's then records its own
-        (:func:`konstruct.inputs.dialect.dialect_of`), so an analysis reads its SQL as the build
-        did."""
+        (:func:`konstruct.inputs.dialect.dialect_of`), which ``diff`` and ``review`` read each
+        changed model's SQL in."""
         from konstruct.core.sql import dialect_for
 
         build = self.dialect
