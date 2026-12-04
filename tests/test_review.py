@@ -1664,6 +1664,37 @@ READABLE = (
     'select\n    customer_id,\n    sum(amount) as lifetime_value,\n    count(id) as number_of_orders\n'
     "from {{ ref('raw_orders') }}\ngroup by customer_id\n"
 )
+PAID_ONLY = READABLE.replace('group by', "where status = 'paid' group by")
+
+
+@pytest.mark.parametrize(
+    ('change', 'changed'),
+    [
+        # A model moved to another folder and edited is read at both sides, and its numbers change.
+        (
+            {'models/customers.sql': None, 'models/marts/customers.sql': PAID_ONLY},
+            ['lifetime value by customer (customers)', 'number of orders by customer (customers)'],
+        ),
+        ({'models/customers.sql': None, 'models/marts/customers.sql': READABLE}, []),
+        ({'models/top.sql': None, 'models/best.sql': 'select 3 as n\n'}, []),
+        ({'models/top.sql': None}, []),
+    ],
+)
+def test_a_model_of_the_project_moved_renamed_or_deleted_is_not_named_as_not_read(
+    tmp_path: Path, change: dict[str, str | None], changed: list[str]
+) -> None:
+    """A model of the project the change moves, renames or deletes was read at the base, as the
+    rest of the project was: its old file is no file nothing was read from, and the numbers of the
+    model are compared."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/top.sql': 'select 3 as n\n',
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert result.unreadable == []
+    assert sorted({c.name for c in result.changes}) == changed, [c.plain for c in result.changes]
+    assert result.quiet is (changed == [])
 
 
 def test_a_changed_model_that_cannot_be_read_is_named_first_and_loses_no_columns(tmp_path: Path) -> None:
