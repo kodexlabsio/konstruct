@@ -979,20 +979,16 @@ def test_a_dispatch_to_a_shim_names_no_adapter(tmp_path: Path) -> None:
     assert meta(built(root)) == (None, 'default', [])
 
 
-def test_several_adapters_name_none_unless_one_has_a_profile(tmp_path: Path) -> None:
+def test_several_adapters_name_none_and_a_profile_does_not_choose(tmp_path: Path) -> None:
+    """Requirements that name adapters of several dialects name none: a profiles file, usually a CI
+    test's, does not choose among them."""
     root = unprofiled(tmp_path / 'repo')
     (root / 'requirements.txt').write_text('dbt-bigquery\ndbt-duckdb\n')
     graph = built(root)
     assert meta(graph) == (None, 'default', ['bigquery', 'duckdb'])
     assert not read_as_string(graph, node(graph, 'model', 'checks'))
-    # A profiles file that names one of them chooses it.
     (root / 'ci').mkdir()
     (root / 'ci' / 'profiles.yml').write_text('transit:\n  outputs:\n    ci: {type: bigquery}\n')
-    assert meta(built(root)) == ('bigquery', 'repository', ['requirements.txt', 'ci/profiles.yml'])
-    # And one that names both chooses neither.
-    (root / 'ci' / 'profiles.yml').write_text(
-        'transit:\n  outputs:\n    ci: {type: bigquery}\n    local: {type: duckdb}\n'
-    )
     assert meta(built(root)) == (None, 'default', ['bigquery', 'duckdb'])
 
 
@@ -1275,22 +1271,74 @@ def test_a_comment_or_a_description_names_no_adapter(tmp_path: Path, path: str, 
     assert meta(built(root)) == (None, 'default', [])
 
 
-def test_the_requirements_name_the_adapter_and_a_profile_only_breaks_a_tie(tmp_path: Path) -> None:
-    """The requirements name the adapter the project is installed with; a profiles file, such as
-    the Postgres target a CI test runs on, only chooses among adapters of different dialects the
-    requirements name, and with no requirements one profiles adapter is chosen."""
+def test_the_main_requirements_outrank_the_development_ones_and_the_profiles(tmp_path: Path) -> None:
+    """The requirements the project is installed with name its adapter, over those it is developed
+    and tested with (``requirements-dev.txt``, a workflow's install) and over a profiles file, such
+    as the DuckDB target a CI test runs on; the development requirements choose only where the main
+    ones name none and they name one dialect, and the profiles files only where no requirement
+    names an adapter."""
     root = unprofiled(tmp_path / 'repo')
     (root / 'ci').mkdir()
-    (root / 'ci' / 'profiles.yml').write_text('transit:\n  outputs:\n    test: {type: postgres}\n')
-    assert meta(built(root)) == ('postgres', 'repository', ['ci/profiles.yml'])
-    (root / 'requirements.txt').write_text('dbt-snowflake==1.9\n')
-    assert meta(built(root)) == ('snowflake', 'repository', ['requirements.txt'])
-    (root / 'requirements-ci.txt').write_text('dbt-postgres\n')
-    assert meta(built(root)) == ('postgres', 'repository', ['requirements-ci.txt', 'ci/profiles.yml'])
-    (root / 'requirements-ci.txt').unlink()
-    (root / 'sample_profiles.yml').write_text('transit:\n  outputs:\n    dev: {type: duckdb}\n')
+    (root / 'ci' / 'profiles.yml').write_text('transit:\n  outputs:\n    test: {type: duckdb}\n')
+    assert meta(built(root)) == ('duckdb', 'repository', ['ci/profiles.yml'])
+    (root / 'requirements-dev.txt').write_text('dbt-duckdb\n')
+    assert meta(built(root)) == ('duckdb', 'repository', ['requirements-dev.txt', 'ci/profiles.yml'])
+    (root / 'requirements.txt').write_text('dbt-snowflake==1.8\n')
+    graph = built(root)
+    assert meta(graph) == ('snowflake', 'repository', ['requirements.txt'])
+    assert describe(*meta(graph)) == 'snowflake (from requirements.txt)'
+    # Development requirements of several dialects name none, and a profile does not choose.
     (root / 'requirements.txt').unlink()
+    (root / 'requirements-test.txt').write_text('dbt-postgres\n')
     assert meta(built(root)) == (None, 'default', ['duckdb', 'postgres'])
+    # Nor do main requirements of several dialects, whatever the others name.
+    (root / 'requirements.txt').write_text('dbt-snowflake\ndbt-bigquery\n')
+    assert meta(built(root)) == (None, 'default', ['bigquery', 'snowflake'])
+    # Without requirements, profiles files of several dialects name none.
+    for name in ('requirements.txt', 'requirements-dev.txt', 'requirements-test.txt'):
+        (root / name).unlink()
+    (root / 'sample_profiles.yml').write_text('transit:\n  outputs:\n    dev: {type: postgres}\n')
+    assert meta(built(root)) == (None, 'default', ['duckdb', 'postgres'])
+
+
+@pytest.mark.parametrize(
+    ('path', 'text'),
+    [
+        ('requirements.txt', 'dbt-snowflake\n'),
+        ('requirements.in', 'dbt-snowflake\n'),
+        (
+            'pyproject.toml',
+            '[project]\nname = "x"\ndependencies = ["dbt-snowflake"]\n'
+            '[project.optional-dependencies]\ntest = ["dbt-duckdb"]\n[dependency-groups]\ndev = ["dbt-postgres"]\n'
+            '[tool.uv]\ndev-dependencies = ["dbt-trino"]\n',
+        ),
+        (
+            'pyproject.toml',
+            '[tool.poetry.dependencies]\ndbt-snowflake = "^1.8"\n[tool.poetry.dev-dependencies]\n'
+            'dbt-duckdb = "*"\n[tool.poetry.group.test.dependencies]\ndbt-postgres = "*"\n',
+        ),
+        (
+            'setup.cfg',
+            '[options]\ninstall_requires =\n    dbt-snowflake\n[options.extras_require]\ntest =\n    dbt-duckdb\n',
+        ),
+        ('Pipfile', '[packages]\ndbt-snowflake = "*"\n[dev-packages]\ndbt-duckdb = "*"\n'),
+        ('environment.yml', 'dependencies:\n  - pip:\n      - dbt-snowflake\n'),
+    ],
+)
+def test_each_kind_of_main_requirement_outranks_the_development_ones(
+    tmp_path: Path, path: str, text: str
+) -> None:
+    """A Python project's main dependencies name its adapter over its optional dependencies, its
+    dependency groups, Poetry's and uv's development dependencies, ``extras_require``, a
+    ``Pipfile``'s ``[dev-packages]``, the ``requirements-{dev,test,ci,local}`` files and the
+    packages a workflow installs."""
+    root = unprofiled(tmp_path / 'repo')
+    (root / path).write_text(text)
+    (root / 'requirements-ci.txt').write_text('dbt-duckdb\n')
+    (root / 'requirements_local.txt').write_text('dbt-duckdb\n')
+    (root / '.github' / 'workflows').mkdir(parents=True)
+    (root / '.github' / 'workflows' / 'ci.yml').write_text('steps:\n  - run: pip install dbt-duckdb\n')
+    assert meta(built(root)) == ('snowflake', 'repository', [path])
 
 
 @pytest.mark.parametrize(
@@ -1363,8 +1411,9 @@ def test_the_files_named_as_evidence_are_shown_as_plain_text(
 
 
 def _monorepo(root: Path) -> Path:
-    """A git repository whose requirements name BigQuery, with a project whose profile names
-    Snowflake and one with no profile, in two commits."""
+    """A git repository whose requirements name BigQuery, and its development requirements
+    Snowflake, with a project whose profile names Snowflake and one with no profile, in two
+    commits."""
     from tests.test_history import commit, git
 
     transit(root / 'shop_a', QUOTED, name='shop_a')
@@ -1372,7 +1421,8 @@ def _monorepo(root: Path) -> Path:
         'shop_a:\n  target: dev\n  outputs:\n    dev: {type: snowflake}\n'
     )
     transit(root / 'shop_b', QUOTED, name='shop_b')
-    (root / 'requirements.txt').write_text('dbt-bigquery\ndbt-snowflake\n')
+    (root / 'requirements.txt').write_text('dbt-bigquery\n')
+    (root / 'requirements-dev.txt').write_text('dbt-snowflake\n')
     (root / 'ci').mkdir()
     (root / 'ci' / 'profiles.yml').write_text('shop_b:\n  outputs:\n    ci: {type: bigquery}\n')
     (root / '.gitignore').write_text('konstruct-out/\n')
@@ -1393,9 +1443,9 @@ def test_the_build_records_what_the_repositorys_files_name(tmp_path: Path) -> No
     assert meta(graph) == ('snowflake', 'profile', ['shop_a'])
     assert graph.nodes[node(graph, 'model', 'checks')].attrs.get('dialect') in ('bigquery', None)
     assert graph.meta['dialect_inferred'] == [
-        {'adapter': 'bigquery', 'file': 'requirements.txt', 'profiles': False},
-        {'adapter': 'snowflake', 'file': 'requirements.txt', 'profiles': False},
-        {'adapter': 'bigquery', 'file': 'ci/profiles.yml', 'profiles': True},
+        {'adapter': 'snowflake', 'file': 'requirements-dev.txt', 'role': 'dev'},
+        {'adapter': 'bigquery', 'file': 'requirements.txt', 'role': 'main'},
+        {'adapter': 'bigquery', 'file': 'ci/profiles.yml', 'role': 'profiles'},
     ]
     found = inferred_of(graph.meta)
     assert found.adapter == 'bigquery'
