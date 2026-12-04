@@ -59,6 +59,8 @@ PASSED_ON = 'konstruct_passed_on'
 _WRITTEN = 'konstruct_written'
 # Marks a join written with USING, which qualify writes as an ON.
 _USING = 'konstruct_using'
+# Marks a query that selects a bare star, which qualify expands into the columns it selects.
+_STARRED = 'konstruct_starred'
 PARTIAL_COLUMNS = (STAR_UNKNOWN, LINEAGE_FAILED)
 """How the errors of a statement whose columns may not be all its relation has begin."""
 UNRESOLVED = '?'
@@ -953,6 +955,9 @@ def _column_lineage(
     for join in query.find_all(exp.Join):
         if join.args.get('using'):
             join.meta[_USING] = True
+    for select in query.find_all(exp.Select):
+        if any(isinstance(item, exp.Star) for item in select.expressions):
+            select.meta[_STARRED] = True
     try:
         qualified = qualify(query, **qualify_kwargs)
     except TypeError as error:
@@ -2396,9 +2401,13 @@ def _using_after_commas(scope: Scope, schema: MappingSchema) -> None:
     JOIN binds tighter than a comma (:func:`_join_groups`): ``a, c JOIN b USING (id)`` is
     ``c.id = b.id``. qualify writes a USING as an ON that compares the first relation of the whole
     FROM that has the column, ``a.id = b.id``. A column an earlier USING since the comma joined is
-    the COALESCE of the relations it joined, as qualify writes it."""
+    the COALESCE of the relations it joined, as qualify writes it, and so is the column the query
+    names unqualified, which the USING merges: ``id`` is ``COALESCE(c.id, b.id)``, where qualify
+    wrote ``COALESCE(a.id, b.id)``. A column of a bare star keeps qualify's expansion."""
     resolver: Resolver | None = None
-    for start, joins in _join_groups(scope.expression)[1:]:
+    first: set[str] = set()
+    merged: dict[str, list[list[str]]] = {}
+    for at, (start, joins) in enumerate(_join_groups(scope.expression)):
         before = [str(start.this.alias_or_name)]
         joined: dict[str, list[str]] = {}
         for join in joins:
@@ -2410,6 +2419,9 @@ def _using_after_commas(scope: Scope, schema: MappingSchema) -> None:
                     column = equal.expression
                     if not isinstance(equal, exp.EQ) or not isinstance(column, exp.Column):
                         continue
+                    if at == 0:
+                        first.add(column.name)
+                        continue
                     tables = joined.get(column.name) or [
                         next((t for t in before if column.name in resolver.get_source_columns(t)), before[-1])
                     ]
@@ -2419,6 +2431,27 @@ def _using_after_commas(scope: Scope, schema: MappingSchema) -> None:
                         joined[column.name] = [*tables, name]
                 scope.clear_cache()
             before.append(name)
+        for column_name, tables in joined.items():
+            merged.setdefault(column_name, []).append(tables)
+    select = scope.expression
+    # A name a USING merges in two places is ambiguous, and qualify's reading of it stays.
+    names = {n: groups[0] for n, groups in merged.items() if len(groups) == 1 and n not in first}
+    if not names:
+        return
+    starred = (
+        {id(n) for item in select.expressions for n in item.walk()} if select.meta.get(_STARRED) else set()
+    )
+    for coalesce in list(select.find_all(exp.Coalesce)):
+        args = [coalesce.this, *coalesce.expressions]
+        name = args[0].name if isinstance(args[0], exp.Column) else ''
+        if (
+            name in names
+            and all(isinstance(a, exp.Column) and a.name == name and not a.meta.get(_WRITTEN) for a in args)
+            and coalesce.find_ancestor(exp.Select, exp.Join) is select
+            and id(coalesce) not in starred
+        ):
+            coalesce.replace(exp.func('coalesce', *(exp.column(name, table=t) for t in names[name])))
+            scope.clear_cache()
 
 
 def _first_relation(start: exp.Expr, joins: list[exp.Join]) -> str:

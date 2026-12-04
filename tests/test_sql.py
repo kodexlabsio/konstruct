@@ -2852,6 +2852,29 @@ def test_a_join_using_after_a_comma_compares_the_relation_after_the_comma(join: 
         ), dialect
 
 
+@pytest.mark.parametrize('join', ['join', 'left join', 'right join'])
+def test_a_column_a_using_after_a_comma_merges_is_that_of_the_relations_after_the_comma(join: str) -> None:
+    """``id`` unqualified in ``FROM a, c JOIN b USING (id)`` is the column the USING merges, the
+    COALESCE of ``c.id`` and ``b.id``, as DuckDB returns it; it read as ``COALESCE(a.id, b.id)``.
+    A star of such a query keeps sqlglot's columns."""
+    using = f'select id, a.x from a, c {join} b using (id) where id > 1 order by id'
+    written = (
+        f'select coalesce(c.id, b.id) as id, a.x from a, c {join} b on c.id = b.id '
+        'where coalesce(c.id, b.id) > 1 order by coalesce(c.id, b.id)'
+    )
+    connection = duckdb.connect()
+    connection.execute(USING_ROWS)
+    assert connection.execute(using).fetchall() == connection.execute(written).fetchall()
+    found, expected = (one(sql, schema=USING_TABLES) for sql in (using, written))
+    assert (found.columns, found.expressions, found.conditions, found.row_conditions) == (
+        expected.columns,
+        expected.expressions,
+        expected.conditions,
+        expected.row_conditions,
+    )
+    assert {s.relation for s in found.columns['id']} == {'db.main.c', 'db.main.b'}
+
+
 def test_guessing_the_relation_of_a_column_in_a_subquery_is_reported() -> None:
     sql = "select o.id from orders o where exists (select 1 from payments where order_id = o.id and status = 'x')"
     warning = (
