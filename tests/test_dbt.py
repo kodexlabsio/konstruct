@@ -1358,6 +1358,33 @@ def test_a_source_reads_the_vars_given(tmp_path: Path) -> None:
     assert given['sources']['source.shop.app.orders']['schema'] == 'raw_us'
 
 
+@pytest.mark.parametrize(
+    ('declared', 'unique_id'),
+    [
+        ('not_null', 'test.fp.not_null_m_id.f85dad0930'),
+        ("{not_null: {error_if: '>5'}}", 'test.fp.not_null_m_id.e93a932ded'),
+        ("{not_null: {arguments: {where: 'id > 0', enabled: true}}}", 'test.fp.not_null_m_id.4be67441ba'),
+        ('{not_null: {severity: warn, tags: [x], meta: {k: v}}}', 'test.fp.not_null_m_id.c37e0784e3'),
+    ],
+)
+def test_a_test_read_from_files_keeps_its_id(tmp_path: Path, declared: str, unique_id: str) -> None:
+    """A test's id in the manifest made from a project's files hashes what is written beside its
+    name as Konstruct read it before it read every config dbt allows there as config, so the ids
+    in a graph do not change. dbt's own id hashes otherwise (``test.fp.not_null_m_id.41ed50364b``
+    for each of these, by dbt 1.12), and neither form is dbt's."""
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: fp\nprofile: fp\n')
+    (tmp_path / 'models' / 'm.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'schema.yml').write_text(
+        f'models:\n  - name: m\n    columns:\n      - name: id\n        data_tests: [{declared}]\n'
+    )
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    assert [k for k in files_manifest(project, list)['nodes'] if k.startswith('test.')] == [unique_id]
+
+
 def test_a_project_profiles_file_that_is_a_link_is_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
