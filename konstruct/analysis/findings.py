@@ -953,7 +953,8 @@ def _gap(graph: Graph) -> Finding | None:
     """The columns of models and built tables the lineage could not follow, and why: the SQL that
     builds them could not be analysed, or selects * from relations whose columns are unknown. A
     literal, a constant or ``COUNT(*)`` has no upstream column either, but its expression says
-    what it is, and a column only dbt's YAML documents is not built at all: neither is a gap."""
+    what it is, and a column only dbt's YAML documents is not built at all: neither is a gap. Nor
+    is a column only inferred from what reads it, which the relation may not have."""
     from konstruct.outputs.report import analyse
 
     gaps = [
@@ -961,6 +962,7 @@ def _gap(graph: Graph) -> Finding | None:
         for column in analyse(graph).no_lineage
         if column.name
         and 'expression' not in column.attrs
+        and not column.attrs.get('inferred')
         and (owner := graph.parent_of(column)) is not None
         and (reason := owner.attrs.get('partial_lineage')) in GAP_REASONS
     ]
