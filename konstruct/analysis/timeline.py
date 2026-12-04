@@ -781,7 +781,8 @@ class _Worlds:
             if not isinstance(manifest, dict):
                 continue
             where = project.root.resolve().relative_to(here).as_posix()
-            inputs = compile_inputs(project)
+            # As the commits' are read: by an untrusted build (_world).
+            inputs = compile_inputs(project, dbt.kept_files(project, False))
             packages = installed_packages(project)
             found.append((where, manifest, catalog if isinstance(catalog, dict) else None, inputs, packages))
         if (

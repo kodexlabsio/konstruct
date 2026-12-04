@@ -860,7 +860,7 @@ sources:
         'nodes': {k: {'columns': {}} for k in ('model.shop.orders', 'model.shop.same', 'model.shop.gone')}
     }
     before = copy.deepcopy(manifest)
-    at = manifest_at(manifest, catalog, project)
+    at = manifest_at(manifest, catalog, project, list)
     nodes = at.manifest['nodes']
     assert manifest == before  # neither argument is changed
     assert sorted(nodes) == [
@@ -950,7 +950,7 @@ sources:
     assert 'model.shop.secret' not in nodes
     # With no model to take a database and schema from, a new model goes in a database named
     # after the project, the same at every commit.
-    empty = manifest_at({'nodes': {}}, None, project).manifest['nodes']
+    empty = manifest_at({'nodes': {}}, None, project, list).manifest['nodes']
     assert 'test' in [i['resource_type'] for i in empty.values()]
     models = [i for i in empty.values() if i['resource_type'] == 'model']
     assert models and all(i['relation_name'] == f'"shop"."main"."{i["name"]}"' for i in models)
@@ -960,7 +960,7 @@ def test_a_renamed_project_keeps_todays_package(tmp_path: Path) -> None:
     project = _project(tmp_path / 'p', **{'models/orders.sql': 'select 3 as id'})
     project.name = 'shop_before_the_rename'
     manifest = {'nodes': {'model.shop.orders': _model('orders')}, 'sources': {}}
-    at = manifest_at(manifest, None, project)
+    at = manifest_at(manifest, None, project, list)
     assert at.manifest['nodes']['model.shop.orders']['raw_code'] == 'select 3 as id'
 
 
@@ -1003,7 +1003,7 @@ def test_a_changed_model_depends_on_the_source_and_model_new_at_its_commit(tmp_p
             'models/y.sql': 'select 1 as id\n',
         },
     )
-    x = manifest_at(_reading_a(), None, project).manifest['nodes']['model.shop.x']
+    x = manifest_at(_reading_a(), None, project, list).manifest['nodes']['model.shop.x']
     assert x['depends_on'] == {
         'nodes': ['model.shop.y', 'source.shop.ecom.b'],
         'macros': ['macro.shop.cents'],
@@ -1020,7 +1020,7 @@ def test_a_changed_model_does_not_depend_on_a_source_its_commit_no_longer_declar
             'models/x.sql': "select id from {{ source('ecom', 'a') }} join {{ source('ecom', 'b') }} using (id)\n",
         },
     )
-    at = manifest_at(_reading_a(), None, project).manifest
+    at = manifest_at(_reading_a(), None, project, list).manifest
     assert sorted(at['sources']) == ['source.shop.ecom.b']
     assert at['nodes']['model.shop.x']['depends_on']['nodes'] == ['source.shop.ecom.b']
 
@@ -1042,7 +1042,7 @@ def test_a_model_reads_the_projects_own_source_before_a_packages_of_the_same_nam
         'package_name': 'other',
     }
     today['sources'] = {'source.other.ecom.a': package, **today['sources']}
-    x = manifest_at(today, None, project).manifest['nodes']['model.shop.x']
+    x = manifest_at(today, None, project, list).manifest['nodes']['model.shop.x']
     assert x['depends_on']['nodes'] == ['source.shop.ecom.a']
 
 
@@ -1070,7 +1070,7 @@ def test_a_snapshot_block_new_at_a_commit_is_a_node(tmp_path: Path) -> None:
             ),
         },
     }
-    nodes = manifest_at(today, None, project).manifest['nodes']
+    nodes = manifest_at(today, None, project, list).manifest['nodes']
     assert sorted(k for k in nodes if k.startswith('snapshot.')) == [
         'snapshot.shop.kept',
         'snapshot.shop.orders_snapshot',
@@ -1111,7 +1111,9 @@ def test_a_snapshot_dbt_disables_is_left_out(
             **files,
         },
     )
-    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project).manifest['nodes']
+    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project, list).manifest[
+        'nodes'
+    ]
     assert 'model.shop.orders' in nodes and 'snapshot.shop.kept' not in nodes
 
 
@@ -1177,7 +1179,9 @@ def test_a_snapshot_read_from_its_file_is_where_dbt_writes_it(
             **files,
         },
     )
-    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project).manifest['nodes']
+    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project, list).manifest[
+        'nodes'
+    ]
     assert nodes['snapshot.shop.kept']['relation_name'] == relation
 
 
@@ -1200,7 +1204,7 @@ def test_a_snapshot_block_in_a_comment_or_a_raw_block_is_no_snapshot(tmp_path: P
             'snapshot.shop.orders_snapshot': _model('orders_snapshot', 'snapshot', raw_code='select 0'),
         },
     }
-    nodes = manifest_at(today, None, project).manifest['nodes']
+    nodes = manifest_at(today, None, project, list).manifest['nodes']
     assert [k for k in nodes if k.startswith('snapshot.')] == ['snapshot.shop.orders_snapshot']
     assert "'order_id'" in nodes['snapshot.shop.orders_snapshot']['raw_code']
 
@@ -1226,7 +1230,9 @@ def test_a_comment_opened_in_a_raw_block_hides_no_snapshot_or_config(
             + '\n',
         },
     )
-    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project).manifest['nodes']
+    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project, list).manifest[
+        'nodes'
+    ]
     assert 'snapshot.shop.hidden' in nodes
     assert 'model.shop.retired' not in nodes
 
@@ -1289,7 +1295,7 @@ def test_a_model_the_commit_left_alone_depends_on_what_its_refs_name_at_the_comm
     z = today['model.shop.z']
     z['depends_on'] = {'nodes': listed, 'macros': ['macro.shop.cents']}
     manifest = {'metadata': {'project_name': 'shop'}, 'nodes': today, 'sources': _reading_a()['sources']}
-    at = manifest_at(manifest, None, project).manifest
+    at = manifest_at(manifest, None, project, list).manifest
     assert at['nodes']['model.shop.z']['depends_on'] == {'nodes': expected, 'macros': ['macro.shop.cents']}
 
 
@@ -1303,7 +1309,7 @@ def test_a_model_moved_to_another_folder_keeps_the_macros_it_calls(tmp_path: Pat
             'models/sub/x.sql': "select id from {{ source('ecom', 'a') }}\n",
         },
     )
-    at = manifest_at(_reading_a(), None, project)
+    at = manifest_at(_reading_a(), None, project, list)
     assert at.moved == ['x']
     assert at.manifest['nodes']['model.shop.x']['depends_on'] == {
         'nodes': ['source.shop.ecom.a'],
@@ -1347,7 +1353,7 @@ def test_a_changed_model_depends_on_the_version_of_a_model_it_refs(
         for v in (1, 2)
     }
     today = {'metadata': {'project_name': 'shop'}, 'nodes': {**versions, 'model.shop.x': _model('x')}}
-    x = manifest_at(today, None, project).manifest['nodes']['model.shop.x']
+    x = manifest_at(today, None, project, list).manifest['nodes']['model.shop.x']
     assert x['depends_on']['nodes'] == [f'model.shop.m.v{version}']
 
 
@@ -1374,7 +1380,7 @@ def test_a_ref_that_pins_no_version_follows_the_commits_latest_version(tmp_path:
     }
     x = _model('x', raw_code="select a from {{ ref('m') }}", depends_on={'nodes': ['model.shop.m.v2']})
     today = {'metadata': {'project_name': 'shop'}, 'nodes': {**versions, 'model.shop.x': x}}
-    nodes = manifest_at(today, None, project).manifest['nodes']
+    nodes = manifest_at(today, None, project, list).manifest['nodes']
     assert nodes['model.shop.x']['depends_on']['nodes'] == ['model.shop.m.v1']
     assert [nodes[f'model.shop.m.v{v}']['latest_version'] for v in (1, 2)] == [1, 1]
 
@@ -1393,7 +1399,7 @@ def test_only_a_ref_without_a_package_falls_back_to_another_package(
             'model.shop.z': _model('z', original_file_path='models/z.sql'),
         },
     }
-    z = manifest_at(today, None, project).manifest['nodes']['model.shop.z']
+    z = manifest_at(today, None, project, list).manifest['nodes']['model.shop.z']
     assert z['depends_on']['nodes'] == expected
 
 
@@ -1412,12 +1418,12 @@ def test_only_models_rendered_without_their_package_macros_are_named(tmp_path: P
             'model.shop.b': _model('b', raw_code='select 2', depends_on={'macros': ['macro.dbt_utils.star']}),
         },
     }
-    today = compile_inputs(project)
-    kept = manifest_at(manifest, None, project, compiled_from=today, packages={'dbt_utils'})
+    today = compile_inputs(project, list)
+    kept = manifest_at(manifest, None, project, list, compiled_from=today, packages={'dbt_utils'})
     assert kept.package_macros == ['a']  # b keeps the SQL dbt compiled; a changed and is rendered
-    rendered = manifest_at(manifest, None, project, packages={'dbt_utils'})
+    rendered = manifest_at(manifest, None, project, list, packages={'dbt_utils'})
     assert rendered.package_macros == ['a', 'b']
-    assert manifest_at(manifest, None, project).package_macros == []
+    assert manifest_at(manifest, None, project, list).package_macros == []
     assert installed_packages(_project(tmp_path / 'none')) == set()
 
 
@@ -1758,16 +1764,18 @@ def test_a_model_unchanged_with_todays_macros_keeps_its_compiled_sql(tmp_path: P
         'metadata': {'project_name': 'shop'},
         'nodes': {'model.shop.same': _model('same'), 'model.shop.edited': _model('edited')},
     }
-    today = compile_inputs(project)
+    today = compile_inputs(project, list)
     assert today['macros/cents.sql'] == '{% macro cents(x) %}{{ x }} / 100{% endmacro %}'
     assert today['dbt_project.yml'] == PROJECT
-    nodes = manifest_at(manifest, None, project, compiled_from=today).manifest['nodes']
+    nodes = manifest_at(manifest, None, project, list, compiled_from=today).manifest['nodes']
     assert nodes['model.shop.same']['compiled_code'] == 'select 1'
     assert 'compiled_code' not in nodes['model.shop.edited']
     # Macros that differ from today's render every model again, with the commit's macros.
-    other = manifest_at(manifest, None, project, compiled_from={**today, 'macros/cents.sql': 'changed'})
+    other = manifest_at(manifest, None, project, list, compiled_from={**today, 'macros/cents.sql': 'changed'})
     assert not any('compiled_code' in n for n in other.manifest['nodes'].values())
-    other = manifest_at(manifest, None, project, compiled_from={**today, 'packages.yml': 'packages: []'})
+    other = manifest_at(
+        manifest, None, project, list, compiled_from={**today, 'packages.yml': 'packages: []'}
+    )
     assert not any('compiled_code' in n for n in other.manifest['nodes'].values())
 
 
@@ -1854,7 +1862,7 @@ def test_a_package_model_downstream_of_a_changed_ephemeral_model_is_named(tmp_pa
     from konstruct.inputs.dbt_commit import compile_inputs
 
     project = _project(tmp_path, **{'models/e.sql': 'select 1 as id'})
-    today = compile_inputs(project)
+    today = compile_inputs(project, list)
     manifest = {
         'metadata': {'project_name': 'shop'},
         'nodes': {
@@ -1865,9 +1873,9 @@ def test_a_package_model_downstream_of_a_changed_ephemeral_model_is_named(tmp_pa
             'model.pkg.other': _model('other', package_name='pkg', depends_on={'nodes': [], 'macros': []}),
         },
     }
-    assert manifest_at(manifest, None, project, compiled_from=today).package_compiled == []
+    assert manifest_at(manifest, None, project, list, compiled_from=today).package_compiled == []
     _files(tmp_path, **{'models/e.sql': 'select 2 as id'})
-    at = manifest_at(manifest, None, project, compiled_from=today)
+    at = manifest_at(manifest, None, project, list, compiled_from=today)
     assert at.package_compiled == ['reads']
     assert at.manifest['nodes']['model.pkg.reads']['compiled_code'] == 'select 1'
 
@@ -1897,7 +1905,7 @@ def test_a_seed_whose_header_changed_has_the_commits_columns(tmp_path: Path) -> 
             },
         }
     }
-    at = manifest_at(manifest, catalog, project)
+    at = manifest_at(manifest, catalog, project, list)
     assert at.manifest['nodes']['seed.shop.codes']['columns'] == {
         'code': {'name': 'code'},
         'name': {'name': 'name'},
@@ -1926,7 +1934,7 @@ def test_a_model_moved_to_another_folder_keeps_its_configuration_and_is_named(tm
         },
     }
     _files(tmp_path, **{'models/other.sql': 'select 1'})
-    at = manifest_at(manifest, None, project)
+    at = manifest_at(manifest, None, project, list)
     orders = at.manifest['nodes']['model.shop.orders']
     assert orders['original_file_path'] == 'models/marts/orders.sql'
     assert (
@@ -1951,7 +1959,7 @@ def test_a_model_whose_ephemeral_upstream_changed_is_rendered_again(tmp_path: Pa
             'models/alone.sql': 'select 1',
         },
     )
-    today = compile_inputs(project)
+    today = compile_inputs(project, list)
     ephemeral = {'materialized': 'ephemeral'}
     manifest = {
         'metadata': {'project_name': 'shop'},
@@ -1974,11 +1982,11 @@ def test_a_model_whose_ephemeral_upstream_changed_is_rendered_again(tmp_path: Pa
         },
     }
     _files(tmp_path, **{'models/e.sql': 'select id, amount * 2 as amount from raw.orders'})
-    nodes = manifest_at(manifest, None, project, compiled_from=today).manifest['nodes']
+    nodes = manifest_at(manifest, None, project, list, compiled_from=today).manifest['nodes']
     assert [k for k, n in nodes.items() if 'compiled_code' in n] == ['model.shop.alone']
     # So too where the upstream model is not in the commit at all.
     (tmp_path / 'models' / 'e.sql').unlink()
-    nodes = manifest_at(manifest, None, project, compiled_from=today).manifest['nodes']
+    nodes = manifest_at(manifest, None, project, list, compiled_from=today).manifest['nodes']
     assert [k for k, n in nodes.items() if 'compiled_code' in n] == ['model.shop.alone']
 
 

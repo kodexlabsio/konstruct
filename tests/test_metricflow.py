@@ -1274,7 +1274,7 @@ def test_the_semantic_layer_is_read_from_yaml_as_dbt_reads_it(tmp_path: Path) ->
     assert project is not None
     # Today's manifest without the sections the YAML declares: what a commit's files must give.
     bare = {k: v for k, v in manifest.items() if k not in ('semantic_models', 'metrics', 'exposures')}
-    at = manifest_at(bare, None, project).manifest
+    at = manifest_at(bare, None, project, list).manifest
 
     def layer(given: dict[str, Any]) -> dict[str, Any]:
         sections = {k: given.get(k) or {} for k in ('semantic_models', 'metrics')}
@@ -1643,7 +1643,7 @@ def test_the_newer_specs_semantic_layer_is_read_from_yaml_as_dbt_reads_it(tmp_pa
     project = dbt_input.read_project(root)
     assert project is not None
     bare = {k: v for k, v in manifest.items() if k not in ('semantic_models', 'metrics', 'exposures')}
-    at = manifest_at(bare, None, project).manifest
+    at = manifest_at(bare, None, project, list).manifest
 
     def layer(given: dict[str, Any]) -> dict[str, Any]:
         sections = {k: given.get(k) or {} for k in ('semantic_models', 'metrics')}
@@ -1792,7 +1792,7 @@ def test_a_semantic_model_or_metric_dbt_disables_is_not_read_at_a_commit(
         },
         'sources': {},
     }
-    at = manifest_at(today, None, project).manifest
+    at = manifest_at(today, None, project, list).manifest
     assert [k.rsplit('.', 1)[1] for k in at.get('semantic_models') or {}] == models
     assert sorted(k.rsplit('.', 1)[1] for k in at.get('metrics') or {}) == metrics
 

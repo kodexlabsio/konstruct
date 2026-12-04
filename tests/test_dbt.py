@@ -1234,7 +1234,7 @@ def test_a_model_its_config_disables_is_not_read_from_its_files(
         (tmp_path / 'models' / 'claims' / 'claims.yml').write_text(properties)
     project = dbt.read_project(tmp_path)
     assert project is not None
-    nodes = files_manifest(project, vars=given)['nodes']
+    nodes = files_manifest(project, list, vars=given)['nodes']
     assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
 
 
@@ -1268,7 +1268,7 @@ def test_enabled_is_decided_by_its_own_argument(tmp_path: Path, given: dict[str,
     project = dbt.read_project(tmp_path)
     assert project is not None
     kept: list[str] = []
-    nodes = files_manifest(project, unsure=kept, vars=given)['nodes']
+    nodes = files_manifest(project, list, unsure=kept, vars=given)['nodes']
     assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['orders', 'orders_v2'] if built else ['orders'])
     assert kept == []
 
@@ -1301,7 +1301,7 @@ def test_a_model_whose_enabled_needs_a_var_given_is_kept_without_it(
     project = dbt.read_project(tmp_path)
     assert project is not None
     kept: list[str] = []
-    nodes = files_manifest(project, unsure=kept, vars=given)['nodes']
+    nodes = files_manifest(project, list, unsure=kept, vars=given)['nodes']
     assert sorted(k.rsplit('.', 1)[1] for k in nodes) == (['claims', 'orders'] if read else ['orders'])
     assert kept == unsure
 
@@ -1325,9 +1325,9 @@ def test_a_var_given_as_a_template_is_not_known(tmp_path: Path) -> None:
     project = dbt.read_project(tmp_path)
     assert project is not None
     kept: list[str] = []
-    nodes = files_manifest(project, unsure=kept, vars=given)['nodes']
+    nodes = files_manifest(project, list, unsure=kept, vars=given)['nodes']
     assert sorted(k.rsplit('.', 1)[1] for k in nodes) == ['claims', 'orders'] and kept == ['claims']
-    assert sorted(files_manifest(project)['nodes']) == ['model.shop.orders']
+    assert sorted(files_manifest(project, list)['nodes']) == ['model.shop.orders']
 
 
 def test_a_source_reads_the_vars_given(tmp_path: Path) -> None:
@@ -1341,8 +1341,8 @@ def test_a_source_reads_the_vars_given(tmp_path: Path) -> None:
     )
     project = dbt.read_project(tmp_path)
     assert project is not None
-    assert files_manifest(project)['sources']['source.shop.app.orders']['schema'] == 'raw_eu'
-    given = files_manifest(project, vars={'raw': 'raw_us'})
+    assert files_manifest(project, list)['sources']['source.shop.app.orders']['schema'] == 'raw_eu'
+    given = files_manifest(project, list, vars={'raw': 'raw_us'})
     assert given['sources']['source.shop.app.orders']['schema'] == 'raw_us'
 
 
