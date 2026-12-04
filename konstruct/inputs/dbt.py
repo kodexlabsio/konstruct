@@ -225,8 +225,9 @@ def read_project(root: Path, repository: Path | None = None) -> DbtProject | Non
             kept.append(root / entry)
         paths[key.removesuffix('-paths')] = kept
     installs = []
-    named = config.get('packages-install-path')
-    for entry in (named if isinstance(named, str) and named.strip() else 'dbt_packages', 'dbt_modules'):
+    named = _plain(config, 'packages-install-path')
+    # A path written as a template is not rendered (it would read the environment): dbt's default.
+    for entry in (named or 'dbt_packages', 'dbt_modules'):
         if not _leaves(entry) and os.path.normpath(entry) != os.curdir and root / entry not in installs:
             installs.append(root / entry)
     return DbtProject(
@@ -438,7 +439,8 @@ def target_location(project: DbtProject, target: str) -> tuple[str | None, str |
 
 
 def _plain(output: dict[str, Any], *keys: str) -> str | None:
-    """The first of ``keys`` a profile's output gives, as written; None for a template."""
+    """The first of ``keys`` a profile's output or dbt_project.yml gives, as written; None for a
+    template."""
     value = next((output[k] for k in keys if output.get(k) is not None), None)
     text = str(value).strip() if isinstance(value, (str, int)) else ''
     return text if text and '{{' not in text and '{%' not in text else None

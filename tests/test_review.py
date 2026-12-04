@@ -1303,6 +1303,13 @@ def test_a_changed_file_no_model_is_read_from_is_never_an_all_clear(
         ('', 'dbt_modules', 'select 4 as n\n', 'base and head'),
         ('packages-install-path: vendor\n', 'vendor', 'select 4 as n\n', 'base and head'),
         ('packages-install-path: vendor\n', 'vendor', None, 'base'),
+        # A path written as a template is not rendered: dbt's default is where packages are.
+        (
+            "packages-install-path: \"{{ env_var('DBT_PACKAGES_DIR', 'dbt_packages') }}\"\n",
+            'dbt_packages',
+            'select 4 as n\n',
+            'base and head',
+        ),
     ],
 )
 def test_a_changed_or_deleted_model_of_a_package_wherever_it_is_installed_is_not_read(
