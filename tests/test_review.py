@@ -1323,6 +1323,15 @@ def test_the_changed_models_of_an_installed_package_are_one_line_for_each_packag
         '`dbt_packages/totals`, so the numbers of its 5 changed files (`models/m0.sql`, `models/m1.sql`, '
         '`models/m2.sql` and 2 more) were not checked.',
     ]
+    # The first line counts each package once, as the lines below name it, beside the project's own.
+    assert result.title().startswith('2 installed packages could not be read, so their numbers')
+    assert '; 2 installed packages could not be read' in result.summary()
+    (tmp_path / 'shop' / 'models' / 'broken.sql').write_text('select (\n')
+    both = Project(tmp_path / 'shop').review('main')
+    assert (
+        both.title()
+        == '1 new model and 2 installed packages could not be read, so their numbers were not checked'
+    )
 
 
 OFF = '{{ config(enabled=false) }}\nselect 3 as n\n'
