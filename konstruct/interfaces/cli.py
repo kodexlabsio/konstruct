@@ -257,7 +257,7 @@ def _built(
     leads = result.findings
     if leads is None:
         leads = top_findings(graph, result.outputs[0].parent, root)
-        point_at(leads, result.outputs[0], root, repository is not None)
+        point_at(leads, result.outputs[0], repository is not None)
     stats = graph.stats()
     outputs = [_relative(p) for p in result.outputs]
     if args.json:

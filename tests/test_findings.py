@@ -467,7 +467,7 @@ def test_a_pinned_column_that_changed_is_a_definition_finding(repositories: tupl
 
 @pytest.mark.dbt
 def test_a_first_build_with_no_terms_shows_what_the_lineage_holds(
-    jaffle: Path, capsys: pytest.CaptureFixture[str]
+    jaffle: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Acceptance: a first build of a dbt project with no definitions.yml, no business terms and
     no trust leads with what its lineage holds, each with the command that shows more: the widest
@@ -475,7 +475,8 @@ def test_a_first_build_with_no_terms_shows_what_the_lineage_holds(
     is followed or only documented, so there is no gap. REPORT.md opens with the same lines, and
     lists no input the build found none of."""
     (jaffle / 'definitions.yml').unlink()
-    assert main(['--no-color', 'build', str(jaffle)]) == 0
+    monkeypatch.chdir(jaffle)
+    assert main(['--no-color', 'build']) == 0
     shown = capsys.readouterr().out.split('\nFindings\n')[1].splitlines()
     found = dict(line.split(None, 1) for line in shown)
     # The example's warehouse is there to check the lineage against, so the claim leads.
@@ -823,9 +824,12 @@ def test_the_limit_keeps_the_first(tmp_path: Path) -> None:
     )
 
 
-def test_the_build_ends_with_the_findings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_build_ends_with_the_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     root = tmp_path / 'shop'
     make_shop(root, DECLARED)
+    monkeypatch.chdir(root)
     assert main(['--no-color', 'build', str(root)]) == 0
     out = capsys.readouterr().out
     assert '\nFindings\n  conflict  finance.revenue and sales.revenue' in out
@@ -900,6 +904,23 @@ def test_a_build_written_elsewhere_names_its_graph_in_every_command(
         assert main(['build', *(['--out', out] if out else []), '--json']) == 0
         data = json.loads(capsys.readouterr().out)
         assert [f['command'] for f in data['findings']] + [data['next']['command']] == printed
+
+
+def test_a_build_run_from_another_directory_names_its_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The commands of the findings run from where the build was: ``konstruct build shop`` from
+    the directory above it leaves a graph those commands would not find there without
+    ``--graph``."""
+    root = tmp_path / 'shop'
+    make_shop(root, DECLARED)
+    monkeypatch.chdir(tmp_path)
+    assert main(['--no-color', 'build', 'shop']) == 0
+    printed = re.findall(r'`(konstruct [^`]+)`', capsys.readouterr().out.split('\nFindings\n')[1])
+    assert 'konstruct impact orders.amount --graph shop/konstruct-out/graph.json' in printed
+    assert 'konstruct open --graph shop/konstruct-out/graph.json' in printed
+    report = (root / 'konstruct-out' / 'REPORT.md').read_text()
+    assert '`konstruct open --graph shop/konstruct-out/graph.json`' in report
 
 
 @pytest.mark.dbt
