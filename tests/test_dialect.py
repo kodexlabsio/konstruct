@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -596,3 +597,71 @@ def test_every_cross_database_macro_parses_for_each_adapter(tmp_path: Path, kind
     cross_database(tmp_path, f"select\n{columns}\nfrom {{{{ source('raw', 'orders') }}}}\n")
     typed(tmp_path, kind)
     assert traced(built(tmp_path), 'model.transit.checks') == (len(BUILTINS), len(BUILTINS))
+
+
+def _repository(root: Path, kind: str, model: str) -> Path:
+    """A git repository of two commits of the cross-database project, whose profile is ``kind``."""
+    from tests.test_history import commit, git
+
+    cross_database(root, model)
+    typed(root, kind)
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the project', 'Ada', '2026-01-05T10:00:00+00:00')
+    (root / 'models' / 'checks.sql').write_text(model + '-- changed\n')
+    commit(root, 'Touch the model', 'Ada', '2026-01-06T10:00:00+00:00')
+    return root
+
+
+def _compared(
+    root: Path, monkeypatch: pytest.MonkeyPatch, user_settings: bool = True
+) -> tuple[list[str], list[tuple[bool, str]]]:
+    """The adapter each commit's manifest names, which its models are rendered for, and each
+    ``target.name`` read, in a comparison of the repository's two commits."""
+    from konstruct.analysis.timeline import compare
+    from konstruct.inputs import dbt_commit
+
+    rendered: list[str] = []
+    targets: list[tuple[bool, str]] = []
+    real = dbt_commit.manifest_at
+    real_target = dbt.target_name
+
+    def manifest_at(*args: Any, **kwargs: Any) -> Any:
+        made = real(*args, **kwargs)
+        rendered.append(str(made.manifest['metadata'].get('adapter_type')))
+        return made
+
+    def target_name(project: dbt.DbtProject, configured: str | None = None) -> str:
+        found = real_target(project, configured)
+        targets.append((project.user_settings, found))
+        return found
+
+    graph = built(root)
+    monkeypatch.setattr(dbt_commit, 'manifest_at', manifest_at)
+    monkeypatch.setattr(dbt, 'target_name', target_name)
+    compare(root, 'HEAD~1', 'HEAD', graph=graph, cache=False, user_settings=user_settings)
+    return rendered, targets
+
+
+def test_a_comparison_renders_each_commit_for_the_profiles_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a manifest, the commits are rendered for the adapter the profile names, as the build
+    renders the head, so the SQL is the form the world's dialect reads."""
+    model = (
+        "select {{ dbt.dateadd('day', var('n', 3), 'created_at') }} as m from {{ source('raw', 'orders') }}\n"
+    )
+    adapters, _ = _compared(_repository(tmp_path, 'redshift', model), monkeypatch)
+    assert adapters == ['redshift', 'redshift']
+
+
+def test_a_comparison_of_a_fetched_project_reads_no_user_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``DBT_TARGET`` chooses no target of the commits compared where the user's settings are not read."""
+    model = "select id from {{ source('raw', 'orders') }}\n"
+    root = _repository(tmp_path / 'repo', 'snowflake', model)
+    monkeypatch.setenv('DBT_TARGET', 'mine')
+    _, targets = _compared(root, monkeypatch, user_settings=False)
+    assert targets
+    assert not [flag for flag, _ in targets if flag]
+    assert 'mine' not in {name for _, name in targets}

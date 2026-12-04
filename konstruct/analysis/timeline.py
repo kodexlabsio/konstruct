@@ -727,8 +727,10 @@ class _Worlds:
             'rendered' if rendered else 'compiled',
             _digest([(where, _lasting(m), _lasting(c), i, p) for where, m, c, i, p in self.manifests]),
             _digest(self.integrity),
-            # The target a model is read for may come from outside the repository.
+            # The target a model is read for may come from outside the repository, unless the
+            # user's own settings are not read.
             _digest(dbt.target_environment(root)),
+            f'user settings {user_settings}',
             # And the vars it is read with, from the command line.
             _digest(self.vars),
         ]
@@ -763,6 +765,7 @@ class _Worlds:
         found = []
         here = (self.top / self.prefix).resolve()
         for project in dbt.find_projects(here):
+            project.user_settings = self.user_settings
             try:
                 manifest = jsonio.loads(project.manifest_path.read_bytes())
             except (OSError, ValueError):
@@ -935,6 +938,7 @@ class _Worlds:
         from konstruct.engine.build import build_graph
         from konstruct.engine.config import load_config
         from konstruct.inputs.dbt_commit import manifest_at
+        from konstruct.inputs.dialect import profile_type, render_adapter
 
         config = load_config(root, out_dir=self.scratch / 'out', trusted=False)
         config.override(run_dbt=False, warehouses=False, plugins=False, vars=self.vars)
@@ -954,6 +958,15 @@ class _Worlds:
             project = dbt.read_project(root / where, root)
             if project is None:
                 continue
+            project.user_settings = self.user_settings
+            if not (manifest.get('metadata') or {}).get('adapter_type'):
+                # No manifest was kept: the models are rendered for the profile's adapter, as the
+                # build renders them, so each is in the form the world's dialect reads.
+                adapter = render_adapter(profile_type(project, config.dbt_target))
+                manifest = {
+                    **manifest,
+                    'metadata': {**(manifest.get('metadata') or {}), 'adapter_type': adapter},
+                }
             outside = sorted(
                 {
                     str(p.relative_to(root)) if p.is_relative_to(root) else str(p)
