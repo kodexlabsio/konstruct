@@ -363,6 +363,10 @@ impl Object for Adapter {
 enum Family {
     /// DuckDB, an adapter no one named and any other: the portable SQL the renderer always wrote.
     Plain,
+    /// Trino and Athena, whose `date_add` takes the part first, as a string.
+    Trino,
+    /// Teradata, whose `replace` is `oreplace`.
+    Teradata,
     Postgres,
     Redshift,
     Snowflake,
@@ -379,6 +383,8 @@ impl Family {
             "snowflake" => Family::Snowflake,
             "bigquery" => Family::BigQuery,
             "spark" | "databricks" => Family::Spark,
+            "trino" | "athena" => Family::Trino,
+            "teradata" => Family::Teradata,
             _ => Family::Plain,
         }
     }
@@ -388,19 +394,18 @@ impl Family {
     /// the renderer always gave.
     fn translate_type(self, name: &str) -> String {
         let labels: &[(&str, &str)] = match self {
-            Family::Plain => &[
+            Family::Plain | Family::Trino | Family::Teradata => &[
                 ("STRING", "varchar"),
                 ("TIMESTAMP", "timestamp"),
                 ("FLOAT", "float"),
                 ("INTEGER", "integer"),
                 ("BOOLEAN", "boolean"),
             ],
+            // dbt-bigquery's TYPE_LABELS, which name no other type.
             Family::BigQuery => &[
-                ("STRING", "STRING"),
-                ("TIMESTAMP", "TIMESTAMP"),
+                ("TEXT", "STRING"),
                 ("FLOAT", "FLOAT64"),
                 ("INTEGER", "INT64"),
-                ("BOOLEAN", "BOOL"),
             ],
             Family::Spark => &[
                 ("STRING", "STRING"),
@@ -451,7 +456,9 @@ impl Family {
             "type_boolean" => self.translate_type("boolean"),
             "type_bigint" => "bigint".to_string(),
             "type_numeric" => match self {
-                Family::Plain | Family::BigQuery => "numeric".to_string(),
+                Family::Plain | Family::Trino | Family::Teradata | Family::BigQuery => {
+                    "numeric".to_string()
+                }
                 _ => self.numeric_type("numeric", Some("28"), Some("6")),
             },
             _ => return None,
@@ -469,7 +476,10 @@ impl Family {
     /// `dbt.dateadd(datepart, interval, from_date_or_timestamp)`.
     fn dateadd(self, datepart: &str, interval: &str, from: &str) -> String {
         match self {
-            Family::Plain => format!("date_add({from}, interval ({interval}) {datepart})"),
+            Family::Plain | Family::Teradata => {
+                format!("date_add({from}, interval ({interval}) {datepart})")
+            }
+            Family::Trino => format!("date_add('{datepart}', {interval}, {from})"),
             Family::Postgres => format!("{from} + ((interval '1 {datepart}') * ({interval}))"),
             Family::Redshift | Family::Snowflake => {
                 format!("dateadd({datepart}, {interval}, {from})")
@@ -624,7 +634,10 @@ impl Object for DbtBuiltins {
                 }
                 "hash" => format!("md5(cast({} as varchar))", text(0)),
                 "split_part" => format!("split_part({}, {}, {})", text(0), text(1), text(2)),
-                "replace" => format!("replace({}, {}, {})", text(0), text(1), text(2)),
+                "replace" => {
+                    let function = if self.0 == Family::Teradata { "oreplace" } else { "replace" };
+                    format!("{function}({}, {}, {})", text(0), text(1), text(2))
+                }
                 "length" => format!("length({})", text(0)),
                 "right" => format!("right({}, {})", text(0), text(1)),
                 "position" => format!("position({} in {})", text(0), text(1)),
