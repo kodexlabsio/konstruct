@@ -1130,6 +1130,7 @@
  "konstruct verify --strict": "flag",
  "konstruct verify --summary-url": "option str",
  "konstruct verify --summary-url default": "None",
+ "konstruct verify --synthesise": "flag",
  "konstruct verify --timeline": "flag",
  "konstruct verify --tolerance": "option float",
  "konstruct verify --tolerance default": "None",
