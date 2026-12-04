@@ -625,6 +625,11 @@ fn slice_plain(
     })
 }
 
+/// Whether `text` names a date part, as dbt's date macros take one, in any case.
+pub fn is_datepart(text: &str) -> bool {
+    DATEPARTS.contains(&text.to_lowercase().as_str())
+}
+
 fn sql_argument(value: &Value) -> String {
     sql_argument_at(value, 0)
 }
@@ -640,7 +645,7 @@ fn sql_argument_at(value: &Value, depth: usize) -> String {
             .join(", "),
         other => {
             let text = other.text();
-            if DATEPARTS.contains(&text.to_lowercase().as_str()) {
+            if is_datepart(&text) {
                 format!("'{text}'")
             } else {
                 text

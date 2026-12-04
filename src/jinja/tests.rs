@@ -888,12 +888,38 @@ fn datediff_is_written_as_the_adapter_writes_it() {
         ),
         "cast((b - cast('2026-01-01' as date)) as interval month)"
     );
-    // dbt-postgres refuses a part it does not take; dbt-trino writes nothing for one.
-    assert!(rendered_for("postgres", "{{ dbt.datediff('a', 'b', 'fortnight') }}").starts_with('!'));
-    assert_eq!(
-        rendered_for("trino", "{{ dbt.datediff('a', 'b', 'fortnight') }}"),
-        ""
-    );
+}
+
+#[test]
+fn a_datediff_part_unknown_or_refused_is_a_stand_in_that_reads_both_dates() {
+    // dbt-postgres refuses a part it does not take and dbt-trino writes nothing for one; a part
+    // that names no date part, or that only dbt can render (a var set to an env_var), is not
+    // known either. Each is a stand-in that reads both dates, and the render says it guessed.
+    for adapter in [
+        "postgres",
+        "redshift",
+        "snowflake",
+        "bigquery",
+        "databricks",
+        "trino",
+        "athena",
+        "teradata",
+        "sqlserver",
+        "duckdb",
+        "default",
+    ] {
+        let renderer = dispatching("", &[], "prod", adapter, &[]);
+        for part in ["'fortnight'", "var('grain')", "none", "''"] {
+            let sql = format!("{{{{ dbt.datediff('a', 'b', {part}) }}}}");
+            let (text, guesses) = renderer.render_guessed(&sql).unwrap();
+            assert_eq!(text, "konstruct_macro(a, b)", "{adapter}: {part}");
+            assert!(guesses > 0, "{adapter}: {part}");
+        }
+        let known = renderer
+            .render_guessed("{{ dbt.datediff('a', 'b', 'day') }}")
+            .unwrap();
+        assert_eq!(known.1, 0, "{adapter}");
+    }
 }
 
 #[test]
