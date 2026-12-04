@@ -678,3 +678,20 @@ def test_a_comparison_of_a_fetched_project_reads_no_user_settings(
     assert targets
     assert not [flag for flag, _ in targets if flag]
     assert 'mine' not in {name for _, name in targets}
+
+
+def test_a_kept_base_graph_is_named_for_the_target_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph of a base commit is kept by what it was built from, and ``DBT_TARGET`` chooses the
+    target its models are read for."""
+    from konstruct.analysis import sensitivity
+
+    root = _repository(tmp_path, 'snowflake', "select id from {{ source('raw', 'orders') }}\n")
+    plain = sensitivity._located(root, 'HEAD')
+    assert plain is not None
+    monkeypatch.setenv('DBT_TARGET', 'mine')
+    named = sensitivity._located(root, 'HEAD')
+    assert named is not None
+    assert plain[3] is not None
+    assert named[3] != plain[3]
