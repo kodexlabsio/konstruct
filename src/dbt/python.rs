@@ -5,8 +5,8 @@
 //! same order, with the same attributes, so graph.json is byte for byte what it was.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use pyo3::exceptions::{PyKeyError, PyTypeError};
@@ -983,6 +983,8 @@ impl Artefact {
             // How many of the models rendered call a macro of each file whose macros did not all
             // parse, in the order the renderer names the files.
             let mut callers: Vec<usize> = Vec::new();
+            // Each of those macros' names, with the positions of the files that declare it.
+            let mut owners: Option<HashMap<String, Vec<usize>>> = None;
             // The project's on-run-start and on-run-end hooks, which dbt lists as operations: SQL
             // run around the whole build, which can change the rows of any model it built.
             let mut run_hooks: Vec<String> = Vec::new();
@@ -1076,10 +1078,23 @@ impl Artefact {
                         )?);
                     }
                     if let Some(renderer) = &renderer {
-                        callers.resize(renderer.unparsed().len(), 0);
-                        for (count, file) in callers.iter_mut().zip(renderer.unparsed()) {
-                            if file.macros.iter().any(|name| calls(&raw, name)) {
-                                *count += 1;
+                        let owners = owners.get_or_insert_with(|| {
+                            callers = vec![0; renderer.unparsed().len()];
+                            let mut found: HashMap<String, Vec<usize>> = HashMap::new();
+                            for (at, file) in renderer.unparsed().iter().enumerate() {
+                                for name in &file.macros {
+                                    found.entry(name.clone()).or_default().push(at);
+                                }
+                            }
+                            found
+                        });
+                        if !owners.is_empty() {
+                            let mut called: HashSet<usize> = HashSet::new();
+                            for name in called_names(&raw) {
+                                called.extend(owners.get(name).into_iter().flatten().copied());
+                            }
+                            for at in called {
+                                callers[at] += 1;
                             }
                         }
                     }
@@ -1213,7 +1228,14 @@ impl Artefact {
                 .iter()
                 .zip(&callers)
             {
-                unparsed.append((file.path.as_str(), file.macros.clone(), *count))?;
+                // A file can declare any number of macros; the warning names the first few.
+                let named = &file.macros[..file.macros.len().min(UNPARSED_NAMED)];
+                unparsed.append((
+                    file.path.as_str(),
+                    named.to_vec(),
+                    file.macros.len(),
+                    *count,
+                ))?;
             }
             result.set_item("unparsed_macros", unparsed)?;
             result.set_item(
@@ -1277,15 +1299,37 @@ impl Artefact {
     }
 }
 
-/// Whether `template` calls the macro `name`, by its plain name or a namespace (`name(`,
-/// `shop.name (`), as a model calls one; read from the text alone, so a call in a comment counts.
-fn calls(template: &str, name: &str) -> bool {
+/// How many names of the macros that did not parse in a file the load result gives.
+const UNPARSED_NAMED: usize = 10;
+
+/// The names `template` calls, by their plain names or a namespace (`name(`, `shop.name (`), as a
+/// model calls a macro, in one pass; read from the text alone, so a call in a comment counts.
+fn called_names(template: &str) -> Vec<&str> {
     let bytes = template.as_bytes();
-    template.match_indices(name).any(|(at, _)| {
-        let before = at.checked_sub(1).map(|i| bytes[i]);
-        let after = template[at + name.len()..].trim_start();
-        !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') && after.starts_with('(')
-    })
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if !word(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && word(bytes[at]) {
+            at += 1;
+        }
+        if bytes[start].is_ascii_digit() {
+            continue; // a number, or a word that starts with a digit, names no macro
+        }
+        let mut next = at;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        if bytes.get(next) == Some(&b'(') {
+            found.push(&template[start..at]);
+        }
+    }
+    found
 }
 
 /// `str()` of a JSON scalar as Python writes it (a package name is text; null is `None`).

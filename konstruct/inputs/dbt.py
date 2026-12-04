@@ -1118,8 +1118,8 @@ def load(
             f'dbt: {project.name}: the dbt package {name} is named like a name every model sees '
             '(a name of dbt or Jinja, the project or one of its macros), so its macros are not used'
         )
-    for path, names, callers in found['unparsed_macros']:
-        graph.warn(f'dbt: {project.name}: {_unparsed(path, graph_root, names, callers)}')
+    for path, names, total, callers in found['unparsed_macros']:
+        graph.warn(f'dbt: {project.name}: {_unparsed(path, graph_root, names, total, callers)}')
     for name, calls in found['unfollowed_overrides']:
         graph.warn(
             f"dbt: {project.name}: the project's macro {name}() reads what Konstruct cannot know, so "
@@ -1164,12 +1164,14 @@ def load(
     )
 
 
-def _unparsed(path: str, graph_root: Path, names: list[str], callers: int) -> str:
-    """What to say of a macro file whose macros ``names`` do not parse, which ``callers`` models
-    call: the file's other macros are read, as dbt reads each of a file's macros on its own."""
+def _unparsed(path: str, graph_root: Path, names: list[str], total: int, callers: int) -> str:
+    """What to say of a macro file with ``total`` macros that do not parse, the first of them
+    ``names``, which ``callers`` models call: the file's other macros are read, as dbt reads each of
+    a file's macros on its own."""
     where = os.path.relpath(path, graph_root) if path else 'a macro file'
-    one = len(names) == 1
-    macros = f'the macro{"" if one else "s"} {", ".join(names)} do{"es" if one else ""} not parse'
+    one = total == 1
+    listed = ', '.join(names) + (f' and {total - len(names):,} more' if total > len(names) else '')
+    macros = f'the macro{"" if one else "s"} {listed} do{"es" if one else ""} not parse'
     them = 'it' if one else 'them'
     models = f'{callers} model{"" if callers == 1 else "s"} call{"s" if callers == 1 else ""} {them}'
     return f'{where}: {macros}; {models} and {"is" if callers == 1 else "are"} read without {them}'

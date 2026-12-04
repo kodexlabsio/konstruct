@@ -813,6 +813,31 @@ def test_macro_paths_may_lead_elsewhere_in_the_repository_but_never_out_of_it(tm
     assert not [p for p in watched if 'outside' in p or 'secret' in p], watched
 
 
+def test_a_macro_file_of_many_tags_that_never_end_is_read_in_linear_time(tmp_path: Path) -> None:
+    """A macro file of ten megabytes of ``{% macro %}`` tags that never end costs a build no more
+    than reading it, and the warning names only the first of its macros."""
+    import time
+
+    small_shop(tmp_path)
+    (tmp_path / 'macros').mkdir()
+    tags = ''.join(f'{{% macro m{n}(a) %}}\n' for n in range(600_000))
+    assert len(tags) > 10_000_000
+    (tmp_path / 'macros' / 'hostile.sql').write_text(tags)
+    (tmp_path / 'models' / 'calls.sql').write_text(
+        "select {{ m7('id') }}, {{ m8('id') }} from {{ ref('customers') }}\n"
+    )
+    config = load_config(tmp_path)
+    config.run_dbt = False
+    started = time.perf_counter()
+    graph = build(config).graph
+    assert time.perf_counter() - started < 5
+    names = ', '.join(f'm{n}' for n in range(10))
+    assert (
+        f'dbt: shop: macros/hostile.sql: the macros {names} and 599,990 more do not parse; 1 model calls '
+        'them and is read without them'
+    ) in graph.warnings
+
+
 def test_a_model_that_does_not_parse_is_named_by_its_file_in_words(tmp_path: Path) -> None:
     """The warning names the model's file, the line and the dialect, not the parser's classes."""
     small_shop(tmp_path)
