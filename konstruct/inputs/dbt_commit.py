@@ -277,7 +277,8 @@ def manifest_at(
                 attached = by_source.get((source, table))
             else:
                 attached = by_name.get((test.resource, test.owner))
-            if attached is not None:
+            # dbt lists a test its config disables apart from its nodes, and never runs it.
+            if attached is not None and enabled.truth(test.config.get('enabled', True)):
                 _test(nodes, own, path, attached, test, by_name, by_source)
     _semantic_layer(written, documents, own, files, nodes, sources, enabled)
     for node_id, header in headers.items():
