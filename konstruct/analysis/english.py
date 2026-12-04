@@ -33,7 +33,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
-from konstruct.analysis.explain import STEP_WORDS, Explainer, joined_reading, reading_words, split_condition
+from konstruct.analysis.explain import Explainer, before_steps, joined_reading, reading_words, split_condition
 from konstruct.core.graph import Graph, Node, split_reading
 from konstruct.core.sql import PARSE_ERRORS
 from konstruct.semantics.ontology import id_like
@@ -889,8 +889,7 @@ def word_condition(condition: Condition, wording: Wording) -> str:
         wording.verbatim.append(condition.text)
         return f'`{condition.text}`'
     if condition.before:
-        steps = [STEP_WORDS.get(s, s.lower()) for s in condition.before]
-        text += f' (before {" and ".join(steps)})'
+        text += f' ({before_steps(condition.before)})'
     return text
 
 

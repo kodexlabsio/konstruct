@@ -4101,6 +4101,15 @@ def test_a_number_set_aside_is_known_by_its_relation_named_in_full() -> None:
     assert not _names_past(change('SUM(raw.amount)'), past, 'duckdb')
 
 
+def test_a_condition_before_two_windows_says_them_once() -> None:
+    from konstruct.analysis.explain import clause_words
+
+    assert clause_words('WHERE BEFORE WINDOW, WINDOW')[1] == 'before the window functions'
+    assert (
+        clause_words('WHERE BEFORE WINDOW, LIMIT, WINDOW')[1] == 'before the window functions and the limit'
+    )
+
+
 def test_what_the_review_holds_keeps_its_order() -> None:
     """A field added to the review comes last, so a review built by position is built alike."""
     import dataclasses

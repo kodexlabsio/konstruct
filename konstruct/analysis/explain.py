@@ -521,9 +521,14 @@ def clause_words(label: str) -> tuple[str, str]:
         words += ' on' if kind == 'ON' else ' where'
     else:
         words = base.lower()
-    steps = [STEP_WORDS.get(s, s.lower()) for s in before.split(', ') if s]
-    after = f'before {" and ".join(steps)}' if steps else ''
-    return words, after
+    return words, before_steps(before.split(', '))
+
+
+def before_steps(steps: Iterable[str]) -> str:
+    """The steps a condition stands before (``WINDOW``, ``LIMIT``), in words, each kind once: a
+    filter before two windows is before the window functions."""
+    said = list(dict.fromkeys(STEP_WORDS.get(s, s.lower()) for s in steps if s))
+    return f'before {" and ".join(said)}' if said else ''
 
 
 def split_condition(text: str) -> tuple[str, str]:
