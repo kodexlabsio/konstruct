@@ -194,8 +194,8 @@ def manifest_at(
     documents = _documents(project, files)
     adapter = (manifest.get('metadata') or {}).get('adapter_type')
     render = _template_renderer(project, keep, target, fetched, vars, adapter)
-    # Where a node is written, target.schema and target.database are, without a profile's, where
-    # the project's models are read to be.
+    # Where a node is written, target.schema and target.database are where the project's models
+    # are read to be, as a model read from its file is put there whatever the profile says.
     place = _template_renderer(
         project, keep, target, fetched, vars, adapter, (like.get('schema'), like.get('database'))
     )
@@ -932,7 +932,7 @@ class _TemplateRenderer:
     """A renderer of the short templates a source's YAML may hold (``{{ env_var('RAW', 'raw')
     }}``, ``{{ target.schema }}``) and a model's ``enabled``, by the sandbox with the project's
     macros, those of its ``packages`` and the ``vars`` given, made once it is needed.
-    ``target.schema`` and ``target.database`` are the profile's, else those ``where`` gives, else
+    ``target.schema`` and ``target.database`` are those ``where`` gives, else the profile's, else
     unknown."""
 
     def __init__(
@@ -954,8 +954,8 @@ class _TemplateRenderer:
 
         if self.made is None:
             schema, database = dbt.target_location(self.project, self.target)
-            schema = schema or (str(self.where[0]) if self.where[0] else None)
-            database = database or (str(self.where[1]) if self.where[1] else None)
+            schema = str(self.where[0]) if self.where[0] else schema
+            database = str(self.where[1]) if self.where[1] else database
             self.made = Renderer(
                 self.project.root,
                 {'metadata': {'project_name': self.project.name}},
