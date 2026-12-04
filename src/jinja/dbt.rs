@@ -1086,12 +1086,12 @@ fn load(
                 defined.extend(block.name);
             }
         }
-        let mut missing: Vec<String> = Vec::new();
-        for name in declared {
-            if !defined.contains(name) && !missing.iter().any(|known| known == name) {
-                missing.push(name.to_string());
-            }
-        }
+        let mut named: HashSet<&str> = HashSet::new();
+        let missing: Vec<String> = declared
+            .into_iter()
+            .filter(|name| !defined.contains(name) && named.insert(name))
+            .map(str::to_string)
+            .collect();
         if !missing.is_empty() {
             unparsed.push(Unparsed {
                 path: file.path.clone(),
@@ -1110,11 +1110,19 @@ fn load(
 /// The project's macro `name` (`ref` or `source`) made to resolve as dbt's own `builtin` where it
 /// cannot be followed: a call of it that fails, stands in for what the sandbox does not know (a
 /// method of dbt's Relation, a var with no value) or gives nothing is counted in `missed` and
-/// resolves as `builtin` does.
+/// resolves as `builtin` does. A call made while the override runs (one that calls itself, where
+/// dbt would recurse without end) resolves as `builtin` at once, so each call a template makes is
+/// followed, and counted, once.
 fn overridden(name: &str, own: Value, builtin: Value, missed: Rc<Cell<usize>>) -> Value {
+    let running = Rc::new(Cell::new(false));
     native(name, move |call, args, kwargs| {
-        let followed = call
-            .call_known(&own, args, kwargs)
+        if running.get() {
+            return call.call_value(&builtin, args, kwargs);
+        }
+        running.set(true);
+        let followed = call.call_known(&own, args, kwargs);
+        running.set(false);
+        let followed = followed
             .filter(|value| !matches!(value, Value::Undefined | Value::None))
             .filter(|value| !value.text().trim().is_empty());
         match followed {
