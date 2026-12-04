@@ -45,7 +45,7 @@ class Choice:
     """The SQL dialect a build reads its SQL in, where it came from (one of :data:`SOURCES`) and
     the evidence: for ``manifest`` and ``profile``, the dbt project whose manifest or profile
     named it; for ``repository``, the files that name its adapter; for ``default``, the adapters
-    the repository's files name where they name several, none of them in a profile alone."""
+    of several dialects the repository's files name where none is chosen (:class:`Inference`)."""
 
     dialect: str | None
     source: str
@@ -215,6 +215,7 @@ _INSTALLS_WITH = {
 
 REQUIREMENTS = (
     'requirements*.txt',
+    'requirements*.in',
     'pyproject.toml',
     'setup.cfg',
     'Pipfile',
@@ -235,41 +236,54 @@ EVIDENCE_SIZE = 1 << 20
 _ABOVE = 4
 """How many folders above the project :func:`infer` looks for the top of its git repository."""
 
+ROLES = ('main', 'dev', 'profiles')
+"""What a file that names an adapter is to the repository (:class:`Inference`), in the order they
+choose its adapter: ``main``, a requirement the project is installed with; ``dev``, one it is
+developed, tested or checked with; ``profiles``, the type of a profiles file's target."""
+
+_DEVELOPMENT = re.compile(r'requirements[-_.]?(?:dev|test|ci|local)', re.IGNORECASE)
+"""The names of the requirements files a project is developed and tested with
+(``requirements-dev.txt``, ``requirements_test.in``, ``requirements-ci-lock.txt``)."""
+
 
 @dataclass(frozen=True)
 class Inference:
     """What a repository's own files say of the dbt adapter its projects run on (:func:`infer`).
 
-    The requirements (a Python project's dependencies and the packages a workflow installs) name
-    the adapter the project is installed with: one dialect among the adapters they name chooses it.
-    A profiles file (``sample_profiles.yml``, ``ci/profiles.yml``, whose target may be a test's)
-    only chooses among adapters of several dialects the requirements name, where its targets name
-    one of their dialects; where the requirements name none, the profiles files' adapters choose
-    one dialect. An adapter another named adapter's package depends on (``spark`` beside
-    ``databricks``) names none of its own."""
+    Each file that names an adapter has one of the :data:`ROLES`. The main requirements, those the
+    project is installed with (``requirements.txt``, ``requirements.in``, ``[project]``
+    ``dependencies`` of ``pyproject.toml``, Poetry's main dependencies, ``install_requires`` of
+    ``setup.cfg``, a ``Pipfile``'s ``[packages]``, ``environment.yml``), name its adapter: where
+    they name adapters of one dialect, that dialect is chosen. Where they name none, the
+    development requirements (``requirements-{dev,test,ci,local}*``, optional dependencies,
+    dependency groups and the development groups of Poetry and uv, ``extras_require``,
+    ``[dev-packages]``, the packages a workflow installs) choose, where they name one dialect; and
+    where no requirement names an adapter, the targets of the profiles files
+    (``sample_profiles.yml``, ``ci/profiles.yml``, usually a CI test's) choose, where they name one.
+    The first of these that names any adapter decides: where its adapters are of several dialects,
+    none is chosen, and a profile never breaks the tie. An adapter another named adapter's package
+    depends on (``spark`` beside ``databricks``) names none of its own."""
 
-    named: tuple[tuple[str, str, bool], ...] = ()
-    """Each adapter a file names: the adapter, the file from the repository's top and whether it
-    is a profiles file, in the order the files were read, nearest the top first."""
+    named: tuple[tuple[str, str, str], ...] = ()
+    """Each adapter a file names: the adapter, the file from the repository's top and its role (one
+    of :data:`ROLES`), in the order the files were read, nearest the top first."""
     read: tuple[Path, ...] = ()
     """The files read, for the build to watch."""
 
     def records(self) -> list[dict[str, Any]]:
         """:attr:`named` as graph.json holds it (``meta.dialect_inferred``, :func:`inferred_of`):
-        each as ``{"adapter", "file", "profiles"}``."""
-        return [{'adapter': name, 'file': file, 'profiles': profiles} for name, file, profiles in self.named]
+        each as ``{"adapter", "file", "role"}``."""
+        return [{'adapter': name, 'file': file, 'role': role} for name, file, role in self.named]
 
     def chosen(self) -> frozenset[str]:
-        """The adapters the dialect is chosen among (see the class)."""
-        installed = {name for name, _, profiles in self.named if not profiles}
-        installed -= {other for name in installed for other in _INSTALLS_WITH.get(name, ())}
-        profiled = {name for name, _, profiles in self.named if profiles}
-        if not installed:
-            return frozenset(profiled)
-        among = installed & profiled
-        if len(_dialects(installed)) > 1 and len(_dialects(among)) == 1:
-            return frozenset(among)
-        return frozenset(installed)
+        """The adapters the dialect is chosen among: those of the first role that names any (see
+        the class)."""
+        for role in ROLES:
+            found = {name for name, _, named_as in self.named if named_as == role}
+            found -= {other for name in found for other in _INSTALLS_WITH.get(name, ())}
+            if found:
+                return frozenset(found)
+        return frozenset()
 
     @property
     def adapter(self) -> str | None:
@@ -304,9 +318,9 @@ def _dialects(names: Iterable[str]) -> set[str | None]:
 def infer(root: Path) -> Inference:
     """The dbt adapters the repository at ``root`` names in its own files, read as data and never
     run (:class:`Inference` chooses among them): a ``dbt-<adapter>`` requirement of its Python
-    project, as its tools read one (a line of ``requirements*.txt``; the dependencies, optional
-    dependencies and dependency groups of ``pyproject.toml``, with Poetry's and uv's;
-    ``install_requires`` and ``extras_require`` of ``setup.cfg``; ``[packages]`` and
+    project, as its tools read one (a line of ``requirements*.txt`` or ``requirements*.in``; the
+    dependencies, optional dependencies and dependency groups of ``pyproject.toml``, with Poetry's
+    and uv's; ``install_requires`` and ``extras_require`` of ``setup.cfg``; ``[packages]`` and
     ``[dev-packages]`` of a ``Pipfile``; the ``dependencies`` of a conda ``environment.yml`` and
     their ``pip`` list), a package a CI workflow's ``run`` step installs (``.github/workflows``),
     without comments, and the ``type`` of each target of a profiles file anywhere in it
@@ -368,7 +382,7 @@ def infer(root: Path) -> Inference:
             beside = (folder / 'dbt_project.yml').exists()
             found += [p for p in _listed_files(folder, EVIDENCE) if not (beside and p.name == 'profiles.yml')]
     found = sorted(set(found), key=lambda p: (len(p.relative_to(top).parts), p.relative_to(top).as_posix()))
-    named: list[tuple[str, str, bool]] = []
+    named: list[tuple[str, str, str]] = []
     read: list[Path] = []
     for path in found[:EVIDENCE_FILES]:
         text = _text(path, top)
@@ -376,13 +390,20 @@ def infer(root: Path) -> Inference:
             continue
         read.append(path)
         shown = path.relative_to(top).as_posix()
-        profiles = any(fnmatchcase(path.name, pattern) for pattern in PROFILES)
-        if profiles:
-            adapters = _profile_adapters(text)
+        if any(fnmatchcase(path.name, pattern) for pattern in PROFILES):
+            named += [(adapter, shown, 'profiles') for adapter in sorted(_profile_adapters(text))]
+            continue
+        main: list[str]
+        if path.parent in workflows:
+            main, dev = [], _workflow(text)
+        elif path.name in _REQUIREMENTS:
+            main, dev = _REQUIREMENTS[path.name](text)
         else:
-            reading = _workflow if path.parent in workflows else _REQUIREMENTS.get(path.name, _requirements)
-            adapters = {name for spec in reading(text) if (name := _requirement(spec)) is not None}
-        named += [(adapter, shown, profiles) for adapter in sorted(adapters)]
+            specs = _requirements(text)
+            main, dev = ([], specs) if _DEVELOPMENT.match(path.name) else (specs, [])
+        for role, specs in (('main', main), ('dev', dev)):
+            adapters = {name for spec in specs if (name := _requirement(spec)) is not None}
+            named += [(adapter, shown, role) for adapter in sorted(adapters)]
     return Inference(tuple(named), tuple(read))
 
 
@@ -470,10 +491,11 @@ def _strings(found: Any) -> list[str]:
     return [s for s in found if isinstance(s, str)] if isinstance(found, list) else []
 
 
-def _pyproject(text: str) -> list[str]:
-    """The dependencies of ``pyproject.toml``: ``[project]`` ``dependencies`` and
-    ``optional-dependencies``, ``[dependency-groups]``, uv's ``dev-dependencies`` and the
-    dependencies of Poetry and its groups."""
+def _pyproject(text: str) -> tuple[list[str], list[str]]:
+    """The main and development dependencies of ``pyproject.toml``: ``[project]``
+    ``dependencies`` and Poetry's ``dependencies``; ``optional-dependencies``,
+    ``[dependency-groups]``, uv's ``dev-dependencies`` and Poetry's ``dev-dependencies`` and
+    groups."""
     found = _toml(text)
     project = _table(found, 'project')
     tool = _table(found, 'tool')
@@ -482,39 +504,41 @@ def _pyproject(text: str) -> list[str]:
         *_table(project, 'optional-dependencies').values(),
         *_table(found, 'dependency-groups').values(),
     ]
-    return [
-        *_strings(project.get('dependencies')),
+    main = [*_strings(project.get('dependencies')), *_table(poetry, 'dependencies')]
+    dev = [
         *(spec for group in groups for spec in _strings(group)),
         *_strings(_table(tool, 'uv').get('dev-dependencies')),
-        *_table(poetry, 'dependencies'),
         *_table(poetry, 'dev-dependencies'),
         *(name for group in _table(poetry, 'group').values() for name in _table(group, 'dependencies')),
     ]
+    return main, dev
 
 
-def _pipfile(text: str) -> list[str]:
-    """The packages of a ``Pipfile``: ``[packages]`` and ``[dev-packages]``."""
+def _pipfile(text: str) -> tuple[list[str], list[str]]:
+    """The packages of a ``Pipfile``: ``[packages]``, and ``[dev-packages]``."""
     found = _toml(text)
-    return [*_table(found, 'packages'), *_table(found, 'dev-packages')]
+    return [*_table(found, 'packages')], [*_table(found, 'dev-packages')]
 
 
-def _setup_cfg(text: str) -> list[str]:
-    """The requirements of ``setup.cfg``: ``install_requires`` and ``extras_require``."""
+def _setup_cfg(text: str) -> tuple[list[str], list[str]]:
+    """The requirements of ``setup.cfg``: ``install_requires``, and ``extras_require``."""
     import configparser
 
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         parser.read_string(text)
     except configparser.Error:
-        return []
-    values = [parser.get('options', 'install_requires', fallback='')]
-    if parser.has_section('options.extras_require'):
-        values += [value for _, value in parser.items('options.extras_require')]
-    return [spec for value in values for spec in _requirements(value)]
+        return [], []
+    extras = parser.items('options.extras_require') if parser.has_section('options.extras_require') else []
+    return (
+        _requirements(parser.get('options', 'install_requires', fallback='')),
+        [spec for _, value in extras for spec in _requirements(value)],
+    )
 
 
-def _environment(text: str) -> list[str]:
-    """The packages of a conda ``environment.yml``: its ``dependencies`` and their ``pip`` list."""
+def _environment(text: str) -> tuple[list[str], list[str]]:
+    """The packages of a conda ``environment.yml``: its ``dependencies`` and their ``pip`` list,
+    all main."""
     found = _yaml(text)
     listed = found.get('dependencies') if isinstance(found, dict) else None
     specs: list[str] = []
@@ -522,7 +546,7 @@ def _environment(text: str) -> list[str]:
         specs += (
             [item] if isinstance(item, str) else _strings(item.get('pip') if isinstance(item, dict) else None)
         )
-    return specs
+    return specs, []
 
 
 def _workflow(text: str) -> list[str]:
@@ -568,14 +592,15 @@ def _runs(found: Any) -> Iterator[str]:
             yield from _runs(value)
 
 
-_REQUIREMENTS: dict[str, Callable[[str], list[str]]] = {
+_REQUIREMENTS: dict[str, Callable[[str], tuple[list[str], list[str]]]] = {
     'pyproject.toml': _pyproject,
     'Pipfile': _pipfile,
     'setup.cfg': _setup_cfg,
     'environment.yml': _environment,
     'environment.yaml': _environment,
 }
-"""How each file :data:`REQUIREMENTS` names is read, a ``requirements*.txt`` aside."""
+"""How each file :data:`REQUIREMENTS` names is read, for its main and its development
+requirements, a ``requirements*`` file aside."""
 
 
 def _yaml(text: str) -> Any:
@@ -651,12 +676,12 @@ def inferred_of(meta: Mapping[str, Any]) -> Inference:
     found = meta.get('dialect_inferred')
     return Inference(
         tuple(
-            (r['adapter'], r['file'], r['profiles'])
+            (r['adapter'], r['file'], r['role'])
             for r in (found if isinstance(found, list) else ())
             if isinstance(r, dict)
             and r.get('adapter') in adapters()
             and isinstance(r.get('file'), str)
-            and isinstance(r.get('profiles'), bool)
+            and r.get('role') in ROLES
         )
     )
 
