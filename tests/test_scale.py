@@ -771,7 +771,8 @@ def test_the_findings_a_build_ends_with_stay_fast(tmp_path: Path) -> None:
     result = top_findings(graph, project.out_dir, project.root)
     taken = cpu_seconds() - started
     # The generated measures differ by grain and joins, none by what it counts: no conflict is
-    # confident, so the findings lead with the widest reach.
-    assert [f.kind for f in result.findings] == ['reach']
+    # confident, so the findings lead with the widest reach, then the column read most, a c00 of
+    # the first layer that its readers copy and join on.
+    assert [f.kind for f in result.findings] == ['reach', 'read']
     assert taken < 10, f'the findings took {taken:.1f}s of CPU'
     print(f'\n2000 models: the findings took {taken:.2f}s of CPU')
