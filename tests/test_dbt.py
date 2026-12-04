@@ -966,6 +966,15 @@ models:
           - {}
           - unique: {enabled: false, severity: warn, error_if: '>5', config: {severity: error}}
           - accepted_values: {arguments: {values: [a], where: x > 0, severity: warn, limit: 3}}
+          - not_null:
+              tags: [t]
+              meta: {o: p}
+              store_failures: true
+              store_failures_as: view
+              sql_header: select 1
+              database: dbx
+              schema: sx
+              alias: al
 sources:
   - name: raw
     tables:
@@ -1032,6 +1041,26 @@ seeds: [{name: codes, columns: [{name: code, data_tests: [unique]}]}, not-a-mode
             None,
             {'values': ['a']},
             {'where': 'x > 0', 'severity': 'warn', 'limit': 3},
+        ),
+        # Every config dbt allows beside the arguments is config, not an argument.
+        (
+            'model',
+            'orders',
+            'order_id',
+            'not_null',
+            'not_null',
+            None,
+            {},
+            {
+                'tags': ['t'],
+                'meta': {'o': 'p'},
+                'store_failures': True,
+                'store_failures_as': 'view',
+                'sql_header': 'select 1',
+                'database': 'dbx',
+                'schema': 'sx',
+                'alias': 'al',
+            },
         ),
         ('seed', 'codes', 'code', 'unique', 'unique', None, {}, {}),
         ('source', 'raw.payments', None, 'unique_payment', 'unique_payment', None, {}, {}),
