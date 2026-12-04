@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from konstruct.analysis.diff import Diff
     from konstruct.analysis.effect import Effect
@@ -2649,7 +2649,7 @@ def _disabled_at(
     for the ``target`` configured, the adapter of that side's profile and with the vars it was
     ``given``."""
     from konstruct.inputs import dbt
-    from konstruct.inputs.dbt_commit import disabled
+    from konstruct.inputs.dbt_commit import disabled, project_at
     from konstruct.inputs.dialect import profile_type, render_adapter
 
     def read(side: DbtProject) -> set[str]:
@@ -2658,7 +2658,7 @@ def _disabled_at(
 
     if ref is None:
         return read(project)
-    with _project_at(project, top, ref, lambda there, settings: _needed(there, paths, settings)) as there:
+    with project_at(project, top, ref, lambda there, settings: _needed(there, paths, settings)) as there:
         return set() if there is None else read(there)
 
 
@@ -2666,69 +2666,13 @@ def _read_at(project: DbtProject, top: Path, ref: str, paths: list[str]) -> set[
     """The files among ``paths`` (from the project's root) that the commit ``ref`` holds and its
     world reads a model or snapshot from, as a manifest made from its files does, whether dbt builds
     or disables what each holds (:func:`konstruct.inputs.dbt_commit.read_from`)."""
-    from konstruct.inputs.dbt_commit import read_from
+    from konstruct.inputs.dbt_commit import project_at, read_from
 
-    with _project_at(project, top, ref, lambda there, settings: set(paths).__contains__) as there:
+    with project_at(project, top, ref, lambda there, settings: set(paths).__contains__) as there:
         return set() if there is None else read_from(there, paths)
 
 
-@contextlib.contextmanager
-def _project_at(
-    project: DbtProject,
-    top: Path,
-    ref: str,
-    needed: Callable[[DbtProject, frozenset[str]], Callable[[str], bool]],
-) -> Iterator[DbtProject | None]:
-    """The dbt project as the commit ``ref`` holds it, in a temporary tree that holds its settings
-    and the files ``needed`` chooses (given the project there and its settings), or None where
-    the commit holds no dbt project there."""
-    import shutil
-    import tempfile
-
-    from konstruct.engine import snapshot
-    from konstruct.inputs import dbt
-
-    tree = Path(tempfile.mkdtemp(prefix='konstruct-review-'))
-    try:
-        prefix = project.root.resolve().relative_to(top)
-        written: dict[str, bytes] = {}
-        # The project's own settings first, which say where the rest of what is read lies.
-        settings = _settings(project)
-        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=settings.__contains__)
-        there = dbt.read_project(tree / 'commit' / prefix, tree / 'commit')
-        if there is not None:
-            # The commit's profile is read as the project's is, with or without the user's settings.
-            there.user_settings = project.user_settings
-            snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=needed(there, settings))
-        yield there
-    finally:
-        shutil.rmtree(tree, ignore_errors=True)
-
-
-_SETTINGS = frozenset(
-    {'dbt_project.yml', 'packages.yml', 'dependencies.yml', 'package-lock.yml', 'profiles.yml'}
-)
-"""The files at a dbt project's root that say how it is read: its settings, packages and profile."""
-
-
-def _settings(project: DbtProject) -> frozenset[str]:
-    """The files of ``project`` (paths from its root) that say how it is read: :data:`_SETTINGS`,
-    and each profiles.yml in it that dbt reads the profile from (:func:`dbt.profile_paths`), such
-    as the one in ``DBT_PROFILES_DIR``, which comes before the project's own."""
-    from konstruct.inputs import dbt
-
-    root = Path(os.path.normpath(project.root.absolute()))
-    found = set(_SETTINGS)
-    for path in dbt.profile_paths(project):
-        written = Path(os.path.normpath(path.absolute()))
-        if written.is_relative_to(root):
-            found.add(written.relative_to(root).as_posix())
-    return frozenset(found)
-
-
-def _needed(
-    project: DbtProject, paths: list[str], settings: frozenset[str] = _SETTINGS
-) -> Callable[[str], bool]:
+def _needed(project: DbtProject, paths: list[str], settings: frozenset[str]) -> Callable[[str], bool]:
     """Whether a file of ``project`` (a path from its root) is one that tells whether dbt disables
     the models and snapshots of ``paths``: those files themselves, the project's settings, the
     YAML of its paths, its macros and those of the packages installed in it, with their settings.
