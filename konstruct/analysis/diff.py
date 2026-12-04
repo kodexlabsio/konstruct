@@ -944,7 +944,11 @@ class Context:
     build was given over them (:func:`konstruct.inputs.dbt.built_vars`)."""
 
     def __init__(
-        self, graph: Graph, root: Path, packages: Mapping[Path, Sequence[Package]] | None = None
+        self,
+        graph: Graph,
+        root: Path,
+        packages: Mapping[Path, Sequence[Package]] | None = None,
+        user_settings: bool = True,
     ) -> None:
         from konstruct.inputs.jinja import Renderer
 
@@ -961,6 +965,7 @@ class Context:
         configured = found.dbt_target if found is not None else None
         given = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
         for project in dbt.find_projects(root):
+            project.user_settings = user_settings
             try:
                 manifest = json.loads(project.manifest_path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
@@ -1058,9 +1063,11 @@ def diff(
     base: str | None = None,
     head: str | None = None,
     packages: Mapping[Path, Sequence[Package]] | None = None,
+    user_settings: bool = True,
 ) -> Diff:
     """Compare ``base`` (default: the merge base with main) with ``head`` (default: the working
-    tree), rendering dbt models with ``packages`` where a project has them (:class:`Context`)."""
+    tree), rendering dbt models with ``packages`` where a project has them, and without the
+    user's own dbt settings where ``user_settings`` is false (:class:`Context`)."""
     repository = Path(run_git(root, 'rev-parse', '--show-toplevel').strip())
     given_base, given_head = base, head
     base, base_dated = _resolve(root, base) if base else (default_base(root), False)
@@ -1073,7 +1080,7 @@ def diff(
         base_commit=base if base_dated else None,
         head_commit=head if head_dated else None,
     )
-    context = Context(graph, root, packages)
+    context = Context(graph, root, packages, user_settings)
     prefix = root.resolve().relative_to(repository.resolve())
     by_path: dict[str, list[Node]] = {}
     for node in graph.nodes.values():

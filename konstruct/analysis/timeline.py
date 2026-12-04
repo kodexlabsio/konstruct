@@ -558,18 +558,25 @@ def timeline(
 
 
 def compare(
-    root: Path, base: str, head: str = 'HEAD', *, graph: Graph | None = None, cache: bool = True
+    root: Path,
+    base: str,
+    head: str = 'HEAD',
+    *,
+    graph: Graph | None = None,
+    cache: bool = True,
+    user_settings: bool = True,
 ) -> tuple[list[WorldChange], list[str]]:
     """What changed in the business's meaning from the commit ``base`` to the commit ``head``, as
     one change rather than commit by commit: the world at each, built from its own files as
-    :func:`timeline` builds it, compared and worded. Returns the changes and what could not be
+    :func:`timeline` builds it, compared and worded, each read without the user's own dbt settings
+    where ``user_settings`` is false. Returns the changes and what could not be
     read.
 
     Raises:
         konstruct.analysis.diff.DiffError: The project is not in a git repository, a ref names no
             commit, or the world at either could not be built.
     """
-    found = compare_worlds(root, base, head, graph=graph, cache=cache)
+    found = compare_worlds(root, base, head, graph=graph, cache=cache, user_settings=user_settings)
     return found.changes, found.notes
 
 
@@ -587,7 +594,13 @@ class Compared(NamedTuple):
 
 
 def compare_worlds(
-    root: Path, base: str, head: str = 'HEAD', *, graph: Graph | None = None, cache: bool = True
+    root: Path,
+    base: str,
+    head: str = 'HEAD',
+    *,
+    graph: Graph | None = None,
+    cache: bool = True,
+    user_settings: bool = True,
 ) -> Compared:
     """:func:`compare`, with the world at each side, which hold the numbers that did not change.
 
@@ -601,7 +614,7 @@ def compare_worlds(
     notes: list[str] = []
     # Both sides rendered the same way, by the sandbox from their own files, so a model the change
     # does not touch reads alike at both.
-    worlds = _Worlds(root, top, prefix, graph, cache, notes, rendered=True)
+    worlds = _Worlds(root, top, prefix, graph, cache, notes, rendered=True, user_settings=user_settings)
     try:
         built = []
         for ref in (base, head):
@@ -683,11 +696,13 @@ class _Worlds:
         cache: bool,
         notes: list[str],
         rendered: bool = False,
+        user_settings: bool = True,
     ) -> None:
         """With ``rendered``, every dbt model at every commit is rendered by Konstruct's sandbox from
         that commit's files, none kept as dbt compiled it today, so two commits whose files are the
         same read the same."""
         self.rendered = rendered
+        self.user_settings = user_settings
 
         self.root = root
         self.top = top
@@ -923,6 +938,7 @@ class _Worlds:
 
         config = load_config(root, out_dir=self.scratch / 'out', trusted=False)
         config.override(run_dbt=False, warehouses=False, plugins=False, vars=self.vars)
+        config.user_settings = self.user_settings
         config.discover_warehouses = False
         config.tracked = self.held
         config.unread = self.held.unread

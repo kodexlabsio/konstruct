@@ -1536,11 +1536,13 @@ def review(
     head: str | None = None,
     cache: bool = True,
     packages: Mapping[Path, Sequence[Package]] | None = None,
+    user_settings: bool = True,
 ) -> Review:
     """The review of the change from ``base`` (default: the merge base with main) to ``head``
     (default: the working tree, whose meaning is read at HEAD), given the graph at the head.
     ``packages`` are the dbt packages fetched for a project, by its resolved directory, which the
-    changed models are rendered with at both sides.
+    changed models are rendered with at both sides; with ``user_settings`` false, both sides are
+    read without the user's own dbt settings, as for a fetched pull request.
 
     Raises:
         konstruct.analysis.diff.DiffError: The project is not in a git repository, a ref names no
@@ -1552,8 +1554,10 @@ def review(
 
     root = Path(root)
     base_ref = base or default_base(root)
-    changed = diff(graph, root, base=base, head=head, packages=packages)
-    compared = compare_worlds(root, base_ref, head or 'HEAD', graph=graph, cache=cache)
+    changed = diff(graph, root, base=base, head=head, packages=packages, user_settings=user_settings)
+    compared = compare_worlds(
+        root, base_ref, head or 'HEAD', graph=graph, cache=cache, user_settings=user_settings
+    )
     world, notes = compared.changes, compared.notes
     if head is None and run_git(root, 'status', '--porcelain', '--untracked-files=no', '--', '.').strip():
         notes.append(
