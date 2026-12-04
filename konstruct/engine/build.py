@@ -71,6 +71,8 @@ from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
 from konstruct.semantics import definitions
 
 if TYPE_CHECKING:
+    from sqlglot import exp
+
     from konstruct.analysis.findings import TopFindings
     from konstruct.inputs.packages import Budget, Fetched
     from konstruct.plugins.api import Endpoint, Fragment, PluginEdge
@@ -721,11 +723,13 @@ class Builder:
         via: str | None = None,
         macros: Callable[[], list[str]] | None = None,
         columns_asked: Sequence[str] = (),
+        dialect: str | None = None,
     ) -> None:
         """Turn one statement's lineage into feeds and derived_from edges. ``macros`` gives the
         names of the macros the SQL may hold the placeholder of (:func:`dbt.unknown_macros`);
         ``columns_asked`` are the relations whose columns the model's template asked the warehouse
-        for, which the sandbox did not have (:attr:`dbt.ModelSql.columns_asked`)."""
+        for, which the sandbox did not have (:attr:`dbt.ModelSql.columns_asked`), and ``dialect``
+        the one the statement's expressions are written in."""
         attrs: dict[str, Any] = {'origin': origin}
         if via:
             attrs['via'] = via
@@ -797,9 +801,9 @@ class Builder:
             # or not a dbt catalog lists it (one generated before the model was).
             out.attrs.pop('documented_only', None)
             expression = statement.expressions.get(name)
-            if unknown and not sources and _NULL.fullmatch(expression or ''):
+            if unknown and not sources and expression and _fills_null(expression, dialect):
                 # A NULL the template wrote for a column it could not find among columns it had
-                # none of: the column's value is unknown, not a constant.
+                # none of, or a column built from such NULLs: its value is unknown, not a constant.
                 expression = None
             if expression and not expression.endswith('.*'):
                 # The column as SQL over physical columns, with CTEs and aliases inlined.
@@ -1685,6 +1689,7 @@ class Builder:
                             label=f'dbt model {node.name}',
                             macros=functools.partial(self.unknown_macros, node, loaded),
                             columns_asked=model.columns_asked,
+                            dialect=dialect,
                         )
                         self.documented_only(node, statement, loaded)
                     applied.add(model.node_id)
@@ -3084,8 +3089,6 @@ MACRO_SCAN_LIMIT = 1_000_000
 WRITES_ALL = ('select', 'create_table', 'create_view')
 """The kinds of statement whose output columns are all the relation they write has."""
 
-_NULL = re.compile(r'(?:(?:TRY_|SAFE_)?CAST\()*NULL(?:\s+AS\s+.*\))?', re.IGNORECASE | re.DOTALL)
-"""A NULL, cast or not, as a canonical expression writes it."""
 _UNRENDERED = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
 """The placeholder the sandbox renders a macro it does not know as."""
 
@@ -3189,6 +3192,40 @@ def _similar_columns(graph: Graph, ref: str, limit: int = 3) -> list[str]:
         if graph.label(node) not in found:
             found.append(graph.label(node))
     return found[:limit]
+
+
+def _fills_null(expression: str, dialect: str | None) -> bool:
+    """Whether a canonical expression is a NULL a template writes for a column it cannot find, or
+    is built from such NULLs alone: the NULL, cast or not, is the whole value, or sits under casts
+    and parentheses (``CAST((CAST(NULL AS TIMESTAMP)) AS TIMESTAMP)``), or the expression
+    coalesces, trims or concatenates values of which one is a NULL so cast
+    (``COALESCE(CAST(NULL AS BOOLEAN), FALSE)``). A NULL the SQL writes in any other place, as in
+    ``COALESCE(NULL, 5)``, ``x IS NULL`` or a ``CASE``, keeps the expression a constant.
+
+    Only an expression that names NULL is parsed, so a build reads the few columns this is for."""
+    if 'NULL' not in expression.upper():
+        return False
+    import sqlglot
+
+    try:
+        return _filled(sqlglot.parse_one(expression, read=dialect), cast=True)
+    except PARSE_ERRORS:
+        return False
+
+
+def _filled(node: exp.Expr, *, cast: bool) -> bool:
+    """:func:`_fills_null` of a parsed expression; ``cast`` when a bare NULL here stands for a
+    column (the whole value, or under a cast)."""
+    from sqlglot import exp
+
+    node = node.unnest()
+    if isinstance(node, exp.Null):
+        return cast
+    if isinstance(node, exp.Cast):  # TryCast included
+        return _filled(node.this, cast=True)
+    if isinstance(node, (exp.Coalesce, exp.Trim, exp.Concat, exp.ConcatWs, exp.DPipe)):
+        return any(_filled(arg, cast=False) for arg in node.iter_expressions())
+    return False
 
 
 def _filter_columns(sql: str, dialect: str | None) -> list[tuple[str | None, str]] | None:
