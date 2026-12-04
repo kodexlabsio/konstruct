@@ -192,8 +192,12 @@ def manifest_at(
                 result.package_macros.append(str(item.get('name')))
     like = _typical(nodes, own) or _default(project, own)
     documents = _documents(project, files)
-    render = _template_renderer(
-        project, keep, target, fetched, vars, (manifest.get('metadata') or {}).get('adapter_type')
+    adapter = (manifest.get('metadata') or {}).get('adapter_type')
+    render = _template_renderer(project, keep, target, fetched, vars, adapter)
+    # Where a node is written, target.schema and target.database are, without a profile's, where
+    # the project's models are read to be.
+    place = _template_renderer(
+        project, keep, target, fetched, vars, adapter, (like.get('schema'), like.get('database'))
     )
     declared, snapshots = _declared(documents, 'models'), _declared(documents, 'snapshots')
     enabled = _Enabled.of(project, own, render, vars, fetched)
@@ -203,11 +207,13 @@ def manifest_at(
             return enabled.snapshot(path, raw, name, snapshots.get(name))
         return enabled.model(path, raw, declared.get(name))
 
-    def configured(path: str, name: str) -> dict[str, Any]:
-        """Where a snapshot is written, as its YAML says, else dbt_project.yml, rendered."""
+    def configured(path: str, name: str, raw: str) -> dict[str, Any]:
+        """Where a snapshot is written, as its ``config()`` says where only Jinja reads it, else its
+        YAML, else dbt_project.yml, rendered."""
         given = snapshots.get(name)
         merged = {**enabled.settings('snapshots', path, name), **(given if isinstance(given, dict) else {})}
-        return {k: _rendered(merged[k], render, None) for k in _WRITTEN_TO if merged.get(k) is not None}
+        found = {k: _rendered(merged[k], place, None) for k in _WRITTEN_TO if merged.get(k) is not None}
+        return {**found, **_config_rendered(raw, place, _WRITTEN_TO)}
 
     _sources(sources, documents, own, like, render)
     rewritten += _new_nodes(nodes, project, files, covered, own, like, built, configured)
@@ -421,6 +427,27 @@ _TAG = re.compile(r'{%-?\s*(\w+)(.*?)-?%}', re.DOTALL)
 _BLOCKS = frozenset({'if', 'for', 'macro', 'call', 'filter', 'with'})
 _GIVES_ENABLED = re.compile(r'\benabled\s*=|\*\*')
 _VAR_READ = re.compile(r'\bvar\(\s*([\'"])(.+?)\1')
+
+
+def _config_rendered(raw: str, render: Callable[[str], str], keys: Collection[str]) -> dict[str, Any]:
+    """The arguments named ``keys`` of a model's ``config()`` that are not literals but an expression
+    only Jinja reads (``target.schema ~ '_x'``), rendered; one that renders to nothing or fails is
+    left out. :func:`_config_call` reads the literal ones."""
+    found: dict[str, Any] = {}
+    for text, _ in _config_calls(raw):
+        for argument in _arguments(text[text.index('(') + 1 : text.rindex(')')]):
+            keyword = _KEYWORD.match(argument)
+            if keyword is None or keyword[1] not in keys:
+                continue
+            try:
+                _literal(keyword[2])
+                continue
+            except (ValueError, TypeError, SyntaxError, RecursionError):
+                pass
+            value = _rendered('{{ ' + keyword[2].strip() + ' }}', render, None)
+            if value is not None:
+                found[keyword[1]] = value
+    return found
 
 
 def _config_call(raw: str) -> dict[str, Any]:
@@ -796,13 +823,14 @@ def _new_nodes(
     own: str,
     like: dict[str, Any],
     built: Callable[[str, str, str, str], bool] = lambda kind, path, raw, name: True,
-    configured: Callable[[str, str], dict[str, Any]] = lambda path, name: {},
+    configured: Callable[[str, str, str], dict[str, Any]] = lambda path, name, raw: {},
 ) -> list[str]:
     """A node for each model SQL file, seed CSV file and snapshot block of a snapshot SQL file the
     manifest has no node for, but the models and snapshots ``built`` (given the kind, the file's
     path, the SQL and the name) says dbt disables, which dbt's manifest leaves out. A snapshot's
     configuration is what ``configured`` (given its file's path and its name) says its YAML and
-    dbt_project.yml give it, under what its ``config()`` gives. Returns the models and snapshots
+    dbt_project.yml give it, under what its ``config()`` gives (given its file's path, its name and
+    its SQL, the arguments of its ``config()`` only Jinja reads, rendered). Returns the models and snapshots
     added, whose dependencies the caller gives them."""
     root = project.root.resolve()
     added: list[str] = []
@@ -845,7 +873,7 @@ def _new_nodes(
                     continue
                 if not built(kind, relative, raw, name):
                     continue
-                given = configured(relative, name) if kind == 'snapshot' else {}
+                given = configured(relative, name, raw) if kind == 'snapshot' else {}
                 config = {**item['config'], **given, **_config_call(raw)}
                 if kind == 'snapshot':
                     # A target_schema (before dbt 1.9) is the schema as written; a schema is put
@@ -902,7 +930,9 @@ def _yaml(text: str) -> Any:
 class _TemplateRenderer:
     """A renderer of the short templates a source's YAML may hold (``{{ env_var('RAW', 'raw')
     }}``, ``{{ target.schema }}``) and a model's ``enabled``, by the sandbox with the project's
-    macros, those of its ``packages`` and the ``vars`` given, made once it is needed."""
+    macros, those of its ``packages`` and the ``vars`` given, made once it is needed.
+    ``target.schema`` and ``target.database`` are the profile's, else those ``where`` gives, else
+    unknown."""
 
     def __init__(
         self,
@@ -912,9 +942,10 @@ class _TemplateRenderer:
         packages: Sequence[Package] | None = None,
         vars: Mapping[str, Any] | None = None,
         adapter: str | None = None,
+        where: tuple[Any, Any] = (None, None),
     ) -> None:
         self.project, self.keep, self.target = project, keep, target
-        self.packages, self.vars, self.adapter = packages, vars, adapter
+        self.packages, self.vars, self.adapter, self.where = packages, vars, adapter, where
         self.made: Any = None
 
     def _renderer(self) -> Any:
@@ -922,6 +953,8 @@ class _TemplateRenderer:
 
         if self.made is None:
             schema, database = dbt.target_location(self.project, self.target)
+            schema = schema or (str(self.where[0]) if self.where[0] else None)
+            database = database or (str(self.where[1]) if self.where[1] else None)
             self.made = Renderer(
                 self.project.root,
                 {'metadata': {'project_name': self.project.name}},
@@ -953,11 +986,12 @@ def _template_renderer(
     packages: Sequence[Package] | None = None,
     vars: Mapping[str, Any] | None = None,
     adapter: Any = None,
+    where: tuple[Any, Any] = (None, None),
 ) -> _TemplateRenderer:
     """The renderer of a project's short templates (:class:`_TemplateRenderer`), for the adapter
     the manifest names (``adapter``), as its models are rendered."""
     return _TemplateRenderer(
-        project, keep, target, packages, vars, adapter if isinstance(adapter, str) else None
+        project, keep, target, packages, vars, adapter if isinstance(adapter, str) else None, where
     )
 
 

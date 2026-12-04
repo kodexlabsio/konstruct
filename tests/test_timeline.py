@@ -1136,6 +1136,19 @@ def test_a_snapshot_dbt_disables_is_left_out(
             {'snapshots/history.yml': 'snapshots:\n  - name: kept\n    config: {target_schema: yaml}\n'},
             '"shop"."yaml"."kept"',
         ),
+        # Without a profile's schema, target.schema is the schema the files are read into.
+        (
+            'snapshots:\n  shop:\n    +target_schema: "{{ target.schema }}_snapshots"\n',
+            '',
+            {},
+            '"shop"."main_snapshots"."kept"',
+        ),
+        (
+            'snapshots:\n  shop:\n    +target_schema: snaps\n',
+            "{{ config(target_schema=target.schema ~ '_x') }}",
+            {},
+            '"shop"."main_x"."kept"',
+        ),
     ],
 )
 def test_a_snapshot_read_from_its_file_is_where_dbt_writes_it(
