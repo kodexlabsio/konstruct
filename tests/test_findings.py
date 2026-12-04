@@ -1094,6 +1094,28 @@ def test_a_build_run_from_another_directory_names_its_graph(
     assert '`konstruct open --graph shop/konstruct-out/graph.json`' in report
 
 
+def test_a_conflict_offers_verify_only_where_verify_can_rerun_both_sides(tmp_path: Path) -> None:
+    """Read from its files, jaffle_shop has no compiled manifest, so verify cannot rerun its models
+    though their lineage starts at seeds: the conflict leads to what its SQL says, and verify, run
+    all the same, says what it needs."""
+    from .conftest import EXAMPLE
+
+    root = tmp_path / 'jaffle_shop'
+    shutil.copytree(
+        EXAMPLE, root, ignore=shutil.ignore_patterns('target', 'logs', 'konstruct-out', '*.duckdb')
+    )
+    project = Project(root)
+    project.build(run_dbt=False)
+    [conflict] = [f for f in findings(project).findings if f.kind == 'conflict']
+    assert conflict.text.startswith("orders.amount is 'Order amount' in definitions.yml")
+    assert conflict.command == 'konstruct conflicts'
+    [pair] = project.verify_conflicts(write=False).pairs
+    assert pair.skipped == (
+        'finance_orders is not built by SQL that verify can rerun: a dbt model needs a compiled manifest '
+        '(target/manifest.json), so run dbt compile or dbt build first'
+    )
+
+
 @pytest.mark.dbt
 def test_the_example_leads_with_its_conflict_and_its_dashboard(
     jaffle_built_graph: Path, tmp_path: Path
