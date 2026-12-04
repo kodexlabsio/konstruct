@@ -4130,3 +4130,41 @@ def test_what_the_review_holds_keeps_its_order() -> None:
         'base_commit',
         'head_commit',
     ], names
+
+
+def test_numbers_past_many_unread_models_leave_a_changed_number_in_the_comment(tmp_path: Path) -> None:
+    """Twenty changed models that cannot be read, each read by numbers with a pair of them: the
+    numbers past them are collapsed after every number that changes and the engineers' details, so
+    a pull request comment cut to its length keeps the number a readable model changes."""
+    count = 20
+    stg = "select * from {{ ref('raw_orders') }}\n"
+    files = {'seeds/raw_orders.csv': ORDERS}
+    change = {}
+    for i in range(count):
+        files[f'models/stg_orders_region_{i}.sql'] = stg
+        change[f'models/stg_orders_region_{i}.sql'] = "select * from {{ ref('raw_orders') }} where (\n"
+        files[f'models/fct_daily_revenue_by_region_{i}.sql'] = (
+            'select a.status, sum(a.amount) as gross_revenue_total, count(*) as order_count_total, '
+            'max(b.amount) as largest_order_amount, sum(b.amount) as other_revenue_total, '
+            'min(a.amount) as smallest_order, avg(a.amount) as average_order_value '
+            f"from {{{{ ref('stg_orders_region_{i}') }}}} a "
+            f"join {{{{ ref('stg_orders_region_{(i + 1) % count}') }}}} b on a.id = b.id group by a.status\n"
+        )
+    files['models/fx.sql'] = (
+        "select status, sum(amount) as fx_revenue from {{ ref('raw_orders') }} group by status\n"
+    )
+    change['models/fx.sql'] = (
+        "select status, sum(amount * 2) as fx_revenue from {{ ref('raw_orders') }} "
+        "where status = 'paid' group by status\n"
+    )
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert len(result.past_unread) == 120, len(result.past_unread)
+    comment = result.comment()
+    assert '- **fx revenue** (`fx`): ' in comment, comment[-1500:]
+    assert 'For engineers' in comment, comment[-1500:]
+    # One line says what was not checked; the numbers by model are collapsed beneath it.
+    said = '**Not checked:** 120 numbers computed past a model that could not be read were not checked'
+    assert said in result.markdown(), result.markdown()[-3000:]
+    assert result.markdown().index('- **fx revenue**') < result.markdown().index(said)
+    folded = result.markdown().split(said, 1)[1]
+    assert folded.lstrip('.\n').startswith('<details><summary>'), folded[:300]
