@@ -49,6 +49,7 @@ from konstruct.analysis.verify import (
     _sandbox,
     candidates,
     engine_for,
+    not_rerun,
     quote,
 )
 from konstruct.core.graph import Graph, Node
@@ -688,8 +689,7 @@ class _Runner:
         owner = self.graph.parent_of(column)
         candidate = self.found.get(owner.relation) if owner is not None and owner.relation else None
         if candidate is None or owner is None:
-            name = self.graph.label(owner) if owner is not None else column.id
-            raise QueryError(f'{name} is not built by SQL that verify can rerun (a dbt model or a SQL file)')
+            raise QueryError(not_rerun(self.graph, owner, column))
         return self.composer.query(candidate)
 
     def run(self, result: ConflictsOnData) -> None:

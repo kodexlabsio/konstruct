@@ -59,7 +59,7 @@ from sqlglot.optimizer.qualify import qualify
 from konstruct.analysis.explain import Explainer
 from konstruct.analysis.query import QueryError, resolve_one
 from konstruct.analysis.sensitivity import Settings, mask, sensitive_columns
-from konstruct.analysis.verify import Candidate, Engine, candidates, engine_for, rewrite
+from konstruct.analysis.verify import Candidate, Engine, candidates, engine_for, not_rerun, rewrite
 from konstruct.core.graph import Graph, Node
 from konstruct.semantics.ontology import id_like
 
@@ -1310,8 +1310,7 @@ def why(
     found = {c.node.relation: c for c in candidates(graph, root) if c.node.relation}
     candidate = found.get(owner.relation) if owner is not None and owner.relation else None
     if candidate is None or owner is None:
-        name = graph.label(owner) if owner is not None else node.id
-        raise QueryError(f'{name} is not built by SQL that verify can rerun (a dbt model or a SQL file)')
+        raise QueryError(not_rerun(graph, owner, node))
     explainer = Explainer(graph)
     explanation = explainer.explain(node)
     formula: dict[str, set[str]] = {}
