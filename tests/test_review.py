@@ -3680,3 +3680,80 @@ def test_a_value_picked_by_a_joined_order_moves_with_the_rows_behind_that_order(
     assert [c.name for c in result.changes if not c.name.endswith('(base_groups)')] == (
         ['total top amount (totals)'] if moves else []
     ), [(c.name, c.rows_removed, c.rows_added) for c in result.changes]
+
+
+LATEST_ORDER = 'qualify row_number() over (partition by customer_id order by id desc) = 1'
+TOP_COUNTED = "select count(*) as order_count, sum(amount) as revenue from {{ ref('top') }}"
+
+
+@pytest.mark.parametrize(
+    ('top', 'counted', 'named'),
+    [
+        # Out of the model with a QUALIFY into the one that reads it: the latest order of each
+        # customer that is paid, then the latest order of each customer, if it is paid.
+        (
+            ("select * from {{ ref('raw_orders') }} where status = 'paid' " + LATEST_ORDER, None),
+            ("select * from {{ ref('raw_orders') }} " + LATEST_ORDER, TOP_COUNTED + " where status = 'paid'"),
+            ['order count (fct)', 'revenue (fct)'],
+        ),
+        # Past a LIMIT in the same model: the two largest paid orders, then the paid ones of the two
+        # largest.
+        (
+            (
+                "with t as (select * from {{ ref('raw_orders') }} where status = 'paid' "
+                'order by amount desc limit 2) select * from t',
+                None,
+            ),
+            (
+                "with t as (select * from {{ ref('raw_orders') }} order by amount desc limit 2) "
+                "select * from t where status = 'paid'",
+                None,
+            ),
+            ['order count (fct)', 'revenue (fct)'],
+        ),
+        # Past the window that computes the value summed: each customer's total over paid orders,
+        # then over all of them, summed over the paid ones.
+        (
+            (
+                "select *, sum(amount) over (partition by customer_id) as customer_total from {{ ref('raw_orders') }} "
+                "where status = 'paid'",
+                "select sum(customer_total) as total from {{ ref('top') }}",
+            ),
+            (
+                "select *, sum(amount) over (partition by customer_id) as customer_total from {{ ref('raw_orders') }}",
+                "select sum(customer_total) as total from {{ ref('top') }} where status = 'paid'",
+            ),
+            ['total (fct)'],
+        ),
+    ],
+)
+def test_a_filter_moved_across_a_window_or_a_limit_is_said(
+    tmp_path: Path, top: tuple[str, str | None], counted: tuple[str, str | None], named: list[str]
+) -> None:
+    """A filter before a window, a QUALIFY or a LIMIT decides which rows it ranks, counts or keeps,
+    and after it only which of those are kept: moved across one, it keeps other rows, so each
+    number it decides is named, never a quiet review."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/top.sql': top[0] + '\n',
+        'models/fct.sql': (top[1] or TOP_COUNTED) + '\n',
+    }
+    change = {'models/top.sql': counted[0] + '\n'}
+    if counted[1] is not None:
+        change['models/fct.sql'] = counted[1] + '\n'
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert sorted(c.name for c in result.changes) == named, [c.name for c in result.changes]
+    assert not result.quiet
+
+
+def test_where_a_filter_stands_against_a_window_counts_only_with_one_at_both_sides() -> None:
+    from konstruct.analysis.review import _kept
+
+    ranked = 'QUALIFY: ROW_NUMBER() OVER (PARTITION BY t.c ORDER BY t.d DESC) = 1'
+    before = {'rows': ['WHERE BEFORE WINDOW: t.s = 1', ranked], 'formula': 'SUM(t.a)'}
+    after = {'rows': ['WHERE: t.s = 1', ranked], 'formula': 'SUM(t.a)'}
+    assert not _kept('rows', before, after, 'duckdb', True)
+    # A window added to the query keeps the rows the filter before it keeps.
+    plain = {'rows': ['WHERE: t.s = 1'], 'formula': 'SUM(t.a)'}
+    windowed = {'rows': ['WHERE BEFORE WINDOW: t.s = 1'], 'formula': 'SUM(SUM(t.a) OVER (PARTITION BY t.c))'}
+    assert _kept('rows', plain, windowed, 'duckdb', True)
