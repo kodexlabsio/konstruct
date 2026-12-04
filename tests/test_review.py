@@ -2697,7 +2697,7 @@ def test_a_file_name_that_is_not_utf8_is_left_out(tmp_path: Path) -> None:
     # A name that is not UTF-8, as bytes: Path cannot name it.
     models = os.fsencode(root / 'models')
     os.mkdir(models)  # noqa: PTH102
-    descriptor = os.open(models + b'/caf\xe9.sql', os.O_WRONLY | os.O_CREAT, 0o644)
+    descriptor = os.open(models + b'/caf\xe9.sql', os.O_WRONLY | os.O_CREAT, 0o600)
     os.write(descriptor, b"select 1 as x from {{ ref('customers') }}\n")
     os.close(descriptor)
     change = {'models/customers.sql': READABLE.replace('sum(amount)', 'sum(amount) * 2')}
