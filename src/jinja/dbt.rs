@@ -166,7 +166,7 @@ pub struct Renderer {
     unparsed: Vec<Unparsed>,
     /// The project's overrides of `ref` and `source`, each with how many of its calls could not be
     /// followed and resolved as dbt's own instead.
-    overrides: Vec<(String, Rc<Cell<usize>>)>,
+    overrides: Vec<(String, Missed)>,
 }
 
 fn type_error(message: impl Into<String>) -> Error {
@@ -1196,11 +1196,46 @@ const OVERRIDE_DEPTH: usize = 8;
 const COMPARED_ARGUMENTS: usize = 8;
 const COMPARED_TEXT: usize = 1024;
 
+/// Why a call of an override could not be followed, as [`Renderer::unfollowed`] names it.
+#[derive(Clone, Copy)]
+enum Unfollowed {
+    /// It failed, read what the sandbox does not know or gave nothing.
+    Unknown,
+    /// A call beneath it was more than [`OVERRIDE_DEPTH`] calls deep.
+    Depth,
+    /// A call beneath it had arguments that are not a few plain values.
+    Arguments,
+}
+
+impl Unfollowed {
+    const ALL: [Unfollowed; 3] = [
+        Unfollowed::Unknown,
+        Unfollowed::Depth,
+        Unfollowed::Arguments,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Unfollowed::Unknown => "unknown",
+            Unfollowed::Depth => "depth",
+            Unfollowed::Arguments => "arguments",
+        }
+    }
+}
+
+/// How many calls of an override could not be followed, by [`Unfollowed`].
+type Missed = Rc<Cell<[usize; 3]>>;
+
 /// The calls of the project's overrides of `ref` and `source` that are running, outermost first,
-/// each with its name and its arguments (None where they are not compared). The overrides share
-/// one, so that a call one makes of the other is followed as a call of itself is, and only the
-/// call the template made resolves as dbt's own where a call beneath it cannot be followed.
-type Running = Rc<RefCell<Vec<(&'static str, Option<Arguments>)>>>;
+/// each with its name and its arguments (None where they are not compared), and why the last
+/// call beneath them that could not be followed could not. The overrides share one, so that a
+/// call one makes of the other is followed as a call of itself is, and only the call the
+/// template made resolves as dbt's own where a call beneath it cannot be followed.
+#[derive(Default)]
+struct Running {
+    calls: RefCell<Vec<(&'static str, Option<Arguments>)>>,
+    cause: Cell<Option<Unfollowed>>,
+}
 
 /// The project's macro `name` (`ref` or `source`) made to resolve as dbt's own `builtin` where it
 /// cannot be followed: a call of it that fails, stands in for what the sandbox does not know (a
@@ -1214,45 +1249,55 @@ type Running = Rc<RefCell<Vec<(&'static str, Option<Arguments>)>>>;
 /// to nothing; one with other arguments, or more than [`OVERRIDE_DEPTH`] calls deep, cannot be
 /// followed, and nor can one that fails. Then the call the template made is not followed as a
 /// whole: it resolves as `builtin` and is counted, once, as only the calls a template makes are,
-/// under the override the template called.
+/// under the override the template called and why the call beneath it could not be followed.
 fn overridden(
     name: &'static str,
     own: Value,
     builtin: Value,
-    missed: Rc<Cell<usize>>,
-    running: Running,
+    missed: Missed,
+    running: Rc<Running>,
 ) -> Value {
-    let unfollowed = || Error::new("the override's call cannot be followed");
     native(name, move |call, args, kwargs| {
-        let outermost = running.borrow().is_empty();
+        let outermost = running.calls.borrow().is_empty();
         let given = Arguments::plain(args, kwargs);
-        if !outermost {
+        let unfollowed = |cause: Option<Unfollowed>| {
+            if cause.is_some() {
+                running.cause.set(cause);
+            }
+            Error::new("the override's call cannot be followed")
+        };
+        if outermost {
+            running.cause.set(None);
+        } else {
             let Some(given) = &given else {
-                return Err(unfollowed());
+                return Err(unfollowed(Some(Unfollowed::Arguments)));
             };
-            let recursive = running.borrow().iter().any(|(other, arguments)| {
+            let recursive = running.calls.borrow().iter().any(|(other, arguments)| {
                 *other == name && arguments.as_ref().is_some_and(|other| other.is(given))
             });
             if recursive {
                 return call.call_value(&builtin, args, kwargs);
             }
-            if running.borrow().len() >= OVERRIDE_DEPTH {
-                return Err(unfollowed());
+            if running.calls.borrow().len() >= OVERRIDE_DEPTH {
+                return Err(unfollowed(Some(Unfollowed::Depth)));
             }
         }
-        running.borrow_mut().push((name, given));
+        running.calls.borrow_mut().push((name, given));
         let followed = call.call_known(&own, args, kwargs);
-        running.borrow_mut().pop();
+        running.calls.borrow_mut().pop();
         let followed = followed
             .filter(|value| !matches!(value, Value::Undefined | Value::None))
             .filter(|value| !value.text().trim().is_empty());
         match followed {
             Some(value) => Ok(value),
             None if outermost => {
-                missed.set(missed.get() + 1);
+                let cause = running.cause.take().unwrap_or(Unfollowed::Unknown);
+                let mut counts = missed.get();
+                counts[cause as usize] += 1;
+                missed.set(counts);
                 call.call_value(&builtin, args, kwargs)
             }
-            None => Err(unfollowed()),
+            None => Err(unfollowed(None)),
         }
     })
 }
@@ -1466,12 +1511,12 @@ impl Renderer {
         // The project's override of `ref` or `source` replaces dbt's for every model and macro,
         // as in dbt, except where a call of it cannot be followed.
         let mut overrides = Vec::new();
-        let running = Running::default();
+        let running = Rc::new(Running::default());
         for name in ["ref", "source"] {
             let (Some(given), Some(builtin)) = (own.get(name), own_builtins.get(name)) else {
                 continue;
             };
-            let missed = Rc::new(Cell::new(0));
+            let missed = Missed::default();
             let value = overridden(
                 name,
                 given.clone(),
@@ -1550,14 +1595,21 @@ impl Renderer {
         &self.unparsed
     }
 
-    /// The project's overrides of `ref` and `source` with calls that could not be followed (they
-    /// failed, read what the sandbox does not know or gave nothing) and resolved as dbt's own
-    /// instead, each with how many, over every render so far.
-    pub fn unfollowed(&self) -> Vec<(String, usize)> {
+    /// The project's overrides of `ref` and `source` with calls that could not be followed and
+    /// resolved as dbt's own instead, each with why and how many, over every render so far: why
+    /// is `unknown` (the call failed, read what the sandbox does not know or gave nothing),
+    /// `depth` (a call beneath it was more than [`OVERRIDE_DEPTH`] calls deep) or `arguments` (a
+    /// call beneath it had arguments other than a few plain values).
+    pub fn unfollowed(&self) -> Vec<(String, &'static str, usize)> {
         self.overrides
             .iter()
-            .filter(|(_, missed)| missed.get() > 0)
-            .map(|(name, missed)| (name.clone(), missed.get()))
+            .flat_map(|(name, missed)| {
+                let counts = missed.get();
+                Unfollowed::ALL
+                    .into_iter()
+                    .filter(move |cause| counts[*cause as usize] > 0)
+                    .map(move |cause| (name.clone(), cause.name(), counts[cause as usize]))
+            })
             .collect()
     }
 

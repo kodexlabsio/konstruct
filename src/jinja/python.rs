@@ -380,9 +380,10 @@ impl Renderer {
     }
 
     /// The project's overrides of ``ref`` and ``source`` with calls that could not be followed
-    /// and resolved as dbt's own instead, each with how many, over every render so far.
+    /// and resolved as dbt's own instead, each with why (``unknown``, ``depth`` or
+    /// ``arguments``) and how many, over every render so far.
     #[getter]
-    fn unfollowed(&self) -> Vec<(String, usize)> {
+    fn unfollowed(&self) -> Vec<(String, &'static str, usize)> {
         self.engine.unfollowed()
     }
 
