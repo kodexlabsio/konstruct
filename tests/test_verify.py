@@ -223,6 +223,31 @@ def test_queries_that_only_read_are_run(sql: str) -> None:
     assert read_only_query(sql).sql()
 
 
+def test_the_candidates_resolve_the_default_schema_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalog and schema a SQL file's unqualified names resolve to are the project's, so they
+    are found once for every table a SQL file builds, not once for each: each finding walks every
+    relation, which made a project of thousands of SQL files take seconds."""
+    from konstruct.analysis import verify as module
+
+    (tmp_path / 'sql').mkdir()
+    for i in range(20):
+        (tmp_path / 'sql' / f't{i}.sql').write_text(f'create table t{i} as select {i} as a')
+    project = Project(tmp_path)
+    project.build()
+    calls: list[int] = []
+    found = module.defaults
+
+    def counted(graph: Graph) -> tuple[str | None, str | None]:
+        calls.append(1)
+        return found(graph)
+
+    monkeypatch.setattr(module, 'defaults', counted)
+    assert len(module.candidates(project.graph, tmp_path)) == 20
+    assert len(calls) == 1
+
+
 def test_every_run_goes_through_the_read_only_check() -> None:
     # Every statement verify runs is printed by rewrite, so a second statement never reaches an engine.
     with pytest.raises(ValueError, match='2 statements'):
