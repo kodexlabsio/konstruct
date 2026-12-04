@@ -184,3 +184,22 @@ def test_the_kinds_are_the_inputs_and_the_plugins_that_ran_escaped_and_capped() 
     assert rows[-1].startswith('| Other | ')
     assert sum(int(row.rsplit('|', 2)[1]) for row in rows) == len(g.warnings)
     assert not [row for row in rows if 'Bad' in row]
+
+
+def test_a_listed_warning_is_kept_whole_and_cannot_start_a_block() -> None:
+    from konstruct.outputs.report import _listed
+
+    # Breaking markup lengthens the text; the end of the warning, often a path, must survive it.
+    assert _listed('dbt model f: cannot parse SQL near where a<b and c<d at models/x.sql') == (
+        '- dbt model f: cannot parse SQL near where a< b and c< d at models/x.sql'
+    )
+    assert _listed('dbt model a: SELECT a<!--b').endswith('b')
+    # Repository text at the start of an item is not read as a heading, quote or numbered list.
+    for text, item in [
+        ('# x: did not read', '- \\# x: did not read'),
+        ('> x: did not read', '- \\> x: did not read'),
+        ('1. x: did not read', '- 1\\. x: did not read'),
+        ('+ x', '- \\+ x'),
+        ('- x', '- \\- x'),
+    ]:
+        assert _listed(text) == item
