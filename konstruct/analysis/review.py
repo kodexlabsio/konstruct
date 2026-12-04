@@ -109,9 +109,9 @@ COMMENT = 10_000
 """The most characters :meth:`Review.comment` gives: what a reviewer reads in a pull request."""
 """The most characters of the markdown, below the 65,536 a GitHub comment holds."""
 SEEDS = "the repository's sample data (dbt seeds, not production)"
+"""What the data effect ran on when it ran on the seeds."""
 SYNTHESISED = 'data Konstruct made from the SQL (no warehouse, not production)'
 """What the data effect ran on with ``--synthesise``."""
-"""What the data effect ran on when it ran on the seeds."""
 _READING = re.compile(r'"([A-Za-z_][\w$]*)#\([^"]*\)"')
 """A table named with the reading it was reached through (``"raw_orders#(stg_orders#1/1)"``)."""
 _LABEL = re.compile(r'(["`]?)(?<![\w$])([A-Za-z_][\w$]*)#(?=[\d(])(?:\d+(?:/\d+)*)?(?:\([^()"`]*\))*\1')
@@ -4934,8 +4934,9 @@ def synthesised(
     seconds: float | None = None,
 ) -> Review:
     """``result`` with the verdict of :func:`konstruct.analysis.synthesis.synthesise` on each column
-    of each dbt model the change alters (its file differs between the base and the head) and of
-    each model a number of the review is measured at, with no data read: each model's SQL at both
+    of each dbt model the change alters (its file differs between the base and the head, or it
+    calls a macro the change alters and renders differently) and of each model a number of the
+    review is measured at, with no data read: each model's SQL at both
     sides composed down to sources, then each column proved unchanged or shown to change on the
     smallest source rows found. Each side's models are rendered with that side's macros."""
     from konstruct.analysis import synthesis
@@ -4975,6 +4976,36 @@ def synthesised(
             return None
         return file_at(top, result.base_commit if side == 'base' else result.head_commit, where(path))
 
+    # A model whose file is the same at both sides may call a macro the change alters, directly
+    # or through other macros.
+    revisions = [result.base_commit, result.head_commit]
+    called = {
+        name
+        for path in changed
+        if path.endswith('.sql')
+        for ref in revisions
+        for name, _ in _DEFINITION.findall(file_at(top, ref, path) or '')
+    }
+    rendered: list[Node] = []
+    if called:
+        defined: dict[str, str] = {}
+        for ref in revisions:
+            found = run_git(top, 'grep', '-l', '-E', r'\{%-?\s*macro\s', *([ref] if ref else []), check=False)
+            for line in found.splitlines():
+                path = line.split(':', 1)[1] if ref else line
+                for name, body in _DEFINITION.findall(file_at(top, ref, path) or ''):
+                    defined[name] = defined.get(name, '') + body
+        while True:
+            more = {n for n, body in defined.items() if n not in called and _calls(body, called)}
+            if not more:
+                break
+            called |= more
+        for node in sorted(graph.relations(), key=lambda n: n.id):
+            if node.kind in ('model', 'snapshot') and 'dbt' in node.origins and node.id not in wanted:
+                text = texts(node, 'head') or texts(node, 'base') or ''
+                if _calls(text, called):
+                    rendered.append(node)
+
     keys: dict[str, list[str]] = {}
     for entity in (ontology or derive(graph)).entities:
         for found in entity.keys:
@@ -4992,7 +5023,17 @@ def synthesised(
         texts,
         keys=keys,
         commits=(result.base_commit, result.head_commit),
+        rendered=rendered,
         **options,
     )
     result.warehouse = SYNTHESISED
     return result
+
+
+_DEFINITION = re.compile(r'\{%-?\s*macro\s+(\w+)\s*\((.*?)\{%-?\s*endmacro', re.DOTALL)
+"""A Jinja macro's definition: its name, and its arguments and body."""
+
+
+def _calls(text: str, names: set[str]) -> bool:
+    """Whether ``text`` calls a macro of ``names``, by itself or through a package's prefix."""
+    return any(re.search(rf'\b{re.escape(name)}\s*\(', text) for name in names)
