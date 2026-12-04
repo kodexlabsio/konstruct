@@ -964,7 +964,7 @@ models:
           - relationships: {name: orders_have_customers, to: "ref('customers')", field: id}
           - 7
           - {}
-          - unique: {enabled: false, severity: warn, error_if: '>5', config: {severity: error}}
+          - unique: {enabled: false, severity: '', error_if: '>5', config: {severity: error, where: x}}
           - accepted_values: {arguments: {values: [a], where: x > 0, severity: warn, limit: 3}}
           - not_null:
               tags: [t]
@@ -1020,7 +1020,9 @@ seeds: [{name: codes, columns: [{name: code, data_tests: [unique]}]}, not-a-mode
             {'to': "ref('customers')", 'field': 'id'},
             {},
         ),
-        # Configs beside the arguments are config, and the test's own config wins over them.
+        # Configs beside the arguments are config. One that is false or empty gives way to the
+        # test's own config whenever it has one, even a config that does not give it, as in dbt
+        # 1.12 (which refuses a test that gives a config both ways otherwise).
         (
             'model',
             'orders',
@@ -1029,7 +1031,7 @@ seeds: [{name: codes, columns: [{name: code, data_tests: [unique]}]}, not-a-mode
             'unique',
             None,
             {},
-            {'enabled': False, 'severity': 'error', 'error_if': '>5'},
+            {'severity': 'error', 'where': 'x', 'error_if': '>5'},
         ),
         # dbt reads the arguments under ``arguments:`` as if beside them, configs among them.
         (

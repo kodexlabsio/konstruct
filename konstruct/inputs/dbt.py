@@ -603,8 +603,11 @@ class TestDeclaration:
     kwargs: dict[str, Any] = field(default_factory=dict)
     """Its arguments, with dbt 1.10's ``arguments:`` read as the arguments themselves."""
     config: dict[str, Any] = field(default_factory=dict)
-    """Its configuration, with :data:`TEST_CONFIG` written beside its arguments or under
-    ``arguments:``, which its own ``config`` overrides."""
+    """Its configuration as dbt reads it: :data:`TEST_CONFIG` written beside its arguments or
+    under ``arguments:``, and its own ``config``. A config beside the arguments that is false or
+    empty gives way to the ``config`` whenever the test has one, and a null is left out, as in
+    dbt; a test that gives one config truthy both ways, which dbt refuses to parse, is read by its
+    ``config``."""
     id_kwargs: dict[str, Any] = field(default_factory=dict)
     """What the test's id in a manifest made from the project's files hashes: its arguments as
     Konstruct read them before it read the configs dbt allows beside them as config, so that the
@@ -703,11 +706,16 @@ def _test_declaration(resource: str, owner: str, column: str | None, entry: Any)
     arguments = arguments if isinstance(arguments, dict) else {}
     id_kwargs = {**{k: v for k, v in args.items() if k not in ('severity', 'where', 'config')}, **arguments}
     # dbt reads what is under ``arguments:`` as if written beside it before it takes out the
-    # configs, and the test's ``config`` wins over them; each changes what passing says of the rows.
+    # configs; each changes what passing the test says of the rows.
     kwargs = {**args, **arguments}
-    lifted = {key: kwargs.pop(key) for key in TEST_CONFIG if key in kwargs}
+    beside = {key: kwargs.pop(key) for key in TEST_CONFIG if key in kwargs}
     own = kwargs.pop('config', None)
-    config = {**lifted, **(own if isinstance(own, dict) else {})}
+    # dbt takes a config beside the arguments that is false or empty from the test's ``config``
+    # whenever it has one, even a ``config`` that does not give it, and leaves out a null. It
+    # refuses to parse a test that gives one truthy both ways, which Konstruct reads by its config.
+    lifted = {key: value for key, value in beside.items() if value or own is None}
+    given = {**lifted, **(own if isinstance(own, dict) else {})}
+    config = {key: value for key, value in given.items() if value is not None}
     name = str(custom) if custom else None
     return TestDeclaration(resource, owner, column, test, name, kwargs, config, id_kwargs)
 
