@@ -2040,6 +2040,79 @@ def test_a_query_within_a_clause_reads_a_side_of_the_query_around_it_only_by_a_n
     _check_shaping(sql, shaping, not_shaping, key)
 
 
+CASH_KEPT: list[tuple[str, str, bool]] = [
+    # (a statement after CASH, the key ``n`` is compared by, if any, and whether the cash ON shapes
+    # ``n``: whether, on ROWS_SHAPED, it is another without the cash filter)
+    # A RIGHT JOIN keeps every customer, whatever the ON before it found.
+    (
+        'select d.id, d.first_name as n' + LEFT_CASH + ' right join customers d on d.id = c.order_id',
+        'id',
+        False,
+    ),
+    # The first row of each order is that order, however many times it is read.
+    (KEPT + ' qualify row_number() over (partition by o.id order by o.amount) = 1', 'id', False),
+    (
+        'select o.id, o.amount as n, row_number() over (partition by o.id order by o.amount) as rn'
+        + LEFT_CASH
+        + ' qualify rn = 1',
+        'id',
+        False,
+    ),
+    # A HAVING over the largest amount keeps the same customers however many times an order is read.
+    ('select o.customer_id as n' + LEFT_CASH + ' group by o.customer_id having max(o.amount) > 1', '', False),
+    (
+        'select o.customer_id, max(o.amount) as n'
+        + LEFT_CASH
+        + ' group by o.customer_id having max(o.amount) > 1',
+        'customer_id',
+        False,
+    ),
+    # A GROUP BY merges rows and drops none.
+    ('select o.id, o.amount as n' + LEFT_CASH + ' group by o.id, o.amount, c.method', 'id', False),
+    # A LEFT JOIN of a LATERAL subquery or a table function keeps every order.
+    (
+        KEPT + ' left join lateral (select id as x from customers where id = c.order_id) d on true',
+        'id',
+        False,
+    ),
+    (KEPT + ' left join unnest([c.amount, 1]) u(x) on true', 'id', False),
+    # A DISTINCT ON picks a row of each order, and the customer is the order's whichever it is.
+    (
+        'select distinct on (o.id) o.id, d.first_name as n'
+        + LEFT_CASH
+        + ' left join customers d on d.id = o.customer_id order by o.id, c.amount',
+        'id',
+        False,
+    ),
+    # These pick rows by how many there are, or group by what the ON finds.
+    ('select o.id, o.amount as n' + LEFT_CASH + ' group by o.id, o.amount having count(*) > 1', 'id', True),
+    (KEPT + ' qualify row_number() over (order by o.id) <= 2', 'id', True),
+    ('select max(o.amount) as n' + LEFT_CASH + ' group by c.method', '', True),
+]
+
+
+@pytest.mark.parametrize(('sql', 'key', 'shaped'), CASH_KEPT)
+def test_a_clause_that_keeps_a_row_of_every_row_does_not_bring_a_left_joins_on(
+    sql: str, key: str, shaped: bool
+) -> None:
+    """A RIGHT JOIN after a left join, a GROUP BY, a DISTINCT ON, a LEFT JOIN of a LATERAL subquery
+    or a table function, or a HAVING or QUALIFY that neither reads the side the left join finds nor
+    counts rows keeps a row of each row the left join keeps, whatever its ON finds, so the ON does
+    not shape the values of the other sides. A HAVING or QUALIFY that counts rows, or a GROUP BY
+    of what the ON finds under an aggregate, does."""
+    statement = one(CASH + sql)
+    cash = {i for i, c in enumerate(statement.conditions) if "'cash'" in c}
+    assert bool(cash & set(statement.shaped_by['n'])) == shaped
+    connection = duckdb.connect()
+    connection.execute(ROWS_SHAPED)
+
+    def values(query: str) -> list[Any]:
+        selected = f'distinct {key}, n' if key else 'n'
+        return sorted(connection.execute(f'select {selected} from ({query}) as q').fetchall(), key=repr)
+
+    assert (values(CASH + sql) != values(ANY_METHOD + sql)) == shaped
+
+
 def test_a_value_that_reads_columns_keeps_the_clauses_on_its_way() -> None:
     """Beside a value that reads no column, which is shaped by a CTE joined to its query, a value
     that reads columns is shaped only by the clauses on its own way to them."""
