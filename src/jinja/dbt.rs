@@ -231,6 +231,8 @@ impl Object for Package {
 
 struct Adapter {
     kind: String,
+    /// The forms of dbt's own macros the adapter is given.
+    family: Family,
     /// The project's own macros by name, which a dispatch without a namespace searches.
     macros: Rc<RefCell<HashMap<String, Value>>>,
     /// Each package's macros, the project's own under its name.
@@ -259,23 +261,33 @@ impl Adapter {
 
     /// The macro `adapter.dispatch(name, namespace)` gives, as dbt finds it: in each package of
     /// the namespace's search order (dbt_project.yml's `dispatch`, else the project then the
-    /// namespace's own package, else the project alone), the adapter's prefixes in turn. What
-    /// none of those has is looked for by its plain name too, in the same packages, which dbt
-    /// does not do, so that a macro written for an adapter this renderer cannot know still
-    /// renders.
+    /// namespace's own package, dbt's included, else the project alone), the adapter's prefixes
+    /// in turn. dbt has each of its own macros for every adapter, so a search for one of them ends
+    /// at dbt, with the form the adapter's family writes, and dbt is searched last where the
+    /// search order leaves it out. What none of those has is looked for by its plain name too, in
+    /// the same packages, which dbt does not do, so that a macro written for an adapter this
+    /// renderer cannot know still renders.
     fn dispatch(&self, name: &str, namespace: Option<&str>) -> Value {
         let packages = self.packages.borrow();
         let macros = self.macros.borrow();
-        let order: Vec<Option<&str>> = match namespace {
+        let mut order: Vec<Option<&str>> = match namespace {
             Some(namespace) => match self.search.get(namespace) {
                 Some(order) => order.iter().map(|p| Some(p.as_str())).collect(),
-                None if packages.contains_key(namespace) => {
+                None if packages.contains_key(namespace) || namespace == DBT => {
                     vec![self.project.as_deref(), Some(namespace)]
                 }
                 None => vec![None],
             },
             None => vec![None],
         };
+        let own = DBT_MACROS
+            .iter()
+            .find(|(known, ..)| *known == name)
+            .filter(|_| namespace == Some(DBT))
+            .map(|&(known, ..)| known);
+        if own.is_some() && !order.contains(&Some(DBT)) {
+            order.push(Some(DBT));
+        }
         let prefixes = self.prefixes();
         let find = |package: Option<&str>, candidate: &str| match package {
             Some(package) => packages
@@ -286,8 +298,12 @@ impl Adapter {
         };
         order
             .iter()
-            .flat_map(|package| prefixes.iter().map(move |prefix| (*package, *prefix)))
-            .find_map(|(package, prefix)| find(package, &format!("{prefix}__{name}")))
+            .find_map(|package| match (*package, own) {
+                (Some(DBT), Some(own)) => Some(dbt_own(self.family, own)),
+                _ => prefixes
+                    .iter()
+                    .find_map(|prefix| find(*package, &format!("{prefix}__{name}"))),
+            })
             .or_else(|| order.iter().find_map(|package| find(*package, name)))
             .or_else(|| {
                 prefixes
@@ -769,6 +785,47 @@ const DBT_MACROS: &[(&str, &[&str], usize)] = &[
     ("type_timestamp", &[], 0),
 ];
 
+/// The macro namespace of dbt's own macros, which dbt's dispatch searches after the project.
+const DBT: &str = "dbt";
+
+/// What `dbt.listagg` gives as its delimiter when the call gives none.
+const LISTAGG_DELIMITER: &str = "','";
+
+/// dbt's own macro `name` as the adapter's family writes it: what dbt's dispatch finds in dbt.
+fn dbt_own(family: Family, name: &'static str) -> Value {
+    native(name, move |call, args, kwargs| {
+        dbt_macro(family, call, name, args, kwargs).unwrap_or(Ok(Value::Undefined))
+    })
+}
+
+/// A call of one of dbt's own macros, by its plain name or as `dbt.name`, as dbt makes it: the
+/// macro passes its arguments in order, with its defaults, to `adapter.dispatch(name, 'dbt')`, so
+/// a project's or a package's `<adapter>__name` or `default__name` writes it where the search
+/// finds one before dbt. `None` for a name that is not one of dbt's macros.
+fn dispatched(
+    adapter: &Adapter,
+    call: &mut dyn Callable,
+    name: &str,
+    args: &[Value],
+    kwargs: &Kwargs,
+) -> Option<Result<Value, Error>> {
+    let &(_, params, required) = DBT_MACROS.iter().find(|(known, ..)| *known == name)?;
+    Some(
+        bind(name, params, required, args, kwargs).and_then(|bound| {
+            let given: Vec<Value> = bound
+                .iter()
+                .enumerate()
+                .map(|(at, value)| match (value, name, at) {
+                    (Some(value), ..) => (*value).clone(),
+                    (None, "listagg", 1) => Value::from(LISTAGG_DELIMITER),
+                    (None, ..) => Value::None,
+                })
+                .collect();
+            call.call_value(&adapter.dispatch(name, Some(DBT)), &given, &[])
+        }),
+    )
+}
+
 /// A call of one of dbt's own macros, written as the profile's adapter writes it, or `None` for
 /// a name that is not one of them.
 fn dbt_macro(
@@ -818,7 +875,7 @@ fn dbt_macro(
             "any_value" => format!("any_value({})", text(0)),
             "bool_or" => format!("bool_or({})", text(0)),
             "listagg" => {
-                let delimiter = bound[1].map_or_else(|| "','".to_string(), Value::text);
+                let delimiter = bound[1].map_or_else(|| LISTAGG_DELIMITER.to_string(), Value::text);
                 format!("string_agg({}, {delimiter})", text(0))
             }
             "string_literal" => format!("'{}'", text(0).replace('\'', "''")),
@@ -837,7 +894,7 @@ fn dbt_macro(
 }
 
 /// `dbt`, the namespace of dbt's own cross-database macros.
-struct DbtBuiltins(Family);
+struct DbtBuiltins(Rc<Adapter>);
 
 impl Object for DbtBuiltins {
     fn type_name(&self) -> &'static str {
@@ -855,7 +912,7 @@ impl Object for DbtBuiltins {
         args: &[Value],
         kwargs: &Kwargs,
     ) -> Option<Result<Value, Error>> {
-        dbt_macro(self.0, call, name, args, kwargs)
+        dispatched(&self.0, call, name, args, kwargs)
     }
 }
 
@@ -1051,15 +1108,18 @@ impl Renderer {
                 Ok(bound[1].cloned().unwrap_or_else(|| Value::from("")))
             }),
         );
+        let family = Family::of(adapter_type);
+        let adapter = Rc::new(Adapter {
+            kind: adapter_type.to_string(),
+            family,
+            macros: Rc::clone(&flat),
+            packages: Rc::clone(&by_package),
+            project: macros.project_name.clone(),
+            search: macros.dispatch.iter().cloned().collect(),
+        });
         add(
             "adapter",
-            Value::Object(Rc::new(Adapter {
-                kind: adapter_type.to_string(),
-                macros: Rc::clone(&flat),
-                packages: Rc::clone(&by_package),
-                project: macros.project_name.clone(),
-                search: macros.dispatch.iter().cloned().collect(),
-            })),
+            Value::Object(Rc::clone(&adapter) as Rc<dyn Object>),
         );
         add(
             "target",
@@ -1086,16 +1146,19 @@ impl Renderer {
         );
         add("log", native("log", |_, _, _| Ok(Value::from(""))));
         add("dbt_utils", Value::Object(Rc::new(Package(HashMap::new()))));
-        let family = Family::of(adapter_type);
-        add("dbt", Value::Object(Rc::new(DbtBuiltins(family))));
+        add(
+            "dbt",
+            Value::Object(Rc::new(DbtBuiltins(Rc::clone(&adapter)))),
+        );
         add("api", Value::Object(Rc::new(Api(family))));
         // dbt's own macros are seen by their plain names too, as dbt's global macro namespace
         // gives them, after the project's macros and the packages, which replace them.
         for &(name, ..) in DBT_MACROS {
+            let adapter = Rc::clone(&adapter);
             add(
                 name,
                 native(name, move |call, args, kwargs| {
-                    dbt_macro(family, call, name, args, kwargs).unwrap_or(Ok(Value::Undefined))
+                    dispatched(&adapter, call, name, args, kwargs).unwrap_or(Ok(Value::Undefined))
                 }),
             );
         }
