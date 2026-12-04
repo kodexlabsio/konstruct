@@ -554,7 +554,9 @@ class Artefact:
         and returns what the build needs of them (``packages`` and ``dispatch`` are as
         :class:`Renderer` takes them): ``models`` (node id, relation, SQL or None for a
         template that did not render, whether dbt compiled it, upstream ids), ``unrendered`` (the
-        raw text of those, by position) and ``tables`` for a plain reading of them, ``catalogued``,
+        raw text of those, by position) and ``tables`` for a plain reading of them,
+        ``columns_asked`` (by position, the relations a rendered model asked the warehouse for the
+        columns of, which the render did not have), ``catalogued``,
         ``counts``, ``default_catalog``, ``default_schema``, ``manifest_checksum`` and
         ``package_clashes`` (the packages not used, as :attr:`Renderer.clashes`)."""
 

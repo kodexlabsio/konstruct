@@ -135,8 +135,9 @@ class Explanation:
     partial_lineage: str | None = None
     """For a column with no expression whose relation's SQL Konstruct could not follow in full,
     why: ``failed`` when the SQL could not be analysed, ``macro`` when its select list renders a
-    macro Konstruct does not know, ``star`` when it selects * from relations whose columns are
-    unknown (the relation's ``partial_lineage``)."""
+    macro Konstruct does not know, ``columns_unknown`` when its template asks the warehouse for the
+    columns of a relation, which Konstruct does not read for a model it renders, ``star`` when it
+    selects * from relations whose columns are unknown (the relation's ``partial_lineage``)."""
     lineage_warning: str | None = None
     """What says why, with :attr:`partial_lineage`: the build's warning, or for ``macro`` the
     placeholder Konstruct renders the macro as, with its arguments, and the macro's name where the

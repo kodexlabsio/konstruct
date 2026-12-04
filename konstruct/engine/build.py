@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -711,9 +711,12 @@ class Builder:
         label: str,
         via: str | None = None,
         macros: Callable[[], list[str]] | None = None,
+        columns_asked: Sequence[str] = (),
     ) -> None:
         """Turn one statement's lineage into feeds and derived_from edges. ``macros`` gives the
-        names of the macros the SQL may hold the placeholder of (:func:`dbt.unknown_macros`)."""
+        names of the macros the SQL may hold the placeholder of (:func:`dbt.unknown_macros`);
+        ``columns_asked`` are the relations whose columns the model's template asked the warehouse
+        for, which the sandbox did not have (:attr:`dbt.ModelSql.columns_asked`)."""
         attrs: dict[str, Any] = {'origin': origin}
         if via:
             attrs['via'] = via
@@ -729,6 +732,8 @@ class Builder:
         # analysed, selects a macro the sandbox did not know with no name (which may build any
         # columns, as a star does) where a column it builds is unnamed or reaches no column, or
         # selects * from relations whose columns are unknown, with what says so, for explain to give.
+        # A template that asked the warehouse for a relation's columns got none, so what it built
+        # from them (a NULL for each column the relation seems to lack) is not what dbt builds.
         failed = [e for e in statement.errors if statement.kind == 'unparsed' or e.startswith(LINEAGE_FAILED)]
         open_ended = any(
             (UNNAMED.fullmatch(name) and _UNRENDERED.search(statement.expressions.get(name) or ''))
@@ -740,11 +745,18 @@ class Builder:
         if failed or statement.kind == 'unparsed':
             target.attrs['partial_lineage'] = 'failed'
             target.attrs['lineage_warning'] = failed[0] if failed else 'the SQL could not be parsed'
-        elif (macro or star) and 'partial_lineage' not in target.attrs:
-            target.attrs['partial_lineage'] = 'macro' if macro else 'star'
-            target.attrs['lineage_warning'] = (
-                _macro_warning(macro[0], macros() if macros else []) if macro else star[0]
+        elif (macro or columns_asked or star) and 'partial_lineage' not in target.attrs:
+            target.attrs['partial_lineage'] = (
+                'macro' if macro else 'columns_unknown' if columns_asked else 'star'
             )
+            target.attrs['lineage_warning'] = (
+                _macro_warning(macro[0], macros() if macros else [])
+                if macro
+                else _columns_warning(columns_asked)
+                if columns_asked
+                else star[0]
+            )
+        unknown = target.attrs.get('partial_lineage') == 'columns_unknown'
 
         def record(edge: Edge | None) -> None:
             # Several tasks can write the same edge (the same op twice in a job, two DAGs
@@ -776,6 +788,10 @@ class Builder:
             # or not a dbt catalog lists it (one generated before the model was).
             out.attrs.pop('documented_only', None)
             expression = statement.expressions.get(name)
+            if unknown and not sources and _NULL.fullmatch(expression or ''):
+                # A NULL the template wrote for a column it could not find among columns it had
+                # none of: the column's value is unknown, not a constant.
+                expression = None
             if expression and not expression.endswith('.*'):
                 # The column as SQL over physical columns, with CTEs and aliases inlined.
                 out.attrs['expression'] = expression
@@ -1612,6 +1628,7 @@ class Builder:
                             origin='dbt',
                             label=f'dbt model {node.name}',
                             macros=functools.partial(self.unknown_macros, node, loaded),
+                            columns_asked=model.columns_asked,
                         )
                         self.documented_only(node, statement, loaded)
                     applied.add(model.node_id)
@@ -3004,8 +3021,21 @@ class Builder:
 WRITES_ALL = ('select', 'create_table', 'create_view')
 """The kinds of statement whose output columns are all the relation they write has."""
 
+_NULL = re.compile(r'(?:(?:TRY_|SAFE_)?CAST\()*NULL(?:\s+AS\s+.*\))?', re.IGNORECASE | re.DOTALL)
+"""A NULL, cast or not, as a canonical expression writes it."""
 _UNRENDERED = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
 """The placeholder the sandbox renders a macro it does not know as."""
+
+
+def _columns_warning(relations: Sequence[str]) -> str:
+    """What says a model's template asked the warehouse for the columns of ``relations``, which
+    Konstruct's sandbox does not have."""
+    named = relations[0] if len(relations) == 1 else f'{", ".join(relations[:-1])} and {relations[-1]}'
+    return (
+        f'The template asks the warehouse for the columns of {named} (adapter.get_columns_in_relation), '
+        'which Konstruct has none of without the SQL dbt compiled, so the columns it builds from them, '
+        'such as a NULL for each column the relation seems to lack, are unknown'
+    )
 
 
 def _macro_warning(placeholder: str, names: list[str]) -> str:

@@ -29,9 +29,10 @@ more, in this order:
   reach names; never a column with no name, nor one only what reads it names on a relation SQL
   builds, which the reach does not start from either;
 * ``gap``: the models and built tables whose SQL could not be analysed, renders a macro Konstruct
-  does not know or selects * from relations whose columns are unknown, with how many of their
-  columns that leaves with no upstream column, and whether the dbt packages of their projects are
-  not installed; none for a literal, a constant, ``COUNT(*)`` or a column only dbt's YAML
+  does not know, asks the warehouse for the columns of a relation (which Konstruct does not read
+  for a model it renders) or selects * from relations whose columns are unknown, with how many of
+  their columns that leaves with no upstream column, whether the dbt packages of their projects
+  are not installed, and what gives the columns a model asks for; none for a literal, a constant, ``COUNT(*)`` or a column only dbt's YAML
   documents.
 
 Each kind but ``conflict`` gives at most one finding. A finding that cannot be made (a file an
@@ -995,6 +996,7 @@ def _most_read(graph: Graph, named: set[str]) -> Finding | None:
 GAP_REASONS = {
     'failed': 'could not be analysed',
     'macro': 'renders a macro Konstruct does not know',
+    'columns_unknown': 'asks the warehouse for the columns of a relation',
     'star': 'selects * from relations whose columns are unknown',
 }
 """Why a relation's columns can have no upstream column the lineage could follow, by its
@@ -1003,15 +1005,17 @@ GAP_REASONS = {
 
 def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
     """The columns of models and built tables the lineage could not follow, told by the relations
-    whose SQL could not be analysed, renders a macro Konstruct does not know in a select list or
-    selects * from relations whose columns are unknown. A literal, a constant or ``COUNT(*)`` has
+    whose SQL could not be analysed, renders a macro Konstruct does not know in a select list, asks
+    the warehouse for the columns of a relation or selects * from relations whose columns are
+    unknown. A literal, a constant or ``COUNT(*)`` has
     no upstream column either, but its expression says what it is, and a column only dbt's YAML
     documents is not built at all: neither is a gap. Nor is a column only inferred from what reads
     it, which the relation may not have. A column whose expression reaches no column (``?``) has
     none. In ``root``, the dbt project of such a relation, read from its files, whose packages are
     not installed is named when one of the relations, or one upstream of them, could not be
     analysed or renders a macro Konstruct does not know, as the models that call a package's macro
-    are those."""
+    are those. A model that asks the warehouse for a relation's columns is read as dbt compiles it
+    only from dbt's compiled SQL, which the finding says how to get."""
     from konstruct.core.sql import UNRESOLVED
     from konstruct.outputs.report import analyse
 
@@ -1066,6 +1070,12 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
                 f'; the dbt packages of {" and ".join(uninstalled)} are not installed, so their macros are '
                 'not rendered: run dbt deps, or set [dbt] fetch_packages = true in konstruct.toml'
             )
+    if counts['columns_unknown']:
+        text += (
+            '; Konstruct reads no warehouse for these models, so the columns they ask for are unknown: run '
+            'dbt compile or dbt docs generate with a profile that reaches the warehouse, so that the models '
+            'are read as dbt compiles them'
+        )
     return Finding('gap', text, 'see why', f'konstruct explain {shlex.quote(labels[0])}', labels[:3])
 
 
