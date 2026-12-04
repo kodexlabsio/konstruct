@@ -311,10 +311,11 @@ def _stays_in(root: Path, entry: str, top: Path) -> bool:
 
 
 def _resolves_within(path: Path, top: Path) -> bool:
-    """Whether ``path``, once its links are followed, is ``top`` or under it."""
+    """Whether ``path``, once its links are followed, is ``top`` or under it; never one that cannot
+    be followed, such as a path with a NUL byte, which names no file."""
     try:
         return path.resolve().is_relative_to(top)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
