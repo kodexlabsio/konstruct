@@ -1601,9 +1601,16 @@ class Builder:
         """Mark the columns of a model that only its YAML documents: where its SQL lists all the
         model's columns, those the SQL does not build, unless a catalog or the warehouse lists them
         (then the SQL changed since, and the column is there). Applied before the models that read
-        it are analysed, which then do not take it for one of its columns."""
-        if node.id not in self.complete or node.id in loaded.catalogued:
+        it are analysed, which then do not take it for one of its columns. Only a list of columns
+        certainly whole counts: none when the statement has any error, or a column the SQL leaves
+        unnamed, a star it did not expand or a macro the sandbox could not render, any of which
+        may build the column the YAML documents."""
+        if node.id not in self.complete or node.id in loaded.catalogued or statement.errors:
             return
+        for name in statement.columns:
+            expression = statement.expressions.get(name) or ''
+            if _UNNAMED.fullmatch(name) or _UNRENDERED.search(expression) or expression.endswith('*'):
+                return
         built = {c.id for name in statement.columns if (c := self.graph.column(node.id, name)) is not None}
         for column in self.graph.columns_of(node.id):
             if (
@@ -2957,6 +2964,11 @@ class Builder:
 
 
 WRITES_ALL = ('select', 'create_table', 'create_view')
+
+_UNNAMED = re.compile(r'_col_\d+')
+"""The name sqlglot gives a selected expression the SQL leaves unnamed."""
+_UNRENDERED = re.compile(r'\bKONSTRUCT_MACRO\(', re.IGNORECASE)
+"""The placeholder the sandbox renders a macro it does not know as."""
 """The kinds of statement whose output columns are all the relation they write has."""
 
 
