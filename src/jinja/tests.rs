@@ -1363,7 +1363,7 @@ fn an_override_of_ref_or_source_calls_dbt_s_own_through_builtins() {
             0
         )
     );
-    assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+    assert_eq!(found.unfollowed(), [("ref".to_string(), "unknown", 1)]);
     assert_eq!(
         render("{{ builtins.config(materialized='view') }}{{ builtins.source('app', 'events') }}"),
         "\"db\".\"raw\".\"events\""
@@ -1460,7 +1460,7 @@ fn an_override_that_cannot_follow_a_call_of_itself_resolves_the_template_s_call_
         {{ return(builtins.ref(m)) }}{% endmacro %}";
     let found = renderer(own, &[]);
     assert_eq!(found.render("{{ ref('old') }}").unwrap(), "old");
-    assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+    assert_eq!(found.unfollowed(), [("ref".to_string(), "unknown", 1)]);
     // An override that sends each name on to another, without end, as dbt fails to.
     let endless = renderer(
         "{% macro ref(m) %}{{ return(ref(m ~ 'x')) }}{% endmacro %}",
@@ -1470,7 +1470,7 @@ fn an_override_that_cannot_follow_a_call_of_itself_resolves_the_template_s_call_
         endless.render("{{ ref('orders') }}").unwrap(),
         "\"db\".\"main\".\"orders\""
     );
-    assert_eq!(endless.unfollowed(), [("ref".to_string(), 1)]);
+    assert_eq!(endless.unfollowed(), [("ref".to_string(), "depth", 1)]);
 }
 
 #[test]
@@ -1490,7 +1490,7 @@ fn an_override_s_calls_of_itself_with_large_arguments_cost_next_to_nothing() {
             "select id from \"db\".\"main\".\"orders\""
         );
         let elapsed = started.elapsed();
-        assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+        assert_eq!(found.unfollowed(), [("ref".to_string(), "arguments", 1)]);
         assert!(elapsed.as_secs_f64() < 5.0, "{argument}: {elapsed:?}");
     }
 }
@@ -1505,7 +1505,7 @@ fn an_override_that_calls_itself_is_followed_and_counted_once_a_call() {
         found.render("{{ ref('orders') }}").unwrap(),
         "\"db\".\"main\".\"orders\""
     );
-    assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+    assert_eq!(found.unfollowed(), [("ref".to_string(), "unknown", 1)]);
     let followed = renderer(
         "{% macro ref(m) %}{{ return(ref(m) ~ '') }}{% endmacro %}",
         &[],
@@ -1535,7 +1535,7 @@ fn a_call_one_override_makes_of_the_other_is_followed_as_a_call_of_itself() {
             .unwrap(),
         "select id from s.legacy"
     );
-    assert_eq!(found.unfollowed(), [("source".to_string(), 1)]);
+    assert_eq!(found.unfollowed(), [("source".to_string(), "unknown", 1)]);
     // Where ref('mid') can be followed, source() gives what it gives, as dbt does.
     let followed = renderer(&own.replace(".include(database=false)", ""), &[]);
     assert_eq!(
@@ -1556,13 +1556,16 @@ fn overrides_that_call_each_other_without_end_stop_at_the_depth_shared() {
         {% macro source(a, m, n=0) %}{{ return(ref(m, n + 1)) }}{% endmacro %}";
     let found = renderer(own, &[]);
     assert_eq!(found.render("{{ source('s', 't') }}").unwrap(), "s.t");
-    assert_eq!(found.unfollowed(), [("source".to_string(), 1)]);
+    assert_eq!(found.unfollowed(), [("source".to_string(), "depth", 1)]);
     assert_eq!(
         found.render("{{ ref('orders') }}").unwrap(),
         "\"db\".\"main\".\"orders\""
     );
     assert_eq!(
         found.unfollowed(),
-        [("ref".to_string(), 1), ("source".to_string(), 1)]
+        [
+            ("ref".to_string(), "depth", 1),
+            ("source".to_string(), "depth", 1)
+        ]
     );
 }

@@ -817,6 +817,44 @@ def test_an_override_s_call_of_the_other_override_is_followed_with_the_template_
     ]
 
 
+@pytest.mark.parametrize(
+    ('macros', 'warnings'),
+    [
+        (
+            # ref and source send each call on to the other with other arguments, without end.
+            '{% macro ref(m, n=0) %}{{ return(source("s", m, n + 1)) }}{% endmacro %}\n'
+            '{% macro source(a, m, n=0) %}{{ return(ref(m, n + 1)) }}{% endmacro %}\n',
+            [
+                "dbt: shop: the project's macro ref() calls an override of ref() or source() more than 8 "
+                'deep, as one that sends each name on to another without end does, so 1 call of it '
+                "resolves as dbt's own ref()",
+                "dbt: shop: the project's macro source() calls an override of ref() or source() more "
+                'than 8 deep, as one that sends each name on to another without end does, so 4 calls of '
+                "it resolve as dbt's own source()",
+            ],
+        ),
+        (
+            # source sends each call on to itself with a list, which is not compared.
+            '{% macro source(a, b, seen=none) %}{% if seen is none %}'
+            '{{ return(source(a, b, [a])) }}{% endif %}{{ return(builtins.source(a, b)) }}{% endmacro %}\n',
+            [
+                "dbt: shop: the project's macro source() calls an override of ref() or source() with "
+                'more than 8 arguments, or one that is not text of up to 1,024 bytes, a number, a '
+                "boolean or none, so 4 calls of it resolve as dbt's own source()"
+            ],
+        ),
+    ],
+)
+def test_a_warning_says_why_an_override_s_calls_were_not_followed(
+    tmp_path: Path, macros: str, warnings: list[str]
+) -> None:
+    """The warning about the calls of an override that resolve as dbt's own says why: here a call
+    beneath them too deep or with arguments not compared, and the model still reads its source."""
+    graph = _overriding_shop(tmp_path, macros)
+    assert [w for w in graph.warnings if 'resolve' in w] == warnings
+    assert [e.source for e in graph.in_edges('model.shop.b', 'feeds')] == ['source.shop.s.legacy']
+
+
 def _labelled_shop(root: Path, macro_paths: str) -> Path:
     """:func:`small_shop` with ``macro-paths`` as given, and models that call the macros ``label``
     and ``secret``."""

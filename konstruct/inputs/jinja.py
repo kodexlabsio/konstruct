@@ -190,11 +190,14 @@ class Renderer:
         return list(self._core.unparsed)
 
     @property
-    def unfollowed(self) -> list[tuple[str, int]]:
-        """The project's overrides of ``ref`` and ``source`` with calls that could not be followed
-        (they failed, or read what the sandbox does not have, such as a method of dbt's Relation),
-        each with how many: those calls resolve as dbt's own ``ref`` or ``source``, which an
-        override reaches as ``builtins.ref`` and ``builtins.source``."""
+    def unfollowed(self) -> list[tuple[str, str, int]]:
+        """The project's overrides of ``ref`` and ``source`` with calls that could not be followed,
+        each with why and how many: ``unknown`` (they failed, or read what the sandbox does not
+        have, such as a method of dbt's Relation), ``depth`` (a call of an override beneath them
+        was more than 8 calls deep) or ``arguments`` (one had more than 8 arguments, or one that
+        is not text of up to 1,024 bytes, a number, a boolean or none). Those calls resolve as
+        dbt's own ``ref`` or ``source``, which an override reaches as ``builtins.ref`` and
+        ``builtins.source``."""
         return list(self._core.unfollowed)
 
     def render(self, sql: str) -> str:
