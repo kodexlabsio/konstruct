@@ -1435,3 +1435,21 @@ def test_the_gates_base_is_read_as_the_head_was(tmp_path: Path) -> None:
     given = base_graph(root, 'HEAD', head=built(root, dialect='duckdb').meta)
     assert given is not None
     assert meta(given)[:2] == ('duckdb', 'option')
+
+
+def test_a_change_to_a_file_above_the_project_makes_the_graph_stale(tmp_path: Path) -> None:
+    """Each file the build read for the adapter is watched, those above the project too."""
+    from konstruct import Project
+
+    repo = tmp_path / 'repo'
+    root = unprofiled(repo / 'transform')
+    (repo / '.git').mkdir()
+    (repo / 'requirements.txt').write_text('dbt-bigquery\n')
+    (repo / '.github' / 'workflows').mkdir(parents=True)
+    (repo / '.github' / 'workflows' / 'ci.yml').write_text('jobs: {}\n')
+    project = Project(root)
+    assert project.build().graph.meta['dialect'] == 'bigquery'
+    assert project.changed_inputs() == []
+    (repo / 'requirements.txt').write_text('dbt-snowflake\n')
+    (repo / '.github' / 'workflows' / 'ci.yml').write_text('jobs: {t: {steps: []}}\n')
+    assert project.changed_inputs() == ['../.github/workflows/ci.yml', '../requirements.txt']

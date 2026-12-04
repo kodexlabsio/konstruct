@@ -117,6 +117,27 @@ def test_a_repository_is_built_from_its_default_branch(
     assert 'revenue.total_revenue' in impact.out and 'older than' not in impact.err
 
 
+def test_the_files_above_the_project_that_name_its_adapter_are_checked_out(
+    tmp_path: Path, github: Path, here: Path
+) -> None:
+    """The project's directory is checked out with the files directly in each folder above it and
+    the workflows of each, where a repository names the dbt adapter it installs."""
+    work = _shop(tmp_path)
+    (work / '.github' / 'workflows').mkdir(parents=True)
+    (work / '.github' / 'workflows' / 'ci.yml').write_text(
+        'jobs:\n  dbt:\n    steps:\n      - run: pip install dbt-bigquery\n'
+    )
+    commit(work, 'Test on BigQuery', 'Ada', '2026-03-01T10:00:00+00:00')
+    _publish(work, github)
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    meta = json.loads((here / 'konstruct-out' / 'acme-shop' / 'graph.json').read_text())['meta']
+    assert (meta['dialect'], meta['dialect_source'], meta['dialect_evidence']) == (
+        'bigquery',
+        'repository',
+        ['.github/workflows/ci.yml'],
+    )
+
+
 def test_the_commands_of_the_findings_name_the_graph_in_the_terminal_and_the_report(
     tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
