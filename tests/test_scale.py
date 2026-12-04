@@ -778,26 +778,23 @@ def test_the_findings_a_build_ends_with_stay_fast(tmp_path: Path) -> None:
     print(f'\n2000 models: the findings took {taken:.2f}s of CPU')
 
 
-def test_the_manifest_at_a_commit_resolves_dependencies_in_linear_time(tmp_path: Path) -> None:
-    """The dependencies of 8,000 models a commit changed, each reading two of 10,000 sources and the
-    model before it, are resolved through an index of the commit's relations and sources, so each
-    ``ref()`` and ``source()`` costs the same however many there are. CPU time of the whole
-    manifest, bounded at about five times what a laptop takes."""
+def _changed_models(root: Path, models: int, sources: int) -> float:
+    """The CPU time, best of three, of the manifest at a commit that changes ``models`` models, each
+    reading two of ``sources`` sources and the model before it."""
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import manifest_at
 
-    models, sources = 8000, 10000
-    (tmp_path / 'models').mkdir()
-    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (root / 'models').mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
     tables = ''.join(f'      - name: t{j}\n' for j in range(sources))
-    (tmp_path / 'models' / 'sources.yml').write_text(
+    (root / 'models' / 'sources.yml').write_text(
         f'version: 2\nsources:\n  - name: raw\n    tables:\n{tables}'
     )
     nodes: dict[str, Any] = {}
     for i in range(models):
         reads = [f"{{{{ source('raw', 't{(i * k) % sources}') }}}}" for k in (7, 13)]
         reads += [f"{{{{ ref('m{i - 1}') }}}}"] if i else []
-        (tmp_path / 'models' / f'm{i}.sql').write_text(f'select * from {" join ".join(reads)} using (id)\n')
+        (root / 'models' / f'm{i}.sql').write_text(f'select * from {" join ".join(reads)} using (id)\n')
         nodes[f'model.shop.m{i}'] = {
             'unique_id': f'model.shop.m{i}',
             'resource_type': 'model',
@@ -816,15 +813,29 @@ def test_the_manifest_at_a_commit_resolves_dependencies_in_linear_time(tmp_path:
             for j in range(sources)
         },
     }
-    project = dbt.read_project(tmp_path)
+    project = dbt.read_project(root)
     assert project is not None
-    started = cpu_seconds()
-    at = manifest_at(today, None, project).manifest
-    taken = cpu_seconds() - started
+    timings = []
+    for _ in range(3):
+        started = cpu_seconds()
+        at = manifest_at(today, None, project).manifest
+        timings.append(cpu_seconds() - started)
     assert at['nodes']['model.shop.m5']['depends_on']['nodes'] == [
         'model.shop.m4',
         'source.shop.raw.t35',
         'source.shop.raw.t65',
     ]
-    assert taken < 5, f'the manifest at the commit took {taken:.1f}s of CPU'
-    print(f'\n{models} models, {sources} sources: the manifest at the commit took {taken:.2f}s of CPU')
+    return min(timings)
+
+
+def test_the_manifest_at_a_commit_resolves_dependencies_in_linear_time(tmp_path: Path) -> None:
+    """The dependencies of the models a commit changed are resolved through an index of the
+    commit's relations and sources, so each ``ref()`` and ``source()`` costs the same however many
+    there are: eight times the models and sources take about eight times the CPU time, where
+    scanning every source for each call took about forty times. A ratio, not a time, so that a
+    slow or busy machine does not fail it; the time itself only has a loose bound."""
+    small = _changed_models(tmp_path / 'small', 1000, 1250)
+    large = _changed_models(tmp_path / 'large', 8000, 10000)
+    print(f'\n1,000 models: {small:.2f}s, 8,000 models: {large:.2f}s of CPU, {large / small:.1f} times')
+    assert large / small < 20, f'eight times the models took {large / small:.1f} times the CPU time'
+    assert large < 15, f'the manifest at the commit took {large:.1f}s of CPU'
