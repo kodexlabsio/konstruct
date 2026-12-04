@@ -119,7 +119,8 @@ _CONTEXT = frozenset(
         'self', 'target', 'this',
     }
 )  # fmt: skip
-_TAG = re.compile(r'\{\{.*?\}\}|\{%.*?%\}', re.DOTALL)
+_OPENER = re.compile(r'\{[{%#]')
+_CLOSER = {'{{': '}}', '{%': '%}', '{#': '#}'}
 _CALL = re.compile(r'(?<![\w.\'"])([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(')
 _LOCAL = re.compile(r'^\{%-?\s*(?:set|for|macro\s+\w+\s*\()\s*([\w\s,]*)')
 
@@ -129,12 +130,33 @@ def unknown_macros(template: str, project: str, packages: Iterable[str]) -> list
     (``fivetran_utils.fill_staging_columns``), in the order it first calls them: a call of a name
     that is neither ``project``, one of ``packages``, a name of dbt's context nor one the template
     sets. The sandbox renders each as a placeholder with no name."""
-    tags = _TAG.findall(template)
+    tags = _tags(template)
     local = {name for tag in tags if (m := _LOCAL.match(tag)) for name in re.findall(r'\w+', m[1])}
     known = {project, *packages, *_CONTEXT, *local}
     return list(
         dict.fromkeys(f'{ns}.{name}' for tag in tags for ns, name in _CALL.findall(tag) if ns not in known)
     )
+
+
+def _tags(template: str) -> list[str]:
+    """The expression and statement tags of ``template`` (``{{ }}``, ``{% %}``), in order, in one
+    pass: a comment is skipped, as Jinja runs nothing in it, and a tag that never closes is not one.
+    Each opener's closer is looked for from the opener on, and once a kind of tag is found never to
+    close, no later opener of it is looked at, so no part of the text is read more than twice."""
+    tags: list[str] = []
+    unclosed: set[str] = set()
+    at = 0
+    while (found := _OPENER.search(template, at)) is not None:
+        opener, start = found[0], found.start()
+        end = -1 if opener in unclosed else template.find(_CLOSER[opener], start + 2)
+        if end < 0:
+            unclosed.add(opener)
+            at = start + 2
+            continue
+        if opener != '{#':
+            tags.append(template[start : end + 2])
+        at = end + 2
+    return tags
 
 
 def find_projects(root: Path, tree: Tree | None = None) -> list[DbtProject]:

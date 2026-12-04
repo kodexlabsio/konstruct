@@ -1448,3 +1448,29 @@ def test_an_untrusted_build_watches_no_folder_a_link_leads_outside(tmp_path: Pat
         assert 'models/one.sql' in paths
         # A file is recorded by its real path.
         assert ('../outside/secret.sql' in paths) is trusted, paths
+
+
+def test_the_macros_konstruct_does_not_know_are_found_in_linear_time() -> None:
+    """Each tag's closer is looked for once: a model of many openers with no closer, such as one
+    whose comment holds them, is read in one pass rather than one pass for each opener."""
+    import time
+
+    template = (
+        'select id, {{ fivetran_utils.m(id) }} from {{ source("raw", "orders") }}\n'
+        + '{# '
+        + '{%' * 60_000
+        + ' #}'
+    )
+    started = time.perf_counter()
+    found = dbt.unknown_macros(template, 'shop', [])
+    assert time.perf_counter() - started < 1
+    assert found == ['fivetran_utils.m']
+
+
+def test_the_macros_konstruct_does_not_know_are_read_from_tags_alone() -> None:
+    """Only what Jinja runs is read: a call in a comment, or in a tag that never closes, is not."""
+    template = (
+        '{# {{ commented.out() }} #}{% set x = local.ok() %}'
+        '{{ pkg.first(x) }}{{ x.method() }} {% if pkg.second() %}{% endif %}{{ never.closed('
+    )
+    assert dbt.unknown_macros(template, 'shop', []) == ['local.ok', 'pkg.first', 'pkg.second']

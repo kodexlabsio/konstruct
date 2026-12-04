@@ -1641,12 +1641,15 @@ class Builder:
 
     def unknown_macros(self, node: Node, loaded: dbt.DbtLoad) -> list[str]:
         """The macros of packages Konstruct does not know that the file of the model ``node``
-        calls (:func:`dbt.unknown_macros`), read only from a regular file inside the project."""
+        calls (:func:`dbt.unknown_macros`), read only from a regular file inside the project, and
+        not from one larger than :data:`MACRO_SCAN_LIMIT`, which no model's file is."""
         root = self.config.root.resolve()
         path = (root / node.path).resolve() if node.path else None
         if path is None or not path.is_relative_to(root) or not path.is_file():
             return []
         try:
+            if path.stat().st_size > MACRO_SCAN_LIMIT:
+                return []
             template = path.read_text(encoding='utf-8', errors='replace')
         except OSError:
             return []
@@ -3017,6 +3020,9 @@ class Builder:
                 self.apply(statement, target=target, origin='sql', label=f'sql {rel}', via=rel)
         self.inputs['sql_files'] = len(files)
 
+
+MACRO_SCAN_LIMIT = 1_000_000
+"""The size in bytes beyond which a model's file is not read for the macros its warning names."""
 
 WRITES_ALL = ('select', 'create_table', 'create_view')
 """The kinds of statement whose output columns are all the relation they write has."""
