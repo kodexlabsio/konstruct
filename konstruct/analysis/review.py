@@ -2582,8 +2582,7 @@ def _kept_inside(graph: Graph, added: set[str], old: set[str], held: list[str], 
             if not mine & added:
                 continue
             keying = {i: composed(owner, conditions[i]) for i in join['keys']}
-            if any(_COLLATE.search(k) for keys in keying.values() for k in keys):
-                # Composed to source, a key under a collation upstream matches keys that differ.
+            if _collated_on(keying, conditions):
                 continue
             on = {k for i, keys in keying.items() if conditions[i].startswith('LEFT JOIN') for k in keys}
             names = {str(c).lower() for c in join['columns']}
@@ -2728,7 +2727,10 @@ def _grouped_join(graph: Graph, relation: str, keys: set[str]) -> tuple[set[str]
         if len(ons) != 1 or not groups:
             continue
         pairs = _pairs(conditions[ons[0]].partition(': ')[2])
-        if any(_collated(graph, side) for pair in pairs for side in pair):
+        # A collation in the ON itself sets nothing equal (:func:`_pairs`); one on the other side's
+        # key upstream compares it under that collation. The grouped side's own upstream collation
+        # is the grouping's too, which holds one row per key under it.
+        if any(_collated(graph, side) for pair in pairs for side in pair if not _reads(side, name)):
             continue
         joined = {side.lower() for pair in pairs for side in pair if _reads(side, name)}
         columns = graph.columns_of(owner.id)
@@ -2861,6 +2863,42 @@ _FIRST_ROW = re.compile(
 _CAST = re.compile(r'^\(*CAST\((?P<inner>.+) AS (?:VARCHAR|TEXT|STRING|NVARCHAR)\)\)*$', re.IGNORECASE)
 """A cast to text of no set length, which keeps distinct values apart."""
 _COLLATE = re.compile(r'\bCOLLATE\b', re.IGNORECASE)
+
+
+def _collated_on(keying: Mapping[int, set[str]], conditions: list[str]) -> bool:
+    """Whether the ON of a join to a grouped query, composed to source (``keying``: the grouping's
+    and the ON's conditions by their position in ``conditions``), compares under a collation the
+    grouping does not group by: one on the other side's key, or applied after the grouping, so two
+    keys of the grouping can match one row. A key grouped under a collation has one row per key
+    under it."""
+    grouped = {
+        _unbracketed(k)
+        for i, keys in keying.items()
+        if not conditions[i].startswith('LEFT JOIN')
+        for key in keys
+        for k in _top_level(key.partition(': ')[2])
+    }
+    return any(
+        _COLLATE.search(side) and _unbracketed(side) not in grouped
+        for i, keys in keying.items()
+        if conditions[i].startswith('LEFT JOIN')
+        for key in keys
+        for part in key.partition(': ')[2].split(' AND ')
+        for side in part.split(' = ')
+    )
+
+
+def _unbracketed(text: str) -> str:
+    """``text`` without the brackets around all of it."""
+    text = text.strip()
+    while text.startswith('(') and text.endswith(')'):
+        depth = 0
+        for at, char in enumerate(text):
+            depth += {'(': 1, ')': -1}.get(char, 0)
+            if depth == 0 and at < len(text) - 1:
+                return text  # the first bracket closes before the end, as in (a) = (b)
+        text = text[1:-1].strip()
+    return text
 
 
 def _collated(graph: Graph, side: str) -> bool:
