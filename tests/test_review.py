@@ -1245,6 +1245,98 @@ def test_a_model_keeps_its_lineage_through_a_source_and_a_model_its_change_adds(
     assert (amount.fields, amount.formula_before, amount.formula_after) == (['rows'], 'a.amount', 'a.amount')
 
 
+LOCAL_TIME = '{% macro local_time(column) -%}\n{{ column }}\n{%- endmacro %}\n'
+PACIFIC = LOCAL_TIME.replace('{{ column }}', "timezone('America/Los_Angeles', {{ column }})")
+ORDER_TIMES = 'id,customer_id,ordered_at\n1,1,2026-01-01 10:00:00\n2,2,2026-07-02 23:30:00\n'
+LOCALISED = (
+    "select id, customer_id, {{ local_time('ordered_at') }} as ordered_at from {{ ref('raw_orders') }}\n"
+)
+
+
+@pytest.mark.parametrize('checked_out', ['change', 'main'])
+def test_a_change_made_only_in_a_macro_is_compared(tmp_path: Path, checked_out: str) -> None:
+    """A macro is part of every model that calls it: a change to it alone changes the columns of
+    those models, each side rendered with its own commit's macros, whatever the working tree holds.
+    On DuckDB the change moves every time by the hours Los Angeles is behind UTC."""
+    files = {
+        'seeds/raw_orders.csv': ORDER_TIMES,
+        'macros/time.sql': LOCAL_TIME,
+        'models/stg_orders.sql': LOCALISED,
+        'models/orders.sql': "select id, ordered_at from {{ ref('stg_orders') }}\n",
+    }
+    project = _shop(tmp_path / 'shop', files, {'macros/time.sql': PACIFIC})
+    git(project.root, 'checkout', '-q', checked_out)
+    for change in (project.diff('main', 'change'), project.review('main', 'change').diff):
+        assert change is not None
+        [relation] = change.relations
+        [column] = relation.columns
+        assert (relation.label, column.column, column.change) == ('stg_orders', 'ordered_at', 'changed')
+        assert column.before is not None and column.after is not None
+        assert 'TIMEZONE' not in column.before.upper() and 'TIMEZONE' in column.after.upper()
+    # Said as the same edit made in the model itself is.
+    assert '(1 column changed: `stg_orders.ordered_at`)' in project.review('main', 'change').markdown()
+    con = duckdb.connect()
+    con.execute("attach ':memory:' as shop")
+    seed = project.root / 'seeds' / 'raw_orders.csv'
+    con.execute(f"create table shop.main.raw_orders as select * from read_csv('{seed}')")
+    [(hours,)] = con.execute(
+        f'select list(distinct epoch(({column.after})::timestamptz - ({column.before})::timestamptz) / 3600) '
+        'from shop.main.raw_orders'
+    ).fetchall()
+    assert sorted(hours) == [7, 8]
+
+
+@pytest.mark.parametrize(
+    'macro',
+    [
+        '{# The time as it was recorded. #}\n' + LOCAL_TIME.replace('{{ column }}', '  {{  column  }}  '),
+        LOCAL_TIME.replace('{%- endmacro', '\n\n{%- endmacro'),
+    ],
+)
+def test_a_macro_change_that_changes_no_sql_is_quiet(tmp_path: Path, macro: str) -> None:
+    """A comment or whitespace in a macro changes no column of a model that calls it."""
+    files = {
+        'seeds/raw_orders.csv': ORDER_TIMES,
+        'macros/time.sql': LOCAL_TIME,
+        'models/stg_orders.sql': LOCALISED,
+    }
+    project = _shop(tmp_path / 'shop', files, {'macros/time.sql': macro})
+    change = project.diff('main', 'change')
+    assert (change.relations, change.summary()) == ([], 'No change to models, SQL or DAGs.')
+    assert project.review('main', 'change').quiet
+
+
+def test_a_column_dropped_with_its_use_downstream_is_read_at_each_side(tmp_path: Path) -> None:
+    """A change that drops a column and its use in the model downstream: the base of that model is
+    read against the columns upstream of it at the base, which still has the column, so it is
+    compared, and its removal of the column, which a third model still reads, is breaking."""
+    joined = (
+        "select s.id, c.name{also} from {{{{ ref('stg_orders') }}}} s "
+        "join {{{{ ref('raw_customers') }}}} c on c.customer_id = s.customer_id\n"
+    )
+    files = {
+        'seeds/raw_orders.csv': ORDER_TIMES,
+        'seeds/raw_customers.csv': 'customer_id,name\n1,Ada\n2,Sam\n',
+        'models/stg_orders.sql': "select id, customer_id, ordered_at from {{ ref('raw_orders') }}\n",
+        'models/fct_orders.sql': joined.format(also=', s.ordered_at'),
+        'models/report.sql': "select id, ordered_at from {{ ref('fct_orders') }}\n",
+    }
+    change = {
+        'models/stg_orders.sql': "select id, customer_id from {{ ref('raw_orders') }}\n",
+        'models/fct_orders.sql': joined.format(also=''),
+    }
+    project = _shop(tmp_path / 'shop', files, change)
+    result = project.review('main', 'change')
+    assert result.unreadable == []
+    assert result.breaking == [{'relation': 'fct_orders', 'column': 'ordered_at', 'breaks': ['report']}]
+    assert result.diff is not None
+    assert sorted((r.label, c.column, c.change) for r in result.diff.relations for c in r.columns) == [
+        ('fct_orders', 'ordered_at', 'removed'),
+        ('stg_orders', 'ordered_at', 'removed'),
+    ]
+    assert '`fct_orders.ordered_at` is removed' in result.markdown()
+
+
 SNAPSHOT = """{% snapshot orders_snapshot %}
 {{ config(unique_key='id', strategy='check', check_cols='all') }}
 select id, customer_id, amount from {{ ref('raw_orders') }} where status = 'paid'

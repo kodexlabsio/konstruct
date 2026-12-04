@@ -2316,9 +2316,11 @@ class Project:
         """What a change does to the data stack, column by column.
 
         Compares each changed dbt model, SQL file, DAG, dbt YAML file and definitions file
-        between ``base`` and ``head``. Columns are compared by their canonical expressions, so
-        formatting and renamed CTEs do not count as changes. A removed column that something
-        downstream still reads is a breaking change.
+        between ``base`` and ``head``, and each dbt model whose rendered SQL a changed macro or
+        project setting alters. Each side is rendered with its own commit's macros and read against
+        the columns of its own models upstream. Columns are compared by their canonical
+        expressions, so formatting and renamed CTEs do not count as changes. A removed column that
+        something downstream still reads is a breaking change.
 
         Args:
             base: The commit to compare with. By default, the merge base with ``main``.

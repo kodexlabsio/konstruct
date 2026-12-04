@@ -26,6 +26,7 @@ What it cannot know is listed in :attr:`ManifestAt.notes`.
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import csv
 import functools
@@ -35,7 +36,7 @@ import os
 import re
 import stat
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1559,6 +1560,57 @@ def installed_packages(project: dbt.DbtProject) -> set[str]:
     """The packages installed in the project (under ``dbt_packages``), which are not in git."""
     installed = project.root / 'dbt_packages'
     return {p.name for p in installed.iterdir() if p.is_dir()} if installed.is_dir() else set()
+
+
+@contextlib.contextmanager
+def project_at(
+    project: dbt.DbtProject,
+    top: Path,
+    ref: str,
+    needed: Callable[[dbt.DbtProject, frozenset[str]], Callable[[str], bool]],
+) -> Iterator[dbt.DbtProject | None]:
+    """The dbt project as the commit ``ref`` holds it, in a temporary tree that holds its settings
+    and the files ``needed`` chooses (given the project there and its settings), or None where
+    the commit holds no dbt project there."""
+    import shutil
+    import tempfile
+
+    from konstruct.engine import snapshot
+
+    tree = Path(tempfile.mkdtemp(prefix='konstruct-review-'))
+    try:
+        prefix = project.root.resolve().relative_to(top)
+        written: dict[str, bytes] = {}
+        # The project's own settings first, which say where the rest of what is read lies.
+        settings = settings_files(project)
+        snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=settings.__contains__)
+        there = dbt.read_project(tree / 'commit' / prefix, tree / 'commit')
+        if there is not None:
+            # The commit's profile is read as the project's is, with or without the user's settings.
+            there.user_settings = project.user_settings
+            snapshot.write_tree(top, ref, prefix, tree / 'commit', written, only=needed(there, settings))
+        yield there
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
+
+
+SETTINGS = frozenset(
+    {'dbt_project.yml', 'packages.yml', 'dependencies.yml', 'package-lock.yml', 'profiles.yml'}
+)
+"""The files at a dbt project's root that say how it is read: its settings, packages and profile."""
+
+
+def settings_files(project: dbt.DbtProject) -> frozenset[str]:
+    """The files of ``project`` (paths from its root) that say how it is read: :data:`SETTINGS`,
+    and each profiles.yml in it that dbt reads the profile from (:func:`dbt.profile_paths`), such
+    as the one in ``DBT_PROFILES_DIR``, which comes before the project's own."""
+    root = Path(os.path.normpath(project.root.absolute()))
+    found = set(SETTINGS)
+    for path in dbt.profile_paths(project):
+        written = Path(os.path.normpath(path.absolute()))
+        if written.is_relative_to(root):
+            found.add(written.relative_to(root).as_posix())
+    return frozenset(found)
 
 
 def compile_inputs(
