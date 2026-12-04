@@ -1186,24 +1186,53 @@ fn load(
     (scope, defined)
 }
 
+/// How many calls deep an override of `ref` or `source` is followed through its calls of itself:
+/// dbt's own chains (`ref('old')` sent on to `ref('new')`) are a step or two, and one that goes
+/// deeper is one dbt would recurse in without end.
+const OVERRIDE_DEPTH: usize = 8;
+
+/// The most arguments, and the longest text of one, that a call an override makes of itself may
+/// have and still be compared with the calls running: what a relation's name takes.
+const COMPARED_ARGUMENTS: usize = 8;
+const COMPARED_TEXT: usize = 1024;
+
 /// The project's macro `name` (`ref` or `source`) made to resolve as dbt's own `builtin` where it
 /// cannot be followed: a call of it that fails, stands in for what the sandbox does not know (a
 /// method of dbt's Relation, a var with no value) or gives nothing is counted in `missed` and
-/// resolves as `builtin` does. A call the override makes of itself is followed as any other,
-/// except one with the arguments of a call still running, where dbt would recurse without end:
-/// that one resolves as `builtin` at once. Only the calls a template makes are counted.
+/// resolves as `builtin` does.
+///
+/// A call the override makes of itself is followed as any other, except one with the arguments
+/// of a call still running, where dbt would recurse without end: that one resolves as `builtin`
+/// at once. Its arguments are compared only when they are a few plain values (text, numbers,
+/// booleans, none), so the comparison costs next to nothing; one with other arguments, or more
+/// than [`OVERRIDE_DEPTH`] calls deep, cannot be followed, and nor can one that fails. Then the
+/// call the template made is not followed as a whole: it resolves as `builtin` and is counted,
+/// once, as only the calls a template makes are.
 fn overridden(name: &str, own: Value, builtin: Value, missed: Rc<Cell<usize>>) -> Value {
-    // The arguments of each call of the override that is running, outermost first.
-    let running: Rc<RefCell<Vec<Arguments>>> = Rc::default();
+    // The arguments of each call of the override that is running, outermost first; None for the
+    // template's own call where it has arguments that are not compared.
+    let running: Rc<RefCell<Vec<Option<Arguments>>>> = Rc::default();
+    let unfollowed = || Error::new("the override's call of itself cannot be followed");
     native(name, move |call, args, kwargs| {
-        let again = running.borrow().iter().any(|given| given.are(args, kwargs));
-        if again {
-            return call.call_value(&builtin, args, kwargs);
+        let outermost = running.borrow().is_empty();
+        let given = Arguments::plain(args, kwargs);
+        if !outermost {
+            let Some(given) = &given else {
+                return Err(unfollowed());
+            };
+            if running
+                .borrow()
+                .iter()
+                .flatten()
+                .any(|other| other.is(given))
+            {
+                return call.call_value(&builtin, args, kwargs);
+            }
+            if running.borrow().len() >= OVERRIDE_DEPTH {
+                return Err(unfollowed());
+            }
         }
-        running.borrow_mut().push(Arguments {
-            args: args.to_vec(),
-            kwargs: kwargs.to_vec(),
-        });
+        running.borrow_mut().push(given);
         let followed = call.call_known(&own, args, kwargs);
         running.borrow_mut().pop();
         let followed = followed
@@ -1211,34 +1240,51 @@ fn overridden(name: &str, own: Value, builtin: Value, missed: Rc<Cell<usize>>) -
             .filter(|value| !value.text().trim().is_empty());
         match followed {
             Some(value) => Ok(value),
-            None => {
-                // A call the override makes resolves as dbt's own when it is not followed, but
-                // the template made only the outermost one.
-                if running.borrow().is_empty() {
-                    missed.set(missed.get() + 1);
-                }
+            None if outermost => {
+                missed.set(missed.get() + 1);
                 call.call_value(&builtin, args, kwargs)
             }
+            None => Err(unfollowed()),
         }
     })
 }
 
-/// The arguments of a call.
+/// The arguments of a call, each a plain value.
 struct Arguments {
     args: Vec<Value>,
     kwargs: Vec<(String, Value)>,
 }
 
 impl Arguments {
-    /// Whether a call with `args` and `kwargs` is given the same arguments, in Jinja's equality.
-    fn are(&self, args: &[Value], kwargs: &Kwargs) -> bool {
-        self.args.len() == args.len()
-            && self.args.iter().zip(args).all(|(a, b)| a.equals(b))
-            && self.kwargs.len() == kwargs.len()
+    /// The arguments, where they are few and each is plain: text no longer than
+    /// [`COMPARED_TEXT`], a number, a boolean or none.
+    fn plain(args: &[Value], kwargs: &Kwargs) -> Option<Arguments> {
+        let plain = |value: &Value| match value {
+            Value::Undefined | Value::None | Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
+                true
+            }
+            Value::Str(text) | Value::Safe(text) => text.len() <= COMPARED_TEXT,
+            _ => false,
+        };
+        let few = args.len() + kwargs.len() <= COMPARED_ARGUMENTS;
+        (few && args.iter().all(plain) && kwargs.iter().all(|(_, value)| plain(value))).then(|| {
+            Arguments {
+                args: args.to_vec(),
+                kwargs: kwargs.to_vec(),
+            }
+        })
+    }
+
+    /// Whether `other` is the same arguments, in Jinja's equality.
+    fn is(&self, other: &Arguments) -> bool {
+        self.args.len() == other.args.len()
+            && self.args.iter().zip(&other.args).all(|(a, b)| a.equals(b))
+            && self.kwargs.len() == other.kwargs.len()
             && self.kwargs.iter().all(|(name, value)| {
-                kwargs
+                other
+                    .kwargs
                     .iter()
-                    .any(|(other, given)| other == name && value.equals(given))
+                    .any(|(given, other)| given == name && value.equals(other))
             })
     }
 }
