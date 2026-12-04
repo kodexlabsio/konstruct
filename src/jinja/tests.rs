@@ -872,7 +872,7 @@ fn datediff_is_written_as_the_adapter_writes_it() {
         ("databricks", "date_diff('day', a, b)"),
         ("spark", "date_diff('day', a, b)"),
         ("duckdb", "date_diff('day', a, b)"),
-        ("default", "date_diff('day', a, b)"),
+        ("clickhouse", "date_diff('day', a, b)"),
     ] {
         assert_eq!(rendered_for(adapter, sql), expected, "{adapter}");
     }
@@ -921,7 +921,34 @@ fn a_datediff_part_unknown_or_refused_is_a_stand_in_that_reads_both_dates() {
         let known = renderer
             .render_guessed("{{ dbt.datediff('a', 'b', 'day') }}")
             .unwrap();
-        assert_eq!(known.1, 0, "{adapter}");
+        assert_eq!(known.1, usize::from(adapter == "default"), "{adapter}");
+    }
+}
+
+#[test]
+fn datediff_for_an_adapter_without_forms_of_its_own_reads_both_dates() {
+    // No portable form reads both dates in every dialect: DuckDB's `date_diff('day', a, b)` reads
+    // `b` as a unit word in MySQL, Oracle, SQLite and sqlglot's default dialect. For no adapter,
+    // and one Konstruct writes no forms for, datediff is a stand-in of both dates, by its plain
+    // name as with the prefix, and the render says it guessed.
+    for adapter in ["default", "mysql", "oracle", "sqlite", "glue", "vertica"] {
+        let renderer = dispatching("", &[], "prod", adapter, &[]);
+        for sql in [
+            "{{ dbt.datediff('a', 'b', 'day') }}",
+            "{{ datediff('a', 'b', 'day') }}",
+        ] {
+            let (text, guesses) = renderer.render_guessed(sql).unwrap();
+            assert_eq!(text, "konstruct_macro(a, b)", "{adapter}: {sql}");
+            assert!(guesses > 0, "{adapter}: {sql}");
+        }
+        // The other macros keep the portable form, which these dialects read.
+        assert_eq!(
+            renderer
+                .render("{{ dateadd('day', 1, 'c') }}|{{ date_trunc('month', 'c') }}")
+                .unwrap(),
+            "date_add(c, interval (1) day)|date_trunc('month', c)",
+            "{adapter}"
+        );
     }
 }
 
@@ -1037,7 +1064,8 @@ fn each_of_dbts_macros_renders_the_same_by_its_plain_name() {
                 "{adapter}: {call}"
             );
             assert!(
-                !bare.contains("konstruct_macro"),
+                !bare.contains("konstruct_macro")
+                    || (adapter == "default" && call.starts_with("datediff")),
                 "{adapter}: {call}: {bare}"
             );
         }
