@@ -1046,6 +1046,24 @@ def test_a_model_reads_the_projects_own_source_before_a_packages_of_the_same_nam
     assert x['depends_on']['nodes'] == ['source.shop.ecom.a']
 
 
+def test_a_model_moved_to_another_folder_keeps_the_macros_it_calls(tmp_path: Path) -> None:
+    """A model the commit holds in another folder is the model dbt parsed today, so it keeps the
+    macros today's manifest says it calls, with the dependencies its SQL at the commit names."""
+    project = _project(
+        tmp_path,
+        **{
+            'models/sources.yml': ECOM.format(tables='      - name: a\n'),
+            'models/sub/x.sql': "select id from {{ source('ecom', 'a') }}\n",
+        },
+    )
+    at = manifest_at(_reading_a(), None, project)
+    assert at.moved == ['x']
+    assert at.manifest['nodes']['model.shop.x']['depends_on'] == {
+        'nodes': ['source.shop.ecom.a'],
+        'macros': ['macro.shop.cents'],
+    }
+
+
 @pytest.mark.parametrize(
     ('call', 'latest', 'version'),
     [
