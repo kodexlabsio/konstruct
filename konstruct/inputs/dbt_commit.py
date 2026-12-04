@@ -431,9 +431,10 @@ class _Template(NamedTuple):
 
     tags: list[_Tag]
     """Its expressions and statements, but not its comments and raw blocks, which are not run."""
-    calls: list[tuple[int, int, int, bool]]
-    """Each ``config(...)`` or ``config.set(...)`` call in the code of a tag: the tag's index, where
-    the call starts and ends, after the bracket that closes it, and whether it is ``config.set``."""
+    calls: list[tuple[int, int, int, bool, bool]]
+    """Each ``config(...)`` or ``config.set(...)`` call in the code of a tag that is not inside
+    another's brackets: the tag's index, where the call starts and ends, after the bracket that
+    closes it, whether it is ``config.set``, and whether another call is inside its brackets."""
     finished: bool
     """Whether it was read to its end: Jinja fails on a tag, a string, a bracket, a comment or a
     raw block that does not close, and nothing after one is read."""
@@ -446,7 +447,7 @@ def _jinja(text: str) -> _Template:
     string is a string whatever it holds (``'}}{#'``), and the tag ends at the first ``}}`` or
     ``%}`` outside its strings and brackets."""
     tags: list[_Tag] = []
-    calls: list[tuple[int, int, int, bool]] = []
+    calls: list[tuple[int, int, int, bool, bool]] = []
     at = 0
     while (opening := _OPENING.search(text, at)) is not None:
         start, kind = opening.start(), opening[1]
@@ -468,8 +469,12 @@ def _jinja(text: str) -> _Template:
         # Each open bracket, with where the config() or config.set() call it opens starts, else -1,
         # and whether it is config.set().
         brackets: list[tuple[str, int, bool]] = []
-        found: list[tuple[int, int, int, bool]] = []
+        found: list[tuple[int, int, int, bool, bool]] = []
         named, setter, dotted, assigns = -1, False, False, False
+        # How many calls are open, and whether one has closed inside the outermost: an inner call
+        # is part of the outer one's arguments, so it is not a call of its own, and its text is
+        # never taken apart from the outer one's, which would read the text again for each.
+        calls_open, inner = 0, False
         # Where config starts, when the tokens before are config and a dot, else -1.
         config_dot = -1
         at = opening.end()
@@ -490,13 +495,20 @@ def _jinja(text: str) -> _Template:
                 dotted, config_dot = False, -1
                 continue
             if char in '([{':
-                brackets.append((char, named if char == '(' else -1, setter))
+                call = named if char == '(' else -1
+                calls_open += call >= 0
+                brackets.append((char, call, setter))
             elif char in ')]}':
                 if not brackets or brackets[-1][0] != _PAIRS[char]:
                     return _Template(tags, calls, False)
                 _, call, setting = brackets.pop()
                 if call >= 0:
-                    found.append((len(tags), call, at, setting))
+                    calls_open -= 1
+                    if calls_open:
+                        inner = True
+                    else:
+                        found.append((len(tags), call, at, setting, inner))
+                        inner = False
             elif char in '\'"':
                 return _Template(tags, calls, False)  # a string that does not close
             elif char == '=' and not brackets:
@@ -529,7 +541,8 @@ def _config_calls(raw: str) -> _Calls:
     """The ``config(...)`` calls of a model, read with its Jinja (:func:`_jinja`): one in a Jinja
     comment, a raw block or a string is none, but one in a SQL comment is, as dbt renders the Jinja
     inside it. A call is the whole of an expression (``{{ config(...) }}``) or of a ``do`` or ``set``
-    statement (``{% do config(...) %}``), else part of one, which may not run."""
+    statement (``{% do config(...) %}``), else part of one, which may not run, as may one with
+    another call inside its brackets (``config(materialized=config(enabled=false))``)."""
     read = _jinja(raw)
     blocks, open_before, finished = 0, [], read.finished
     for tag in read.tags:
@@ -544,7 +557,7 @@ def _config_calls(raw: str) -> _Calls:
                 blocks = max(blocks - 1, 0)
     calls: list[tuple[str, bool]] = []
     heads: dict[int, int] = {}
-    for index, start, end, setter in read.calls:
+    for index, start, end, setter, inner in read.calls:
         tag = read.tags[index]
         if index not in heads:
             head = (_STATEMENT_HEAD if tag.statement else _SPACE).match(raw, tag.code_start, tag.code_end)
@@ -554,7 +567,7 @@ def _config_calls(raw: str) -> _Calls:
         if text is None:
             finished = False
             continue
-        runs = whole and not open_before[index]
+        runs = whole and not inner and not open_before[index]
         if runs and not _hooks_read(text):
             finished = False
         calls.append((text, not runs))
