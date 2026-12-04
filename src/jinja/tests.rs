@@ -858,7 +858,7 @@ fn the_type_macros_give_the_adapters_type_names_with_or_without_the_dbt_prefix()
         ),
         (
             "bigquery",
-            "STRING|STRING|INT64|bigint|FLOAT64|numeric|TIMESTAMP|BOOL",
+            "string|string|INT64|bigint|FLOAT64|numeric|timestamp|boolean",
         ),
         (
             "databricks",
@@ -902,7 +902,7 @@ fn translate_type_gives_the_adapters_type_name() {
     );
     assert_eq!(
         rendered_for("bigquery", sql),
-        "STRING|INT64|Decimal|numeric"
+        "string|INT64|Decimal|numeric"
     );
     assert_eq!(
         rendered_for("duckdb", sql),
@@ -932,5 +932,27 @@ fn column_types_of_the_api_follow_dbt_adapters() {
     assert_eq!(
         rendered_for("databricks", sql),
         "character varying(255)|decimal|decimal(12,4)"
+    );
+}
+
+#[test]
+fn trino_athena_and_teradata_write_the_macros_their_readers_parse() {
+    let sql = "{{ dbt.dateadd('day', var('n', 3), 'd') }}|{{ dbt.replace('a', \"'x'\", \"'y'\") }}";
+    for adapter in ["trino", "athena"] {
+        assert_eq!(
+            rendered_for(adapter, sql),
+            "date_add('day', 3, d)|replace(a, 'x', 'y')"
+        );
+    }
+    assert_eq!(
+        rendered_for("teradata", sql),
+        "date_add(d, interval (3) day)|oreplace(a, 'x', 'y')"
+    );
+    assert_eq!(
+        rendered_for(
+            "bigquery",
+            "{{ api.Column.translate_type('text') }}|{{ dbt.type_int() }}|{{ dbt.type_float() }}"
+        ),
+        "STRING|INT64|FLOAT64"
     );
 }
