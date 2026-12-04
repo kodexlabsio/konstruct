@@ -1710,30 +1710,37 @@ def _without_rows(change: WorldChange) -> WorldChange:
 
 
 def _past_unread(graph: Graph, changed: Diff) -> set[str]:
-    """The names, in lower case, of the models the change alters that could not be read at one
-    side and of the relations built from them, directly or through others."""
+    """The relations, named in full and in lower case, of the models the change alters that could
+    not be read at one side and of those built from them, directly or through others."""
     ids = {str(r.node_id) for r in changed.relations if r.unread and len(r.unread) == 1 and r.node_id}
     ids |= {d for i in list(ids) if i in graph.nodes for d in _downstream(graph, i)}
-    found: set[str] = set()
-    for i in ids:
-        if (node := graph.nodes.get(i)) is not None:
-            relation = (node.relation or '').lower()
-            found |= {node.name.lower(), relation, relation.rpartition('.')[2]} - {''}
-    return found
+    return {(node.relation or node.name).lower() for i in ids if (node := graph.nodes.get(i)) is not None} - {
+        ''
+    }
 
 
 def _names_past(change: WorldChange, past: set[str], dialect: Any) -> bool:
     """Whether the formula of ``change`` at either side names a relation of ``past``
-    (:func:`_past_unread`), so it is composed only as far as it."""
-    from konstruct.analysis.english import Plain
+    (:func:`_past_unread`), so it is composed only as far as it: a column qualified with the
+    relation's name, or with its last parts (``mid`` or ``main.mid`` for ``shop.main.mid``). A
+    formula that cannot be read may name one."""
+    import sqlglot
+    from sqlglot import exp
 
-    formulas = [str(f) for side in (change.before, change.after) if side and (f := side.get('formula'))]
-    tables = [
-        t.strip('"`').lower()
-        for f in formulas
-        for t in Plain.tables(_plain(f), dialect if isinstance(dialect, str) else None)
-    ]
-    return any(t in past or t.rpartition('.')[2] in past for t in tables)
+    from konstruct.core.sql import PARSE_ERRORS
+
+    for side in (change.before, change.after):
+        if not side or not (formula := side.get('formula')):
+            continue
+        try:
+            tree = sqlglot.parse_one(_plain(str(formula)), read=dialect if isinstance(dialect, str) else None)
+        except PARSE_ERRORS:
+            return True
+        for column in tree.find_all(exp.Column):
+            named = '.'.join(p for p in (column.catalog, column.db, column.table) if p).lower()
+            if named and any(r == named or r.endswith(f'.{named}') for r in past):
+                return True
+    return False
 
 
 def _lost(

@@ -4087,6 +4087,20 @@ def test_many_numbers_past_a_model_unread_leave_the_declared_number_in_the_comme
     assert '120 numbers computed past a model that could not be read were not checked' in result.title()
 
 
+def test_a_number_set_aside_is_known_by_its_relation_named_in_full() -> None:
+    from konstruct.analysis.review import _names_past
+    from konstruct.semantics.world_facts import WorldChange
+
+    def change(formula: str) -> WorldChange:
+        return WorldChange('metric', 'm', 'changed', {'formula': 'SUM(raw.amount)'}, {'formula': formula})
+
+    past = {'shop.main.mid'}
+    assert _names_past(change('SUM(mid.amount)'), past, 'duckdb')
+    assert _names_past(change('SUM(main.mid.amount)'), past, 'duckdb')
+    assert not _names_past(change('SUM(other.mid.amount)'), past, 'duckdb')
+    assert not _names_past(change('SUM(raw.amount)'), past, 'duckdb')
+
+
 def test_what_the_review_holds_keeps_its_order() -> None:
     """A field added to the review comes last, so a review built by position is built alike."""
     import dataclasses
