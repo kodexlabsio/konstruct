@@ -392,14 +392,19 @@ def clone(
 
 
 def check_out(git: Git, directory: Path, project: str, commits: Sequence[str]) -> None:
-    """Check out only ``project``'s directory of the clone in ``directory``, at each of ``commits``
-    in turn, so git fetches the contents each needs in a batch.
+    """Check out only ``project``'s directory of the clone in ``directory``, with the files
+    directly in each folder above it and the CI workflows of each (``.github/workflows``), where
+    the build reads the dbt adapter the repository installs (:func:`konstruct.inputs.dialect.infer`),
+    at each of ``commits`` in turn, so git fetches the contents each needs in a batch.
 
     Raises:
         FetchError: A commit could not be checked out.
     """
     if project != '.':
-        git('sparse-checkout', 'set', '--cone', '--', project, where=directory)
+        workflows = [
+            (folder / '.github' / 'workflows').as_posix() for folder in PurePosixPath(project).parents
+        ]
+        git('sparse-checkout', 'set', '--cone', '--', project, *workflows, where=directory)
     for commit in commits:
         done = git(
             '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', commit, where=directory

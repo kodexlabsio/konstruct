@@ -1106,12 +1106,13 @@ class Builder:
     def inferred(self) -> Inference:
         """The dbt adapter the repository's own files name (:func:`konstruct.inputs.dialect.infer`),
         read the first time a project without a profile, or a build no profile or option names a
-        dialect for, asks; or the one another build took (:attr:`Config.inferred`). The files read
-        in the project are watched, so a change to them makes the graph stale."""
+        dialect for, asks; or the one another build took (:attr:`Config.inferred`). Each file read
+        is watched, so a change to it makes the graph stale: those above the project too, which
+        :func:`~konstruct.inputs.dialect.infer` reads only within its git repository."""
         if self.inference is None:
             self.inference = infer(self.config.root)
-            root = self.config.root.resolve()
-            self.watch(*(p for p in self.inference.read if within(p, root)))
+            for path in self.inference.read:
+                self.watch_read(path, identity(path))
         return self.inference
 
     def fetch_packages(self, project: dbt.DbtProject, stack: contextlib.ExitStack) -> Fetched | None:
