@@ -357,10 +357,19 @@ def _readable(folder: str, name: str) -> bool:
 
 def _snapshot_body(text: str, name: str) -> str | None:
     """The SQL of the snapshot ``name``: the body of its ``{% snapshot %}`` block, as dbt keeps it."""
-    for match in _SNAPSHOT.finditer(text):
-        if match[1] == name:
-            return match[2]
-    return None
+    return next((body for found, body in _snapshots(text) if found == name), None)
+
+
+def _snapshots(text: str) -> list[tuple[str, str]]:
+    """The name and body of each ``{% snapshot %}`` block of a file that dbt runs: not one a Jinja
+    comment or a raw block holds. Those are blanked to find the blocks, and each body is taken from
+    the text as written, comments and all, as dbt keeps it."""
+    blank = _RAW_BLOCK.sub(_blanked, _JINJA_COMMENT.sub(_blanked, text))
+    return [(m[1], text[m.start(2) : m.end(2)]) for m in _SNAPSHOT.finditer(blank)]
+
+
+def _blanked(match: re.Match[str]) -> str:
+    return ' ' * len(match[0])
 
 
 def _config_calls(raw: str) -> list[tuple[str, bool]]:
@@ -697,7 +706,7 @@ def _new_nodes(
             parts = path.relative_to(base).with_suffix('').parts
             # dbt's snapshot is the body of its block, named by the block, its file's name in its fqn.
             defined = (
-                [(m[1], m[2], [own, *parts, m[1]]) for m in _SNAPSHOT.finditer(text)]
+                [(name, body, [own, *parts, name]) for name, body in _snapshots(text)]
                 if kind == 'snapshot'
                 else [(path.stem, text, [own, *parts])]
             )
