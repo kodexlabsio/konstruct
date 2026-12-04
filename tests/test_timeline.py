@@ -1086,6 +1086,35 @@ def test_a_snapshot_block_new_at_a_commit_is_a_node(tmp_path: Path) -> None:
     assert kept['depends_on']['nodes'] == ['model.shop.orders']
 
 
+@pytest.mark.parametrize(
+    ('config', 'block', 'files'),
+    [
+        ('', "{{ config(unique_key='id', enabled=false) }}", {}),
+        ('snapshots:\n  shop:\n    history:\n      +enabled: false\n', '', {}),
+        ("snapshots:\n  shop:\n    history:\n      kept:\n        enabled: '{{ 1 == 2 }}'\n", '', {}),
+        ('', '', {'snapshots/history.yml': 'snapshots:\n  - name: kept\n    config: {enabled: false}\n'}),
+    ],
+)
+def test_a_snapshot_dbt_disables_is_left_out(
+    tmp_path: Path, config: str, block: str, files: dict[str, str]
+) -> None:
+    """A snapshot read from its file is left out where dbt disables it, as a model is: by the
+    ``enabled`` its ``config()`` gives, as Jinja reads it, else by its YAML, else by
+    dbt_project.yml under ``snapshots:``, whose folders end with the file's name."""
+    body = f"{block}\nselect 1 as id from {{{{ ref('orders') }}}}\n"
+    project = _project(
+        tmp_path,
+        config,
+        **{
+            'models/orders.sql': 'select 1 as id\n',
+            'snapshots/history.sql': f'{{% snapshot kept %}}{body}{{% endsnapshot %}}\n',
+            **files,
+        },
+    )
+    nodes = manifest_at({'metadata': {'project_name': 'shop'}, 'nodes': {}}, None, project).manifest['nodes']
+    assert 'model.shop.orders' in nodes and 'snapshot.shop.kept' not in nodes
+
+
 def test_a_snapshot_block_in_a_comment_or_a_raw_block_is_no_snapshot(tmp_path: Path) -> None:
     """dbt runs no block a Jinja comment or a ``{% raw %}`` block holds, so neither is a snapshot,
     and today's snapshot is the block dbt runs, though a commented one of its name comes first."""
