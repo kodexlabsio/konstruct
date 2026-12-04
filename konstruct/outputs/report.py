@@ -293,7 +293,7 @@ def render(graph: Graph, leads: TopFindings | None = None) -> str:
         '',
         f'Built {meta.get("generated_at", "")} from `{origin or meta.get("root", "")}` by Konstruct '
         f'{meta.get("konstruct_version", "")} in {meta.get("build_seconds", "?")}s. SQL dialect: '
-        f'{described(meta)}.',
+        f'{described(meta, _escaped)}.',
         '',
         '## Findings',
         '',

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -1329,3 +1330,29 @@ def test_the_adapters_are_those_konstruct_reads_a_dialect_of() -> None:
     assert not {'prql', 'tableau', 'dune', 'dax', 'tsql', 'spark2', 'postgresql'} & found
     assert all(dialect_for(name) for name in found)
     assert all(adapter_of(dialect_for(name)) in found for name in found)
+
+
+def test_the_files_named_as_evidence_are_shown_as_plain_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file's name is the repository's text: in REPORT.md it starts no link, image, HTML or
+    emphasis, and on the terminal no escape sequence colours it; graph.json and --json keep it."""
+    root = unprofiled(tmp_path / 'repo')
+    name = 'requirements-\x1b[31m[x](https:evil.example)<img src=x>*a*‮.txt'
+    (root / name).write_text('dbt-bigquery\n')
+    assert main(['--no-color', '-C', str(root), 'build']) == 0
+    printed = capsys.readouterr().out
+    line = next(line for line in printed.splitlines() if 'dialect' in line and 'bigquery' in line)
+    assert '\x1b' not in line and '‮' not in line
+    report = (root / 'konstruct-out' / 'REPORT.md').read_text()
+    line = next(line for line in report.splitlines() if 'SQL dialect:' in line)
+    assert '\x1b' not in line and '‮' not in line
+    # Each character that would start a link, an image, HTML or emphasis is escaped.
+    assert not re.search(r'(?<!\\)[\[\]<>*]', line)
+    assert 'requirements\\-\\[31m\\[x\\]\\(https' in line
+    graph = Graph.read(root / 'konstruct-out' / 'graph.json')
+    assert graph.meta['dialect_evidence'] == [name]
+    assert main(['--no-color', '-C', str(root), 'build', '--json']) == 0
+    printed = capsys.readouterr().out
+    assert '\x1b' not in printed and '‮' not in printed
+    assert json.loads(printed)['dialect']['evidence'] == [name]
