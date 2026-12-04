@@ -1585,7 +1585,9 @@ def _unread_files(
             for k in ('model', 'snapshot')
             for b in project.paths.get(k, [])
         ]
-        for installed in (i.resolve() for i in project.installs):
+        # A folder of packages that leads outside the repository holds none of its files: nothing
+        # in it is listed or read.
+        for installed in (i.resolve() for i in project.installs if i.resolve().is_relative_to(top)):
             # The packages installed at either side: those in the tree, and those of changed files,
             # which the change may have removed whole.
             folders = set(installed.iterdir()) if installed.is_dir() else set()
