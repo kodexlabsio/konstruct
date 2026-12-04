@@ -1881,8 +1881,12 @@ def test_dms_patterns_match_in_linear_time() -> None:
 
 def test_dms_mappings_with_thousands_of_rules() -> None:
     """Selections and transformations that name their tables are looked up, not each checked
-    against every other; patterns against thousands of selections are a problem."""
-    import time
+    against every other; patterns against thousands of selections are a problem. CPU time of the
+    reading, the best of three runs after a collection of what the tests before it left, as a
+    collection of garbage or another thread can slow any one run."""
+    import gc
+
+    from .conftest import cpu_seconds
 
     def rule(kind: str, schema: str, table: str, **more: str) -> dict[str, Any]:
         return {'rule-type': kind, 'object-locator': {'schema-name': schema, 'table-name': table}, **more}
@@ -1897,9 +1901,15 @@ def test_dms_mappings_with_thousands_of_rules() -> None:
         )
         for i in range(3_000)
     ]
-    start = time.process_time()
+
+    def cpu() -> float:
+        start = cpu_seconds()
+        read('dms', 'mappings.json', json.dumps({'rules': named}))
+        return cpu_seconds() - start
+
+    gc.collect()
+    assert min(cpu() for _ in range(3)) < 2
     reading = read('dms', 'mappings.json', json.dumps({'rules': named}))
-    assert time.process_time() - start < 2
     assert len(reading.feeds) == 3_000 and reading.feeds[0].target == ('s', 'x_t0')
     patterns = named[:3_000] + [
         rule(
