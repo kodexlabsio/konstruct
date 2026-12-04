@@ -1356,7 +1356,7 @@ def _check_shaping(sql: str, shaping: dict[str, str], not_shaping: dict[str, str
 
     def values(query: str) -> list[Any]:
         selected = f'distinct {key}, n' if key else 'n'
-        return sorted(connection.execute(f'select {selected} from ({query}) as q').fetchall())
+        return sorted(connection.execute(f'select {selected} from ({query}) as q').fetchall(), key=repr)
 
     assert all(values(other) != values(sql) for other in shaping.values())
     assert all(values(other) == values(sql) for other in not_shaping.values())
@@ -1842,6 +1842,202 @@ def test_an_on_that_shapes_a_side_found_through_it_holds_there_only_if_it_reject
     statement = one(CASH + FOUND.format(value='d.first_name', key='coalesce(c.order_id, 2)'))
     cash = next(i for i, c in enumerate(statement.conditions) if "'cash'" in c)
     assert cash in statement.shaped_by['n'] and cash not in statement.row_conditions['n']
+
+
+KEPT = 'select o.id, o.amount as n' + LEFT_CASH
+CASH_RIGHT = 'select o.id, o.amount as n from c right join orders o on c.order_id = o.id'
+CASH_FULL = (
+    "select o.id, o.amount as n from orders o full join payments p on p.order_id = o.id and p.method = 'cash'"
+)
+ANY_FULL = 'select o.id, o.amount as n from orders o full join payments p on p.order_id = o.id'
+KEPT_BY: list[tuple[str, dict[str, str], dict[str, str], str]] = [
+    # (as for SPARED)
+    *(
+        (
+            # A filter that reads the side that can find no row decides which orders are kept: an
+            # order is kept or dropped by what the ON finds for it, or that it finds none.
+            CASH + KEPT + f' where {where}',
+            {"'cash'": ANY_METHOD + KEPT + f' where {where}', word: CASH + KEPT},
+            {},
+            'id',
+        )
+        for where, word in (
+            ('c.id is not null', 'NOT '),
+            ('c.id is null', 'IS NULL'),
+            ('coalesce(c.amount, 0) = 0', 'COALESCE'),
+        )
+    ),
+    (
+        # So does a filter that reads a side found through the ON.
+        CASH + KEPT + ' left join customers d on d.id = c.order_id where d.id is not null',
+        {
+            "'cash'": ANY_METHOD
+            + KEPT
+            + ' left join customers d on d.id = c.order_id where d.id is not null',
+            '= db.main.payments.order_id': CASH
+            + KEPT
+            + ' left join customers d on true where d.id is not null',
+            'NOT ': CASH + KEPT + ' left join customers d on d.id = c.order_id',
+        },
+        {},
+        'id',
+    ),
+    (
+        # And an inner join's ON, which drops the rows it finds nothing for.
+        CASH + KEPT + ' join customers d on d.id = c.order_id and d.id = o.customer_id',
+        {
+            "'cash'": ANY_METHOD + KEPT + ' join customers d on d.id = c.order_id and d.id = o.customer_id',
+            'customers.id': CASH + KEPT + ' join customers d on true',
+        },
+        {},
+        'id',
+    ),
+    (
+        CASH + KEPT + ' right join customers e on e.id = c.order_id',
+        {
+            "'cash'": ANY_METHOD + KEPT + ' right join customers e on e.id = c.order_id',
+            'customers.id': CASH + KEPT + ' right join customers e on true',
+        },
+        {},
+        'id',
+    ),
+    (
+        CASH + KEPT + ' qualify count(c.id) over (partition by o.id) = 0',
+        {
+            "'cash'": ANY_METHOD + KEPT + ' qualify count(c.id) over (partition by o.id) = 0',
+            'QUALIFY': CASH + KEPT,
+        },
+        {},
+        'id',
+    ),
+    (
+        # A LIMIT picks rows by how many there are, which the ON decides.
+        CASH + KEPT + ' order by o.id limit 3',
+        {
+            "'cash'": ANY_METHOD + KEPT + ' order by o.id limit 3',
+            'LIMIT: 3': CASH + KEPT + ' order by o.id',
+            'ORDER BY': CASH + KEPT + ' order by o.id desc limit 3',
+        },
+        {},
+        'id',
+    ),
+    (
+        CASH + CASH_RIGHT + ' where c.id is not null',
+        {"'cash'": ANY_METHOD + CASH_RIGHT + ' where c.id is not null', 'NOT ': CASH + CASH_RIGHT},
+        {},
+        'id',
+    ),
+    (
+        CASH_FULL + ' where p.id is not null',
+        {"'cash'": ANY_FULL + ' where p.id is not null', 'NOT ': CASH_FULL},
+        {},
+        'id',
+    ),
+    # Every order is kept whatever the ON finds, where no clause that drops rows reads its side.
+    (CASH + KEPT, {}, {"'cash'": ANY_METHOD + KEPT}, 'id'),
+    (CASH + CASH_RIGHT, {}, {"'cash'": ANY_METHOD + CASH_RIGHT}, 'id'),
+    (
+        CASH + KEPT + " where o.status <> 'x'",
+        {"'x'": CASH + KEPT + " where o.status <> 'paid'"},
+        {"'cash'": ANY_METHOD + KEPT + " where o.status <> 'x'"},
+        'id',
+    ),
+    (
+        # The select list reads the sides the ONs find, and keeps every order.
+        CASH + KEPT.replace(' as n', ' as n, d.first_name') + ' left join customers d on d.id = c.order_id',
+        {},
+        {
+            "'cash'": ANY_METHOD
+            + KEPT.replace(' as n', ' as n, d.first_name')
+            + ' left join customers d on d.id = c.order_id',
+            'customers.id': CASH
+            + KEPT.replace(' as n', ' as n, d.first_name')
+            + ' left join customers d on true',
+        },
+        'id',
+    ),
+]
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping', 'key'), KEPT_BY)
+def test_a_left_join_whose_side_a_clause_that_drops_rows_reads_shapes_every_value(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str], key: str
+) -> None:
+    """Where a WHERE, an inner or RIGHT JOIN's ON, a QUALIFY or the like reads the side of a left
+    join that can find no row, itself or through the ON of another, what the ON finds decides which
+    rows of the other side are kept, so the ON and the filters folded into it shape every value.
+    So does a LIMIT, which picks rows by how many the ON makes, and a FULL JOIN's ON shapes the
+    values of both its sides. Where nothing that drops rows reads that side, every row of the other
+    side is kept whatever the ON finds."""
+    _check_shaping(sql, shaping, not_shaping, key)
+
+
+FOUND_BY_O = 'select o.id, d.first_name as n' + LEFT_CASH + ' left join customers d on d.id = o.customer_id'
+IN_PAYMENTS = ' and d.id in (select c.order_id from payments c{0})'
+EXISTS_PAYMENT = ' and exists (select 1 from payments c where c.order_id = d.id{0})'
+WITHIN: list[tuple[str, dict[str, str], dict[str, str], str]] = [
+    # (as for SPARED)
+    (
+        # The subquery's ``c`` is its own reading of payments, not the side the cash ON finds.
+        CASH + FOUND_BY_O + IN_PAYMENTS.format(' where c.amount > 1'),
+        {
+            'IN (': CASH + FOUND_BY_O,
+            'WHERE: ': CASH + FOUND_BY_O + IN_PAYMENTS.format(''),
+        },
+        {"'cash'": ANY_METHOD + FOUND_BY_O + IN_PAYMENTS.format(' where c.amount > 1')},
+        'id',
+    ),
+    (
+        CASH + FOUND_BY_O + EXISTS_PAYMENT.format(' and c.amount > 1'),
+        {
+            'EXISTS': CASH + FOUND_BY_O,
+            'WHERE: ': CASH + FOUND_BY_O + EXISTS_PAYMENT.format(''),
+        },
+        {"'cash'": ANY_METHOD + FOUND_BY_O + EXISTS_PAYMENT.format(' and c.amount > 1')},
+        'id',
+    ),
+    (
+        CASH
+        + 'select max(o.amount) as n'
+        + LEFT_CASH
+        + ' where exists (select 1 from payments c where c.order_id = o.id)',
+        {
+            'EXISTS': CASH + 'select max(o.amount) as n' + LEFT_CASH,
+            'WHERE: db': CASH
+            + 'select max(o.amount) as n'
+            + LEFT_CASH
+            + ' where exists (select 1 from payments c)',
+        },
+        {
+            "'cash'": ANY_METHOD
+            + 'select max(o.amount) as n'
+            + LEFT_CASH
+            + ' where exists (select 1 from payments c where c.order_id = o.id)'
+        },
+        '',
+    ),
+    (
+        # A correlated subquery that reads the side the cash ON finds reads it as the WHERE does.
+        CASH + KEPT + ' where exists (select 1 from customers k where k.id = c.order_id)',
+        {
+            "'cash'": ANY_METHOD + KEPT + ' where exists (select 1 from customers k where k.id = c.order_id)',
+            'EXISTS': CASH + KEPT,
+            'WHERE: db': CASH + KEPT + ' where exists (select 1 from customers k)',
+        },
+        {},
+        'id',
+    ),
+]
+
+
+@pytest.mark.parametrize(('sql', 'shaping', 'not_shaping', 'key'), WITHIN)
+def test_a_query_within_a_clause_reads_a_side_of_the_query_around_it_only_by_a_name_it_does_not_take(
+    sql: str, shaping: dict[str, str], not_shaping: dict[str, str], key: str
+) -> None:
+    """A subquery in an ON or a filter that names one of its own relations as the query around it
+    names a side reads its own relation, not that side, which it reads only where it names an alias
+    none of its relations take, as a correlated subquery does."""
+    _check_shaping(sql, shaping, not_shaping, key)
 
 
 def test_a_value_that_reads_columns_keeps_the_clauses_on_its_way() -> None:
