@@ -1287,6 +1287,38 @@ def test_a_changed_file_no_model_is_read_from_is_never_an_all_clear(
     assert f'Konstruct could not read `{path}` at the base and head' in result.markdown()
 
 
+OFF = '{{ config(enabled=false) }}\nselect 3 as n\n'
+OFF_BY_TARGET = "{{ config(enabled=target.name == 'nightly') }}\nselect 3 as n\n"
+OFF_IN_PROJECT = "name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\nmodels:\n  shop:\n    retired:\n      +enabled: false\n"
+
+
+@pytest.mark.parametrize(
+    ('files', 'before', 'after', 'sides'),
+    [
+        ({}, OFF, OFF.replace('3', '4'), []),
+        ({}, OFF_BY_TARGET, OFF_BY_TARGET.replace('3', '4'), []),
+        ({'dbt_project.yml': OFF_IN_PROJECT}, 'select 3 as n\n', 'select 4 as n\n', []),
+        # A change that disables a model: it was one at the base, and nothing of it was compared.
+        ({}, 'select 3 as n\n', OFF, ['base']),
+    ],
+)
+def test_a_changed_model_dbt_disables_is_not_counted_as_not_read(
+    tmp_path: Path, files: dict[str, str], before: str, after: str, sides: list[str]
+) -> None:
+    """A changed model that dbt disables at both sides, by its ``config()`` (as the target reads it)
+    or by dbt_project.yml, is no model to read, so it does not keep the review from being quiet; one
+    the change disables is named as not read at the side where dbt builds it."""
+    shop = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        **files,
+        'models/retired.sql': before,
+    }
+    result = _shop(tmp_path / 'shop', shop, {'models/retired.sql': after}).review('main')
+    assert [u['side'] for u in result.unreadable] == ([' and '.join(sides)] if sides else [])
+    assert result.quiet is not bool(sides)
+
+
 def test_a_changed_file_whose_name_git_quotes_is_reviewed(tmp_path: Path) -> None:
     """git quotes a path with a byte outside ASCII unless told not to: a changed model whose file
     is named so, committed or not yet tracked, is compared all the same."""
