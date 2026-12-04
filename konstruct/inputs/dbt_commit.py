@@ -11,7 +11,7 @@ manifest and changes it to what the commit's files say:
 - a model, seed, snapshot or singular test whose file is gone is left out, and a model or seed
   whose file is new, or a snapshot whose block is, is added, with the dependencies its refs and
   sources name, but a model its ``config(enabled=...)``, its YAML or dbt_project.yml disables, or
-  a snapshot its ``config(enabled=False)`` does, as dbt leaves it out;
+  a snapshot dbt disables the same ways, as dbt leaves it out;
 - documented columns, descriptions, constraints, configuration and generic tests are those of the
   commit's YAML, and a source is there only when the commit's YAML declares it;
 - the semantic layer (``semantic_models:`` and ``metrics:``) and the exposures are those the
@@ -201,10 +201,18 @@ def manifest_at(
         for entry in data.get('models') or []
         if isinstance(entry, dict) and entry.get('name')
     }
+    snapshots = {
+        str(entry['name']): entry.get('config')
+        for _, data in documents
+        for entry in data.get('snapshots') or []
+        if isinstance(entry, dict) and entry.get('name')
+    }
     enabled = _Enabled.of(project, own, render, vars, fetched)
 
-    def built(path: str, raw: str) -> bool:
-        return enabled.model(path, raw, declared.get(Path(path).stem))
+    def built(kind: str, path: str, raw: str, name: str) -> bool:
+        if kind == 'snapshot':
+            return enabled.snapshot(path, raw, name, snapshots.get(name))
+        return enabled.model(path, raw, declared.get(name))
 
     _sources(sources, documents, own, like, render)
     rewritten += _new_nodes(nodes, project, files, covered, own, like, built)
@@ -687,12 +695,12 @@ def _new_nodes(
     covered: set[str],
     own: str,
     like: dict[str, Any],
-    built: Callable[[str, str], bool] = lambda path, raw: True,
+    built: Callable[[str, str, str, str], bool] = lambda kind, path, raw, name: True,
 ) -> list[str]:
     """A node for each model SQL file, seed CSV file and snapshot block of a snapshot SQL file the
-    manifest has no node for, but the models ``built`` (given a model's path and SQL) says dbt
-    disables, which dbt's manifest leaves out, and the snapshots their own ``config()`` disables.
-    Returns the models and snapshots added, whose dependencies the caller gives them."""
+    manifest has no node for, but the models and snapshots ``built`` (given the kind, the file's
+    path, the SQL and the name) says dbt disables, which dbt's manifest leaves out. Returns the
+    models and snapshots added, whose dependencies the caller gives them."""
     root = project.root.resolve()
     added: list[str] = []
     for kind, suffix in (('model', '.sql'), ('seed', '.csv'), ('snapshot', '.sql')):
@@ -733,11 +741,9 @@ def _new_nodes(
                     nodes[unique_id] = item
                     continue
                 config = {**item['config'], **_config_call(raw)}
-                if kind == 'model' and not built(relative, raw):
+                if not built(kind, relative, raw, name):
                     continue
                 if kind == 'snapshot':
-                    if config.get('enabled') is False:
-                        continue
                     # Before dbt 1.9 a snapshot names its schema and database as target_schema and
                     # target_database.
                     schema = config.get('target_schema') or config.get('schema')
@@ -1048,6 +1054,7 @@ _PROJECT_KEYS = {
     'semantic_models': ('semantic-models', 'semantic_models'),
     'metrics': ('metrics',),
     'exposures': ('exposures',),
+    'snapshots': ('snapshots',),
 }
 
 
@@ -1070,6 +1077,8 @@ class _Enabled:
     """The vars dbt_project.yml sets to a template, whose value only dbt can render."""
     unsure: list[str] = field(default_factory=list)
     """The models kept because whether dbt enables them depends on what Konstruct does not know."""
+    snapshot_paths: list[str] = field(default_factory=list)
+    """The project's snapshot paths, under which a snapshot's fqn starts."""
 
     @classmethod
     def of(
@@ -1087,37 +1096,56 @@ class _Enabled:
         except (OSError, yaml.YAMLError):
             config = None
         root = project.root.resolve()
-        paths = [
-            p.resolve().relative_to(root).as_posix()
-            for p in project.paths.get('model', [])
-            if p.resolve().is_relative_to(root)
-        ]
+
+        def inside(kind: str) -> list[str]:
+            return [
+                p.resolve().relative_to(root).as_posix()
+                for p in project.paths.get(kind, [])
+                if p.resolve().is_relative_to(root)
+            ]
+
         # A block of vars under a fetched package's name is that package's, as it is when the
         # project's models are rendered (konstruct.inputs.dbt.load).
         packages = known_packages(project.root, ()) | {p.name for p in fetched or ()}
         templated = templated_vars(project.root, own, packages, vars)
-        return cls(config if isinstance(config, dict) else {}, own, paths, render, templated)
+        return cls(
+            config if isinstance(config, dict) else {},
+            own,
+            inside('model'),
+            render,
+            templated,
+            snapshot_paths=inside('snapshot'),
+        )
 
     def __call__(self, section: str, path: str, entry: dict[str, Any]) -> bool:
         given = entry.get('config')
         if isinstance(given, dict) and 'enabled' in given:
             return self.truth(given['enabled'])
-        folder = next(
-            (path[len(p) + 1 :] for p in self.resource_paths if p != '.' and path.startswith(p + '/')), path
-        )
-        fqn = [self.own, *folder.split('/')[:-1], str(entry['name'])]
-        value: Any = True
+        return self.truth(self.settings(section, path, str(entry['name'])).get('enabled', True))
+
+    def settings(self, section: str, path: str, name: str) -> dict[str, Any]:
+        """What dbt_project.yml configures under ``section`` for the entry ``name`` of the file
+        ``path``: each setting (``+schema`` or ``schema``) as the innermost level of the entry's fqn
+        that gives it says. A snapshot's fqn has its file's name among its folders, as in dbt."""
+        snapshot = section == 'snapshots'
+        paths = self.snapshot_paths if snapshot else self.resource_paths
+        folder = next((path[len(p) + 1 :] for p in paths if p != '.' and path.startswith(p + '/')), path)
+        parts = folder.split('/')
+        fqn = [self.own, *parts[:-1], *([Path(parts[-1]).stem] if snapshot else []), name]
+        found: dict[str, Any] = {}
         for key in _PROJECT_KEYS[section]:
             node = self.config.get(key)
             for part in [None, *fqn]:
                 node = node if part is None else node.get(part) if isinstance(node, dict) else None
                 if not isinstance(node, dict):
                     break
-                for name in ('+enabled', 'enabled'):
-                    if name in node and not isinstance(node[name], dict):
-                        value = node[name]
-                        break
-        return self.truth(value)
+                # ``+enabled`` and ``enabled`` say the same; the one with the plus wins at a level.
+                for setting in sorted(
+                    (k for k in node if isinstance(k, str)), key=lambda k: k.startswith('+')
+                ):
+                    if not isinstance(node[setting], dict):
+                        found[setting.removeprefix('+')] = node[setting]
+        return found
 
     def model(self, path: str, raw: str, declared: Any) -> bool:
         """Whether dbt enables the model whose file is ``path`` and SQL ``raw``: by the ``enabled``
@@ -1128,12 +1156,20 @@ class _Enabled:
         installed, a var with no default or set to a template, the adapter's type), and a
         ``config()`` in a block that gives ``enabled``, leave the model enabled, and add its name to
         :attr:`unsure`."""
+        return self.node('models', path, raw, Path(path).stem, declared)
+
+    def snapshot(self, path: str, raw: str, name: str, declared: Any) -> bool:
+        """Whether dbt enables the snapshot ``name`` whose block in the file ``path`` has the body
+        ``raw``, as :meth:`model` tells it for a model, by dbt_project.yml's ``snapshots:``."""
+        return self.node('snapshots', path, raw, name, declared)
+
+    def node(self, section: str, path: str, raw: str, name: str, declared: Any) -> bool:
         giving = [(text, nested) for text, nested in _config_calls(raw) if _GIVES_ENABLED.search(text)]
         reads = {m[2] for text, _ in giving for m in _VAR_READ.finditer(text)}
         # A config() in a block may give enabled or not, by what the block's condition says, and a
         # var the project sets to a template is what dbt renders it to, not its default.
         if reads & self.templated or any(nested for _, nested in giving):
-            self.unsure.append(Path(path).stem)
+            self.unsure.append(name)
             return True
         template = _config_enabled(raw)
         if template is not None:
@@ -1142,14 +1178,14 @@ class _Enabled:
             except ValueError:
                 known = False
             if not known:
-                self.unsure.append(Path(path).stem)
+                self.unsure.append(name)
                 return True
             if given != 'None':
                 return self.truth(given)
-        entry: dict[str, Any] = {'name': Path(path).stem}
+        entry: dict[str, Any] = {'name': name}
         if isinstance(declared, dict):
             entry['config'] = declared
-        return self('models', path, entry)
+        return self(section, path, entry)
 
     def truth(self, value: Any) -> bool:
         if isinstance(value, bool):
