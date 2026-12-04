@@ -2,10 +2,11 @@
 //! as inert stand-ins (nothing here reads a file, runs a query or reaches the environment), the
 //! macros of the project and of its installed packages, and `adapter.dispatch`.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use super::blocks::blocks;
 use super::builtins;
 use super::eval::{Budget, Callable, Error, Function, Host, Interp, Kwargs, Scope};
 use super::parse::parse;
@@ -22,11 +23,40 @@ pub struct Tables {
     pub sources: HashMap<(String, String), String>,
 }
 
-/// One macro file text per package, and the project's own.
+/// A macro file: where it is, as the caller names it, and its text.
+#[derive(Clone, Default)]
+pub struct MacroFile {
+    pub path: String,
+    pub text: String,
+}
+
+/// The macro files of a package or of the project, in the order they are read.
+#[derive(Clone, Default)]
+pub struct MacroFiles(pub Vec<MacroFile>);
+
+impl From<&str> for MacroFiles {
+    /// One file of `text`, with no path: for a caller that has the text alone.
+    fn from(text: &str) -> Self {
+        MacroFiles(vec![MacroFile {
+            path: String::new(),
+            text: text.to_string(),
+        }])
+    }
+}
+
+/// A macro file whose `{% macro %}` tags name macros it did not define, because their blocks do
+/// not parse: the file, and those macros' names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unparsed {
+    pub path: String,
+    pub macros: Vec<String>,
+}
+
+/// The macro files of each package, and the project's own.
 pub struct Macros {
-    /// The packages' names and the text of their macros, in the order they are read.
-    pub packages: Vec<(String, String)>,
-    pub own: String,
+    /// The packages' names and their macro files, in the order they are read.
+    pub packages: Vec<(String, MacroFiles)>,
+    pub own: MacroFiles,
     pub project_name: Option<String>,
     /// What `var()` gives: the project's `vars`, by name.
     pub variables: Vec<(String, Value)>,
@@ -53,6 +83,11 @@ pub struct Renderer {
     budget: Rc<Budget>,
     /// The packages not used because their names are names of dbt's context or the project's.
     clashes: Vec<String>,
+    /// The macro files with macros that did not parse.
+    unparsed: Vec<Unparsed>,
+    /// The project's overrides of `ref` and `source`, each with how many of its calls could not be
+    /// followed and resolved as dbt's own instead.
+    overrides: Vec<(String, Rc<Cell<usize>>)>,
 }
 
 fn type_error(message: impl Into<String>) -> Error {
@@ -237,6 +272,20 @@ struct Package(HashMap<String, Value>);
 impl Object for Package {
     fn type_name(&self) -> &'static str {
         "_Namespace"
+    }
+
+    fn attr(&self, name: &str) -> Option<Value> {
+        self.0.get(name).cloned()
+    }
+}
+
+/// `builtins`: dbt's own `ref`, `source` and `config`, which a project's override of one of them
+/// calls (`{% do return(builtins.source(a, b)) %}`) to resolve as dbt does.
+struct Builtins(HashMap<String, Value>);
+
+impl Object for Builtins {
+    fn type_name(&self) -> &'static str {
+        "dict"
     }
 
     fn attr(&self, name: &str) -> Option<Value> {
@@ -1014,31 +1063,68 @@ const DBT_CONTEXT: &[&str] = &[
     "zip_strict",
 ];
 
-/// The names of the macros a text defines, run once with dbt's inert context, or none when it does
-/// not parse or fails as it runs.
+/// The macros of `files`, each top-level block of each file parsed and run on its own with dbt's
+/// inert context, as dbt reads a macro file: what lies outside the blocks is not read, and a block
+/// that does not parse costs only its own macro, which `unparsed` names with its file. All the
+/// files' macros are defined in one module, which they read one another's names through.
 fn load(
-    text: &str,
+    files: &MacroFiles,
     host: &Rc<Host>,
     budget: &Rc<Budget>,
-    modules: &mut Vec<Rc<Scope>>,
-) -> HashMap<String, Value> {
-    if text.trim().is_empty() {
-        return HashMap::new();
-    }
-    let Ok(body) = parse(text) else {
-        return HashMap::new();
-    };
+    unparsed: &mut Vec<Unparsed>,
+) -> (Rc<Scope>, HashMap<String, Value>) {
     let scope = Scope::root();
-    let mut interp = Interp::new(Rc::clone(host), Rc::clone(budget));
-    if interp.run(&body, &scope).is_err() {
-        return HashMap::new();
+    for file in &files.0 {
+        let (found, declared) = blocks(&file.text);
+        let mut defined: HashSet<&str> = HashSet::new();
+        for block in found {
+            let Ok(body) = parse(block.text) else {
+                continue;
+            };
+            let mut interp = Interp::new(Rc::clone(host), Rc::clone(budget));
+            if interp.run(&body, &scope).is_ok() && block.kind == "macro" {
+                defined.extend(block.name);
+            }
+        }
+        let mut missing: Vec<String> = Vec::new();
+        for name in declared {
+            if !defined.contains(name) && !missing.iter().any(|known| known == name) {
+                missing.push(name.to_string());
+            }
+        }
+        if !missing.is_empty() {
+            unparsed.push(Unparsed {
+                path: file.path.clone(),
+                macros: missing,
+            });
+        }
     }
-    modules.push(Rc::clone(&scope));
-    scope
+    let defined = scope
         .locals()
         .into_iter()
         .filter(|(name, _)| !name.starts_with('_'))
-        .collect()
+        .collect();
+    (scope, defined)
+}
+
+/// The project's macro `name` (`ref` or `source`) made to resolve as dbt's own `builtin` where it
+/// cannot be followed: a call of it that fails, stands in for what the sandbox does not know (a
+/// method of dbt's Relation, a var with no value) or gives nothing is counted in `missed` and
+/// resolves as `builtin` does.
+fn overridden(name: &str, own: Value, builtin: Value, missed: Rc<Cell<usize>>) -> Value {
+    native(name, move |call, args, kwargs| {
+        let followed = call
+            .call_known(&own, args, kwargs)
+            .filter(|value| !matches!(value, Value::Undefined | Value::None))
+            .filter(|value| !value.text().trim().is_empty());
+        match followed {
+            Some(value) => Ok(value),
+            None => {
+                missed.set(missed.get() + 1);
+                call.call_value(&builtin, args, kwargs)
+            }
+        }
+    })
 }
 
 impl Renderer {
@@ -1182,6 +1268,15 @@ impl Renderer {
         for undefined in ["exceptions", "this", "modules"] {
             add(undefined, Value::Undefined);
         }
+        // dbt's own ref, source and config, as the project's overrides of them call them.
+        let own_builtins: HashMap<String, Value> = ["ref", "source", "config"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_string(), names.get(name)?.clone())))
+            .collect();
+        names.insert(
+            "builtins".to_string(),
+            Value::Object(Rc::new(Builtins(own_builtins.clone()))),
+        );
         let budget = Rc::new(Budget::default());
         let mut modules = Vec::new();
         let base = Rc::new(Host {
@@ -1196,11 +1291,26 @@ impl Renderer {
         // one of the project's macros would replace that name, so it is not used; dbt_utils,
         // whose stand-in only keeps `dbt_utils.x()` rendering without the package, and dbt's own
         // macros by their plain names, which dbt looks up after the packages, give way.
-        let own = load(&macros.own, &base, &budget, &mut modules);
+        let mut unparsed = Vec::new();
+        let (own_module, mut own) = load(&macros.own, &base, &budget, &mut unparsed);
+        // The project's override of `ref` or `source` replaces dbt's for every model and macro,
+        // as in dbt, except where a call of it cannot be followed.
+        let mut overrides = Vec::new();
+        for name in ["ref", "source"] {
+            let (Some(given), Some(builtin)) = (own.get(name), own_builtins.get(name)) else {
+                continue;
+            };
+            let missed = Rc::new(Cell::new(0));
+            let value = overridden(name, given.clone(), builtin.clone(), Rc::clone(&missed));
+            own_module.set(name, value.clone());
+            own.insert(name.to_string(), value);
+            overrides.push((name.to_string(), missed));
+        }
+        modules.push(own_module);
         let mut context = names;
         let mut packages: HashMap<String, Value> = HashMap::new();
         let mut clashes = Vec::new();
-        for (name, text) in &macros.packages {
+        for (name, files) in &macros.packages {
             let placeholder =
                 name == "dbt_utils" || DBT_MACROS.iter().any(|(known, ..)| known == name);
             if (context.contains_key(name) && !placeholder)
@@ -1214,7 +1324,8 @@ impl Renderer {
             if packages.contains_key(name) {
                 continue; // the first package of a name is the one read
             }
-            let defined = load(text, &base, &budget, &mut modules);
+            let (module, defined) = load(files, &base, &budget, &mut unparsed);
+            modules.push(module);
             by_package
                 .borrow_mut()
                 .insert(name.clone(), defined.clone());
@@ -1251,7 +1362,26 @@ impl Renderer {
                 clashes.dedup();
                 clashes
             },
+            unparsed,
+            overrides,
         }
+    }
+
+    /// The macro files with macros that did not parse, each with those macros' names: dbt reads
+    /// each top-level block of a file on its own, so the file's other macros are defined.
+    pub fn unparsed(&self) -> &[Unparsed] {
+        &self.unparsed
+    }
+
+    /// The project's overrides of `ref` and `source` with calls that could not be followed (they
+    /// failed, read what the sandbox does not know or gave nothing) and resolved as dbt's own
+    /// instead, each with how many, over every render so far.
+    pub fn unfollowed(&self) -> Vec<(String, usize)> {
+        self.overrides
+            .iter()
+            .filter(|(_, missed)| missed.get() > 0)
+            .map(|(name, missed)| (name.clone(), missed.get()))
+            .collect()
     }
 
     /// The packages not used because each is named like a name of dbt's context (`ref`,
@@ -1276,6 +1406,8 @@ impl Renderer {
             modules: Vec::new(),
             budget: Rc::new(Budget::default()),
             clashes: Vec::new(),
+            unparsed: Vec::new(),
+            overrides: Vec::new(),
         }
     }
 

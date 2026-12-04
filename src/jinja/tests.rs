@@ -1,4 +1,4 @@
-use super::{Macros, Renderer, Tables};
+use super::{MacroFiles, Macros, Renderer, Tables};
 
 fn tables() -> Tables {
     let mut tables = Tables::default();
@@ -292,12 +292,10 @@ fn generic_tests_and_materializations_in_macro_files_are_macros() {
 }
 
 #[test]
-fn a_macro_file_that_does_not_parse_gives_no_macros() {
+fn what_does_not_parse_outside_a_macro_file_s_blocks_costs_nothing() {
     let renderer = renderer("{% macro a() %}A{% endmacro %}{% if %}", &[]);
-    assert_eq!(
-        renderer.render("{{ a() }}|{{ a(1) }}").unwrap(),
-        "|konstruct_macro(1)"
-    );
+    assert_eq!(renderer.render("{{ a() }}").unwrap(), "A");
+    assert!(renderer.unparsed().is_empty());
 }
 
 #[test]
@@ -766,7 +764,7 @@ fn a_render_says_when_it_stood_in_for_what_it_does_not_know() {
 fn the_target_schema_and_database_are_the_profiles() {
     let macros = Macros {
         packages: Vec::new(),
-        own: String::new(),
+        own: MacroFiles::default(),
         project_name: Some("shop".into()),
         variables: Vec::new(),
         target_name: "prod".into(),
@@ -1311,5 +1309,63 @@ fn dbts_macro_is_dispatched_along_the_search_order_of_the_dbt_namespace() {
     assert_eq!(
         both.render("{{ dbt.datediff('a', 'b', 'day') }}").unwrap(),
         "mine(a)"
+    );
+}
+
+#[test]
+fn each_macro_block_of_a_file_is_read_on_its_own() {
+    let own = "{% macro a() %}A{% endmacro %}\n{% ##### %}\n{% macro b() %}{{ 1 + }}{% endmacro %}\
+        {% set ignored = 1 %}{% macro c() %}C{{ ignored }}{% endmacro %}";
+    let macros = Macros {
+        packages: Vec::new(),
+        own: MacroFiles(vec![super::MacroFile {
+            path: "macros/m.sql".into(),
+            text: own.into(),
+        }]),
+        project_name: Some("shop".into()),
+        variables: Vec::new(),
+        target_name: "prod".into(),
+        target_schema: None,
+        target_database: None,
+        dispatch: Vec::new(),
+    };
+    let found = Renderer::new(tables(), "duckdb", macros);
+    // dbt reads nothing outside the blocks, so `ignored` is not defined in `c`.
+    assert_eq!(
+        found.render("{{ a() }}{{ c() }}|{{ b(1) }}").unwrap(),
+        "AC|konstruct_macro(1)"
+    );
+    assert_eq!(
+        found.unparsed(),
+        [super::Unparsed {
+            path: "macros/m.sql".into(),
+            macros: vec!["b".into()],
+        }]
+    );
+}
+
+#[test]
+fn an_override_of_ref_or_source_calls_dbt_s_own_through_builtins() {
+    let own = "{% macro source(a, b) %}{% do return(builtins.source(a, b)) %}{% endmacro %}\
+        {% macro ref(m) %}{% if target.schema == 'wizard' %}{{ return(builtins.ref(m).include(database=false)) }}\
+        {% endif %}{{ return(builtins.ref(m)) }}{% endmacro %}\
+        {% macro events() %}{{ source('app', 'events') }}{% endmacro %}";
+    let found = renderer(own, &[]);
+    let (text, guesses) = found
+        .render_guessed("{{ source('app', 'events') }}|{{ ref('orders') }}|{{ events() }}")
+        .unwrap();
+    // The override of ref reads target.schema, which no profile gives here: its calls resolve as
+    // dbt's own, and only they are counted.
+    assert_eq!(
+        (text.as_str(), guesses),
+        (
+            "\"db\".\"raw\".\"events\"|\"db\".\"main\".\"orders\"|\"db\".\"raw\".\"events\"",
+            0
+        )
+    );
+    assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+    assert_eq!(
+        render("{{ builtins.config(materialized='view') }}{{ builtins.source('app', 'events') }}"),
+        "\"db\".\"raw\".\"events\""
     );
 }

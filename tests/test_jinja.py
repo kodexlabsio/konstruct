@@ -56,16 +56,57 @@ else:
         assert render(Renderer, tmp_path, files, sql) == expected()[name]
 
 
-def test_a_macro_file_that_does_not_parse_drops_its_whole_package(tmp_path: Path) -> None:
+def test_a_macro_that_does_not_parse_costs_only_itself(tmp_path: Path) -> None:
+    """dbt reads each top-level macro block of a file on its own: a tag outside every block (a
+    separator line such as ``{% ##### %}``) is not read at all, and a block that does not parse
+    loses its own macro alone, which the renderer names with its file."""
     project(
         tmp_path,
         {
-            'macros/a.sql': '{% macro a() %}A{% endmacro %}',
-            'macros/b.sql': '{% macro b() %}{% if %}{% endmacro %}',
+            'macros/a.sql': '{% macro a() %}A{% endmacro %}\n{% ###### %}\n{% macro b() %}B{% endmacro %}',
+            'macros/c.sql': '{% macro c() %}{{ 1 + }}{% endmacro %}\n{% macro d() %}D{% endmacro %}',
+            'macros/e.sql': '{% macro e() %}{{ d() }}E{% endmacro %}',
         },
     )
     renderer = Renderer(tmp_path, MANIFEST)
-    assert renderer.render('{{ a() }}|{{ a(1) }}') == '|konstruct_macro(1)'
+    assert renderer.render('{{ a() }}{{ b() }}{{ e() }}|{{ c(1) }}') == 'ABDE|konstruct_macro(1)'
+    assert renderer.unparsed == [(str(tmp_path / 'macros' / 'c.sql'), ['c'])]
+
+
+def test_an_override_of_ref_or_source_that_calls_dbt_s_own_resolves_as_it(tmp_path: Path) -> None:
+    """``builtins.ref``, ``builtins.source`` and ``builtins.config`` are dbt's own, so the usual
+    override that ends by calling them resolves as dbt's does, in a model and in a macro."""
+    project(
+        tmp_path,
+        {
+            'macros/source.sql': '{% macro source(a, b) %}{% do return(builtins.source(a, b)) %}{% endmacro %}',
+            'macros/ref.sql': '{% macro ref(m) %}{{ return(builtins.ref(m)) }}{% endmacro %}',
+            'macros/events.sql': "{% macro events() %}{{ source('app', 'events') }}{% endmacro %}",
+        },
+    )
+    renderer = Renderer(tmp_path, MANIFEST)
+    rendered = renderer.render_known(
+        "{{ builtins.config(materialized='view') }}{{ source('app', 'events') }}|{{ ref('customers') }}"
+        '|{{ events() }}'
+    )
+    assert rendered == ('"db"."raw"."events"|"db"."main"."customers"|"db"."raw"."events"', True)
+    assert renderer.unfollowed == []
+
+
+def test_an_override_that_cannot_be_followed_resolves_as_dbt_s_own(tmp_path: Path) -> None:
+    """An override of ``source`` or ``ref`` that reads what the sandbox does not have (a method of
+    dbt's Relation) is not followed: the call resolves as dbt's own, and the renderer counts it."""
+    project(
+        tmp_path,
+        {
+            'macros/source.sql': "{% macro source(a, b, database='delta') %}"
+            '{% set rel = builtins.source(a, b) %}{% do return(rel.replace_path(database=database)) %}'
+            '{% endmacro %}',
+        },
+    )
+    renderer = Renderer(tmp_path, MANIFEST)
+    assert renderer.render_known("{{ source('app', 'events') }}") == ('"db"."raw"."events"', True)
+    assert renderer.unfollowed == [('source', 1)]
 
 
 def test_keep_chooses_which_macro_files_are_read(tmp_path: Path) -> None:

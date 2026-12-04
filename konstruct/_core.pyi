@@ -557,8 +557,11 @@ class Artefact:
         raw text of those, by position) and ``tables`` for a plain reading of them,
         ``columns_asked`` (by position, the relations a rendered model asked the warehouse for the
         columns of, which the render did not have), ``catalogued``,
-        ``counts``, ``default_catalog``, ``default_schema``, ``manifest_checksum`` and
-        ``package_clashes`` (the packages not used, as :attr:`Renderer.clashes`)."""
+        ``counts``, ``default_catalog``, ``default_schema``, ``manifest_checksum``,
+        ``package_clashes`` (the packages not used, as :attr:`Renderer.clashes`),
+        ``unparsed_macros`` (each macro file with macros that did not parse, as
+        :attr:`Renderer.unparsed` names it, with how many rendered models call one of them) and
+        ``unfollowed_overrides`` (as :attr:`Renderer.unfollowed`)."""
 
 def read_artefact(path: StrPath) -> Artefact | None:
     """The manifest or catalog at ``path``; None when it cannot be read, is not JSON or is not an
@@ -581,6 +584,14 @@ class Renderer:
     def clashes(self) -> list[str]:
         """The packages not used because each is named like a name of dbt's context (``ref``,
         ``source``) or like the project, which it would replace for every model."""
+    @property
+    def unparsed(self) -> list[tuple[str, list[str]]]:
+        """The macro files with macros that did not parse, each with those macros' names; the
+        file's other macros are defined, as dbt reads each top-level block of a file on its own."""
+    @property
+    def unfollowed(self) -> list[tuple[str, int]]:
+        """The project's overrides of ``ref`` and ``source`` with calls that could not be followed
+        and resolved as dbt's own instead, each with how many, over every render so far."""
     def __init__(
         self,
         project_root: StrPath,

@@ -8,7 +8,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use super::dbt::{Macros, Renderer as Engine, Tables, UNKNOWN_ADAPTER};
+use super::dbt::{MacroFile, MacroFiles, Macros, Renderer as Engine, Tables, UNKNOWN_ADAPTER};
 use super::value::Value;
 
 /// The `.sql` files under `base`, in the order `sorted(base.rglob('*.sql'))` has them.
@@ -151,13 +151,13 @@ fn read_text(path: &Path) -> String {
 /// The most of one macro file that is read.
 const MAX_MACRO_FILE: u64 = 16 * 1024 * 1024;
 
-/// The macros of the folders in `bases`, one text, as the files in sorted order joined by newlines.
-pub(crate) fn macro_text(
+/// The macro files of the folders in `bases`, each folder's in sorted order.
+pub(crate) fn macro_files(
     py: Python<'_>,
     root: &Path,
     bases: &[PathBuf],
     keep: Option<&Bound<'_, PyAny>>,
-) -> PyResult<String> {
+) -> PyResult<MacroFiles> {
     let mut texts = Vec::new();
     for base in bases {
         // Where nothing has chosen which files to trust, a folder outside the project (absolute,
@@ -191,10 +191,13 @@ pub(crate) fn macro_text(
             files
                 .iter()
                 .filter(|file| readable(file, confine))
-                .map(|file| read_text(file)),
+                .map(|file| MacroFile {
+                    path: file.to_string_lossy().into_owned(),
+                    text: read_text(file),
+                }),
         );
     }
-    Ok(texts.join("\n"))
+    Ok(MacroFiles(texts))
 }
 
 /// A package Konstruct fetched itself: its name, the directory its files are confined to, and
@@ -209,12 +212,12 @@ pub(crate) fn package_macros(
     root: &Path,
     given: Option<Vec<Fetched>>,
     keep: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Vec<(String, String)>> {
+) -> PyResult<Vec<(String, MacroFiles)>> {
     if let Some(given) = given {
         return given
             .iter()
             .map(|(name, directory, bases)| {
-                Ok((name.clone(), macro_text(py, directory, bases, None)?))
+                Ok((name.clone(), macro_files(py, directory, bases, None)?))
             })
             .collect();
     }
@@ -235,7 +238,10 @@ pub(crate) fn package_macros(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            Ok((name, macro_text(py, root, &[package.join("macros")], keep)?))
+            Ok((
+                name,
+                macro_files(py, root, &[package.join("macros")], keep)?,
+            ))
         })
         .collect()
 }
@@ -339,7 +345,7 @@ impl Renderer {
             let bases = macro_paths.unwrap_or_else(|| vec![project_root.join("macros")]);
             let macros = Macros {
                 packages,
-                own: macro_text(py, &project_root, &bases, keep.as_ref())?,
+                own: macro_files(py, &project_root, &bases, keep.as_ref())?,
                 project_name: from_metadata("project_name"),
                 variables: variables_of(variables.as_ref())?,
                 target_name: target_or_prod(target_name),
@@ -360,6 +366,24 @@ impl Renderer {
     #[getter]
     fn clashes(&self) -> Vec<String> {
         self.engine.clashes().to_vec()
+    }
+
+    /// The macro files with macros that did not parse, each with those macros' names; the
+    /// file's other macros are defined, as dbt reads each top-level block of a file on its own.
+    #[getter]
+    fn unparsed(&self) -> Vec<(String, Vec<String>)> {
+        self.engine
+            .unparsed()
+            .iter()
+            .map(|found| (found.path.clone(), found.macros.clone()))
+            .collect()
+    }
+
+    /// The project's overrides of ``ref`` and ``source`` with calls that could not be followed
+    /// and resolved as dbt's own instead, each with how many, over every render so far.
+    #[getter]
+    fn unfollowed(&self) -> Vec<(String, usize)> {
+        self.engine.unfollowed()
     }
 
     /// A renderer of a template that may use only Jinja2's own globals and what it defines
