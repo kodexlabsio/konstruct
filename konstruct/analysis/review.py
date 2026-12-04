@@ -1791,10 +1791,6 @@ class Review:
     """What the data effect ran on, once it ran."""
     command: str = ''
     """The command that works out the data effect."""
-    examples: list[ModelSynthesis] | None = None
-    """With ``--synthesise``, the verdict on each column of each model the change alters: proved
-    unchanged, changed with the smallest data that shows it, or not found to change within the
-    search's budget (:mod:`konstruct.analysis.synthesis`)."""
     base_commit: str = field(default='', repr=False)
     """The commit ``base`` names."""
     head_commit: str | None = field(default=None, repr=False)
@@ -1809,6 +1805,10 @@ class Review:
     """The relations of the graph by the names the warehouse qualifies them with, lower case,
     whose last part names no other relation, qualified or not: the comment names them by that
     part, as the models do."""
+    examples: list[ModelSynthesis] | None = None
+    """With ``--synthesise``, the verdict on each column of each model the change alters: proved
+    unchanged, changed with the smallest data that shows it, or not found to change within the
+    search's budget (:mod:`konstruct.analysis.synthesis`)."""
     _said: dict[tuple[tuple[str, ...], ...], _Rows] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
