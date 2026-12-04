@@ -1,3 +1,18 @@
+## v0.13.44 (2026-12-04)
+
+### Fix
+
+- **dbt**: Give a model a commit changed the dependencies of the commit's files
+- Reach every model a count of rows comes from on its way to source
+- Read a join under a collation or a cast to a number as one that can repeat rows
+- **sql**: Record a set-returning function a query selects as rows it makes
+- Take a column as unique only from its own test or a column it passes on
+- Read a filter inside a left-joined grouping as changing only what reads it
+
+### Perf
+
+- **sql**: Find the set-returning functions a statement selects once
+
 ## v0.13.43 (2026-12-04)
 
 ### Fix
