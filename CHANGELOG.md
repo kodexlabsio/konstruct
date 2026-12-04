@@ -1,3 +1,22 @@
+## v0.13.43 (2026-12-04)
+
+### Fix
+
+- **skill**: Name the clauses in the reconcile skill as explain prints them
+- **report**: Keep a listed warning whole and let no repository text start a block
+- **report**: Name a kind of warning only by an input Konstruct knows
+- **dbt**: Give a model read from its files the sources it reads as dependencies
+- **report**: Name each kind of warning by what it is about, and quote no SQL
+- **sql**: Say the column and what stopped the tokenizer where SQL fails to parse
+- **cli**: Word only the reading labels Konstruct writes
+- **lineage**: Warn of a star that reaches the output inside a struct or subquery
+- **sql**: Read a quoted name with no characters as the empty string
+- **cli**: Word readings and clauses in the text commands print
+- **sql**: Say where SQL fails to parse without the parser's notation
+- **report**: Count warnings by kind, as the build summary says
+- **build**: Say what is true of a build of a repository on GitHub
+- **lineage**: Warn of SELECT * only where its columns reach the output
+
 ## v0.13.42 (2026-12-03)
 
 ### Feat
