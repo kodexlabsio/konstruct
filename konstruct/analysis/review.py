@@ -3010,7 +3010,7 @@ def _row_changes(graph: Graph, changed: Diff) -> list[dict[str, Any]]:
             f'LEFT JOIN: {side.strip().rpartition(".")[0]}'
             for c in relation.conditions_added
             if c.startswith('LEFT JOIN ON: ')
-            for part in c.partition(': ')[2].split(' AND ')
+            for part in _conjuncts(c.partition(': ')[2])
             if part.count(' = ') == 1
             for side in part.split(' = ')
             if '.' in side.strip()
@@ -4231,7 +4231,7 @@ def _collated_on(keying: Mapping[int, set[str]], conditions: list[str]) -> bool:
         for i, keys in keying.items()
         if conditions[i].startswith('LEFT JOIN')
         for key in keys
-        for part in key.partition(': ')[2].split(' AND ')
+        for part in _conjuncts(key.partition(': ')[2])
         for side in part.split(' = ')
     )
 
@@ -4272,7 +4272,7 @@ def _pairs(on: str) -> list[list[str]]:
     keys of one side can match one row of the other."""
     return [
         [_uncast_name(side) for side in part.split(' = ')]
-        for part in on.split(' AND ')
+        for part in _conjuncts(on)
         if part.count(' = ') == 1 and not _COLLATE.search(part)
     ]
 
