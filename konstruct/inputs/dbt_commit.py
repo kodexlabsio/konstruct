@@ -724,13 +724,15 @@ def disabled(
     target: str = dbt.DEFAULT_TARGET,
     fetched: Sequence[Package] | None = None,
     vars: Mapping[str, Any] | None = None,
+    adapter: str | None = None,
 ) -> set[str]:
     """The files among ``paths`` (from the project's root) that hold only what dbt disables: a
     model file of the model paths whose model it disables, or a file of the snapshot paths each of
-    whose snapshots it disables, as a manifest made from the project's files leaves them out."""
+    whose snapshots it disables, as a manifest made from the project's files for ``adapter``
+    (:func:`files_manifest`) leaves them out."""
     files = project_files(project, keep)
     documents = _documents(project, files)
-    render = _template_renderer(project, keep, target, fetched, vars)
+    render = _template_renderer(project, keep, target, fetched, vars, adapter)
     enabled = _Enabled.of(project, project.name, render, vars, fetched)
     models, snapshots = _declared(documents, 'models'), _declared(documents, 'snapshots')
     found = set()
