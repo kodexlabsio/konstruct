@@ -1780,8 +1780,11 @@ def _lost(
 
 def _sides(unread: list[dict[str, Any]]) -> str:
     """The models ``unread`` (of :attr:`Review.unreadable`) by name and the side each could not be
-    read at."""
-    return ' and '.join(f'{r["relation"]} at the {r["side"]}' for r in unread)
+    read at, up to :data:`LISTED` of them, then counted."""
+    said = [f'{r["relation"]} at the {r["side"]}' for r in unread]
+    if len(said) > LISTED:
+        return f'{", ".join(said[:LISTED])} and {len(said) - LISTED} more'
+    return ' and '.join(said)
 
 
 def _set_aside(name: str, sides: str) -> str:
