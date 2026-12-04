@@ -363,8 +363,10 @@ impl Object for Adapter {
 enum Family {
     /// DuckDB, an adapter no one named and any other: the portable SQL the renderer always wrote.
     Plain,
-    /// Trino and Athena, whose `date_add` takes the part first, as a string.
+    /// Trino, whose `date_add` takes the part first, as a string.
     Trino,
+    /// Athena, which writes dates as Trino does and names its types otherwise.
+    Athena,
     /// Teradata, whose `replace` is `oreplace`.
     Teradata,
     Postgres,
@@ -383,24 +385,30 @@ impl Family {
             "snowflake" => Family::Snowflake,
             "bigquery" => Family::BigQuery,
             "spark" | "databricks" => Family::Spark,
-            "trino" | "athena" => Family::Trino,
+            "trino" => Family::Trino,
+            "athena" => Family::Athena,
             "teradata" => Family::Teradata,
             _ => Family::Plain,
         }
     }
 
-    /// `api.Column.translate_type(name)`: dbt-core's `Column.TYPE_LABELS`, which BigQuery and
-    /// Spark replace, and the name itself for a type it has no label for. Plain keeps the names
-    /// the renderer always gave.
+    /// `api.Column.translate_type(name)`: dbt-adapters' `Column.TYPE_LABELS`, which names only
+    /// `STRING`, or the adapter's own, and the name itself for a type it has no label for. Plain
+    /// keeps the names the renderer always gave.
     fn translate_type(self, name: &str) -> String {
         let labels: &[(&str, &str)] = match self {
-            Family::Plain | Family::Trino | Family::Teradata => &[
+            Family::Plain => &[
                 ("STRING", "varchar"),
                 ("TIMESTAMP", "timestamp"),
                 ("FLOAT", "float"),
                 ("INTEGER", "integer"),
                 ("BOOLEAN", "boolean"),
             ],
+            Family::Postgres | Family::Redshift | Family::Snowflake | Family::Teradata => {
+                &[("STRING", "TEXT")]
+            }
+            Family::Trino => &[("STRING", "VARCHAR"), ("FLOAT", "DOUBLE")],
+            Family::Athena => &[("STRING", "VARCHAR"), ("TEXT", "VARCHAR")],
             // dbt-bigquery's TYPE_LABELS, which name no other type.
             Family::BigQuery => &[
                 ("TEXT", "STRING"),
@@ -409,13 +417,6 @@ impl Family {
             ],
             Family::Spark => &[
                 ("STRING", "STRING"),
-                ("TIMESTAMP", "TIMESTAMP"),
-                ("FLOAT", "FLOAT"),
-                ("INTEGER", "INT"),
-                ("BOOLEAN", "BOOLEAN"),
-            ],
-            Family::Postgres | Family::Redshift | Family::Snowflake => &[
-                ("STRING", "TEXT"),
                 ("TIMESTAMP", "TIMESTAMP"),
                 ("FLOAT", "FLOAT"),
                 ("INTEGER", "INT"),
@@ -446,8 +447,26 @@ impl Family {
         }
     }
 
-    /// `dbt.type_string()` and the other type macros, or `None` for a name that is not one.
+    /// `dbt.type_string()` and the other type macros, or `None` for a name that is not one: the
+    /// adapter's own macro where it has one, else dbt's, which asks `api.Column`.
     fn data_type(self, name: &str) -> Option<String> {
+        let own = match (self, name) {
+            (Family::Trino, "type_string") => Some("varchar"),
+            (Family::Trino, "type_float") => Some("double"),
+            (Family::Trino, "type_int") => Some("integer"),
+            (Family::Trino, "type_numeric") => Some("decimal(28, 6)"),
+            (Family::Athena, "type_string") => Some("VARCHAR"),
+            (Family::Athena, "type_float") => Some("DOUBLE"),
+            (Family::Athena, "type_int") => Some("INTEGER"),
+            (Family::Athena, "type_numeric") => Some("DECIMAL(38,6)"),
+            // dbt-teradata's is `LONG VARCHAR`, which sqlglot's Teradata reader does not parse.
+            (Family::Teradata, "type_string") => Some("varchar"),
+            (Family::Plain | Family::BigQuery, "type_numeric") => Some("numeric"),
+            _ => None,
+        };
+        if let Some(own) = own {
+            return Some(own.to_string());
+        }
         Some(match name {
             "type_string" => self.translate_type("string"),
             "type_timestamp" => self.translate_type("timestamp"),
@@ -455,20 +474,29 @@ impl Family {
             "type_int" => self.translate_type("integer"),
             "type_boolean" => self.translate_type("boolean"),
             "type_bigint" => "bigint".to_string(),
-            "type_numeric" => match self {
-                Family::Plain | Family::Trino | Family::Teradata | Family::BigQuery => {
-                    "numeric".to_string()
-                }
-                _ => self.numeric_type("numeric", Some("28"), Some("6")),
-            },
+            "type_numeric" => self.numeric_type("numeric", Some("28"), Some("6")),
             _ => return None,
         })
+    }
+
+    /// `api.Column.string_type(size)`: dbt-adapters' `character varying(size)`, which Trino and
+    /// Athena write as their `varchar`.
+    fn string_type(self, size: &str) -> String {
+        match self {
+            Family::Trino => format!("varchar({size})"),
+            Family::Athena if size.parse::<i64>().is_ok_and(|size| size <= 0) => {
+                "varchar".to_string()
+            }
+            Family::Athena => format!("varchar({size})"),
+            _ => format!("character varying({size})"),
+        }
     }
 
     /// `dbt.date_trunc(datepart, date)`.
     fn date_trunc(self, datepart: &str, date: &str) -> String {
         match self {
             Family::BigQuery => format!("timestamp_trunc(cast({date} as timestamp), {datepart})"),
+            Family::Teradata => format!("trunc(cast({date} AS DATE), '{datepart}')"),
             _ => format!("date_trunc('{datepart}', {date})"),
         }
     }
@@ -479,7 +507,7 @@ impl Family {
             Family::Plain | Family::Teradata => {
                 format!("date_add({from}, interval ({interval}) {datepart})")
             }
-            Family::Trino => format!("date_add('{datepart}', {interval}, {from})"),
+            Family::Trino | Family::Athena => format!("date_add('{datepart}', {interval}, {from})"),
             Family::Postgres => format!("{from} + ((interval '1 {datepart}') * ({interval}))"),
             Family::Redshift | Family::Snowflake => {
                 format!("dateadd({datepart}, {interval}, {from})")
@@ -521,7 +549,9 @@ impl Family {
             Family::Postgres => postgres_datediff(first, second, datepart)?,
             // dbt-trino and dbt-athena compile a part they do not take only to nothing, as
             // `execute` is false.
-            Family::Trino => trino_datediff(first, second, datepart).unwrap_or_default(),
+            Family::Trino | Family::Athena => {
+                trino_datediff(first, second, datepart).unwrap_or_default()
+            }
             // dbt-teradata writes `(second - first) <part>(4)`, which sqlglot's Teradata reader
             // does not parse; the cast to an interval of the part reads both dates.
             Family::Teradata => {
@@ -668,12 +698,11 @@ impl Object for ApiColumn {
                     given(2).as_deref(),
                 ))
             }),
-            // dbt-adapters' base Column.string_type, which no adapter overrides.
             "string_type" => bind("string_type", &["size"], 1, args, kwargs).map(|bound| {
-                Value::from(format!(
-                    "character varying({})",
-                    bound[0].map(Value::text).unwrap_or_default()
-                ))
+                Value::from(
+                    self.0
+                        .string_type(&bound[0].map(Value::text).unwrap_or_default()),
+                )
             }),
             _ => return None,
         })

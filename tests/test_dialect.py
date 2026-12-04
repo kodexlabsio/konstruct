@@ -608,6 +608,9 @@ BUILTINS = [
     ('cast(amount as {{ dbt.type_numeric() }})', {'amount'}),
     ('cast(amount as {{ dbt.type_boolean() }})', {'amount'}),
     ('cast(amount as {{ dbt.type_timestamp() }})', {'amount'}),
+    ("cast(amount as {{ api.Column.translate_type('float') }})", {'amount'}),
+    ("cast(amount as {{ api.Column.translate_type('string') }})", {'amount'}),
+    ("cast(amount as {{ api.Column.translate_type('text') }})", {'amount'}),
     ('cast(amount as {{ api.Column.string_type(255) }})', {'amount'}),
 ]
 
