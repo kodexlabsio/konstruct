@@ -487,6 +487,10 @@ def test_trust_covers_the_macro_paths_above_the_folder_built(tmp_path: Path) -> 
     leads = str((home / 'private' / 'macros').resolve())
     assert trusted.macro_paths == [{'project': 'shop', 'path': '../../private/macros', 'leads': leads}]
     assert f'shop: ../../private/macros ({leads})' in trusted.text()
+    assert (
+        dict(inspect(root).lines())['trust']
+        == f'trusted: dbt_project.yml, dbt in shop, macros in ../../private/macros ({leads})'
+    )
     assert trust.check(root).trusted
     (root / 'dbt_project.yml').write_text(
         "name: shop\nmacro-paths: [macros, '../../private/macros', '../../other/macros']\n"
@@ -494,6 +498,10 @@ def test_trust_covers_the_macro_paths_above_the_folder_built(tmp_path: Path) -> 
     changed = trust.check(root)
     assert changed.state == 'changed'
     assert f'../../other/macros ({(home / "other" / "macros").resolve()}), once trusted' in changed.text()
+    assert (
+        f'macros in ../../other/macros ({(home / "other" / "macros").resolve()});'
+        in dict(inspect(root).lines())['trust']
+    )
     # Macro paths in the folder built are not part of the record, so they can change freely.
     (root / 'dbt_project.yml').write_text(
         "name: shop\nmacro-paths: [macros, '../../private/macros', other]\n"

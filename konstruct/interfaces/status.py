@@ -127,8 +127,13 @@ class Status:
         for warehouse in self.warehouses or [{'name': 'none found', 'source': ''}]:
             source = f' ({warehouse["source"]})' if warehouse.get('source') else ''
             rows.append(('warehouse', f'{warehouse["name"]}{source}'))
-        if self.trust.get('files') or self.trust.get('dbt_projects'):
-            covered = [*self.trust['files'], *(f'dbt in {p}' for p in self.trust.get('dbt_projects', []))]
+        macros = self.trust.get('macro_paths', [])
+        if self.trust.get('files') or self.trust.get('dbt_projects') or macros:
+            covered = [
+                *self.trust['files'],
+                *(f'dbt in {p}' for p in self.trust.get('dbt_projects', [])),
+                *(f'macros in {m["path"]} ({m["leads"]})' for m in macros),
+            ]
             files = ', '.join(covered)
             state = {
                 'trusted': f'trusted: {files}',
