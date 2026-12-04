@@ -35,6 +35,7 @@ import io
 import os
 import re
 import stat
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -399,7 +400,7 @@ def _snapshots(text: str) -> list[tuple[str, str]]:
     """The name and body of each ``{% snapshot %}`` block of a file that dbt runs: not one a Jinja
     comment or a raw block holds. Those are blanked to find the blocks, and each body is taken from
     the text as written, comments and all, as dbt keeps it."""
-    blank = _NOT_RUN.sub(lambda m: ' ' * len(m[0]) if m[1] else m[0], text)
+    blank = _not_run(text, lambda found: ' ' * len(found))
     return [(m[1], text[m.start(2) : m.end(2)]) for m in _SNAPSHOT.finditer(blank)]
 
 
@@ -407,48 +408,153 @@ def _config_calls(raw: str) -> list[tuple[str, bool]]:
     """The text of each ``config(...)`` call of a model that dbt runs, with whether a block (an
     ``if``, a ``for``, a macro) holds it, so that it may not run. A Jinja comment or a raw block is
     not run, but a SQL comment is: dbt renders the Jinja inside it."""
-    text = _NOT_RUN.sub(lambda m: '' if m[1] else m[0], raw)
-    tags = []
-    for tag in _TAG.finditer(text):
-        word, rest = tag[1], tag[2]
+    text = _not_run(raw, lambda found: '')
+    starts: list[int] = []
+    open_blocks = [0]
+    for start, word, rest in _tags(text):
         opens = word in _BLOCKS or (word == 'set' and '=' not in rest)
         closes = word.startswith('end') and (word[3:] in _BLOCKS or word == 'endset')
-        tags.append((tag.start(), 1 if opens else -1 if closes else 0))
-    return [(call, sum(delta for at, delta in tags if at < start) > 0) for start, call in _config_texts(text)]
+        starts.append(start)
+        open_blocks.append(open_blocks[-1] + (1 if opens else -1 if closes else 0))
+    return [(call, open_blocks[bisect_left(starts, start)] > 0) for start, call in _config_texts(text)]
 
 
 def _config_texts(text: str) -> list[tuple[int, str]]:
     """Where each ``{{ config(...) }}`` of ``text`` starts, with the text of its call, which ends at
     the bracket that closes it outside the call's strings: a hook is often a string that holds a
-    template (``post_hook="{{ grant() }}"``), whose ``) }}`` does not end the call."""
+    template (``post_hook="{{ grant() }}"``), whose ``) }}`` does not end the call. The text is read
+    once from the start, as Jinja reads it: an expression or a statement ends at the ``}}`` or the
+    ``%}`` outside its strings and brackets, so a ``{{ config(`` inside one, as in a hook's string,
+    is no call of its own; and one that does not end leaves nothing after it to read, as Jinja
+    fails on it."""
     found = []
-    for match in _CONFIG.finditer(text):
-        depth, quote, at = 1, '', match.end()
-        while at < len(text) and depth:
-            char = text[at]
-            if quote:
-                if char == '\\':
-                    at += 1
-                elif char == quote:
-                    quote = ''
-            elif char in '\'"':
-                quote = char
-            elif char in '([{':
-                depth += 1
-            elif char in ')]}':
-                depth -= 1
-            at += 1
-        if not depth and _CONFIG_END.match(text, at):
-            found.append((match.start(), text[match.start(1) : at]))
+    at = 0
+    while (opening := _OPENING.search(text, at)) is not None:
+        start = opening.start()
+        closing = '}}' if opening[0] == '{{' else '%}'
+        call = _CONFIG.match(text, start) if closing == '}}' else None
+        resume = start + 2
+        if call is not None:
+            depth, close = 1, -1
+            for index in _unquoted(text, call.end()):
+                depth += _DEPTH.get(text[index], 0)
+                if not depth:
+                    close = index + 1
+                    break
+            if close < 0:
+                break
+            end = _CONFIG_END.match(text, close)
+            if end is not None:
+                found.append((start, text[call.start(1) : close]))
+                at = end.end()
+                continue
+            resume = close
+        at = _block_end(text, resume, closing)
+        if at < 0:
+            break
     return found
 
 
-_NOT_RUN = re.compile(r'({#.*?#}|{%-?\s*raw\s*-?%}.*?{%-?\s*endraw\s*-?%})|{{.*?}}|{%.*?%}', re.DOTALL)
-"""A Jinja comment or a raw block (the first group), which dbt does not run, found in one pass
-from the start as Jinja reads them, with the expressions and statements it passes over: ``{#``
-inside a raw block, or in the string of an expression or a statement, is text, and a raw block
-inside a comment is comment."""
-_TAG = re.compile(r'{%-?\s*(\w+)(.*?)-?%}', re.DOTALL)
+def _block_end(text: str, start: int, closing: str) -> int:
+    """Where the Jinja expression or statement read from ``start`` ends, after the ``closing``
+    outside its strings and brackets that ends it; -1 when it does not end."""
+    depth = 0
+    for at in _unquoted(text, start):
+        if depth <= 0 and text.startswith(closing, at):
+            return at + len(closing)
+        depth += _DEPTH.get(text[at], 0)
+    return -1
+
+
+def _unquoted(text: str, at: int) -> Iterator[int]:
+    """The positions from ``at`` of the characters of Jinja code outside its strings."""
+    quote = ''
+    while at < len(text):
+        char = text[at]
+        if quote:
+            if char == '\\':
+                at += 1
+            elif char == quote:
+                quote = ''
+        elif char in '\'"':
+            quote = char
+        else:
+            yield at
+        at += 1
+
+
+def _not_run(text: str, replace: Callable[[str], str]) -> str:
+    """``text`` with each Jinja comment and raw block, which dbt does not run, replaced by what
+    ``replace`` gives for it, found in one pass from the start as Jinja reads them, with the
+    expressions and statements it passes over: ``{#`` inside a raw block, or in the string of an
+    expression or a statement, is text, and a raw block inside a comment is comment. Each of these
+    ends at the first closing that follows it (``#}``, ``{% endraw %}``, ``}}`` or ``%}``), and one
+    with none is text; where a closing is is looked up once for every opening after it, so the text
+    is read in time linear in its length."""
+    parts: list[str] = []
+    done = at = 0
+    after: dict[str, int] = {}
+    raw_end: list[re.Match[str] | None] = []
+
+    def first(closing: str, start: int) -> int:
+        found = after.get(closing)
+        if found is None or 0 <= found < start:
+            found = after[closing] = text.find(closing, start)
+        return found
+
+    def first_endraw(start: int) -> re.Match[str] | None:
+        if not raw_end or (raw_end[0] is not None and raw_end[0].start() < start):
+            raw_end[:] = [_ENDRAW.search(text, start)]
+        return raw_end[0]
+
+    while (opening := _NOT_RUN_OPENING.search(text, at)) is not None:
+        start, kind = opening.start(), opening[0][1]
+        end, comment = -1, False
+        if kind == '#':
+            close = first('#}', start + 2)
+            end, comment = (close + 2, True) if close >= 0 else (-1, False)
+        elif kind == '%':
+            tag = _RAW.match(text, start)
+            endraw = first_endraw(tag.end()) if tag is not None else None
+            if endraw is not None:
+                end, comment = endraw.end(), True
+            else:
+                close = first('%}', start + 2)
+                end = close + 2 if close >= 0 else -1
+        else:
+            close = first('}}', start + 2)
+            end = close + 2 if close >= 0 else -1
+        if end < 0:
+            at = start + 1
+            continue
+        if comment:
+            parts += [text[done:start], replace(text[start:end])]
+            done = end
+        at = end
+    parts.append(text[done:])
+    return ''.join(parts)
+
+
+def _tags(text: str) -> Iterator[tuple[int, str, str]]:
+    """Where each Jinja statement tag (``{% if x %}``) of ``text`` starts, with its first word and
+    what follows the word, up to the ``%}`` (or ``-%}``) that first follows it. A tag with no word
+    is none, and one with no ``%}`` after it ends the tags."""
+    at = 0
+    while (tag := _TAG_START.search(text, at)) is not None:
+        close = text.find('%}', tag.end())
+        if close < 0:
+            return
+        dash = close - 1 >= tag.end() and text[close - 1] == '-'
+        yield tag.start(), tag[1], text[tag.end() : close - 1 if dash else close]
+        at = close + 2
+
+
+_OPENING = re.compile(r'{[{%]')
+_DEPTH = {'(': 1, '[': 1, '{': 1, ')': -1, ']': -1, '}': -1}
+_NOT_RUN_OPENING = re.compile(r'{[#%{]')
+_RAW = re.compile(r'{%-?\s*raw\s*-?%}')
+_ENDRAW = re.compile(r'{%-?\s*endraw\s*-?%}')
+_TAG_START = re.compile(r'{%-?\s*(\w+)')
 _BLOCKS = frozenset({'if', 'for', 'macro', 'call', 'filter', 'with'})
 _GIVES_ENABLED = re.compile(r'\benabled\s*=|\*\*')
 _VAR_READ = re.compile(r'\bvar\(\s*([\'"])(.+?)\1')
