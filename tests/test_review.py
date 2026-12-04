@@ -1384,6 +1384,32 @@ def test_a_model_enabled_by_the_target_schema_is_disabled_only_by_a_schema_a_pro
     assert result.quiet is quiet
 
 
+def test_a_model_disabled_by_the_vars_of_the_konstruct_toml_at_the_root_is_not_named(tmp_path: Path) -> None:
+    """``[dbt] vars`` are read from the konstruct.toml at the root Konstruct reads, as the build and
+    the diff read them, also where the dbt project is in a folder of it: a changed model they
+    disable is no model to read."""
+    root = tmp_path / 'repo'
+    base = {
+        '.gitignore': 'target/\nkonstruct-out/\n*.duckdb\n',
+        'konstruct.toml': '[dbt]\nvars = {on = false}\n',
+        'transform/dbt_project.yml': "name: shop\nversion: '1.0'\nprofile: shop\nconfig-version: 2\n",
+        'transform/seeds/raw_orders.csv': ORDERS,
+        'transform/models/customers.sql': READABLE,
+        'transform/models/gone.sql': "{{ config(enabled=var('on', true)) }}\nselect 3 as n\n",
+    }
+    for path, text in base.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    (root / 'transform/models/gone.sql').write_text("{{ config(enabled=var('on', true)) }}\nselect 4 as n\n")
+    project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    result = project.review('main')
+    assert result.unreadable == []
+    assert result.quiet
+
+
 def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1416,7 +1442,7 @@ def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     monkeypatch.setattr(snapshot, '_stream', spied)
     read_in = dbt.read_project(project.root)
     assert read_in is not None
-    found = _disabled_at(read_in, project.root.resolve(), 'main', ['models/retired.sql'], project.graph)
+    found = _disabled_at(read_in, project.root.resolve(), 'main', ['models/retired.sql'], None, {})
     assert found == {'models/retired.sql'}
     seeds = {git(project.root, 'rev-parse', f'main:{p}').strip().encode() for p in shop if p.endswith('.csv')}
     assert read and blobs & set(read) and not seeds & set(read)
