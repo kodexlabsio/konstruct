@@ -466,15 +466,64 @@ def rewrite(
 
 def integer_division(tree: exp.Expr) -> exp.Expr:
     """``tree`` with each division its dialect makes an integer division of two integers
-    (Postgres, Redshift, T-SQL, Trino and others, which sqlglot marks typed) written as DuckDB's
-    ``//``, which divides the same way: an integer by an integer to an integer, truncated towards
-    zero, and any other numbers to a fraction, as DuckDB's ``/`` always does."""
+    (Postgres, Redshift, T-SQL, Trino, SQLite and others, which sqlglot marks typed) written as
+    DuckDB's ``//``, which divides the same way: an integer by an integer to an integer, truncated
+    towards zero, and any other numbers to a fraction, as DuckDB's ``/`` always does. A division
+    of what may be an interval keeps ``/``, which DuckDB's ``//`` does not take; one by zero gives
+    NULL where the dialect's does (SQLite)."""
     from sqlglot import exp
 
     for division in list(tree.find_all(exp.Div)):
-        if division.args.get('typed'):
-            division.replace(exp.IntDiv(this=division.left, expression=division.right))
+        if not division.args.get('typed') or _may_be_interval(division.left):
+            continue
+        right = division.right
+        if division.args.get('safe'):
+            right = exp.Nullif(this=right, expression=exp.Literal.number(0))
+        division.replace(exp.IntDiv(this=division.left, expression=right))
     return tree
+
+
+_INTERVAL_FUNCTIONS = frozenset({'AGE', 'MAKE_INTERVAL', 'JUSTIFY_DAYS', 'JUSTIFY_HOURS', 'JUSTIFY_INTERVAL'})
+"""Functions that give an interval, by their name in the dialects that divide integers to an integer."""
+
+
+def _may_be_interval(node: exp.Expr) -> bool:
+    """Whether ``node`` may be an interval: one written as one, cast to one or given by a function
+    that makes one, a time minus a time, or a difference of two values neither of which is a
+    number (two timestamps, as far as the SQL says), or arithmetic on any of these."""
+    from sqlglot import exp
+
+    if isinstance(node, exp.Interval):
+        return True
+    if isinstance(node, exp.Paren):
+        return _may_be_interval(node.this)
+    if isinstance(node, (exp.Cast, exp.TryCast)):
+        return node.to.is_type(exp.DataType.Type.INTERVAL)
+    if isinstance(node, exp.Func):
+        name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
+        return name.upper() in _INTERVAL_FUNCTIONS
+    if isinstance(node, exp.Sub):
+        sides = (node.left, node.right)
+        return any(_may_be_interval(side) for side in sides) or not any(_number(side) for side in sides)
+    if isinstance(node, (exp.Add, exp.Mul, exp.Div, exp.IntDiv, exp.Neg)):
+        return any(_may_be_interval(child) for child in node.iter_expressions())
+    return False
+
+
+def _number(node: exp.Expr) -> bool:
+    """Whether ``node`` is a number by how it is written: a numeric literal, a cast to a number, or
+    arithmetic on one."""
+    from sqlglot import exp
+
+    if isinstance(node, (exp.Paren, exp.Neg)):
+        return _number(node.this)
+    if isinstance(node, exp.Literal):
+        return not node.is_string
+    if isinstance(node, (exp.Cast, exp.TryCast)):
+        return node.to.is_type(*exp.DataType.NUMERIC_TYPES)
+    if isinstance(node, (exp.Mul, exp.Div, exp.IntDiv, exp.Mod)):
+        return all(_number(child) for child in (node.left, node.right))
+    return False
 
 
 def _run(con: Any, sql: str, *, limit: int | None = None) -> tuple[list[str], list[tuple[Any, ...]]]:

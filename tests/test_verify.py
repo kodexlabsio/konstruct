@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -844,3 +846,80 @@ def test_no_statement_can_attach_the_warehouse_again_with_writes(tmp_path: Path)
         engine.close()
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
     assert not Path(f'{path}.wal').exists()
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'sql', 'expected'),
+    [
+        pytest.param(
+            'postgres', 'SELECT 7 / 2, -7 / 2, 7.0 / 2', (3, -3, 3.5), id='postgres divides integers'
+        ),
+        pytest.param(
+            'postgres',
+            "SELECT INTERVAL '1 day' / 2, (TIMESTAMP '2024-01-02' - TIMESTAMP '2024-01-01') / 2",
+            (dt.timedelta(hours=12), dt.timedelta(hours=12)),
+            id='an interval divided stays an interval',
+        ),
+        pytest.param(
+            'postgres',
+            "SELECT (CAST(x AS TIMESTAMP) - CAST(x AS TIMESTAMP) + INTERVAL '2 days') / 2 "
+            "FROM (SELECT '2024-01-01' AS x) AS t",
+            (dt.timedelta(days=1),),
+            id='an interval made from columns',
+        ),
+        pytest.param('sqlite', 'SELECT 7 / 2, 1 / 0', (3, None), id='sqlite divides by zero to NULL'),
+        pytest.param('duckdb', 'SELECT 7 / 2', (3.5,), id='duckdb divides to a fraction'),
+    ],
+)
+def test_a_division_keeps_its_dialects_meaning_in_duckdb(
+    dialect: str, sql: str, expected: tuple[Any, ...]
+) -> None:
+    """Translated to DuckDB, a division means what it means in the dialect it was written in: an
+    integer by an integer gives an integer where the dialect says so, an interval stays an
+    interval, and a division by zero gives NULL where the dialect's does."""
+    translated, _ = rewrite(sql, {}, None, None, dialect, 'duckdb')
+    assert duckdb.connect().execute(translated).fetchone() == expected, translated
+
+
+def test_verify_and_the_effect_run_a_dialects_divisions_in_duckdb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model written for Postgres, whose divisions are of integers and of an interval, run in
+    DuckDB by verify and by the data effect: both run it, with Postgres's meaning."""
+    from tests.test_history import commit, git
+
+    con = duckdb.connect(str(tmp_path / 'shop.duckdb'))
+    con.execute('create schema raw')
+    con.execute(
+        "create table raw.orders as select i as id, i * 5 as amount, timestamp '2024-01-01' + "
+        'to_days(i) as placed from range(1, 5) t(i)'
+    )
+    con.close()
+    model = (
+        'create table main.spans as select id, amount / {d} as part, '
+        "(placed - timestamp '2024-01-01') / {d} as since from raw.orders\n"
+    )
+    git(tmp_path, 'init', '-q', '-b', 'main')
+    (tmp_path / '.gitignore').write_text('konstruct-out/\n*.duckdb\n*.wal\n')
+    (tmp_path / 'spans.sql').write_text(model.format(d=2))
+    commit(tmp_path, 'Add spans', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(tmp_path, 'tag', 'v1')
+    (tmp_path / 'spans.sql').write_text(model.format(d=4))
+    commit(tmp_path, 'Quarter the spans', 'Ada', '2026-02-01T10:00:00+00:00')
+    project = Project(tmp_path)
+    project.build()
+    monkeypatch.setattr(DuckDBEngine, 'read_dialect', property(lambda self: 'postgres'))
+    checked = verify(project.graph, project.root, tmp_path / 'shop.duckdb')
+    (spans,) = [m for m in checked.models if m.label.endswith('spans')]
+    assert spans.skipped is None and spans.rows == 4
+    notes = project.effect('v1')
+    effects = {c.headline(): c.effect for c in notes.changes}
+    part = effects['spans.part: formula changed']
+    assert part is not None and part.skipped is None
+    (column,) = part.columns
+    assert (column.total_before, column.total_after) == (
+        sum(i * 5 // 2 for i in range(1, 5)),
+        sum(i * 5 // 4 for i in range(1, 5)),
+    )
+    since = effects['spans.since: formula changed']
+    assert since is not None and since.skipped is None, since

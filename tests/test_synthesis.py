@@ -302,11 +302,11 @@ def test_synthesise_is_one_of_the_data_effects_sources(
     )
 
 
-def test_a_cast_is_proved_away_only_on_a_type_a_seed_gives() -> None:
-    """A cast of a column whose type Konstruct guessed may change its values: the guess says
-    nothing of the warehouse's type, so the cast is not proved redundant, and an amount of 2.5 cut
-    to an integer shows it. The type a seed file gives is known, and the same cast is then proved
-    to change nothing."""
+def test_a_cast_is_never_proved_away() -> None:
+    """A cast may change values on a type Konstruct does not know: a guessed type says nothing of
+    the warehouse's, and nor does one read from a seed file (its first rows, a type set in
+    dbt_project.yml, a source that only shares the seed's name). The cast is never proved
+    redundant, and an amount of 2.5 cut to an integer shows it where the amount is guessed."""
     base = (
         'SELECT id, order_id, CAST(amount AS INTEGER) AS amount, CAST(paid_at AS DATE) AS paid_on '
         f'FROM {PAYMENTS}'
@@ -323,8 +323,9 @@ def test_a_cast_is_proved_away_only_on_a_type_a_seed_gives() -> None:
         databases=300,
         seconds=30,
     )
-    assert _verdicts(seeded)['amount'] == 'unchanged'
-    assert _verdicts(seeded)['paid_on'] == 'unchanged'
+    assert _verdicts(seeded)['amount'] != 'unchanged'
+    assert _verdicts(seeded)['paid_on'] != 'unchanged'
+    assert seeded.tables['payments']['amount'] == 'INTEGER'
 
 
 def test_a_division_of_integers_keeps_the_projects_dialect() -> None:
@@ -459,3 +460,48 @@ def test_a_macro_change_is_synthesised_with_types_from_the_seed_a_source_names(
     assert verdicts['amount']['status'] == 'changes'
     assert main(arguments) == 0
     assert '&#8288;' not in capsys.readouterr().out
+
+
+def test_a_review_has_one_time_budget_and_names_the_models_it_did_not_reach(tmp_path: Path) -> None:
+    """However many models a pull request changes, the synthesis of its review takes at most one
+    budget; each model it did not reach is named as not synthesised, and why."""
+    from konstruct.analysis.synthesis import synthesise
+
+    root = tmp_path / 'shop'
+    shutil.copytree(Path(__file__).parents[1] / 'examples' / 'jaffle_shop', root)
+    project = Project(root)
+    project.build()
+    graph = project.graph
+    models = sorted(
+        (n for n in graph.relations() if n.kind == 'model' and 'dbt' in n.origins), key=lambda n: n.id
+    )
+
+    def texts(node: Any, side: str) -> str | None:
+        return (root / str(node.path)).read_text()
+
+    results = synthesise(graph, root, models, texts, seconds=0.1, total=0)
+    assert [r.model for r in results] == [graph.label(m) for m in models]
+    assert all(r.skipped == 'not reached: the synthesis had used its 0 seconds' for r in results)
+
+
+def test_a_division_kept_for_an_interval_is_never_proved() -> None:
+    """A difference of two columns may be an interval, so its division keeps DuckDB's `/`; in a
+    dialect that divides integers to an integer, the two may be integers, so the column is not
+    proved alike whatever is divided by."""
+    from konstruct.analysis.verify import rewrite
+
+    base, head = (
+        rewrite(
+            f'SELECT id, (ends - starts) / {d} AS half FROM payments',
+            {'payments': PAYMENTS},
+            None,
+            None,
+            'postgres',
+            'duckdb',
+        )[0]
+        for d in ('2', '2.0')
+    )
+    assert (
+        _verdicts(synthesise_queries(base, head, key=['id'], dialect='postgres', databases=50))['half']
+        != 'unchanged'
+    )
