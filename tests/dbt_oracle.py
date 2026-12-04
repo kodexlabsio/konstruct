@@ -23,6 +23,7 @@ from konstruct.inputs.dbt import (
     semantic_layer,
     semantic_metrics,
 )
+from konstruct.inputs.dialect import plain_type
 from konstruct.inputs.jinja import Renderer, known_packages, render_model
 
 
@@ -330,6 +331,7 @@ def load(
                 ),
             )
         ),
+        adapter=plain_type(metadata.get('adapter_type')),
     )
 
 
