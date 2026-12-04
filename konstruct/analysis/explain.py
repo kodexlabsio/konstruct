@@ -120,10 +120,12 @@ class Explanation:
     catalog, does not list it."""
     partial_lineage: str | None = None
     """For a column with no expression whose relation's SQL Konstruct could not follow in full,
-    why: ``failed`` when the SQL could not be analysed, ``star`` when it selects * from relations
-    whose columns are unknown (the relation's ``partial_lineage``)."""
+    why: ``failed`` when the SQL could not be analysed, ``macro`` when its select list renders a
+    macro Konstruct does not know, ``star`` when it selects * from relations whose columns are
+    unknown (the relation's ``partial_lineage``)."""
     lineage_warning: str | None = None
-    """The build's warning that says why, with :attr:`partial_lineage`."""
+    """What says why, with :attr:`partial_lineage`: the build's warning, or for ``macro`` the
+    placeholder Konstruct renders the macro as, with its arguments."""
 
     def to_dict(self) -> dict[str, Any]:
         return {

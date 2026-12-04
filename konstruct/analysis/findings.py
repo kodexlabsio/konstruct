@@ -28,8 +28,8 @@ more, in this order:
   join or filter on it, as REPORT.md's Most used columns counts it, when it is not the column the
   reach names; never a column with no name, nor one only what reads it names on a relation SQL
   builds, which the reach does not start from either;
-* ``gap``: the models and built tables whose SQL could not be analysed or selects * from
-  relations whose columns are unknown, with how many of their columns that leaves with no
+* ``gap``: the models and built tables whose SQL could not be analysed, renders a macro Konstruct
+  does not know or selects * from relations whose columns are unknown, with how many of their columns that leaves with no
   upstream column, and whether the project's dbt packages are not installed; none for a literal,
   a constant, ``COUNT(*)`` or a column only dbt's YAML documents.
 
@@ -956,6 +956,7 @@ def _most_read(graph: Graph, named: set[str]) -> Finding | None:
 
 GAP_REASONS = {
     'failed': 'could not be analysed',
+    'macro': 'renders a macro Konstruct does not know',
     'star': 'selects * from relations whose columns are unknown',
 }
 """Why a relation's columns can have no upstream column the lineage could follow, by its
@@ -964,12 +965,13 @@ GAP_REASONS = {
 
 def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
     """The columns of models and built tables the lineage could not follow, told by the relations
-    whose SQL could not be analysed or selects * from relations whose columns are unknown. A
-    literal, a constant or ``COUNT(*)`` has no upstream column either, but its expression says
+    whose SQL could not be analysed, renders a macro Konstruct does not know in its select list or
+    selects * from relations whose columns are unknown. A literal, a constant or ``COUNT(*)`` has no upstream column either, but its expression says
     what it is, and a column only dbt's YAML documents is not built at all: neither is a gap. Nor
     is a column only inferred from what reads it, which the relation may not have. In ``root``, a
     dbt project read from its files whose packages are not installed is named, as the models that
-    call a package's macro are the ones that could not be analysed."""
+    call a package's macro are the ones that could not be analysed or render a macro it does not
+    know."""
     from konstruct.outputs.report import analyse
 
     by_owner: dict[str, list[Node]] = {}
@@ -996,8 +998,9 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
         if not count:
             continue
         if parts:
-            verb = GAP_REASONS[reason] if count == 1 else GAP_REASONS[reason].replace('selects', 'select')
-            parts.append(f'{count} {verb}')
+            # The models are the subject here, so the verb agrees with their count.
+            verb, rest = GAP_REASONS[reason].split(' ', 1)
+            parts.append(f'{count} {verb if count == 1 or verb == "could" else verb[:-1]} {rest}')
         else:
             parts.append(f'the SQL of {count} {noun}{"s" if count != 1 else ""} {GAP_REASONS[reason]}')
     # The first column of each relation, then the rest, so the first few named are of several.
@@ -1007,10 +1010,10 @@ def _gap(graph: Graph, root: Path | None = None) -> Finding | None:
     shown = labels[:3] + ([f'{total - 3} more'] if total > 3 else [])
     listed = shown[0] if len(shown) == 1 else ', '.join(shown[:-1]) + f' and {shown[-1]}'
     text = (
-        f'{" and ".join(parts)}, so {total} of {its} columns {"has" if total == 1 else "have"} no '
+        f'{", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]}, so {total} of {its} columns {"has" if total == 1 else "have"} no '
         f'upstream column: {listed}'
     )
-    if counts['failed'] and root is not None:
+    if (counts['failed'] or counts['macro']) and root is not None:
         uninstalled = _uninstalled_packages(graph, root)
         if uninstalled:
             text += (
