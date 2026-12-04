@@ -727,9 +727,9 @@ class _Worlds:
             'rendered' if rendered else 'compiled',
             _digest([(where, _lasting(m), _lasting(c), i, p) for where, m, c, i, p in self.manifests]),
             _digest(self.integrity),
-            # The target a model is read for may come from outside the repository, unless the
-            # user's own settings are not read.
-            _digest(dbt.target_environment(root)),
+            # The target a model is read for may come from outside the repository, where the
+            # user's own settings are read; where they are not, none of them is read for the key.
+            _digest(dbt.target_environment(root) if user_settings else None),
             f'user settings {user_settings}',
             # And the vars it is read with, from the command line.
             _digest(self.vars),

@@ -5,6 +5,9 @@ sqlglot's default; and what the build says of where its dialect came from."""
 from __future__ import annotations
 
 import json
+import os
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -710,6 +713,74 @@ def test_a_comparison_of_a_fetched_project_reads_no_user_settings(
     assert targets
     assert not [flag for flag, _ in targets if flag]
     assert 'mine' not in {name for _, name in targets}
+
+
+# What an audit hook saw opened or listed under the folders in ``_WATCHED``: Python has no way to
+# remove a hook, so the one hook added watches only while a test names folders.
+_WATCHED: list[str] = []
+_SEEN: list[str] = []
+_HOOKED: list[bool] = []
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if _WATCHED and args and isinstance(args[0], (str, bytes, os.PathLike)):
+        named = os.fsdecode(args[0])
+        if any(named.startswith(folder) for folder in _WATCHED):
+            _SEEN.append(f'{event} {named}')
+
+
+class _Environment(dict[str, str]):
+    """The process's environment, recording the names of the variables read from it."""
+
+    def __init__(self, values: Mapping[str, str], read: list[str]) -> None:
+        super().__init__(values)
+        self.read = read
+
+    def __getitem__(self, name: str) -> str:
+        self.read.append(name)
+        return super().__getitem__(name)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        self.read.append(name)
+        return super().get(name, default)
+
+    def __contains__(self, name: object) -> bool:
+        self.read.append(str(name))
+        return super().__contains__(name)
+
+
+def test_a_comparison_without_the_users_settings_reads_none_of_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the user's dbt settings are not read (``konstruct review`` of a fetched pull request),
+    the key a commit's world is kept by reads none of them either: no profiles.yml in a hostile
+    ``~/.dbt`` or ``DBT_PROFILES_DIR`` is opened, and ``DBT_TARGET`` is not read."""
+    from konstruct.analysis.timeline import compare
+
+    root = _repository(tmp_path / 'repo', 'snowflake', "select id from {{ source('raw', 'orders') }}\n")
+    hostile = tmp_path / 'hostile'
+    for folder in (hostile / 'home' / '.dbt', hostile / 'profiles'):
+        folder.mkdir(parents=True)
+        (folder / 'profiles.yml').write_text(
+            'transit:\n  target: mine\n  outputs:\n    mine: {type: bigquery}\n'
+        )
+    monkeypatch.setenv('HOME', str(hostile / 'home'))
+    monkeypatch.setenv('DBT_PROFILES_DIR', str(hostile / 'profiles'))
+    monkeypatch.setenv('DBT_TARGET', 'mine')
+    graph = built(root)
+    read: list[str] = []
+    monkeypatch.setattr(os, 'environ', _Environment(os.environ, read))
+    if not _HOOKED:
+        sys.addaudithook(_audit)
+        _HOOKED.append(True)
+    _SEEN.clear()
+    _WATCHED.append(str(hostile))
+    try:
+        compare(root, 'HEAD~1', 'HEAD', graph=graph, cache=False, user_settings=False)
+    finally:
+        _WATCHED.clear()
+    assert _SEEN == []
+    assert not {'DBT_TARGET', 'DBT_PROFILES_DIR'} & set(read)
 
 
 def test_a_kept_base_graph_is_named_for_the_target_environment(
