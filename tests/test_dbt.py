@@ -1598,6 +1598,31 @@ def test_a_config_dict_is_read_as_keywords(jinja: str, expected: dict[str, objec
     assert _config_call(jinja) == expected
 
 
+@pytest.mark.parametrize(
+    ('jinja', 'expected'),
+    [
+        # dbt fails on the first (the outer call is given the inner one's empty string) and leaves
+        # out the second; Konstruct kept and named both, and still does: the inner call is read as
+        # part of the outer one, which may not run.
+        pytest.param('{{ config(config(enabled=false)) }}\n', 'unsure', id='nested (dbt fails)'),
+        pytest.param(
+            '{{ config(materialized=config(enabled=false)) }}\n',
+            'unsure',
+            id='nested keyword (dbt leaves out)',
+        ),
+        pytest.param(
+            '{{ config(materialized=config(schema="x")) }}' + _DISABLES + '\n',
+            'left out',
+            id='nested without enabled (dbt leaves out)',
+        ),
+    ],
+)
+def test_a_config_inside_another_is_part_of_it(tmp_path: Path, jinja: str, expected: str) -> None:
+    """A config() inside the brackets of another is part of the outer call's arguments, not a call
+    of its own: where the outer call gives enabled, the model is kept and named."""
+    assert _whether_dbt_enables(tmp_path, jinja) == expected
+
+
 def test_a_snapshot_block_is_read_as_jinja_reads_it() -> None:
     """A snapshot block is found among the file's tags: not in a string, a comment or a raw block,
     and with either whitespace marker on its tags; its body is the text between them as written."""
@@ -1616,36 +1641,48 @@ def test_a_snapshot_block_is_read_as_jinja_reads_it() -> None:
 
 
 @pytest.mark.parametrize(
-    'unit',
+    ('unit', 'nested'),
     [
         # Each call opens a string that the next one's escaped quote closes and reopens.
-        "{{ config('\\'",
-        '{{ config(materialized="table",\n',
-        '{% if x %}{{ config(materialized="table") }}{# a comment #}',
-        '{% x {{ {# ',
-        '{% snapshot s %}{# ',
-        '{% snapshot s %}',
-        '{% snapshot s %}{{ config(post_hook="{{ x }}") }}{% endsnapshot %}{% raw %}{#{% endraw %}',
-        '{% set s = "%}{#" %}{# c #}{{ "}}" }}{% do config(enabled=false) %}',
+        ("{{ config('\\'", ''),
+        ('{{ config(materialized="table",\n', ''),
+        ('{% if x %}{{ config(materialized="table") }}{# a comment #}', ''),
+        ('{% x {{ {# ', ''),
+        ('{% snapshot s %}{# ', ''),
+        ('{% snapshot s %}', ''),
+        ('{% snapshot s %}{{ config(post_hook="{{ x }}") }}{% endsnapshot %}{% raw %}{#{% endraw %}', ''),
+        ('{% set s = "%}{#" %}{# c #}{{ "}}" }}{% do config(enabled=false) %}', ''),
+        ("{{ config({'enabled': false, 'post-hook': 'select 1'}) }}{% do config.set('a', 1) %}", ''),
+        # Each call is inside the brackets of the one before, which the same number of brackets
+        # closes after the last.
+        ('config(', ')'),
+        ('config(materialized=', ')'),
+        ("config.set('a', ", ')'),
+        ("config({'a': ", '})'),
     ],
 )
-@pytest.mark.parametrize('reader', ['_config_calls', '_snapshots'])
-def test_config_calls_are_read_in_time_linear_in_the_text(unit: str, reader: str) -> None:
-    """Reading the config() calls or the snapshot blocks of a file reads it once: each call,
-    comment, raw block and tag is read from where the one before it ends, and one that does not
-    close ends the reading. Across eight times the text, linear is 8 and quadratic 64: the bound
-    sits between them."""
+@pytest.mark.parametrize('reader', ['_config_calls', '_snapshots', '_config_call', '_config_rendered'])
+def test_config_calls_are_read_in_time_linear_in_the_text(unit: str, nested: str, reader: str) -> None:
+    """Reading the config() calls, their arguments or the snapshot blocks of a file reads it
+    once: each call, comment, raw block and tag is read from where the one before it ends, one
+    that does not close ends the reading, and a call inside another's brackets is read as part of
+    it. Across eight times the text, linear is 8 and quadratic 64: the bound sits between them."""
     import time
 
     from konstruct.inputs import dbt_commit
 
-    read = getattr(dbt_commit, reader)
+    def read(text: str) -> object:
+        if reader == '_config_rendered':
+            return dbt_commit._config_rendered(text, lambda _: 'x', ('materialized', 'schema', 'a'))
+        return getattr(dbt_commit, reader)(text)
 
     def best(copies: int) -> float:
+        # Nested units are one expression: n calls, each inside the brackets of the one before.
+        text = '{{ ' + unit * copies + nested * copies + ' }}' if nested else unit * copies
         timings = []
         for _ in range(3):
             began = time.process_time()
-            read(unit * copies)
+            read(text)
             timings.append(time.process_time() - began)
         return min(timings)
 
