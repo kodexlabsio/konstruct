@@ -420,6 +420,10 @@ class _Tag(NamedTuple):
     statement: bool
     code_start: int
     code_end: int
+    assigns: bool
+    """Whether its code has an ``=`` outside its strings and brackets that is not part of ``==``,
+    ``!=``, ``<=`` or ``>=``: a ``set`` statement that has one assigns (``{% set x = 1 %}``), and
+    one that has none opens a block that ``endset`` closes (``{% set x | trim %}``)."""
 
 
 class _Template(NamedTuple):
@@ -464,7 +468,7 @@ def _jinja(text: str) -> _Template:
         # Each open bracket, with where the config() call it opens starts, else -1.
         brackets: list[tuple[str, int]] = []
         found: list[tuple[int, int, int]] = []
-        named, dotted = -1, False
+        named, dotted, assigns = -1, False, False
         at = opening.end()
         while brackets or not text.startswith(closing, at):
             token = _TOKEN.match(text, at)
@@ -488,9 +492,11 @@ def _jinja(text: str) -> _Template:
                     found.append((len(tags), call, at))
             elif char in '\'"':
                 return _Template(tags, calls, False)  # a string that does not close
+            elif char == '=' and not brackets:
+                assigns = assigns or (text[at - 2] not in '=!<>' and not text.startswith('=', at))
             named, dotted = -1, char == '.'
         code_end = at - 1 if at > opening.end() and text[at - 1] in '-+' else at
-        tags.append(_Tag(start, at + 2, kind == '%', opening.end(), code_end))
+        tags.append(_Tag(start, at + 2, kind == '%', opening.end(), code_end, assigns))
         calls += found
         at += 2
     return _Template(tags, calls, True)
@@ -504,7 +510,8 @@ class _Calls(NamedTuple):
     holds it, or it is part of a larger expression (``config(...) if x``)."""
     finished: bool
     """Whether the model's Jinja, and each hook a call that runs gives as a template, is read to
-    its end: dbt fails on one that does not, so what it does with the model is not known."""
+    its end, and each block's end closes a block: dbt fails on one that does not, so what it does
+    with the model is not known."""
 
 
 def _config_calls(raw: str) -> _Calls:
@@ -513,17 +520,18 @@ def _config_calls(raw: str) -> _Calls:
     inside it. A call is the whole of an expression (``{{ config(...) }}``) or of a ``do`` or ``set``
     statement (``{% do config(...) %}``), else part of one, which may not run."""
     read = _jinja(raw)
-    blocks, open_before = 0, []
+    blocks, open_before, finished = 0, [], read.finished
     for tag in read.tags:
         open_before.append(blocks)
         if tag.statement:
-            code = raw[tag.code_start : tag.code_end].lstrip()
-            word = found[0] if (found := _WORD.match(code)) else ''
-            opens = word in _BLOCKS or (word == 'set' and '=' not in code)
-            closes = word.startswith('end') and (word[3:] in _BLOCKS or word == 'endset')
-            blocks += 1 if opens else -1 if closes else 0
+            word = found[1] if (found := _WORD.match(raw, tag.code_start, tag.code_end)) else ''
+            if word in _BLOCKS or (word == 'set' and not tag.assigns):
+                blocks += 1
+            elif word.startswith('end') and (word[3:] in _BLOCKS or word == 'endset'):
+                # An end with no block open is one Jinja fails on, so the count is not to be trusted.
+                finished = finished and blocks > 0
+                blocks = max(blocks - 1, 0)
     calls: list[tuple[str, bool]] = []
-    finished = read.finished
     heads: dict[int, int] = {}
     for index, start, end in read.calls:
         tag = read.tags[index]
@@ -569,7 +577,7 @@ _TOKEN = re.compile(
 _PAIRS = {')': '(', ']': '[', '}': '{'}
 _SNAPSHOT = re.compile(r'\s*snapshot\s+(\w+)\s*')
 _ENDSNAPSHOT = re.compile(r'\s*endsnapshot\s*')
-_WORD = re.compile(r'\w*')
+_WORD = re.compile(r'\s*(\w*)')
 _SPACE = re.compile(r'\s*')
 _STATEMENT_HEAD = re.compile(r'\s*(?:do\s+|set\s+[\w.]+\s*=\s*)?')
 _BLOCKS = frozenset({'if', 'for', 'macro', 'call', 'filter', 'with'})
