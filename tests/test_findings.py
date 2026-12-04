@@ -694,6 +694,22 @@ def test_a_gap_says_when_the_dbt_packages_are_not_installed(tmp_path: Path, inst
     assert gap.text.endswith(hint) is not installed
 
 
+def test_the_packages_named_are_those_of_the_projects_with_a_gap(tmp_path: Path) -> None:
+    """Only a project that owns a relation of the gap is named: a project of seeds alone, such as
+    a package's integration tests, has no macro to render whatever packages it names."""
+    (tmp_path / 'packages.yml').write_text(PACKAGES)
+    tests = tmp_path / 'integration_tests'
+    (tests / 'seeds').mkdir(parents=True)
+    (tests / 'dbt_project.yml').write_text("name: shop_tests\nprofile: shop\nversion: '1.0'\n")
+    (tests / 'packages.yml').write_text('packages:\n  - local: ../\n')
+    (tests / 'seeds' / 'orders.csv').write_text('id,amount\n1,2\n')
+    gap = {f.kind: f for f in findings(gap_project(tmp_path, star=False)).findings}['gap']
+    assert gap.text.endswith(
+        '; the dbt packages of shop are not installed, so their macros are not rendered: run dbt deps, '
+        'or set [dbt] fetch_packages = true in konstruct.toml'
+    )
+
+
 def macro_project(root: Path) -> Project:
     """A dbt project, its packages not installed, whose ``wide`` model selects what an unknown
     macro (dbt_utils.star) gives: Konstruct renders it as a placeholder with no name, and its
