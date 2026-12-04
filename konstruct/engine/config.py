@@ -316,6 +316,11 @@ class Config:
     """Whether the connections and paths in the repository's own konstruct.toml and profiles.yml
     are used as written: ``konstruct trust`` recorded them unchanged, or ``KONSTRUCT_TRUST_CONFIG``
     is set. :func:`load_config` sets it; a configuration built in code is the caller's own."""
+    user_settings: bool = True
+    """Whether the dbt projects are read with the user's own dbt settings
+    (:attr:`~konstruct.inputs.dbt.DbtProject.user_settings`). False for a pull request fetched to
+    be reviewed, as for a repository built from GitHub (:attr:`repository`), whose build depends
+    on the repository alone."""
     usage: UsageSettings = field(default_factory=lambda: _usage_settings({}))
     plugins: list[str] = field(default_factory=list)
     """The installed plugins this project runs, by distribution name (``[plugins] enabled``)."""
@@ -1435,7 +1440,7 @@ def dbt_projects(config: Config) -> list[DbtProject]:
         found = [p for p in dbt.find_projects(config.root, config.tree()) if not config.excluded(p.root)]
     for project in found:
         # A repository built from GitHub is read as it is, whatever the machine's dbt settings.
-        project.user_settings = config.repository is None
+        project.user_settings = config.user_settings and config.repository is None
     return found
 
 

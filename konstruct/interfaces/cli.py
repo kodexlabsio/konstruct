@@ -1060,12 +1060,15 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
                 console.info(f'{pull.name} also changes SQL in {other}; review it with --project-dir {other}')
             # The repository's own connections, paths and plugins are never used, and dbt never runs.
             project = Project(fetched.root, plugins=False)
+            config = load_config(fetched.root, trusted=False)
+            # As for `build OWNER/REPO`, the machine's own dbt settings do not choose the dialect.
+            config.user_settings = False
             with console.progress(f'Building {fetched.project} at {fetched.head[:7]}'):
                 project.build(
                     run_dbt=False,
                     warehouses=False,
                     packages=not args.no_packages,
-                    config=load_config(fetched.root, trusted=False),
+                    config=config,
                     vars=args.vars,
                 )
             with console.progress(f'Comparing the meaning with {fetched.base[:7]}'):
@@ -1076,6 +1079,7 @@ def _review_pull_request(args: argparse.Namespace, console: Console) -> int:
                     head=fetched.head,
                     cache=False,
                     packages={root: found.packages for root, found in held.fetched.items()},
+                    user_settings=False,
                 )
             _reviewed(console, result, args)
     except (pull_request.FetchError, DiffError) as error:
