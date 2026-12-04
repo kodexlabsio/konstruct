@@ -1086,6 +1086,30 @@ def test_a_snapshot_block_new_at_a_commit_is_a_node(tmp_path: Path) -> None:
     assert kept['depends_on']['nodes'] == ['model.shop.orders']
 
 
+def test_a_snapshot_block_in_a_comment_or_a_raw_block_is_no_snapshot(tmp_path: Path) -> None:
+    """dbt runs no block a Jinja comment or a ``{% raw %}`` block holds, so neither is a snapshot,
+    and today's snapshot is the block dbt runs, though a commented one of its name comes first."""
+    ghost = SNAPSHOT.replace('orders_snapshot', 'ghost')
+    commented = '{# ' + SNAPSHOT.replace("'order_id'", "'old_id'") + ' #}\n'
+    project = _project(
+        tmp_path,
+        **{
+            'models/orders.sql': 'select 1 as order_id\n',
+            'snapshots/orders_snapshot.sql': commented + '{% raw %}' + ghost + '{% endraw %}\n' + SNAPSHOT,
+        },
+    )
+    today = {
+        'metadata': {'project_name': 'shop'},
+        'nodes': {
+            'model.shop.orders': _model('orders', raw_code='select 1 as order_id'),
+            'snapshot.shop.orders_snapshot': _model('orders_snapshot', 'snapshot', raw_code='select 0'),
+        },
+    }
+    nodes = manifest_at(today, None, project).manifest['nodes']
+    assert [k for k in nodes if k.startswith('snapshot.')] == ['snapshot.shop.orders_snapshot']
+    assert "'order_id'" in nodes['snapshot.shop.orders_snapshot']['raw_code']
+
+
 READS_Y = "select * from {{ ref('y') }}\n"
 READS_DIM = "select * from {{ ref('dim') }}\n"
 READS_BOTH = "select * from {{ ref('x') }} join {{ ref('other', 'x') }} using (id)\n"
