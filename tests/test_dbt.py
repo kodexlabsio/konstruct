@@ -964,6 +964,7 @@ models:
           - relationships: {name: orders_have_customers, to: "ref('customers')", field: id}
           - 7
           - {}
+          - unique: {enabled: false, severity: warn, error_if: '>5', config: {severity: error}}
 sources:
   - name: raw
     tables:
@@ -1008,6 +1009,17 @@ seeds: [{name: codes, columns: [{name: code, data_tests: [unique]}]}, not-a-mode
             None,
             {'to': "ref('customers')", 'field': 'id'},
             {},
+        ),
+        # Configs beside the arguments are config, and the test's own config wins over them.
+        (
+            'model',
+            'orders',
+            'order_id',
+            'unique',
+            'unique',
+            None,
+            {},
+            {'enabled': False, 'severity': 'error', 'error_if': '>5'},
         ),
         ('seed', 'codes', 'code', 'unique', 'unique', None, {}, {}),
         ('source', 'raw.payments', None, 'unique_payment', 'unique_payment', None, {}, {}),

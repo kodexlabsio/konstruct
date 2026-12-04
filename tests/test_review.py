@@ -2708,6 +2708,46 @@ def test_a_left_join_that_can_repeat_rows_still_changes_them(tmp_path: Path) -> 
     assert any('rows' in c.fields for c in result.changes), [(c.name, c.plain) for c in result.changes]
 
 
+DIM_CUSTOMERS = {
+    'models/dim_customers.sql': "select customer_id, name from {{ source('raw', 'customers') }}\n",
+    'models/stg_orders.sql': 'select o.order_id, o.customer_id, o.order_date, o.amount, d.name\n'
+    "from {{ source('raw', 'orders') }} o left join {{ ref('dim_customers') }} d\n"
+    '    on o.customer_id = d.customer_id\n',
+}
+
+
+@pytest.mark.parametrize(
+    ('test', 'counted'),
+    [
+        pytest.param('{unique: {config: {enabled: false}}}', True, id='disabled in its config'),
+        pytest.param('{unique: {enabled: false}}', True, id='disabled by its own key'),
+        pytest.param("{unique: {config: {enabled: 'False'}}}", True, id='disabled as text'),
+        pytest.param('{unique: {enabled: false, config: {enabled: true}}}', False, id='its config wins'),
+        pytest.param('{unique: {enabled: true, config: {enabled: false}}}', True, id='its config disables'),
+    ],
+)
+def test_a_disabled_unique_test_says_nothing_of_the_joined_rows(
+    tmp_path: Path, test: str, counted: bool
+) -> None:
+    """dbt neither runs nor lists a test its ``enabled`` config turns off, given in its ``config``
+    or as its own key (the config winning): it shows no key unique, so a left join to it may repeat
+    rows."""
+    files = {
+        'models/schema.yml': SHOP_SOURCES,
+        'models/mart_customers.sql': MART,
+        'models/stg_orders.sql': STG_ORDERS,
+    }
+    change = {
+        **DIM_CUSTOMERS,
+        'models/dim_schema.yml': 'version: 2\nmodels:\n  - name: dim_customers\n    columns:\n'
+        f'      - name: customer_id\n        data_tests: [{test}]\n',
+    }
+    result = _shop(tmp_path / 'shop', files, change).review('main')
+    assert any('rows' in c.fields for c in result.changes if c.counted) is counted, [
+        (c.name, c.plain) for c in result.changes
+    ]
+
+
 def test_a_cast_that_keeps_the_value_keeps_the_number_and_a_null_only_difference_is_said() -> None:
     """A cast to a double, to a decimal of two places or more, or to text of no set length gives
     back the value it casts (#47 and #65 of the second study: ``CAST(id AS VARCHAR)`` counted, a
