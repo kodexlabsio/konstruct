@@ -885,3 +885,22 @@ def test_a_refused_join_is_named_with_its_article() -> None:
 
     named = [f'{_article(kind)} {kind} JOIN' for kind in ('ANTI', 'SEMI', 'FULL')]
     assert named == ['an ANTI JOIN', 'a SEMI JOIN', 'a FULL JOIN']
+
+
+def test_a_dialects_divisions_keep_their_meaning_in_duckdb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model written for Postgres, explained on DuckDB: an integer divided by an integer is the
+    integer Postgres gives, and an interval divided stays an interval DuckDB can divide."""
+    import datetime as dt
+
+    load(tmp_path / 'shop.duckdb', ORDERS)
+    (tmp_path / 'spans.sql').write_text(
+        "create table main.spans as select id, amount / 2 as half, (interval '1 day' * amount) / 2 as span "
+        'from raw.orders'
+    )
+    project = Project(tmp_path)
+    project.build()
+    monkeypatch.setattr(DuckDBEngine, 'read_dialect', property(lambda self: 'postgres'))
+    assert run(project, 'spans.half', id=2).value == 12
+    assert run(project, 'spans.span', id=2).value == dt.timedelta(days=12, hours=12)
