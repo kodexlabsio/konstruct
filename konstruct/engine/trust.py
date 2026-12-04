@@ -95,6 +95,10 @@ class Trust:
     dbt_projects: list[str] = field(default_factory=list)
     """The dbt projects Konstruct runs dbt in only once the project is trusted. The record does
     not cover their models and macros, which dbt runs with the user's environment."""
+    macro_paths: list[dict[str, str]] = field(default_factory=list)
+    """Each dbt project's macro path above the folder built, which the build reads only once the
+    project is trusted: its ``project``, the ``path`` as ``macro-paths`` writes it, and where it
+    ``leads``."""
     record: Path = field(default_factory=trust_file)
     """The user's file that records trust."""
     action: str = ''
@@ -115,6 +119,7 @@ class Trust:
             'files': self.files,
             'variables': self.variables,
             'dbt_projects': self.dbt_projects,
+            'macro_paths': self.macro_paths,
             'record': str(self.record),
             'action': self.action,
         }
@@ -155,7 +160,7 @@ def trust(root: Path) -> Trust:
     from konstruct.engine.config import read_config
 
     config = read_config(root)
-    digest, files, variables, projects = _fingerprint(config)
+    digest, files, variables, projects, above = _fingerprint(config)
     records = _records()
     previous = records.get(str(config.root))
     action = 'unchanged' if isinstance(previous, dict) and previous.get('sha256') == digest else 'recorded'
@@ -165,7 +170,7 @@ def trust(root: Path) -> Trust:
     }
     _write(records)
     state = 'environment' if trusted_by_environment() else 'trusted'
-    return Trust(config.root, state, digest, files, variables, projects, action=action)
+    return Trust(config.root, state, digest, files, variables, projects, above, action=action)
 
 
 def revoke(root: Path) -> Trust:
@@ -220,7 +225,7 @@ def trusting(enabled: bool) -> Iterator[None]:
 
 
 def _check(config: Config) -> Trust:
-    digest, files, variables, projects = _fingerprint(config)
+    digest, files, variables, projects, above = _fingerprint(config)
     if trusted_by_environment():
         state = 'environment'
     else:
@@ -229,10 +234,10 @@ def _check(config: Config) -> Trust:
             state = 'untrusted'
         else:
             state = 'trusted' if record.get('sha256') == digest else 'changed'
-    return Trust(config.root, state, digest, files, variables, projects)
+    return Trust(config.root, state, digest, files, variables, projects, above)
 
 
-def _fingerprint(config: Config) -> tuple[str, list[str], list[str], list[str]]:
+def _fingerprint(config: Config) -> tuple[str, list[str], list[str], list[str], list[dict[str, str]]]:
     """The digest of everything in the project that carries a connection or a path: the
     connection settings of its configuration file, each path setting that leads outside the
     project with where it leads, each dbt project's macro paths above the folder built with where
@@ -242,13 +247,20 @@ def _fingerprint(config: Config) -> tuple[str, list[str], list[str], list[str]]:
     files: list[str] = []
     variables: set[str] = set()
     projects: list[str] = []
-    content = _content(config, config.root, files, variables, projects, set())
+    above: list[dict[str, str]] = []
+    content = _content(config, config.root, files, variables, projects, above, set())
     blob = json.dumps(content, sort_keys=True, default=str).encode('utf-8')
-    return hashlib.sha256(blob).hexdigest(), files, sorted(variables), projects
+    return hashlib.sha256(blob).hexdigest(), files, sorted(variables), projects, above
 
 
 def _content(
-    config: Config, top: Path, files: list[str], variables: set[str], projects: list[str], seen: set[Path]
+    config: Config,
+    top: Path,
+    files: list[str],
+    variables: set[str],
+    projects: list[str],
+    above: list[dict[str, str]],
+    seen: set[Path],
 ) -> dict[str, Any]:
     from konstruct.engine.config import (
         dbt_projects,
@@ -288,12 +300,10 @@ def _content(
         # The macro paths above the folder built, read once trusted, with where each leads.
         if project.above:
             name = _name(project.root / 'dbt_project.yml', top)
-            content[name] = {
-                'macro paths above the project': [
-                    [entry, str((project.root / entry).resolve())] for entry in project.above
-                ]
-            }
+            leads = [(entry, str((project.root / entry).resolve())) for entry in project.above]
+            content[name] = {'macro paths above the project': [list(pair) for pair in leads]}
             files.append(name)
+            above.extend({'project': project.name, 'path': path, 'leads': to} for path, to in leads)
     for path in repository_profiles(config, found):
         name = _name(path, top)
         data_bytes = path.read_bytes()
@@ -304,7 +314,7 @@ def _content(
         if repository.is_dir() and repository not in seen:
             other = read_config(repository)
             content[f'repository {_name(repository, top)}'] = _content(
-                other, top, files, variables, projects, seen
+                other, top, files, variables, projects, above, seen
             )
     return content
 

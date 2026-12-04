@@ -2254,6 +2254,7 @@
  "json status .trust.dbt_projects[]": "str",
  "json status .trust.files": "list",
  "json status .trust.files[]": "str",
+ "json status .trust.macro_paths": "list",
  "json status .trust.record": "str",
  "json status .trust.root": "str",
  "json status .trust.sha256": "str",
