@@ -832,16 +832,21 @@ def test_an_untrusted_diff_or_review_reads_no_macro_linked_out_of_the_project(tm
     assert 'topsecret' not in review.text().lower()
 
 
-def test_a_macro_path_with_a_nul_byte_is_outside_the_project_to_build_diff_and_review(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ('key', 'entry'),
+    [('macro-paths', '../sh\\0ared'), ('macro-paths', 'mac\\0ros'), ('model-paths', 'mo\\0dels')],
+)
+def test_a_path_with_a_nul_byte_is_outside_the_project_to_build_diff_and_review(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str, entry: str
 ) -> None:
-    """A macro path in dbt_project.yml that holds a NUL byte (``../sh\\0ared``) names no folder
-    there can be, so it is not read: the build warns of it as outside the project, as of any path
-    that leaves it, and a diff or review that reads a commit holding it compares the commits."""
+    """A path in dbt_project.yml that holds a NUL byte (``../sh\\0ared``, ``mac\\0ros``) names no
+    folder there can be, so it is not read: the build warns of it as outside the project, as of
+    any path that leaves it, and a diff or review that reads a commit holding it compares the
+    commits."""
     root = tmp_path / 'repo'
     files = {
         '.gitignore': 'target/\nkonstruct-out/\n',
-        'shop/dbt_project.yml': 'name: shop\nmacro-paths: [macros, "../sh\\0ared"]\n',
+        'shop/dbt_project.yml': f'name: shop\n{key}: [{key.removesuffix("-paths")}s, "{entry}"]\n',
         'shop/models/orders.sql': 'select 1 as id from t\n',
     }
     for path, text in files.items():
@@ -853,9 +858,8 @@ def test_a_macro_path_with_a_nul_byte_is_outside_the_project_to_build_diff_and_r
     shop = root / 'shop'
     assert main(['-q', 'build', '-C', str(shop), '--no-dbt', '--no-warehouse']) == 0
     graph = Graph.read(shop / 'konstruct-out' / 'graph.json')
-    assert (
-        'dbt: shop: macro-paths names ../sh\0ared, outside the project, so it is not read' in graph.warnings
-    )
+    written = entry.replace('\\0', '\0')
+    assert f'dbt: shop: {key} names {written}, outside the project, so it is not read' in graph.warnings
     (shop / 'dbt_project.yml').write_text('name: shop\nmacro-paths: [macros]\n')
     (shop / 'models' / 'orders.sql').write_text('select 1 as id, 2 as n from t\n')
     git(root, 'commit', '-qam', 'change')

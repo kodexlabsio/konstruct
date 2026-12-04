@@ -285,9 +285,10 @@ def _leaves(entry: str) -> bool:
     never read, trusted or not: it would have the build walk a folder elsewhere on the machine and
     record every file there. The one exception is a macro path that stays in the folder the build
     reads (:func:`_stays_in`): models, seeds and the rest are keyed by their paths in the project,
-    which one outside it has none of."""
+    which one outside it has none of. A path with a NUL byte names no file in the project, or
+    anywhere, so it is outside it too."""
     path = PurePath(entry)
-    return bool(path.anchor) or PurePath(os.path.normpath(path)).parts[:1] == (os.pardir,)
+    return '\0' in entry or bool(path.anchor) or PurePath(os.path.normpath(path)).parts[:1] == (os.pardir,)
 
 
 def repository_root(start: Path) -> Path:
