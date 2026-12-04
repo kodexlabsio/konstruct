@@ -2089,6 +2089,44 @@ def test_a_window_added_to_a_query_leaves_its_other_conditions_as_they_were(tmp_
     assert found.rows_removed == [] and [r.partition(':')[0] for r in found.rows_added] == ['QUALIFY']
 
 
+FILTERED_JOIN = (
+    "with orders as (select * from {{{{ ref('raw_orders') }}}} where latest = 1),\n"
+    "customers as (select * from {{{{ ref('raw_customers') }}}}),\n"
+    'joined as (select c.region, o.amount, c.id as customer_id from {})\n'
+    'select region, sum(amount) as total, count(customer_id) as n from joined group by region\n'
+)
+
+
+def test_a_right_join_made_full_is_said_as_the_left_join_of_its_sides_the_other_way_round(
+    tmp_path: Path,
+) -> None:
+    """``orders RIGHT JOIN customers`` is ``customers LEFT JOIN orders``: made a FULL JOIN, the
+    review names the relation whose unmatched rows the join kept no row for before, as it does for
+    the LEFT JOIN. The filter of the CTE it joined was a condition on the rows of the RIGHT JOIN's
+    own, so the review said orders' filter was both dropped and added."""
+    full = 'orders o full join customers c on o.customer_id = c.id'
+    found = {}
+    for side, before in (
+        ('right', 'orders o right join customers c on o.customer_id = c.id'),
+        ('left', 'customers c left join orders o on o.customer_id = c.id'),
+    ):
+        files = {
+            'seeds/raw_customers.csv': CUSTOMERS,
+            'seeds/raw_orders.csv': CUSTOMER_ORDERS,
+            'models/fct.sql': FILTERED_JOIN.format(before),
+        }
+        project = _shop(tmp_path / side, files, {'models/fct.sql': FILTERED_JOIN.format(full)})
+        found[side] = {
+            c.name: (c.headline, c.plain, c.rows_removed, c.rows_added)
+            for c in project.review('main').changes
+        }
+    assert found['right'] == found['left']
+    headline, plain, removed, added = found['right']['total by region (fct)']
+    assert headline == 'now keeps only orders whose latest is 1'
+    assert 'LEFT JOIN: main.raw_orders' in removed and 'FULL JOIN: main.raw_customers' in added
+    assert any(p.startswith('now: main.raw_customers is on the side of a full join') for p in plain)
+
+
 # Rewrites that keep the value, and new columns, are not formula changes.
 
 
