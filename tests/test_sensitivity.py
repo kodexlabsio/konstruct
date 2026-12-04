@@ -1031,7 +1031,7 @@ def test_a_mark_the_change_makes_disappear_fails_the_gate(
 
 def test_a_base_that_cannot_be_built_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project = _vanishing(tmp_path, HIDE)
-    monkeypatch.setattr(analysis, 'base_graph', lambda root, ref, cache, vars=None: None)
+    monkeypatch.setattr(analysis, 'base_graph', lambda root, ref, cache, vars=None, head=None: None)
     assert [
         (f.rule, f.message) for f in project.gate(base='main', run_dbt=False, warehouses=False).findings
     ] == [
@@ -1079,7 +1079,7 @@ def test_a_term_the_base_does_not_have_fails_closed(tmp_path: Path, monkeypatch:
     """A term the change leaves alone is on the base: when the graph of the base lacks it, the
     base was not read in full, and the term's unbound column is a finding."""
     project = _vanishing(tmp_path, HIDE)
-    monkeypatch.setattr(analysis, 'base_graph', lambda root, ref, cache, vars=None: Graph())
+    monkeypatch.setattr(analysis, 'base_graph', lambda root, ref, cache, vars=None, head=None: Graph())
     assert [
         (f.rule, f.message) for f in project.gate(base='main', run_dbt=False, warehouses=False).findings
     ] == [

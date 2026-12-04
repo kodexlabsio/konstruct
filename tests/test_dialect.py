@@ -1356,3 +1356,82 @@ def test_the_files_named_as_evidence_are_shown_as_plain_text(
     printed = capsys.readouterr().out
     assert '\x1b' not in printed and '‮' not in printed
     assert json.loads(printed)['dialect']['evidence'] == [name]
+
+
+# What a reading of the project at another commit, or of the base the gate builds, takes from the
+# head's build: the dialect it was given and the adapters the repository's files named.
+
+
+def _monorepo(root: Path) -> Path:
+    """A git repository whose requirements name BigQuery, with a project whose profile names
+    Snowflake and one with no profile, in two commits."""
+    from tests.test_history import commit, git
+
+    transit(root / 'shop_a', QUOTED, name='shop_a')
+    (root / 'shop_a' / 'profiles.yml').write_text(
+        'shop_a:\n  target: dev\n  outputs:\n    dev: {type: snowflake}\n'
+    )
+    transit(root / 'shop_b', QUOTED, name='shop_b')
+    (root / 'requirements.txt').write_text('dbt-bigquery\ndbt-snowflake\n')
+    (root / 'ci').mkdir()
+    (root / 'ci' / 'profiles.yml').write_text('shop_b:\n  outputs:\n    ci: {type: bigquery}\n')
+    (root / '.gitignore').write_text('konstruct-out/\n')
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the shops', 'Ada', '2026-01-05T10:00:00+00:00')
+    (root / 'shop_b' / 'models' / 'checks.sql').write_text(QUOTED + '-- changed\n')
+    commit(root, 'Touch shop_b', 'Ada', '2026-01-06T10:00:00+00:00')
+    return root
+
+
+def test_the_build_records_what_the_repositorys_files_name(tmp_path: Path) -> None:
+    """``meta.dialect_inferred`` holds the adapters the repository's files name, where the build
+    read them, whatever chose the build's own dialect: shop_b, with no profile, is read in the
+    repository's dialect though the build's is shop_a's profile's."""
+    from konstruct.inputs.dialect import Choice, inferred_of
+
+    graph = built(_monorepo(tmp_path / 'repo'))
+    assert meta(graph) == ('snowflake', 'profile', ['shop_a'])
+    assert graph.nodes[node(graph, 'model', 'checks')].attrs.get('dialect') in ('bigquery', None)
+    assert graph.meta['dialect_inferred'] == [
+        {'adapter': 'bigquery', 'file': 'requirements.txt', 'profiles': False},
+        {'adapter': 'snowflake', 'file': 'requirements.txt', 'profiles': False},
+        {'adapter': 'bigquery', 'file': 'ci/profiles.yml', 'profiles': True},
+    ]
+    found = inferred_of(graph.meta)
+    assert found.adapter == 'bigquery'
+    assert found.choice() == Choice('bigquery', 'repository', ('requirements.txt', 'ci/profiles.yml'))
+    # A build that read none of them records none.
+    assert built(tmp_path / 'repo', dialect='duckdb').meta['dialect_inferred'] == []
+
+
+def test_a_comparison_renders_each_project_as_the_build_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a repository whose first project has a profile, the project with none is rendered at
+    each commit for the adapter the build took from the repository's files, as at the head."""
+    adapters, _ = _compared(_monorepo(tmp_path / 'repo'), monkeypatch)
+    assert sorted(adapters) == ['bigquery', 'bigquery', 'snowflake', 'snowflake']
+
+
+def test_the_gates_base_is_read_as_the_head_was(tmp_path: Path) -> None:
+    """The gate builds the base from its files alone, in a folder without the repository's top
+    or its git directory: it reads them in the dialect the head was given and for the adapter the
+    head's build took from the files above the project."""
+    from konstruct.analysis.sensitivity import base_graph
+    from tests.test_history import commit, git
+
+    repo = tmp_path / 'repo'
+    root = unprofiled(repo / 'transform')
+    (repo / 'requirements.txt').write_text('dbt-bigquery\n')
+    (repo / '.gitignore').write_text('konstruct-out/\n')
+    git(repo, 'init', '-q', '-b', 'main')
+    commit(repo, 'Add the project', 'Ada', '2026-01-05T10:00:00+00:00')
+    head = built(root)
+    assert meta(head) == ('bigquery', 'repository', ['requirements.txt'])
+    base = base_graph(root, 'HEAD', head=head.meta)
+    assert base is not None
+    assert meta(base) == ('bigquery', 'repository', ['requirements.txt'])
+    assert read_as_string(base, node(base, 'model', 'checks'))
+    given = base_graph(root, 'HEAD', head=built(root, dialect='duckdb').meta)
+    assert given is not None
+    assert meta(given)[:2] == ('duckdb', 'option')

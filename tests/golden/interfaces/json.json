@@ -957,6 +957,7 @@
  "json graph.json .meta.dialect": "null|str",
  "json graph.json .meta.dialect_evidence": "list",
  "json graph.json .meta.dialect_evidence[]": "str",
+ "json graph.json .meta.dialect_inferred": "list",
  "json graph.json .meta.dialect_source": "str",
  "json graph.json .meta.generated_at": "str",
  "json graph.json .meta.inputs": "object",

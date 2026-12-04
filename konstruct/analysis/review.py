@@ -2609,7 +2609,7 @@ def _unread_files(
     target = settings.dbt_target if settings is not None else None
     given = {**(settings.dbt_vars if settings is not None else {}), **dbt.built_vars(graph)}
     trusted = _trusted(settings)
-    rendering = Rendering(graph.meta, root)
+    rendering = Rendering(graph.meta)
     for project in {id(c[3]): c[3] for c in candidates if c[3] is not None}.values():
         own = [
             (here / c[0]).relative_to(project.root.resolve()).as_posix()

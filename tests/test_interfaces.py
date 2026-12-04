@@ -986,6 +986,8 @@ EMPTY: dict[str, str] = {
     'json define .terms[].lacking': 'the example semantic layer reads only columns its models have; each '
     'is a column name (tests/test_metricflow.py)',
     'json query .definitions[].lacking': 'the same field as define .terms[].lacking',
+    'json graph.json .meta.dialect_inferred': "each project's manifest names its dialect, so no build reads "
+    "the repository's files for one; each is an object (tests/test_dialect.py)",
     'json graph.json .meta.watched_siblings[].exclude': "the projects' konstruct.toml sets no exclude patterns; "
     'each is a string (tests/test_build.py)',
     'json build .next.subjects': 'the command to run next opens graph.html, which is no column, relation or term',

@@ -55,7 +55,7 @@ from konstruct.core import jsonio
 from konstruct.core.graph import Graph
 from konstruct.engine import snapshot
 from konstruct.inputs import dbt
-from konstruct.inputs.dialect import inferred_of
+from konstruct.inputs.dialect import inferred_of, option_dialect
 from konstruct.semantics.world_facts import KINDS, Formulas, World, WorldChange, world_diff, world_of
 
 if TYPE_CHECKING:
@@ -718,13 +718,13 @@ class _Worlds:
         self.vars = dbt.built_vars(graph)
         """The vars every commit's dbt projects are read with: those the graph was built with."""
         meta = graph.meta if graph is not None else {}
-        self.dialect = meta.get('dialect') if meta.get('dialect_source') == 'option' else None
+        self.dialect = option_dialect(meta)
         """The dialect every commit is read in where the graph's build was given one with
         ``--dialect``; a commit's konstruct.toml names its own."""
         self.inferred = inferred_of(meta) if graph is not None else None
-        """The adapter every commit's projects without a profile are rendered and read for: the
-        one the graph's build took from the repository's files, as a commit's tree may not hold
-        the files above the project it was taken from."""
+        """The adapters every commit's projects without a profile are rendered and read for: those
+        the graph's build took from the repository's files, whatever chose the build's own
+        dialect, as a commit's tree may not hold the files above the project it was taken from."""
         from konstruct import __version__
 
         # The version that built a world, too: a release may read the same files into another one.
@@ -743,7 +743,7 @@ class _Worlds:
             # And the vars it is read with, from the command line.
             _digest(self.vars),
             # And the dialect it is read in and the adapter it is rendered for, as given or inferred.
-            _digest([self.dialect, self.inferred.adapter if self.inferred is not None else None]),
+            _digest([self.dialect, self.inferred.records() if self.inferred is not None else None]),
         ]
         self.directory = snapshot.user_cache('timeline') if cache else None
         if self.directory is not None and not snapshot.private_directory(self.directory):

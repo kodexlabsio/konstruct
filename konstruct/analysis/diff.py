@@ -1000,7 +1000,7 @@ class Context:
         found = _configured(root)
         self.target = found.dbt_target if found is not None else None
         self.vars = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
-        self.rendering = Rendering(graph.meta, root)
+        self.rendering = Rendering(graph.meta)
         """The adapter each project without a compiled manifest is rendered for, as the build did."""
         self.dbt: list[tuple[dbt.DbtProject, dict[str, Any] | None]] = []
         """Each dbt project, with dbt's manifest of it, or None where its models are read from its
