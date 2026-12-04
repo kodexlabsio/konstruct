@@ -1653,8 +1653,15 @@ def _row_changes(graph: Graph, changed: Diff, dialect: str | None) -> list[dict[
             if c not in joins
         ]
         renumbered = _renumbered(relation.conditions_removed, kept)
-        old = _condition_keys(relation.conditions_removed, renumbered)
-        new = _condition_keys(kept, renumbered)
+        # Where a condition stands against a window or a limit is compared when the model has
+        # one at both sides: its conditions at the head, and at the base those less what the
+        # change adds, with what it removes.
+        node = graph.nodes.get(str(relation.node_id)) if relation.node_id else None
+        now = [str(c) for c in node.attrs.get('conditions') or []] if node is not None else list(kept)
+        was = [c for c in now if c not in relation.conditions_added] + list(relation.conditions_removed)
+        positioned = _positioned(was) and _positioned(now)
+        old = _condition_keys(relation.conditions_removed, renumbered, positioned)
+        new = _condition_keys(kept, renumbered, positioned)
         removed, added = _renamed(
             [r for r in old if r not in new], [a for a in new if a not in old], graph, changed
         )
@@ -1939,8 +1946,9 @@ def _meaning(
     formulas = [str(f) for f in (was.get('formula'), now.get('formula')) if f]
     plain = Plain(dialect, [t for f in formulas for t in Plain.tables(_plain(f), dialect)])
     renumbered = _renumbered(was.get('rows'), now.get('rows'))
-    old_rows = _condition_keys(was.get('rows'), renumbered)
-    new_rows = _condition_keys(now.get('rows'), renumbered)
+    positioned = _positioned_at_both(was, now)
+    old_rows = _condition_keys(was.get('rows'), renumbered, positioned)
+    new_rows = _condition_keys(now.get('rows'), renumbered, positioned)
     removed, added = [r for r in old_rows if r not in new_rows], [r for r in new_rows if r not in old_rows]
     if changed is not None:
         # A model the change renames, read word for word under its new name, joins the same rows.
@@ -2050,7 +2058,11 @@ def _kept(fact: str, was: dict[str, Any], now: dict[str, Any], dialect: str | No
         return set(was.get('columns') or []) <= set(now.get('columns') or [])
     if fact == 'rows':
         renumbered = _renumbered(was.get('rows'), now.get('rows'))
-        old, new = _condition_keys(was.get('rows'), renumbered), _condition_keys(now.get('rows'), renumbered)
+        positioned = _positioned_at_both(was, now)
+        old, new = (
+            _condition_keys(was.get('rows'), renumbered, positioned),
+            _condition_keys(now.get('rows'), renumbered, positioned),
+        )
         removed, added = _alike([r for r in old if r not in new], [r for r in new if r not in old], dialect)
         return not removed and not added
     if fact != 'formula' or not was.get('formula') or not now.get('formula'):
@@ -2306,18 +2318,23 @@ def _renumbered(was: Any, now: Any) -> frozenset[str]:
     )
 
 
-def _condition_key(condition: str, renumbered: Collection[str] = frozenset()) -> str:
+def _condition_key(
+    condition: str, renumbered: Collection[str] = frozenset(), positioned: bool = False
+) -> str:
     """A condition on a number's rows as the review compares it: without comments; with its clause
     alone, not where it stands against a window (``DISTINCT BEFORE WINDOW`` is ``DISTINCT``), as
-    adding a window to a query keeps the rows its other clauses keep; with each relation of
+    adding a window to a query keeps the rows its other clauses keep, unless ``positioned``: with a
+    window or a limit deciding the number at both sides (:func:`_positioned`), a filter moved from
+    before it to after it keeps other rows; with each relation of
     ``renumbered`` (:func:`_renumbered`) by its name, not by which reading of it a query makes
     (``"orders#1/2"`` is ``orders``); and with the columns a join sets equal in one order. Empty for
     what is not a condition on rows: how dbt materialises the model."""
     label, colon, body = _uncommented(condition).partition(': ')
-    label = label.partition(' BEFORE ')[0]
+    if not positioned:
+        label = label.partition(' BEFORE ')[0]
     if not colon:
         return label
-    if label in _CONFIG:
+    if label.partition(' BEFORE ')[0] in _CONFIG:
         return ''
     body = _NUMBERED.sub(lambda m: m[2] if m[2] in renumbered else m[0], body)
     if label.endswith('JOIN ON') and '(' not in body and ' BETWEEN ' not in body:
@@ -2904,9 +2921,31 @@ def _unique_on(graph: Graph, relation: str, pairs: list[list[str]], unique: set[
     return bool(pairs) and all(any(theirs(side) & unique for side in pair) for pair in pairs)
 
 
-def _condition_keys(rows: Any, renumbered: Collection[str] = frozenset()) -> list[str]:
+def _positioned(rows: Any, formula: Any = None) -> bool:
+    """Whether a window or a limit decides the rows or value of a number: then where a condition
+    stands against it (``WHERE BEFORE WINDOW`` or after) decides which rows it keeps."""
+    texts = [str(r) for r in rows or []] + ([str(formula)] if formula else [])
+    return any(
+        'OVER (' in t.upper()
+        or t.partition(': ')[0].partition(' BEFORE ')[0]
+        in ('QUALIFY', 'LIMIT', 'OFFSET', 'SAMPLE', 'DISTINCT ON')
+        for t in texts
+    )
+
+
+def _positioned_at_both(was: dict[str, Any], now: dict[str, Any]) -> bool:
+    """Whether a window or a limit decides a number at the base and at the head, given its facts at
+    each (:func:`_positioned`)."""
+    return _positioned(was.get('rows'), was.get('formula')) and _positioned(
+        now.get('rows'), now.get('formula')
+    )
+
+
+def _condition_keys(
+    rows: Any, renumbered: Collection[str] = frozenset(), positioned: bool = False
+) -> list[str]:
     """The conditions of ``rows`` as :func:`_condition_key` gives them, each once, in order."""
-    return [k for k in dict.fromkeys(_condition_key(str(r), renumbered) for r in rows or []) if k]
+    return [k for k in dict.fromkeys(_condition_key(str(r), renumbered, positioned) for r in rows or []) if k]
 
 
 def _uncommented(sql: str) -> str:
