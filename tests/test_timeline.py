@@ -1025,6 +1025,27 @@ def test_a_changed_model_does_not_depend_on_a_source_its_commit_no_longer_declar
     assert at['nodes']['model.shop.x']['depends_on']['nodes'] == ['source.shop.ecom.b']
 
 
+def test_a_model_reads_the_projects_own_source_before_a_packages_of_the_same_name(tmp_path: Path) -> None:
+    """dbt resolves ``source()`` in the project first: an installed package's source of the same
+    name and table is not the one a model of the project reads, wherever the manifest lists it."""
+    project = _project(
+        tmp_path,
+        **{
+            'models/sources.yml': ECOM.format(tables='      - name: a\n'),
+            'models/x.sql': "select id, 1 as one from {{ source('ecom', 'a') }}\n",
+        },
+    )
+    today = _reading_a()
+    package = {
+        **today['sources']['source.shop.ecom.a'],
+        'unique_id': 'source.other.ecom.a',
+        'package_name': 'other',
+    }
+    today['sources'] = {'source.other.ecom.a': package, **today['sources']}
+    x = manifest_at(today, None, project).manifest['nodes']['model.shop.x']
+    assert x['depends_on']['nodes'] == ['source.shop.ecom.a']
+
+
 def test_only_models_rendered_without_their_package_macros_are_named(tmp_path: Path) -> None:
     """The macros of installed packages are not in git: a model dbt's compiled SQL is kept for has
     them, and one rendered again at a commit does not."""

@@ -479,8 +479,14 @@ class _Resolver:
         for package, name in self.relations:
             self.packages.setdefault(name, package)
         self.sources: dict[tuple[str, str], str] = {}
-        for source_id, item in sources.items():
+        """The sources by source name and table: the project's own, where dbt looks first, else the
+        first package's."""
+        packaged = {k: s for k, s in sources.items() if s.get('package_name', own) != own}
+        for source_id, item in packaged.items():
             self.sources.setdefault((str(item.get('source_name')), str(item.get('name'))), source_id)
+        for source_id, item in sources.items():
+            if source_id not in packaged:
+                self.sources[(str(item.get('source_name')), str(item.get('name')))] = source_id
 
     def ref(self, package: str | None, name: str) -> str | None:
         """The node ``ref()`` names: in ``package`` (the project, when none is given), else in the
