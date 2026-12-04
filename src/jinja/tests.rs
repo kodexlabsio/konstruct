@@ -841,6 +841,56 @@ fn dateadd_is_written_as_the_adapter_writes_it() {
 }
 
 #[test]
+fn datediff_is_written_as_the_adapter_writes_it() {
+    let sql = "{{ dbt.datediff('a', 'b', 'day') }}";
+    for (adapter, expected) in [
+        ("postgres", "((b)::date - (a)::date)"),
+        ("redshift", "datediff(day, a, b)"),
+        ("snowflake", "datediff(day, a, b)"),
+        (
+            "bigquery",
+            "datetime_diff(cast(b as datetime), cast(a as datetime), day)",
+        ),
+        (
+            "trino",
+            "((to_milliseconds((CAST(CAST(b AS TIMESTAMP) AS DATE) - CAST(CAST(a AS TIMESTAMP) AS DATE)))) / 86400000)",
+        ),
+        (
+            "athena",
+            "((to_milliseconds((CAST(CAST(b AS TIMESTAMP) AS DATE) - CAST(CAST(a AS TIMESTAMP) AS DATE)))) / 86400000)",
+        ),
+        ("teradata", "cast((b - a) as interval day)"),
+        ("databricks", "date_diff('day', a, b)"),
+        ("spark", "date_diff('day', a, b)"),
+        ("duckdb", "date_diff('day', a, b)"),
+        ("default", "date_diff('day', a, b)"),
+    ] {
+        assert_eq!(rendered_for(adapter, sql), expected, "{adapter}");
+    }
+    assert_eq!(
+        rendered_for("postgres", "{{ dbt.datediff('a', 'b', 'month') }}"),
+        "((date_part('year', (b)::date) - date_part('year', (a)::date)) * 12 + date_part('month', (b)::date) - date_part('month', (a)::date))"
+    );
+    assert_eq!(
+        rendered_for("trino", "{{ dbt.datediff('a', 'b', 'quarter') }}"),
+        "((year(CAST(b AS TIMESTAMP)) - year(CAST(a AS TIMESTAMP))) * 4) + quarter(CAST(b AS TIMESTAMP)) - quarter(CAST(a AS TIMESTAMP))"
+    );
+    assert_eq!(
+        rendered_for(
+            "teradata",
+            "{{ dbt.datediff(\"'2026-01-01'\", 'b', 'month') }}"
+        ),
+        "cast((b - cast('2026-01-01' as date)) as interval month)"
+    );
+    // dbt-postgres refuses a part it does not take; dbt-trino writes nothing for one.
+    assert!(rendered_for("postgres", "{{ dbt.datediff('a', 'b', 'fortnight') }}").starts_with('!'));
+    assert_eq!(
+        rendered_for("trino", "{{ dbt.datediff('a', 'b', 'fortnight') }}"),
+        ""
+    );
+}
+
+#[test]
 fn the_type_macros_give_the_adapters_type_names_with_or_without_the_dbt_prefix() {
     let sql = "{{ type_string() }}|{{ dbt.type_string() }}|{{ type_int() }}|{{ type_bigint() }}|{{ type_float() }}|{{ type_numeric() }}|{{ type_timestamp() }}|{{ type_boolean() }}";
     for (adapter, expected) in [
