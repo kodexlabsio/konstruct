@@ -114,6 +114,69 @@ def test_every_command_in_the_texts_is_real(name: str) -> None:
             raise AssertionError(f'{name}: `{command}` is not a valid command') from error
 
 
+def _subcommand(words: list[str]) -> argparse.ArgumentParser | None:
+    """The parser of the deepest subcommand ``words`` name (``contract check``), or None."""
+    current, found = parser(), None
+    for word in words:
+        action = next((a for a in current._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if action is None or word not in action.choices:
+            break
+        current = found = action.choices[word]
+    return found
+
+
+def _units(text: str) -> list[tuple[str, ...]]:
+    """Each sentence of ``text`` with the places to look for the commands it is about, nearest
+    first: the sentence, its paragraph (or list item), its section up to it, and its section."""
+    units: list[tuple[str, ...]] = []
+    for section in re.split(r'\n(?=#+ )', text):
+        before = ''
+        for paragraph in re.split(r'\n\s*\n|\n(?=\s*(?:-|\d+\.) )', section):
+            for sentence in re.split(r'(?<=[.;:])\s+(?=[A-Z`])', paragraph):
+                before += sentence + '\n'
+                units.append((sentence, paragraph, before, section))
+    return units
+
+
+def _named(text: str) -> list[argparse.ArgumentParser]:
+    named = (_subcommand(argv(command)) for command in commands(text))
+    return [p for p in named if p is not None]
+
+
+def _accepts(command: argparse.ArgumentParser, option: str) -> bool:
+    flag, _, value = option.partition(' ')
+    action = command._option_string_actions.get(flag)
+    if action is None:
+        return False
+    return not (value and action.choices and value.split()[0] not in action.choices)
+
+
+@pytest.mark.parametrize('name', sorted(all_texts()))
+def test_every_option_in_the_texts_is_one_its_commands_take(name: str) -> None:
+    # An option named on its own in prose ("add `--refresh` ...") is advice for the commands named
+    # nearest it: in its sentence, or else its paragraph or its section. Agents follow it on each
+    # of them, so each must take it; agents ran `konstruct gate --refresh`, which gate refuses.
+    text = all_texts()[name]
+    wrong = []
+    for places in _units(text):
+        for option in re.findall(r'`(--[a-z][a-z-]*(?: [a-z]+)?)[^`]*`', places[0]):
+            scope = next((c for c in map(_named, places) if c), [])
+            wrong += [f'{c.prog} {option}' for c in scope if not _accepts(c, option)]
+    assert not wrong, f'{name}: {sorted(set(wrong))}'
+
+
+def test_the_instructions_start_a_fix_in_one_call_and_gate_once_per_edit() -> None:
+    # Agents fixing a broken model spent turns finding where to start, then ran the gate again and
+    # again with nothing changed, each time failing on conflicts the project had before them.
+    for text in (toolkit.instructions(), toolkit.command('gate'), toolkit.skill('safe-change')):
+        assert 'konstruct gate --only-new' in text
+        assert re.search(
+            r'not\s+again\s+without\s+one|no\s+file\s+changed\s+it\s+gives\s+the\s+same\s+answer', text
+        )
+    first = toolkit.instructions().split('\n- ')[1]
+    assert first.startswith('To fix or write a model, start with `konstruct describe <model>`')
+
+
 def test_gate_rules_in_the_texts_are_the_gates_own() -> None:
     for name in ('safe-change', 'review-change'):
         text = toolkit.skill(name)

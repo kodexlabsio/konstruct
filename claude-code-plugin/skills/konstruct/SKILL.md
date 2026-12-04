@@ -30,10 +30,11 @@ For a whole task, follow the focused skill:
 
 ## Steps
 
-1. Query commands build the graph if `konstruct-out/` does not exist, and warn when inputs changed
-   since the last build. Add `--refresh` to bring it up to date first; it reuses earlier work.
-   `konstruct status` shows what Konstruct found and whether the graph is current.
+1. Query commands, such as `konstruct impact`, build the graph if `konstruct-out/` does not exist,
+   and warn when inputs changed since the last build. Add `--refresh` to one to bring the graph up
+   to date first; it reuses earlier work.
 2. Answer with the narrowest command. Names are `table`, `schema.table` or `table.column`.
+   - `konstruct status`: what Konstruct found, and whether the graph is current.
    - `konstruct impact <table.column>` (or a table): everything downstream.
    - `konstruct trace <table.column>`: everything upstream; where a value comes from.
    - `konstruct describe <name>`: columns, types, descriptions, tests and neighbours of one node.
