@@ -915,6 +915,28 @@ def unprofiled(root: Path) -> Path:
             '.github/workflows/ci.yml',
             'jobs:\n  t:\n    steps:\n      - run: pip install "dbt-bigquery==1.9"\n',
         ),
+        (
+            '.github/workflows/ci.yaml',
+            'jobs:\n  t:\n    steps:\n      - run: |\n          python -m pip install --upgrade \\\n'
+            '            dbt-core "dbt-bigquery>=1.8"  # the warehouse\n',
+        ),
+        (
+            '.github/workflows/uv.yml',
+            'jobs:\n  t:\n    steps:\n      - run: uv pip install dbt-bigquery && dbt build\n',
+        ),
+        (
+            'pyproject.toml',
+            '[project]\nname = "x"\n[project.optional-dependencies]\nwarehouse = ["dbt-bigquery"]\n',
+        ),
+        (
+            'pyproject.toml',
+            '[dependency-groups]\ndev = ["ruff", {include-group = "x"}, "dbt_BigQuery>=1.8"]\n',
+        ),
+        ('pyproject.toml', '[tool.poetry.dependencies]\npython = "^3.12"\ndbt-bigquery = "^1.9"\n'),
+        ('pyproject.toml', '[tool.poetry.group.dbt.dependencies]\ndbt-bigquery = {version = "^1.9"}\n'),
+        ('setup.cfg', '[options.extras_require]\nwarehouse =\n    dbt-bigquery; python_version>"3.9"\n'),
+        ('Pipfile', '[dev-packages]\ndbt-bigquery = "*"\n'),
+        ('environment.yml', 'dependencies:\n  - conda-forge::dbt-bigquery=1.9\n'),
     ],
 )
 def test_the_repositorys_files_name_its_adapter(tmp_path: Path, path: str, text: str) -> None:
@@ -1206,3 +1228,104 @@ def test_a_parent_projects_own_profile_is_not_read_for_a_nested_project(tmp_path
     # A profiles file in a folder above that holds no project still counts.
     (repo / 'dbt_project.yml').unlink()
     assert meta(built(root)) == ('snowflake', 'repository', ['profiles.yml'])
+
+
+# What the repository's files say is read as its tools read them, not as text: a comment, a
+# description or a script names no adapter.
+
+
+@pytest.mark.parametrize(
+    ('path', 'text'),
+    [
+        ('requirements.txt', '# we used dbt-snowflake before\ndbt-core\n'),
+        ('requirements.txt', 'dbt-core  # not dbt-snowflake, which we left\n'),
+        ('docs/requirements.txt', 'sphinx\n# example: pip install dbt-snowflake\ndbt-snowflake\n'),
+        (
+            'pyproject.toml',
+            '[project]\nname = "x"\ndescription = "works with dbt-snowflake"\ndependencies = ["dbt-core"]\n'
+            '# dbt-snowflake\n[tool.ruff]\nsrc = ["dbt-snowflake"]\n',
+        ),
+        ('pyproject.toml', '[tool.other]\ndependencies = ["dbt-snowflake"]\n'),
+        (
+            'setup.cfg',
+            '[metadata]\ndescription = dbt-snowflake helpers\n[options]\ninstall_requires =\n'
+            '    dbt-core\n    # dbt-snowflake\n',
+        ),
+        (
+            'Pipfile',
+            '[packages]\ndbt-core = "*"\n# dbt-snowflake = "*"\n[scripts]\nup = "pip install dbt-snowflake"\n',
+        ),
+        ('environment.yml', 'name: dbt-snowflake\ndependencies:\n  - pip\n  # - dbt-snowflake\n'),
+        (
+            '.github/workflows/ci.yml',
+            'name: dbt-snowflake checks\njobs:\n  t:\n    container: acme/ci-dbt-snowflake:6\n    steps:\n'
+            '      - run: |\n          # pip install dbt-snowflake\n          echo dbt-snowflake\n'
+            '          dbt-snowflake-runner --install\n',
+        ),
+    ],
+)
+def test_a_comment_or_a_description_names_no_adapter(tmp_path: Path, path: str, text: str) -> None:
+    """Only a requirement names an adapter: a dependency entry of a Python project's files, a
+    package a workflow's step installs. A ``docs`` folder's requirements are those its
+    documentation is built with."""
+    root = unprofiled(tmp_path / 'repo')
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text)
+    assert meta(built(root)) == (None, 'default', [])
+
+
+def test_the_requirements_name_the_adapter_and_a_profile_only_breaks_a_tie(tmp_path: Path) -> None:
+    """The requirements name the adapter the project is installed with; a profiles file, such as
+    the Postgres target a CI test runs on, only chooses among adapters of different dialects the
+    requirements name, and with no requirements one profiles adapter is chosen."""
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'ci').mkdir()
+    (root / 'ci' / 'profiles.yml').write_text('transit:\n  outputs:\n    test: {type: postgres}\n')
+    assert meta(built(root)) == ('postgres', 'repository', ['ci/profiles.yml'])
+    (root / 'requirements.txt').write_text('dbt-snowflake==1.9\n')
+    assert meta(built(root)) == ('snowflake', 'repository', ['requirements.txt'])
+    (root / 'requirements-ci.txt').write_text('dbt-postgres\n')
+    assert meta(built(root)) == ('postgres', 'repository', ['requirements-ci.txt', 'ci/profiles.yml'])
+    (root / 'requirements-ci.txt').unlink()
+    (root / 'sample_profiles.yml').write_text('transit:\n  outputs:\n    dev: {type: duckdb}\n')
+    (root / 'requirements.txt').unlink()
+    assert meta(built(root)) == (None, 'default', ['duckdb', 'postgres'])
+
+
+@pytest.mark.parametrize(
+    ('text', 'dialect', 'adapter'),
+    [
+        # A lock file lists each adapter's dependencies too.
+        ('dbt-databricks==1.9.0\ndbt-spark==1.9.0\n', 'databricks', 'databricks'),
+        ('dbt-postgres==1.9.0\ndbt-redshift==1.9.0\n', 'redshift', 'redshift'),
+        ('dbt-fabric==1.9\ndbt-sqlserver==1.9\ndbt-synapse==1.9\n', 'tsql', 'synapse'),
+        # Adapters of one dialect are one dialect.
+        ('dbt-fabric\ndbt-sqlserver\n', 'tsql', 'sqlserver'),
+        ('dbt-postgres\ndbt-snowflake\n', None, None),
+    ],
+)
+def test_adapters_are_told_apart_by_dialect(
+    tmp_path: Path, text: str, dialect: str | None, adapter: str | None
+) -> None:
+    from konstruct.inputs.dialect import infer
+
+    root = unprofiled(tmp_path / 'repo')
+    (root / 'requirements.txt').write_text(text)
+    found = infer(root)
+    choice = found.choice()
+    assert choice is not None
+    assert (choice.dialect, found.adapter) == (dialect, adapter)
+    assert choice.source == ('repository' if dialect else 'default')
+
+
+def test_the_adapters_are_those_konstruct_reads_a_dialect_of() -> None:
+    """Every adapter type Konstruct maps to a dialect, and every dialect sqlglot reads that a dbt
+    adapter of that name has, but no dialect that is no dbt adapter (``dbt-prql`` is a plugin)."""
+    from konstruct.inputs.dialect import adapter_of, adapters
+
+    found = adapters()
+    assert set(DIALECTS) - {'postgresql'} <= found
+    assert {'materialize', 'starrocks', 'exasol'} <= found
+    assert not {'prql', 'tableau', 'dune', 'dax', 'tsql', 'spark2', 'postgresql'} & found
+    assert all(dialect_for(name) for name in found)
+    assert all(adapter_of(dialect_for(name)) in found for name in found)
