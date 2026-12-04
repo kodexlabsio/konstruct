@@ -1623,21 +1623,98 @@ def test_a_config_inside_another_is_part_of_it(tmp_path: Path, jinja: str, expec
     assert _whether_dbt_enables(tmp_path, jinja) == expected
 
 
-def test_a_snapshot_block_is_read_as_jinja_reads_it() -> None:
-    """A snapshot block is found among the file's tags: not in a string, a comment or a raw block,
-    and with either whitespace marker on its tags; its body is the text between them as written."""
+_SNAPSHOT_BODY = 'select 1 as id'
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        pytest.param('{% snapshot s %}select 1 as id{% endsnapshot %}', [('s', _SNAPSHOT_BODY)], id='plain'),
+        # dbt's block extractor finds a tag that opens with {% or {%-, not {%+: dbt finds no
+        # snapshot in the first, and fails on the second, which never closes (Konstruct found s
+        # in both).
+        pytest.param(
+            '{%+ snapshot s %}select 1 as id{% endsnapshot %}', [], id='plus open (dbt: none, was s)'
+        ),
+        pytest.param(
+            '{% snapshot s %}select 1 as id{%+ endsnapshot %}', [], id='plus close (dbt fails, was s)'
+        ),
+        # Nor a raw block opened with {%+: dbt finds the snapshot inside it (Konstruct found none).
+        pytest.param(
+            '{%+ raw %}{% snapshot r %}select 1 as id{% endsnapshot %}{%+ endraw %}',
+            [('r', _SNAPSHOT_BODY)],
+            id='plus raw (dbt: r, was none)',
+        ),
+        # The name is the first after snapshot, and endsnapshot may be followed by one (dbt finds
+        # a and s; Konstruct found neither).
+        pytest.param(
+            '{% snapshot a() %}select 1 as id{% endsnapshot %}',
+            [('a', _SNAPSHOT_BODY)],
+            id='call (dbt: a, was none)',
+        ),
+        pytest.param(
+            '{% snapshot s %}select 1 as id{% endsnapshot x %}',
+            [('s', _SNAPSHOT_BODY)],
+            id='end named (dbt: s, was none)',
+        ),
+        # A - marker trims the whitespace beside it from the body, as dbt keeps it.
+        pytest.param(
+            '{%- snapshot s -%}\n select 1 as id {# c #}\n {%- endsnapshot -%}',
+            [('s', 'select 1 as id {# c #}')],
+            id='minus (dbt: s)',
+        ),
+        # dbt fails on each of these; the blocks closed before are kept.
+        pytest.param('{% snapshot %}select 1 as id{% endsnapshot %}', [], id='nameless (dbt fails)'),
+        pytest.param(
+            '{% snapshot outer %}{% snapshot inner %}select 1 as id{% endsnapshot %}',
+            [],
+            id='nested (dbt fails, was outer)',
+        ),
+        pytest.param(
+            '{% if true %}{% snapshot s %}select 1 as id{% endsnapshot %}{% endif %}',
+            [],
+            id='in if (dbt fails, was s)',
+        ),
+        pytest.param(
+            '{% snapshot a %}select 1 as id{% endsnapshot %}{% snapshot b %}select 1 as id',
+            [('a', _SNAPSHOT_BODY)],
+            id='unclosed (dbt fails)',
+        ),
+        # Not in a string, a comment or a raw block (dbt finds s alone in each).
+        pytest.param(
+            "{{ '{% snapshot q %}x{% endsnapshot %}' }}{% snapshot s %}select 1 as id{% endsnapshot %}",
+            [('s', _SNAPSHOT_BODY)],
+            id='quoted (dbt: s)',
+        ),
+        pytest.param(
+            '{# {% snapshot c %}{% endsnapshot %} #}{% snapshot s %}select 1 as id{% endsnapshot %}',
+            [('s', _SNAPSHOT_BODY)],
+            id='commented (dbt: s)',
+        ),
+        pytest.param(
+            '{% raw %}{% snapshot r %}{% endsnapshot %}{% endraw %}{% snapshot s %}select 1 as id{% endsnapshot %}',
+            [('s', _SNAPSHOT_BODY)],
+            id='raw (dbt: s)',
+        ),
+        pytest.param(
+            "{{ {'a': {'b': 1}} }}{% snapshot s %}select 1 as id{% endsnapshot %}",
+            [('s', _SNAPSHOT_BODY)],
+            id='brackets in an expression (dbt: s)',
+        ),
+        pytest.param(
+            '{% snapshot a %}select 1 as id{% endsnapshot %}{% snapshot b %}select 1 as id{% endsnapshot %}',
+            [('a', _SNAPSHOT_BODY), ('b', _SNAPSHOT_BODY)],
+            id='two (dbt: a, b)',
+        ),
+    ],
+)
+def test_a_snapshot_block_is_found_as_dbt_finds_it(text: str, expected: list[tuple[str, str]]) -> None:
+    """A snapshot block is found by the rules of dbt's own block extractor, which differ from
+    Jinja's lexer: not in a string, a comment or a raw block, and only in a tag that opens with
+    ``{%`` or ``{%-``; its body is the text between its tags as dbt keeps it."""
     from konstruct.inputs.dbt_commit import _snapshots
 
-    text = (
-        "{{ '{% snapshot quoted %}x{% endsnapshot %}' }}{# {% snapshot commented %}{% endsnapshot %} #}"
-        '{% raw %}{% snapshot raw %}{% endsnapshot %}{% endraw %}'
-        '{%+ snapshot plus +%} select 1 {# c #} {%- endsnapshot -%}'
-        '{% snapshot outer %}{% snapshot inner %}select 2{% endsnapshot %}'
-    )
-    assert _snapshots(text) == [
-        ('plus', ' select 1 {# c #} '),
-        ('outer', '{% snapshot inner %}select 2'),
-    ]
+    assert _snapshots(text) == expected
 
 
 @pytest.mark.parametrize(
