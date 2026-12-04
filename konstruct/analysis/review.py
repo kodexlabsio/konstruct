@@ -885,8 +885,6 @@ class Review:
     that it no longer proposes at the head though its column is still there (a measure the change
     adds over it now holds it), one computed from a model that could not be read at one side, and
     the rows of one said for its formula alone past such a model. No all clear while any is."""
-    unread_unchecked: int = field(default=0, repr=False)
-    """How many of :attr:`unchecked`, the last, are of a model that could not be read at one side."""
     rows: list[dict[str, Any]] = field(default_factory=list)
     """The models whose row logic (a join or filter condition) the change alters, where no number
     the review lists shows it, and whose rows reach columns: ``relation``, ``path``, ``added`` and
@@ -902,6 +900,10 @@ class Review:
     """The commit ``head`` names, or None for the working tree."""
     diff: Diff | None = field(default=None, repr=False, compare=False)
     """The column-level comparison, as ``konstruct diff`` gives it."""
+    past_unread: list[tuple[str, str, bool]] = field(default_factory=list, repr=False)
+    """The last of :attr:`unchecked`, those of a model that could not be read at one side, each as
+    the number's name, the models it is computed from with the side each could not be read at, and
+    whether its rows alone were not checked (its formula was)."""
 
     @property
     def quiet(self) -> bool:
@@ -1047,7 +1049,7 @@ class Review:
         """What :attr:`unchecked` holds, as the first line (with ``title``) or the summary says it,
         after the numbers ``listed``: the proposals no longer made, then the numbers computed past
         a model that could not be read."""
-        proposals = len(self.unchecked) - self.unread_unchecked
+        proposals = len(self.unchecked) - len(self.past_unread)
         found = []
         if proposals:
             plural = 's' if proposals != 1 else ''
@@ -1059,13 +1061,40 @@ class Review:
                 )
             else:
                 found.append(f'{proposals} number{plural} Konstruct proposed could not be compared')
-        if self.unread_unchecked:
-            many = self.unread_unchecked != 1
+        whole = sum(1 for _, _, rows in self.past_unread if not rows)
+        if whole:
             found.append(
-                f'{self.unread_unchecked} number{"s" if many else ""} computed past a model that could not '
-                f'be read {"were" if many else "was"} not fully checked'
+                f'{whole} number{"s" if whole != 1 else ""} computed past a model that could not be read '
+                f'{"were" if whole != 1 else "was"} not checked'
             )
+        rows = len(self.past_unread) - whole
+        if rows:
+            found.append(f'the rows of {rows} number{"s" if rows != 1 else ""} were not checked')
         return found
+
+    def _past_unread(self) -> list[str]:
+        """The numbers computed past a model that could not be read at one side, as the comment
+        lists them: by the models and the side, and by whether their rows alone were not checked,
+        each named up to :data:`LISTED`."""
+        groups: dict[tuple[str, bool], list[str]] = {}
+        for name, sides, rows in self.past_unread:
+            groups.setdefault((sides, rows), []).append(name)
+        lines = []
+        for (sides, rows), names in groups.items():
+            count = len(names)
+            listed = ', '.join(prose(n) for n in names[:LISTED])
+            if count > LISTED:
+                listed += f' and {count - LISTED} more'
+            numbers = f'{count} number{"s" if count != 1 else ""}'
+            said = (
+                f'the rows of {numbers} come through {prose(sides)}, which could not be read, so they '
+                'were not checked'
+                if rows
+                else f'{numbers} computed from {prose(sides)}, which could not be read, '
+                f'{"were" if count != 1 else "was"} not checked'
+            )
+            lines.append(f'- **Not checked:** {said}: {listed}.')
+        return lines
 
     def _rows(self) -> str:
         """The models whose row logic changed, as the first line says it: what changed, where it
@@ -1127,7 +1156,8 @@ class Review:
                 f'- **Not checked:** Konstruct could not read {what} '
                 f'({prose(item["reason"])}), so {"the numbers it computes were" if item.get("new") else "its numbers were"} not checked.'
             )
-        for text in self.unchecked:
+        proposed = self.unchecked[: len(self.unchecked) - len(self.past_unread)]
+        for text in proposed:
             lines.append(f'- **Not checked:** {prose(text)}.')
         for row in self.rows:
             said = [p for p in _filter_changes(row['removed'], row['added']) if p is not None]
@@ -1141,7 +1171,7 @@ class Review:
                 f'- **Rows:** in {code(row["relation"])} ({code(row["path"])}), {what}; it reaches '
                 f'{count} column{"s" if count != 1 else ""}, and no number listed here shows it.'
             )
-        if self.unreadable or self.unchecked or self.rows:
+        if self.unreadable or proposed or self.rows:
             lines.append('')
         for item in self.breaking:
             readers = ', '.join(code(b) for b in item['breaks'])
@@ -1166,6 +1196,10 @@ class Review:
             ]
             lines += [f'- {self._short(c)}' for c in unmoved]
             lines += ['', '</details>', '']
+        # After the declared numbers, so that many numbers computed past a model that could not be
+        # read leave them in a comment cut to its length.
+        if self.past_unread:
+            lines += [*self._past_unread(), '']
         possible = [c for c in self.changes if not c.declared and all(c is not u for u in unmoved)]
         if possible:
             lines += self._possible(possible, bool(declared), max(LISTED - len(shown), 0))
@@ -1576,7 +1610,7 @@ def review(
     )
     set_aside: set[str] = set()
     partial: list[MeaningChange] = []
-    proposals = 0
+    past_unread: list[tuple[str, str, str, bool]] = []
     for item in world:
         if item.kind == 'metric' and item.status == 'removed' and (item.before or {}).get('proposed'):
             # A number Konstruct no longer proposes whose column is still there was not compared.
@@ -1586,7 +1620,6 @@ def review(
                     f'{item.name} is no longer proposed as a number at the head, though {kept[0]} '
                     'is still there, so it was not checked'
                 )
-                proposals += 1
         meaning = _meaning(
             graph, item, altered, dialect if isinstance(dialect, str) else None, changed, renames, head_side
         )
@@ -1613,13 +1646,18 @@ def review(
                 else None
             )
             if formula is None:
-                result.unchecked.append(_set_aside(meaning.name, sides))
+                past_unread.append((_set_aside(meaning.name, sides), meaning.name, sides, False))
                 continue
             meaning = formula
             partial.append(meaning)
-            result.unchecked.append(
-                f'the rows of {meaning.name} come through {sides}, which could not be read, so they were '
-                'not checked'
+            past_unread.append(
+                (
+                    f'the rows of {meaning.name} come through {sides}, which could not be read, so they '
+                    'were not checked',
+                    meaning.name,
+                    sides,
+                    True,
+                )
             )
         if (
             meaning.traced
@@ -1641,8 +1679,10 @@ def review(
                 continue
             lost = _lost(graph, head_side.pinner, columns, unreadable_paths)
             if lost:
-                result.unchecked.append(_set_aside(name, _sides(lost)))
-        result.unread_unchecked = len(result.unchecked) - proposals
+                past_unread.append((_set_aside(name, _sides(lost)), name, _sides(lost), False))
+    # The proposals first, so the numbers past a model that could not be read are the last.
+    result.unchecked += [text for text, *_ in past_unread]
+    result.past_unread = [(name, sides, rows) for _, name, sides, rows in past_unread]
     result.changes.sort(key=MeaningChange.rank)
     # A number said for its formula alone shows nothing of its rows, so the row logic the change
     # alters on its way is still listed.
