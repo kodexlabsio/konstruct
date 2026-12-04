@@ -2533,7 +2533,7 @@ def _unread_files(
     the change disables, moves or deletes was, nor one dbt disables at the head. With
     ``user_settings`` false, the projects are read without the user's own dbt settings, as the
     review reads both sides."""
-    from konstruct.analysis.diff import _configured, file_at, run_git
+    from konstruct.analysis.diff import _configured, _trusted, file_at, run_git
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import _snapshots
 
@@ -2606,6 +2606,7 @@ def _unread_files(
     settings = _configured(root)
     target = settings.dbt_target if settings is not None else None
     given = {**(settings.dbt_vars if settings is not None else {}), **dbt.built_vars(graph)}
+    trusted = _trusted(settings)
     for project in {id(c[3]): c[3] for c in candidates if c[3] is not None}.values():
         own = [
             (here / c[0]).relative_to(project.root.resolve()).as_posix()
@@ -2613,8 +2614,10 @@ def _unread_files(
             if c[3] is project
         ]
         at = project.root.resolve().relative_to(here)
-        read['base'] |= {(at / p).as_posix() for p in _read_at(project, top, base, own)}
-        read['head'] |= {(at / p).as_posix() for p in _disabled_at(project, top, head, own, target, given)}
+        read['base'] |= {(at / p).as_posix() for p in _read_at(project, top, base, own, trusted)}
+        read['head'] |= {
+            (at / p).as_posix() for p in _disabled_at(project, top, head, own, target, given, trusted)
+        }
     found = []
     for relative, status, reason, _, package, kind, path in candidates:
         sides = [
@@ -2652,18 +2655,20 @@ def _disabled_at(
     paths: list[str],
     target: str | None,
     given: Mapping[str, Any],
+    trusted: bool,
 ) -> set[str]:
     """The files among ``paths`` (from the project's root) that hold only models or snapshots dbt
     disables at the commit ``ref``, or in the working tree with None, read as the build reads them:
     for the ``target`` configured, the adapter of that side's profile and with the vars it was
-    ``given``."""
+    ``given``, and the files outside the project only once it is ``trusted``."""
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import disabled, project_at
     from konstruct.inputs.dialect import profile_type, render_adapter
 
     def read(side: DbtProject) -> set[str]:
         adapter = render_adapter(profile_type(side, target))
-        return disabled(side, paths, target=dbt.target_name(side, target), vars=given, adapter=adapter)
+        keep = dbt.kept_files(side, trusted)
+        return disabled(side, paths, keep, target=dbt.target_name(side, target), vars=given, adapter=adapter)
 
     if ref is None:
         return read(project)
@@ -2671,14 +2676,16 @@ def _disabled_at(
         return set() if there is None else read(there)
 
 
-def _read_at(project: DbtProject, top: Path, ref: str, paths: list[str]) -> set[str]:
+def _read_at(project: DbtProject, top: Path, ref: str, paths: list[str], trusted: bool) -> set[str]:
     """The files among ``paths`` (from the project's root) that the commit ``ref`` holds and its
     world reads a model or snapshot from, as a manifest made from its files does, whether dbt builds
-    or disables what each holds (:func:`konstruct.inputs.dbt_commit.read_from`)."""
+    or disables what each holds (:func:`konstruct.inputs.dbt_commit.read_from`), reading the files
+    outside the project only once it is ``trusted``."""
+    from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import project_at, read_from
 
     with project_at(project, top, ref, lambda there, settings: set(paths).__contains__) as there:
-        return set() if there is None else read_from(there, paths)
+        return set() if there is None else read_from(there, paths, dbt.kept_files(there, trusted))
 
 
 def _needed(project: DbtProject, paths: list[str], settings: frozenset[str]) -> Callable[[str], bool]:

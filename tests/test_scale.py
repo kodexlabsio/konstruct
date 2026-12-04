@@ -818,7 +818,7 @@ def _changed_models(root: Path, models: int, sources: int) -> float:
     timings = []
     for _ in range(3):
         started = cpu_seconds()
-        at = manifest_at(today, None, project).manifest
+        at = manifest_at(today, None, project, list).manifest
         timings.append(cpu_seconds() - started)
     assert at['nodes']['model.shop.m5']['depends_on']['nodes'] == [
         'model.shop.m4',

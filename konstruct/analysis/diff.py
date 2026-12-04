@@ -960,6 +960,14 @@ def _configured(root: Path) -> Config | None:
         return None
 
 
+def _trusted(found: Config | None) -> bool:
+    """Whether the project whose konstruct.toml is ``found`` is trusted, as its build judged it,
+    so that a diff or a review reads the files outside it that the build read."""
+    from konstruct.engine.trust import is_trusted
+
+    return found is not None and is_trusted(found)
+
+
 class Context:
     """What comparing versions of a project's files needs: the graph's schema and dialect (and
     each dbt model's own, :func:`~konstruct.inputs.dialect.dialect_of`), and each dbt model's
@@ -978,7 +986,6 @@ class Context:
         packages: Mapping[Path, Sequence[Package]] | None = None,
         user_settings: bool = True,
     ) -> None:
-        from konstruct.engine import trust
 
         self.graph = graph
         self.root = root
@@ -1002,12 +1009,9 @@ class Context:
         self.trees: list[tuple[Path, Path]] = [(root.resolve(), root)]
         """Where the files of the side this context reads are: the folder under the project that
         each is, and the folder its files are read from."""
-        # The macro files outside the folder built (above it, or a link out of it) are read as
-        # the build read them: once the project is trusted.
-        self.trusted = found is not None and trust.is_trusted(found)
-        self.keep: Callable[[Iterable[Path]], list[Path]] | None = (
-            (lambda files: list(files)) if self.trusted else None
-        )
+        # The files outside the folder built (a macro path above it, a link out of it) are read
+        # as the build read them: once the project is trusted.
+        self.trusted = _trusted(found)
         for project in dbt.find_projects(root):
             project.user_settings = user_settings
             if self.trusted:
@@ -1030,6 +1034,7 @@ class Context:
 
         return files_manifest(
             project,
+            dbt.kept_files(project, self.trusted),
             target=dbt.target_name(project, self.target),
             packages=self.packages.get(project.root.resolve()),
             vars=self.vars,
@@ -1047,7 +1052,7 @@ class Context:
             project.root,
             manifest,
             macro_paths=project.macro_paths,
-            keep=dbt.macro_keep(project, self.keep),
+            keep=dbt.macro_keep(project, dbt.kept_files(project, self.trusted)),
             target_name=dbt.target_name(project, self.target),
             packages=packages,
             vars=self.vars,
@@ -1089,6 +1094,7 @@ class Context:
                     compiled,
                     None,
                     there,
+                    dbt.kept_files(there, self.trusted),
                     packages=installed_packages(project),
                     target=dbt.target_name(there, self.target),
                     fetched=fetched,
