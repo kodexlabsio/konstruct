@@ -34,7 +34,7 @@ no file, URL or extension access, a memory limit and no disk to spill to, one th
 of at most :data:`OUTPUT_ROWS` rows; one clock for the model stops any of its queries, on any
 connection, that runs past its time. No project code is imported and no warehouse is opened. Types come from the dbt seed files where the source is a seed, else are
 inferred from how the SQL uses each column and from its name, and are repaired until both queries
-bind; only a seed's types are taken as the warehouse's in a proof. The queries run with DuckDB's
+bind; they make the data searched, and no proof relies on them. The queries run with DuckDB's
 semantics, translated from the project's dialect by sqlglot, and every verdict says so.
 """
 
@@ -67,6 +67,7 @@ from konstruct.core.graph import Graph, Node
 __all__ = [
     'DATABASES',
     'SECONDS',
+    'TOTAL',
     'ColumnSynthesis',
     'Example',
     'ModelSynthesis',
@@ -81,6 +82,9 @@ SECONDS = 5.0
 again, and a query still running :data:`GRACE` seconds past that is stopped."""
 GRACE = 5.0
 """The seconds a model's last query may run past its budget before it is interrupted."""
+TOTAL = 300.0
+"""The most seconds the synthesis of all the models of one review takes: a model not started by
+then is named as not reached."""
 MAX_ROWS = 3
 """The most rows of one source table in a candidate database."""
 SEED = 20260412
@@ -1115,7 +1119,11 @@ def _canonical(tree: exp.Expr, schema: Mapping[str, Any]) -> exp.Expr | None:
 
 
 def _prove(
-    trees: Sequence[exp.Expr], column: str, key: Sequence[str], schema: Mapping[str, Any]
+    trees: Sequence[exp.Expr],
+    column: str,
+    key: Sequence[str],
+    schema: Mapping[str, Any],
+    divisions: tuple[type[exp.Expr], ...] = (exp.IntDiv,),
 ) -> str | None:
     """How ``column`` is proved the same at both sides, or None."""
     names = list(dict.fromkeys([*key, column] if column != ROWS else key))
@@ -1125,8 +1133,9 @@ def _prove(
     # DuckDB's `//`, which a dialect's integer division is written as
     # (:func:`~konstruct.analysis.verify.integer_division`), divides integers to an integer and
     # other numbers to a fraction: which, the types the query runs on decide, and a proof does
-    # not know them. Such a column is searched, never proved.
-    if any(f is not None and next(f.find_all(exp.IntDiv), None) is not None for f in forms):
+    # not know them. In such a dialect a `/` kept for what may be an interval may divide
+    # integers too. Such a column is searched, never proved.
+    if any(f is not None and next(f.find_all(*divisions), None) is not None for f in forms):
         return None
     texts = [f.sql(dialect='duckdb') for f in forms if f is not None]
     if texts[0] == texts[1]:
@@ -1183,19 +1192,27 @@ def synthesise_queries(
     databases: int = DATABASES,
     seconds: float = SECONDS,
     seed: int = SEED,
+    dialect: str = 'duckdb',
 ) -> ModelSynthesis:
     """The verdict on each column of two DuckDB queries that read only tables of the schema
     ``kp_src``: ``base`` and ``head``, the model as composed at each side. ``tables`` gives the
     columns of each source table with their types where they are known, ``types`` the type of a
     column known otherwise (from a seed file); the rest are found from the SQL. ``key`` names the
     output columns rows are matched by. ``tests`` gives the ``unique`` and ``not_null`` tests that
-    hold a source column, which every database searched keeps. Only the types of ``tables`` and
-    ``types`` are taken as the warehouse's in a proof: a type found from the SQL is a guess."""
+    hold a source column, which every database searched keeps. The types make the data searched;
+    a proof relies on none of them. ``dialect`` is the one the project's SQL was written in, before
+    it was translated to DuckDB's: where it divides integers to an integer, no column that divides
+    is proved."""
     started = time.monotonic()
     clock = _Clock(seconds)
     result = ModelSynthesis(model)
     try:
-        _synthesise_queries(result, base, head, tables, key, types, tests, databases, seed, clock)
+        try:
+            typed = sqlglot.Dialect.get_or_raise(dialect).TYPED_DIVISION
+        except ValueError:  # a dialect sqlglot does not know may divide either way
+            typed = True
+        divisions: tuple[type[exp.Expr], ...] = (exp.IntDiv, exp.Div) if typed else (exp.IntDiv,)
+        _synthesise_queries(result, base, head, tables, key, types, tests, databases, seed, clock, divisions)
     except _OutOfTime:
         stopped = f'its queries ran past {clock.limit:g} seconds and were stopped'
         if result.columns:
@@ -1219,6 +1236,7 @@ def _synthesise_queries(
     databases: int,
     seed: int,
     clock: _Clock,
+    divisions: tuple[type[exp.Expr], ...],
 ) -> None:
     trees = [sqlglot.parse_one(sql, dialect='duckdb') for sql in (base, head)]
     sources = sorted(
@@ -1276,25 +1294,14 @@ def _synthesise_queries(
         new_names = [n for n in empty[1][0] if n not in empty[0][0]]
         key = [k for k in key if k in names]
         result.key = key
-        # A proof may rely only on the types the warehouse has: those given, or read from a seed
-        # file. A guessed type would let the canonical form drop a cast that changes values.
-        warehouse = {
-            (t, n.lower()): k.upper()
-            for given_types in (tables or {}, types or {})
-            for t, cs in given_types.items()
-            for n, k in cs.items()
-        }
-        schema = {
-            _SCHEMA: {
-                t: {
-                    c.name: c.type if warehouse.get((t, c.name)) == c.type else 'UNKNOWN' for c in cs.values()
-                }
-                for t, cs in columns.items()
-            }
-        }
+        # A proof knows no column's type: a type found from the SQL is a guess, and one read from
+        # a seed file may not be the warehouse's (a later row, a type dbt_project.yml sets, a
+        # source that only shares the seed's name). A type would let the canonical form drop a
+        # cast that changes values.
+        schema = {_SCHEMA: {t: dict.fromkeys(cs, 'UNKNOWN') for t, cs in columns.items()}}
         open_columns: list[str] = []
         for name in [ROWS, *names]:
-            proof = _prove(trees, name, key, schema)
+            proof = _prove(trees, name, key, schema, divisions)
             if proof is not None:
                 result.columns.append(ColumnSynthesis(name, 'unchanged', proof=proof))
             else:
@@ -1540,6 +1547,7 @@ def synthesise(
     databases: int = DATABASES,
     seconds: float = SECONDS,
     seed: int = SEED,
+    total: float = TOTAL,
 ) -> list[ModelSynthesis]:
     """The verdict on each column of each of ``models``, dbt models, between the base and the
     head: ``texts(node, side)`` gives a model's or seed's file as it is at ``side`` (``base`` or
@@ -1548,7 +1556,8 @@ def synthesise(
     models are rendered with that commit's own macros and settings, as ``konstruct diff`` renders
     them; without, both with the working tree's. Each of ``rendered``, models whose own file may
     be the same at both sides (one that calls a macro the change alters), is synthesised too where
-    its SQL renders differently at the two."""
+    its SQL renders differently at the two. A model not started within ``total`` seconds is named
+    as not reached."""
     from konstruct.analysis.diff import Context, _Sides
 
     context = Context(graph, Path(root))
@@ -1562,7 +1571,7 @@ def synthesise(
         for node in rendered:
             if node.id not in listed and _renders_apart(contexts, node, texts):
                 listed[node.id] = node
-        return _synthesise(graph, contexts, listed.values(), texts, keys, databases, seconds, seed)
+        return _synthesise(graph, contexts, listed.values(), texts, keys, databases, seconds, seed, total)
 
 
 def _renders_apart(contexts: Mapping[str, Any], node: Node, texts: Callable[[Node, str], str | None]) -> bool:
@@ -1589,12 +1598,18 @@ def _synthesise(
     databases: int,
     seconds: float,
     seed: int,
+    total: float,
 ) -> list[ModelSynthesis]:
     held = _tests(graph)
     results = []
+    deadline = time.monotonic() + total
     for model in models:
         label = graph.label(model)
         started = time.monotonic()
+        if started >= deadline:
+            reached = f'not reached: the synthesis had used its {total:g} seconds'
+            results.append(ModelSynthesis(label, path=str(model.path or ''), skipped=reached))
+            continue
         try:
             queries, seed_types, names = _compose(graph, contexts, model, texts)
         except (LookupError, QueryError, ValueError, SqlglotError) as error:
@@ -1605,6 +1620,7 @@ def _synthesise(
             results.append(result)
             continue
         key = list((keys or {}).get(label, [])) or _grouped(queries[1])
+        dialect = graph.meta.get('dialect')
         result = synthesise_queries(
             queries[0],
             queries[1],
@@ -1615,6 +1631,7 @@ def _synthesise(
             databases=databases,
             seconds=seconds,
             seed=seed,
+            dialect=dialect if isinstance(dialect, str) else 'duckdb',
         )
         result.path = str(model.path or '')
         result.seconds = time.monotonic() - started
