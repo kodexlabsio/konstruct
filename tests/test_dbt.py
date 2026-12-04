@@ -620,8 +620,8 @@ def test_an_enabled_config_konstruct_cannot_evaluate_keeps_the_model_and_says_so
     (warning,) = [w for w in graph.warnings if 'dbt enables' in w]
     assert warning == (
         f'dbt: shop: whether dbt enables {len(unsure)} models depends on what Konstruct does not know '
-        '(a macro or name nothing defines, a var or env_var without a default, the adapter, or a '
-        f'block around config()), so they are kept: {", ".join(unsure)}'
+        '(a macro or name nothing defines, a var or env_var without a default, the adapter, a '
+        f'block around config(), or Jinja that does not close), so they are kept: {", ".join(unsure)}'
     )
     # Ten are named, so a package whose every model asks a macro that is not installed is one line.
     many = [f'm{n:02}' for n in range(12)]
@@ -1364,8 +1364,8 @@ def test_a_model_whose_enabled_needs_a_var_given_is_kept_without_it(
 @pytest.mark.parametrize(
     ('config_call', 'read'),
     [
-        # A hook is a string dbt renders when it runs the hook, not when it reads the config:
-        # the }} inside it does not end the call, so the call gives no enabled.
+        # A hook is often a string that holds a template: the }} inside it does not end the call,
+        # so the call gives no enabled.
         ('{{\n  config(\n    materialized="table",\n    post_hook="{{ no_such_macro() }}"\n  )\n}}\n', True),
         ("{{ config(post_hook='{{ expose(chains = \\'[\"a\"]\\') }}') }}\n", True),
         # An enabled after such a string is the call's own.
@@ -1395,6 +1395,78 @@ def test_a_template_in_a_config_string_does_not_end_the_call(
 
 
 @pytest.mark.parametrize(
+    ('jinja', 'expected'),
+    [
+        # Inside a tag a string is a string, so neither its %} or }} ends the tag nor its {# starts
+        # a comment: the config() after it is read (dbt disables both).
+        ("{% set s = '%}{#' %}{# real #}\n{{ config(enabled=false) }}\n", 'left out'),
+        ("{{ '}}{#' }} {# note #} {{ config(enabled=false) }}\n", 'left out'),
+        ('{% set s = "%}{#" %} {{ config(enabled=false) }} {% set t = "#}" %}\n', 'left out'),
+        ('{{ config(post_hook="{{ x }}{#", enabled=false) }}{# c #}\n', 'left out'),
+        # A tag's opening and closing may carry the + whitespace marker, as they may the -.
+        ('{{+ config(enabled=false) }}\n', 'left out'),
+        ('{{- config(enabled=false) -}}\n', 'left out'),
+        ('{%+ raw %}{{ config(enabled=false) }}{%+ endraw %}\n', 'kept'),
+        ('{%+ if false %}{{ config(enabled=false) }}{%+ endif %}\n', 'unsure'),
+        # A do or set statement calls config() as an expression does.
+        ('{% do config(enabled=false) %}\n', 'left out'),
+        ('{%- do config(enabled=false) -%}\n', 'left out'),
+        ('{% set x = config(enabled=false) %}\n', 'left out'),
+        # A string config() reads that is not a hook is not rendered: what it holds does not matter.
+        ("{{ config(materialized='{# x') }}\n{{ config(enabled=false) }}\n", 'left out'),
+        # A config() that is part of a larger expression may not run (dbt disables this one).
+        ('{{ config(enabled=false) if true else none }}\n', 'unsure'),
+        # dbt fails on Jinja that does not close, and on a hook that does not, even in a model
+        # it would disable: Konstruct reads no further, keeps the model and says so.
+        ('{% if (x %}\n{{ config(enabled=false) }}\n', 'unsure'),
+        ('{{ (1 }}\n{{ config(enabled=false) }}\n', 'unsure'),
+        ('{{ ) }}\n{{ config(enabled=false) }}\n', 'unsure'),
+        ("{{ 'a }}\n{{ config(enabled=false) }}\n", 'unsure'),
+        ('{# open\n{{ config(enabled=false) }}\n', 'unsure'),
+        ('{% raw %}\n{{ config(enabled=false) }}\n', 'unsure'),
+        ('{{ config(enabled=false\n', 'unsure'),
+        ('{{ config(post_hook="{{ log(1) }} {# x") }}{# c #}{{ config(enabled=false) }}\n', 'unsure'),
+        ('{{ config(post_hook=["{# x"], enabled=false) }}\n', 'unsure'),
+    ],
+)
+def test_a_model_s_jinja_is_read_as_jinja_s_lexer_reads_it(tmp_path: Path, jinja: str, expected: str) -> None:
+    """Whether dbt (1.12, with dbt-duckdb) disables a model, read from its config() calls as Jinja
+    reads the template: comments, raw blocks, strings and brackets in one pass. Where the template
+    or a hook does not close, dbt fails, and Konstruct keeps the model and names it rather than
+    keeping it silently."""
+    from konstruct.inputs.dbt_commit import files_manifest
+
+    (tmp_path / 'models').mkdir()
+    (tmp_path / 'dbt_project.yml').write_text('name: shop\nprofile: shop\n')
+    (tmp_path / 'models' / 'orders.sql').write_text('select 1 as id')
+    (tmp_path / 'models' / 'claims.sql').write_text(jinja + 'select id from {{ ref("orders") }}')
+    project = dbt.read_project(tmp_path)
+    assert project is not None
+    kept: list[str] = []
+    nodes = files_manifest(project, list, unsure=kept)['nodes']
+    found = 'unsure' if kept == ['claims'] else 'kept' if 'model.shop.claims' in nodes else 'left out'
+    assert found == expected
+    assert found != 'unsure' or 'model.shop.claims' in nodes
+
+
+def test_a_snapshot_block_is_read_as_jinja_reads_it() -> None:
+    """A snapshot block is found among the file's tags: not in a string, a comment or a raw block,
+    and with either whitespace marker on its tags; its body is the text between them as written."""
+    from konstruct.inputs.dbt_commit import _snapshots
+
+    text = (
+        "{{ '{% snapshot quoted %}x{% endsnapshot %}' }}{# {% snapshot commented %}{% endsnapshot %} #}"
+        '{% raw %}{% snapshot raw %}{% endsnapshot %}{% endraw %}'
+        '{%+ snapshot plus +%} select 1 {# c #} {%- endsnapshot -%}'
+        '{% snapshot outer %}{% snapshot inner %}select 2{% endsnapshot %}'
+    )
+    assert _snapshots(text) == [
+        ('plus', ' select 1 {# c #} '),
+        ('outer', '{% snapshot inner %}select 2'),
+    ]
+
+
+@pytest.mark.parametrize(
     'unit',
     [
         # Each call opens a string that the next one's escaped quote closes and reopens.
@@ -1402,21 +1474,29 @@ def test_a_template_in_a_config_string_does_not_end_the_call(
         '{{ config(materialized="table",\n',
         '{% if x %}{{ config(materialized="table") }}{# a comment #}',
         '{% x {{ {# ',
+        '{% snapshot s %}{# ',
+        '{% snapshot s %}',
+        '{% snapshot s %}{{ config(post_hook="{{ x }}") }}{% endsnapshot %}{% raw %}{#{% endraw %}',
+        '{% set s = "%}{#" %}{# c #}{{ "}}" }}{% do config(enabled=false) %}',
     ],
 )
-def test_config_calls_are_read_in_time_linear_in_the_text(unit: str) -> None:
-    """Reading the config() calls of a file reads it once: each call, comment, raw block and tag
-    is read from where the one before it ends, however many of them do not close. Across eight
-    times the text, linear is 8 and quadratic 64: the bound sits between them."""
+@pytest.mark.parametrize('reader', ['_config_calls', '_snapshots'])
+def test_config_calls_are_read_in_time_linear_in_the_text(unit: str, reader: str) -> None:
+    """Reading the config() calls or the snapshot blocks of a file reads it once: each call,
+    comment, raw block and tag is read from where the one before it ends, and one that does not
+    close ends the reading. Across eight times the text, linear is 8 and quadratic 64: the bound
+    sits between them."""
     import time
 
-    from konstruct.inputs.dbt_commit import _config_calls
+    from konstruct.inputs import dbt_commit
+
+    read = getattr(dbt_commit, reader)
 
     def best(copies: int) -> float:
         timings = []
         for _ in range(3):
             began = time.process_time()
-            _config_calls(unit * copies)
+            read(unit * copies)
             timings.append(time.process_time() - began)
         return min(timings)
 
@@ -1426,7 +1506,9 @@ def test_config_calls_are_read_in_time_linear_in_the_text(unit: str) -> None:
     while copies < 256_000 and best(copies) < 0.02:
         copies *= 2
     small, large = best(copies), best(8 * copies)
-    assert large < 24 * small, (unit, copies, small, large)
+    # A reading that stops at the first unit that does not close takes microseconds at any length,
+    # which noise would swamp: 50 ms is far below what a quadratic reading of the larger text takes.
+    assert large < max(24 * small, 0.05), (unit, copies, small, large)
 
 
 def test_a_var_given_as_a_template_is_not_known(tmp_path: Path) -> None:
