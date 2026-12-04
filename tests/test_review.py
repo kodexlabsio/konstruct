@@ -1449,6 +1449,36 @@ def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     assert project_files(read_in, list)['seeds/raw_orders.csv'] == 'id,customer_id,status,amount,order_date'
 
 
+def _snaps(status: str) -> str:
+    config = "{{ config(target_schema='snaps', unique_key='id', strategy='check', check_cols='all') }}"
+    return (
+        f"{{% snapshot paid %}}{config}\nselect id, amount from {{{{ ref('raw_orders') }}}}\n{{% endsnapshot %}}\n"
+        f'{{% snapshot states %}}{config}\nselect id, {status} from {{{{ ref("raw_orders") }}}}\n'
+        '{% endsnapshot %}\n'
+    )
+
+
+def test_each_snapshot_of_a_file_with_several_is_compared_on_its_own(tmp_path: Path) -> None:
+    """A snapshot file may hold several ``{% snapshot %}`` blocks: each snapshot is its own block,
+    compared on its own, so a change to one is read and the file is not one that cannot be read."""
+    shop = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'snapshots/snaps.sql': _snaps('status'),
+    }
+    change = {'snapshots/snaps.sql': _snaps("status, status = 'paid' as is_paid")}
+    result = _shop(tmp_path / 'shop', shop, change).review('main')
+    assert result.unreadable == []
+    assert result.diff is not None
+    changed = {
+        r.label.rsplit('.', 1)[-1]: r for r in result.diff.relations if r.path == 'snapshots/snaps.sql'
+    }
+    assert sorted(changed) == ['paid', 'states']
+    assert not any(r.unread for r in changed.values())
+    assert [(c.column, c.change) for c in changed['states'].columns] == [('is_paid', 'added')]
+    assert changed['paid'].columns == []
+
+
 def test_a_changed_file_whose_name_git_quotes_is_reviewed(tmp_path: Path) -> None:
     """git quotes a path with a byte outside ASCII unless told not to: a changed model whose file
     is named so, committed or not yet tracked, is compared all the same."""
