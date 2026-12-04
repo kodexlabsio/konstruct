@@ -289,6 +289,18 @@ def candidates(graph: Graph, root: Path) -> list[Candidate]:
     return found
 
 
+def not_rerun(graph: Graph, owner: Node | None, column: Node) -> str:
+    """Why verify cannot rerun the SQL that builds ``column`` of ``owner``, a relation
+    :func:`candidates` does not find: a dbt model is rerun only from a compiled manifest."""
+    name = graph.label(owner) if owner is not None else column.id
+    if owner is not None and owner.kind == 'model':
+        return (
+            f'{name} is not built by SQL that verify can rerun: a dbt model needs a compiled manifest '
+            '(target/manifest.json), so run dbt compile or dbt build first'
+        )
+    return f'{name} is not built by SQL that verify can rerun (a dbt model or a SQL file)'
+
+
 def defaults(graph: Graph) -> tuple[str | None, str | None]:
     """The catalog and schema unqualified table names in the project's SQL files resolve to."""
     if graph.meta.get('default_schema'):

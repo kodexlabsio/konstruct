@@ -44,6 +44,7 @@ with no definitions and no warehouse still gets the static ones.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -172,7 +173,14 @@ def top_findings(
         *(
             made(
                 'conflict',
-                lambda: _conflicts(graph, out_dir, _has_warehouse(graph), _seeds(graph, root), notes),
+                lambda: _conflicts(
+                    graph,
+                    out_dir,
+                    _has_warehouse(graph),
+                    _seeds(graph, root),
+                    _rerunnable(graph, root),
+                    notes,
+                ),
             )
             if conflicts
             else []
@@ -246,15 +254,39 @@ def _seeds(graph: Graph, root: Path | None) -> frozenset[str]:
     return frozenset(seed_files(graph, root))
 
 
-def _runs(graph: Graph, conflict: Conflict, built: bool, seeds: frozenset[str]) -> bool:
-    """Whether ``verify --conflicts`` can run the pair, without running anything: each side is
-    built by SQL (a dbt model or a SQL file), and each relation its lineage starts from is in the warehouse the
-    build read or is a seed."""
+def _rerunnable(graph: Graph, root: Path | None) -> Callable[[], frozenset[str]]:
+    """The relations whose SQL ``verify`` can rerun, as
+    :func:`konstruct.analysis.verify.candidates` finds them in ``root``, found once when first
+    asked, as that reads the project's manifests and SQL files."""
+
+    @functools.cache
+    def found() -> frozenset[str]:
+        if root is None:
+            return frozenset()
+        from konstruct.analysis.verify import candidates
+
+        try:
+            return frozenset(c.node.relation for c in candidates(graph, root) if c.node.relation)
+        except (OSError, ValueError):  # a SQL file that cannot be read is one verify cannot rerun
+            return frozenset()
+
+    return found
+
+
+def _runs(
+    graph: Graph, conflict: Conflict, built: bool, seeds: frozenset[str], rerun: Callable[[], frozenset[str]]
+) -> bool:
+    """Whether ``verify --conflicts`` can run the pair, without running anything: verify can rerun
+    the SQL that builds each side (``rerun``: a dbt model in a compiled manifest, or a table a SQL
+    file builds), and each relation its lineage starts from is in the warehouse the build read or
+    is a seed. The rerun is asked last, as finding what verify can rerun reads files."""
+    owners = []
     for side in (conflict.a, conflict.b):
         column = graph.nodes.get(side.column)
         owner = graph.parent_of(column) if column is not None else None
-        if owner is None or not (owner.path or '').endswith('.sql'):
+        if owner is None or not owner.relation:
             return False
+        owners.append(owner.relation)
         if built:
             continue
         stack, seen = [side.column], {side.column}
@@ -269,7 +301,7 @@ def _runs(graph: Graph, conflict: Conflict, built: bool, seeds: frozenset[str]) 
                 if edge.target not in seen:
                     seen.add(edge.target)
                     stack.append(edge.target)
-    return True
+    return all(relation in rerun() for relation in owners)
 
 
 def _count(value: Any) -> bool:
@@ -285,7 +317,12 @@ def _phrase(count: int, noun: str) -> str:
 
 
 def _conflicts(
-    graph: Graph, out_dir: Path | None, built: bool, seeds: frozenset[str], notes: list[str]
+    graph: Graph,
+    out_dir: Path | None,
+    built: bool,
+    seeds: frozenset[str],
+    rerun: Callable[[], frozenset[str]],
+    notes: list[str],
 ) -> list[Finding]:
     """The conflicts the project's own terms declare (:func:`_declared`), the most consequential
     first, each with a plain explanation of the difference and, once ``verify --conflicts`` has
@@ -349,7 +386,7 @@ def _conflicts(
                     subjects,
                 )
             )
-        elif entry is None and (_led(conflict) or _runs(graph, conflict, built, seeds)):
+        elif entry is None and (_led(conflict) or _runs(graph, conflict, built, seeds, rerun)):
             # A metric pair says what the SQL shows; whether the numbers differ is the data's to say.
             action = (
                 'check whether the numbers differ on the data'
