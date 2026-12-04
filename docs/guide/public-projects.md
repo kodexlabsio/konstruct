@@ -8,12 +8,12 @@ Each project below is built at the commit named, in its dbt project's directory,
 
 | Project | Models | Columns | Business terms | Columns with lineage | Build |
 |---------|-------:|--------:|---------------:|---------------------:|------:|
-| [Cal-ITP Data Infrastructure](#cal-itp-data-infrastructure) | 628 | 22,897 | 0 | 86% | 20.2 s |
-| [Fivetran Shopify](#fivetran-shopify) | 117 | 4,382 | 123 | 23% | 3.7 s |
-| [Fivetran HubSpot](#fivetran-hubspot) | 182 | 2,729 | 37 | 29% | 1.1 s |
-| [Fivetran Stripe](#fivetran-stripe) | 65 | 2,262 | 58 | 46% | 1.0 s |
-| [Fivetran NetSuite](#fivetran-netsuite) | 44 | 1,858 | 20 | 59% | 1.2 s |
-| [dbt Labs Jaffle Shop](#dbt-labs-jaffle-shop) | 13 | 138 | 23 | 99% | 0.5 s |
+| [Cal-ITP Data Infrastructure](#cal-itp-data-infrastructure) | 628 | 22,897 | 0 | 86% | 19.3 s |
+| [Fivetran Shopify](#fivetran-shopify) | 115 | 4,356 | 123 | 23% | 2.9 s |
+| [Fivetran HubSpot](#fivetran-hubspot) | 178 | 2,720 | 37 | 29% | 1.4 s |
+| [Fivetran Stripe](#fivetran-stripe) | 65 | 2,262 | 58 | 46% | 1.3 s |
+| [Fivetran NetSuite](#fivetran-netsuite) | 41 | 1,553 | 20 | 49% | 0.7 s |
+| [dbt Labs Jaffle Shop](#dbt-labs-jaffle-shop) | 13 | 138 | 23 | 99% | 0.9 s |
 
 ## Cal-ITP Data Infrastructure
 
@@ -21,7 +21,7 @@ Each project below is built at the commit named, in its dbt project's directory,
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 628 | 22,897 | 48,905 | 0 | 16,263 of 18,956 (86%) | 20.2 s |
+| 628 | 22,897 | 48,905 | 0 | 16,263 of 18,956 (86%) | 19.3 s |
 
 The build leads with:
 
@@ -71,7 +71,7 @@ Konstruct: 15 numbers computed in the SQL may change meaning (check each)
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 117 | 4,382 | 5,317 | 123 | 329 of 1,450 (23%) | 3.7 s |
+| 115 | 4,356 | 5,285 | 123 | 329 of 1,424 (23%) | 2.9 s |
 
 The build leads with:
 
@@ -98,7 +98,7 @@ Reviews of merged pull requests, the first line of each:
 
 ```text
 $ konstruct review https://github.com/fivetran/dbt_shopify/pull/190
-Konstruct: Row logic changed in shopify__calendar: the condition on its rows has DATE_ADD(CURRENT_DATE, INTERVAL (0) DAY, 'DAY') where it had CURRENT_DATE, which reaches 25 columns; check the numbers computed over its rows
+Konstruct: Row logic changed in shopify__calendar: the condition on its rows has DATE_ADD(CURRENT_DATE, INTERVAL (0) DAY, 'DAY') where it had CURRENT_DATE, which reaches 13 columns; check the numbers computed over its rows
 ```
 
 [fivetran/dbt_shopify#183](https://github.com/fivetran/dbt_shopify/pull/183): Removes the deprecated `created_by_description` and `created_by_title` from the discount redeem code staging models and their macro, and sets `file_format='delta'` on the cohort models; Konstruct cannot read the three changed REST models, which call `dbt_utils` and `fivetran_utils` macros that are not installed.
@@ -121,7 +121,7 @@ Konstruct: no business number changes meaning.
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 182 | 2,729 | 3,998 | 37 | 401 of 1,403 (29%) | 1.1 s |
+| 178 | 2,720 | 3,985 | 37 | 401 of 1,394 (29%) | 1.4 s |
 
 The build leads with:
 
@@ -171,7 +171,7 @@ Konstruct: Count engagement calls and count engagement emails: the rows it joins
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 65 | 2,262 | 3,224 | 58 | 494 of 1,069 (46%) | 1.0 s |
+| 65 | 2,262 | 3,224 | 58 | 494 of 1,069 (46%) | 1.3 s |
 
 The build leads with:
 
@@ -221,21 +221,21 @@ Konstruct: no business number changes meaning.
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 44 | 1,858 | 2,495 | 20 | 230 of 389 (59%) | 1.2 s |
+| 41 | 1,553 | 1,910 | 20 | 109 of 221 (49%) | 0.7 s |
 
 The build leads with:
 
 ```text
 $ konstruct build --no-warehouse --no-dbt
 ...
-reach  a change to stg_netsuite2__transactions.transaction_type reaches 16 columns and 1 relation
+reach  a change to stg_netsuite__accounts.type_name reaches 14 columns and 4 relations
 ```
 
 An account's `type_name` decides whether its transactions are on the income statement, which category (asset, expense, income, liability or equity) they fall in and the balance sheet's ordering, which is why a change to it reaches 14 columns.
 
 ```text
 $ konstruct conflicts
-No likely conflicting definitions among 131 computed columns; 99 more pairs share only a name (--all lists them).
+No likely conflicting definitions among 101 computed columns; 73 more pairs share only a name (--all lists them).
 ```
 
 There are no likely pairs; the first that share only a name are the `type_name` and `name` columns of different staging tables (accounts, items, accounting periods, subsidiaries, currencies), which only their names relate.
@@ -271,7 +271,7 @@ Konstruct: no business number changes meaning (1 dbt test removed).
 
 | Models | Columns | Edges | Business terms | Columns with lineage | Build |
 |-------:|--------:|------:|---------------:|---------------------:|------:|
-| 13 | 138 | 309 | 23 | 85 of 86 (99%) | 0.5 s |
+| 13 | 138 | 309 | 23 | 85 of 86 (99%) | 0.9 s |
 
 The build leads with:
 
