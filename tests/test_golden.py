@@ -65,7 +65,10 @@ def test_report(jaffle_built_graph: Path) -> None:
     check('REPORT.md', normalise(text, jaffle_built_graph))
 
 
-def test_build_summary(jaffle_built_graph: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_build_summary(
+    jaffle_built_graph: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(jaffle_built_graph)
     assert main(['--no-color', 'build', str(jaffle_built_graph), '--update']) == 0
     check('build.txt', normalise(capsys.readouterr().out, jaffle_built_graph))
 

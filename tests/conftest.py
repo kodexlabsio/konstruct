@@ -130,5 +130,7 @@ def jaffle_built_graph(built_jaffle: Path, tmp_path_factory: pytest.TempPathFact
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv('PATH', f'{Path(dbt).parent}{os.pathsep}{os.environ.get("PATH", "")}')
         patch.setenv('DBT_SEND_ANONYMOUS_USAGE_STATS', 'false')
+        # Built from its root, as a user would, so the commands in REPORT.md find its graph.
+        patch.chdir(project)
         build(load_config(project, trusted=True))  # the example is the test suite's own
     return project
