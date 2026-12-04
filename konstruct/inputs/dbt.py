@@ -1107,8 +1107,9 @@ def unsure_enabled(models: list[str]) -> str:
     named = ', '.join(models[:10]) + (f' and {len(models) - 10} more' if len(models) > 10 else '')
     return (
         f'whether dbt enables {count} depends on what Konstruct does not know (a macro or name '
-        'nothing defines, a var or env_var without a default, the adapter, or a block around '
-        f'config()), so {"it is" if len(models) == 1 else "they are"} kept: {named}'
+        'nothing defines, a var or env_var without a default, the adapter, a block around '
+        f'config(), or Jinja that does not close), so {"it is" if len(models) == 1 else "they are"} '
+        f'kept: {named}'
     )
 
 
