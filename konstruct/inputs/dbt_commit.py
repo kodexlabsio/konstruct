@@ -59,7 +59,8 @@ _CALL_SOURCE = re.compile(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['
 _TO_REF = re.compile(r"""^\s*ref\(\s*['"]([^'"]+)['"]\s*(?:,\s*['"]([^'"]+)['"]\s*)?\)\s*$""")
 _TO_SOURCE = re.compile(r"""^\s*source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)\s*$""")
 _SNAPSHOT = re.compile(r'{%-?\s*snapshot\s+(\w+)\s*-?%}(.*?){%-?\s*endsnapshot\s*-?%}', re.DOTALL)
-_CONFIG = re.compile(r'{{-?\s*(config\s*\(.*?\))\s*-?}}', re.DOTALL)
+_CONFIG = re.compile(r'{{-?\s*(config\s*\()', re.DOTALL)
+_CONFIG_END = re.compile(r'\s*-?}}')
 _RELATIONS = ('model', 'seed', 'snapshot')
 
 
@@ -413,10 +414,33 @@ def _config_calls(raw: str) -> list[tuple[str, bool]]:
         opens = word in _BLOCKS or (word == 'set' and '=' not in rest)
         closes = word.startswith('end') and (word[3:] in _BLOCKS or word == 'endset')
         tags.append((tag.start(), 1 if opens else -1 if closes else 0))
-    return [
-        (match[1], sum(delta for at, delta in tags if at < match.start()) > 0)
-        for match in _CONFIG.finditer(text)
-    ]
+    return [(call, sum(delta for at, delta in tags if at < start) > 0) for start, call in _config_texts(text)]
+
+
+def _config_texts(text: str) -> list[tuple[int, str]]:
+    """Where each ``{{ config(...) }}`` of ``text`` starts, with the text of its call, which ends at
+    the bracket that closes it outside the call's strings: a hook is often a string that holds a
+    template (``post_hook="{{ grant() }}"``), whose ``) }}`` does not end the call."""
+    found = []
+    for match in _CONFIG.finditer(text):
+        depth, quote, at = 1, '', match.end()
+        while at < len(text) and depth:
+            char = text[at]
+            if quote:
+                if char == '\\':
+                    at += 1
+                elif char == quote:
+                    quote = ''
+            elif char in '\'"':
+                quote = char
+            elif char in '([{':
+                depth += 1
+            elif char in ')]}':
+                depth -= 1
+            at += 1
+        if not depth and _CONFIG_END.match(text, at):
+            found.append((match.start(), text[match.start(1) : at]))
+    return found
 
 
 _NOT_RUN = re.compile(r'({#.*?#}|{%-?\s*raw\s*-?%}.*?{%-?\s*endraw\s*-?%})|{{.*?}}|{%.*?%}', re.DOTALL)
