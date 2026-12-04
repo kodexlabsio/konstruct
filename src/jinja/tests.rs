@@ -1451,6 +1451,51 @@ fn an_override_follows_a_call_it_makes_of_itself_with_other_arguments() {
 }
 
 #[test]
+fn an_override_that_cannot_follow_a_call_of_itself_resolves_the_template_s_call_as_dbt_s_own() {
+    // mid's override reads a method of dbt's Relation: ref('old'), sent on to ref('mid'), is not
+    // followed as a whole, and counted, as ref('mid') called alone is.
+    let own = "{% macro ref(m) %}\
+        {%- if m == 'old' -%}{{ return(ref('mid')) }}{%- endif -%}\
+        {%- if m == 'mid' -%}{{ return(builtins.ref('orders').include(database=false)) }}{%- endif -%}\
+        {{ return(builtins.ref(m)) }}{% endmacro %}";
+    let found = renderer(own, &[]);
+    assert_eq!(found.render("{{ ref('old') }}").unwrap(), "old");
+    assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+    // An override that sends each name on to another, without end, as dbt fails to.
+    let endless = renderer(
+        "{% macro ref(m) %}{{ return(ref(m ~ 'x')) }}{% endmacro %}",
+        &[],
+    );
+    assert_eq!(
+        endless.render("{{ ref('orders') }}").unwrap(),
+        "\"db\".\"main\".\"orders\""
+    );
+    assert_eq!(endless.unfollowed(), [("ref".to_string(), 1)]);
+}
+
+#[test]
+fn an_override_s_calls_of_itself_with_large_arguments_cost_next_to_nothing() {
+    // Arguments that are not a few plain values are never compared (two ranges of a hundred
+    // thousand numbers each, or a list of a thousand of them, compared at each level).
+    for argument in ["range(100000)", "[range(100000)] * 1000"] {
+        let own = format!(
+            "{{% macro ref(a, b=none, c=0) %}}{{% if c < 190 %}}\
+             {{% set x = ref({argument}, b or a, c + 1) %}}{{% endif %}}\
+             {{{{ return(builtins.ref(b or a)) }}}}{{% endmacro %}}"
+        );
+        let found = renderer(&own, &[]);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            found.render("select id from {{ ref('orders') }}").unwrap(),
+            "select id from \"db\".\"main\".\"orders\""
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+        assert!(elapsed.as_secs_f64() < 5.0, "{argument}: {elapsed:?}");
+    }
+}
+
+#[test]
 fn an_override_that_calls_itself_is_followed_and_counted_once_a_call() {
     // dbt would recurse without end; the calls the override makes of itself resolve as dbt's own.
     let own = "{% macro ref(m) %}{% if target.schema == 'x' %}{% endif %}\
