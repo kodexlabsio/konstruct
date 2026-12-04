@@ -537,11 +537,13 @@ def test_the_column_read_most_counts_the_joins_on_it_and_is_not_the_reach(tmp_pa
 
 
 def test_the_column_read_most_is_one_the_project_has(tmp_path: Path) -> None:
-    """A column only inferred from what reads it on a relation whose columns are all known (a path
-    segment such as ``.land`` taken for a column), or one with no name, is never the column read
-    most; with one read more, the finding names the column read most of the rest and claims no
-    more than that. On a relation whose columns are only guessed, an inferred column is real."""
-    from konstruct.analysis.findings import _most_read
+    """A column only inferred from what reads it on a relation SQL builds (a quoted string or a
+    path segment such as ``.land`` taken for a column), even one whose columns are only guessed,
+    or a column with no name, is never the column read most, nor where the reach starts; with one
+    read more, the finding names the column read most of the rest and claims no more than that.
+    On a relation no SQL builds, such as a raw table only queries name, an inferred column is
+    real."""
+    from konstruct.analysis.findings import _most_read, _reach
     from konstruct.core.graph import Graph, Node
 
     graph = Graph()
@@ -556,17 +558,23 @@ def test_the_column_read_most_is_one_the_project_has(tmp_path: Path) -> None:
         graph.add_edge(reader.id, empty.id, 'derived_from')
     for name in ('a', 'b'):
         graph.add_edge(graph.add_column(index, f'{name}_id').id, key.id, 'derived_from')
+    index.attrs['columns_guessed'] = True
     finding = _most_read(graph, set())
     assert finding is not None and finding.subjects == ['stg.id']
     assert finding.text == 'stg.id is read directly by 2 columns'
-    index.attrs['columns_guessed'] = True
-    finding = _most_read(graph, set())
-    assert finding is not None and finding.subjects == ['index.land']
+    reach = _reach(graph)
+    assert reach is None or 'index.land' not in reach.subjects
     # A column the model's SQL builds that its YAML does not document is inferred too, and real.
-    del index.attrs['columns_guessed']
     land.attrs['expression'] = 'SPLIT(raw.path)[1]'
     finding = _most_read(graph, set())
     assert finding is not None and finding.subjects == ['index.land']
+    # So is a column a query reads from a table no SQL builds.
+    raw = graph.add_node(Node('table.db.raw.events', 'table', 'events', relation='db.raw.events'))
+    path = graph.add_column(raw, 'path', attrs={'inferred': True})
+    for name in ('a', 'b', 'c', 'd', 'e'):
+        graph.add_edge(graph.add_column(stg, f'{name}_path').id, path.id, 'derived_from')
+    finding = _most_read(graph, set())
+    assert finding is not None and finding.subjects == ['events.path']
 
 
 GAP_SCHEMA = """\
