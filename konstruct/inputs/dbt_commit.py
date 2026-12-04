@@ -9,8 +9,9 @@ manifest and changes it to what the commit's files say:
   whose file is today's keeps the SQL dbt compiled; a snapshot's is the body of its
   ``{% snapshot %}`` block, and one defined in YAML (dbt 1.9) keeps today's;
 - a model, seed, snapshot or singular test whose file is gone is left out, and a model or seed
-  whose file is new is added, with the dependencies its refs and sources name, but a model its
-  ``config(enabled=...)``, its YAML or dbt_project.yml disables, as dbt leaves it out;
+  whose file is new, or a snapshot whose block is, is added, with the dependencies its refs and
+  sources name, but a model its ``config(enabled=...)``, its YAML or dbt_project.yml disables, or
+  a snapshot its ``config(enabled=False)`` does, as dbt leaves it out;
 - documented columns, descriptions, constraints, configuration and generic tests are those of the
   commit's YAML, and a source is there only when the commit's YAML declares it;
 - the semantic layer (``semantic_models:`` and ``metrics:``) and the exposures are those the
@@ -655,46 +656,67 @@ def _new_nodes(
     like: dict[str, Any],
     built: Callable[[str, str], bool] = lambda path, raw: True,
 ) -> list[str]:
-    """A node for each model SQL file and seed CSV file the manifest has no node for, but the models
-    ``built`` (given a model's path and SQL) says dbt disables, which dbt's manifest leaves out.
-    Returns the models added, whose dependencies the caller gives them."""
+    """A node for each model SQL file, seed CSV file and snapshot block of a snapshot SQL file the
+    manifest has no node for, but the models ``built`` (given a model's path and SQL) says dbt
+    disables, which dbt's manifest leaves out, and the snapshots their own ``config()`` disables.
+    Returns the models and snapshots added, whose dependencies the caller gives them."""
     root = project.root.resolve()
     added: list[str] = []
-    for kind, suffix in (('model', '.sql'), ('seed', '.csv')):
+    for kind, suffix in (('model', '.sql'), ('seed', '.csv'), ('snapshot', '.sql')):
         bases = [b.resolve() for b in project.paths.get(kind, [])]
         for relative, text in sorted(files.items()):
             path = root / relative
             base = next((b for b in bases if path.is_relative_to(b)), None)
-            if base is None or relative in covered or not relative.endswith(suffix):
+            # A snapshot file may hold several blocks, so one of today's does not cover the others.
+            if base is None or (relative in covered and kind != 'snapshot') or not relative.endswith(suffix):
                 continue
-            name = path.stem
-            unique_id = f'{kind}.{own}.{name}'
-            if unique_id in nodes:
-                continue
-            item: dict[str, Any] = {
-                'unique_id': unique_id,
-                'resource_type': kind,
-                'name': name,
-                'alias': name,
-                'package_name': own,
-                'database': like.get('database'),
-                'schema': like.get('schema'),
-                'relation_name': _relation_name(like, name),
-                'original_file_path': relative,
-                'fqn': [own, *path.relative_to(base).with_suffix('').parts],
-                'config': {'materialized': 'seed' if kind == 'seed' else 'view'},
-                'columns': {},
-            }
-            if kind == 'model' and not built(relative, text):
-                continue
-            if kind == 'model':
-                item.update(
-                    raw_code=text, language='sql', config={'materialized': 'view', **_config_call(text)}
-                )
+            parts = path.relative_to(base).with_suffix('').parts
+            # dbt's snapshot is the body of its block, named by the block, its file's name in its fqn.
+            defined = (
+                [(m[1], m[2], [own, *parts, m[1]]) for m in _SNAPSHOT.finditer(text)]
+                if kind == 'snapshot'
+                else [(path.stem, text, [own, *parts])]
+            )
+            for name, raw, fqn in defined:
+                unique_id = f'{kind}.{own}.{name}'
+                if unique_id in nodes:
+                    continue
+                item: dict[str, Any] = {
+                    'unique_id': unique_id,
+                    'resource_type': kind,
+                    'name': name,
+                    'alias': name,
+                    'package_name': own,
+                    'database': like.get('database'),
+                    'schema': like.get('schema'),
+                    'relation_name': _relation_name(like, name),
+                    'original_file_path': relative,
+                    'fqn': fqn,
+                    'config': {'materialized': kind if kind != 'model' else 'view'},
+                    'columns': {},
+                }
+                if kind == 'seed':
+                    item['columns'] = _header(raw)
+                    nodes[unique_id] = item
+                    continue
+                config = {**item['config'], **_config_call(raw)}
+                if kind == 'model' and not built(relative, raw):
+                    continue
+                if kind == 'snapshot':
+                    if config.get('enabled') is False:
+                        continue
+                    # Before dbt 1.9 a snapshot names its schema and database as target_schema and
+                    # target_database.
+                    schema = config.get('target_schema') or config.get('schema')
+                    database = config.get('target_database') or config.get('database')
+                    item.update(
+                        schema=schema or item['schema'],
+                        database=database or item['database'],
+                        relation_name=_relation_name(like, name, schema, database),
+                    )
+                item.update(raw_code=raw, language='sql', config=config)
+                nodes[unique_id] = item
                 added.append(unique_id)
-            else:
-                item['columns'] = _header(text)
-            nodes[unique_id] = item
     return added
 
 

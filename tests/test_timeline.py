@@ -1046,6 +1046,46 @@ def test_a_model_reads_the_projects_own_source_before_a_packages_of_the_same_nam
     assert x['depends_on']['nodes'] == ['source.shop.ecom.a']
 
 
+def test_a_snapshot_block_new_at_a_commit_is_a_node(tmp_path: Path) -> None:
+    """Each ``{% snapshot %}`` block of a file in the snapshot paths that today's manifest has no
+    node for is a snapshot, its SQL the block's body, in the schema its ``config()`` names, though
+    the file holds one of today's; one its ``config()`` disables is left out, as dbt leaves it."""
+    disabled = SNAPSHOT.replace('orders_snapshot', 'off').replace("strategy='check'", 'enabled=False')
+    elsewhere = SNAPSHOT.replace('orders_snapshot', 'kept').replace(
+        "strategy='check'", "target_schema='history'"
+    )
+    project = _project(
+        tmp_path,
+        **{
+            'models/orders.sql': 'select 1 as order_id\n',
+            'snapshots/orders_snapshot.sql': SNAPSHOT + disabled + elsewhere,
+        },
+    )
+    today = {
+        'metadata': {'project_name': 'shop'},
+        'nodes': {
+            'model.shop.orders': _model('orders', raw_code='select 1 as order_id'),
+            'snapshot.shop.orders_snapshot': _model(
+                'orders_snapshot', 'snapshot', raw_code=SNAPSHOT.split('%}', 1)[1].rsplit('{%', 1)[0]
+            ),
+        },
+    }
+    nodes = manifest_at(today, None, project).manifest['nodes']
+    assert sorted(k for k in nodes if k.startswith('snapshot.')) == [
+        'snapshot.shop.kept',
+        'snapshot.shop.orders_snapshot',
+    ]
+    kept = nodes['snapshot.shop.kept']
+    assert kept['raw_code'].strip().startswith("{{ config(unique_key='order_id', target_schema='history')")
+    assert (kept['schema'], kept['relation_name'], kept['fqn']) == (
+        'history',
+        '"wh"."history"."kept"',
+        ['shop', 'orders_snapshot', 'kept'],
+    )
+    assert kept['config']['materialized'] == 'snapshot'
+    assert kept['depends_on']['nodes'] == ['model.shop.orders']
+
+
 READS_Y = "select * from {{ ref('y') }}\n"
 READS_DIM = "select * from {{ ref('dim') }}\n"
 
