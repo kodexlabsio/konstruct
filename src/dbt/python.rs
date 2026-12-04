@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PyString};
 
 use crate::jinja::python::{
-    Fetched, guarded, macro_text, package_macros, target_or_prod, variables_of,
+    Fetched, guarded, macro_files, package_macros, target_or_prod, variables_of,
 };
 use crate::jinja::{Macros, Renderer, Tables};
 use crate::json::tape::{Doc, Kind, Number, Tape};
@@ -980,6 +980,9 @@ impl Artefact {
             // The models whose render asked the warehouse for a relation's columns, by position,
             // with the relations it asked for.
             let mut asked: Vec<(usize, Vec<String>)> = Vec::new();
+            // How many of the models rendered call a macro of each file whose macros did not all
+            // parse, in the order the renderer names the files.
+            let mut callers: Vec<usize> = Vec::new();
             // The project's on-run-start and on-run-end hooks, which dbt lists as operations: SQL
             // run around the whole build, which can change the rows of any model it built.
             let mut run_hooks: Vec<String> = Vec::new();
@@ -1071,6 +1074,14 @@ impl Artefact {
                             packages.clone(),
                             dispatch.clone(),
                         )?);
+                    }
+                    if let Some(renderer) = &renderer {
+                        callers.resize(renderer.unparsed().len(), 0);
+                        for (count, file) in callers.iter_mut().zip(renderer.unparsed()) {
+                            if file.macros.iter().any(|name| calls(&raw, name)) {
+                                *count += 1;
+                            }
+                        }
                     }
                     let rendered = renderer.as_ref().and_then(|r| r.render_asking(&raw).ok());
                     let rendered = match rendered {
@@ -1195,6 +1206,26 @@ impl Artefact {
                 "package_clashes",
                 PyList::new(py, renderer.as_ref().map_or(&[][..], Renderer::clashes))?,
             )?;
+            let unparsed = PyList::empty(py);
+            for (file, count) in renderer
+                .as_ref()
+                .map_or(&[][..], Renderer::unparsed)
+                .iter()
+                .zip(&callers)
+            {
+                unparsed.append((file.path.as_str(), file.macros.clone(), *count))?;
+            }
+            result.set_item("unparsed_macros", unparsed)?;
+            result.set_item(
+                "unfollowed_overrides",
+                PyList::new(
+                    py,
+                    renderer
+                        .as_ref()
+                        .map(Renderer::unfollowed)
+                        .unwrap_or_default(),
+                )?,
+            )?;
             result.set_item(
                 "build_macros",
                 PyList::new(py, build_macros(doc, project_name, &root))?,
@@ -1246,6 +1277,17 @@ impl Artefact {
     }
 }
 
+/// Whether `template` calls the macro `name`, by its plain name or a namespace (`name(`,
+/// `shop.name (`), as a model calls one; read from the text alone, so a call in a comment counts.
+fn calls(template: &str, name: &str) -> bool {
+    let bytes = template.as_bytes();
+    template.match_indices(name).any(|(at, _)| {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        let after = template[at + name.len()..].trim_start();
+        !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') && after.starts_with('(')
+    })
+}
+
 /// `str()` of a JSON scalar as Python writes it (a package name is text; null is `None`).
 fn str_of_plain(doc: Doc<'_>, value: usize) -> String {
     match doc.kind(value) {
@@ -1294,7 +1336,7 @@ impl Artefact {
         let bases = macro_paths.map_or_else(|| vec![root.join("macros")], <[PathBuf]>::to_vec);
         let macros = Macros {
             packages,
-            own: macro_text(py, root, &bases, keep)?,
+            own: macro_files(py, root, &bases, keep)?,
             project_name: from_metadata("project_name"),
             variables: variables_of(variables)?,
             target_name: target_or_prod(target_name),
