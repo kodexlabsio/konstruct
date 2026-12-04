@@ -214,10 +214,22 @@ def warning_lines(warnings: list[str], inputs: frozenset[str] = frozenset()) -> 
     return lines
 
 
+# What makes the start of a list item a heading, a quote, a list or a thematic break.
+_BLOCK_START = re.compile(r'^(?:[#>+*-]|\d+(?=[.)]))')
+
+
 def _listed(warning: str) -> str:
     """A warning as an item of the list: one line, whatever line breaks the repository's text in
-    it holds, with no link, image or HTML tag in it read as such."""
-    return f'- {one_line(warning, len(warning), prose=True)}'
+    it holds, with no link, image or HTML tag in it read as such, and no heading, quote or list
+    begun by repository text at its start."""
+    # Breaking markup lengthens the text, so the bound leaves room for it: the warning is kept whole.
+    line = one_line(warning, 2 * len(warning) + 1, prose=True)
+    return f'- {_BLOCK_START.sub(_escaped_start, line, count=1)}'
+
+
+def _escaped_start(match: re.Match[str]) -> str:
+    text = match.group(0)
+    return f'{text}\\' if text[0].isdigit() else f'\\{text}'
 
 
 def render(graph: Graph) -> str:
