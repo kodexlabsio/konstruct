@@ -117,6 +117,31 @@ Customer lifetime value no longer leaves out payments on orders whose status is 
 - The change: In models/customers.sql, the filter NOT orders.status IN ('return_pending', 'returned') was removed. The formula SUM(payments.amount / 100) is unchanged.
 ```
 
+### The Smallest Data That Shows a Change
+
+With `--synthesise`, no data is read at all: Konstruct makes its own, so the effect of a pull request can be worked out on any repository, including a public one that ships no data and no seeds. For each column of each dbt model the change alters, and of each model a number is measured at, the model's SQL at the base and at the head is rendered by Konstruct's sandbox, each side with its own macros, and composed down to source tables, every model on its way inlined. Each column then gets one of three verdicts:
+
+- **Cannot change (proved):** the two composed queries, cut down to the column and the model's key, are the same query once put in canonical form, or the same but for the column's expression, which the formula identity test finds the same (`amount / 100` and `amount / 100.0`, `a * 2 + 1` and `1 + 2 * a`).
+- **Changes:** the smallest source rows found on which the base and the head differ, with what each side gives. Small source tables (up to three rows each) are made in an in-memory DuckDB with values drawn from the SQL's own constants and those on either side of a comparison, NULL, zero, negative numbers, empty strings, text a safe cast or a parse may fail on, and join keys drawn from so few values that rows match, fan out and find no match. Both queries run on each, and their outputs are compared by the model's key (a key of the derived ontology, else the outermost `GROUP BY`): the rows, where a key has rows at one side only or more rows at one, and each column, where a key has rows at both. The search is random with a fixed seed, so it gives the same examples every time, within 2,000 databases or 5 seconds a model. A database that shows a difference is cut down by emptying tables, dropping rows and making values simpler while the difference stays, and is run again on a fresh connection before it is shown.
+- **No difference found (not proved):** the search found none within its budget. The change may still alter the column on data the search did not try, or it may not; nothing more is claimed.
+
+The data keeps the project's `unique` and `not_null` tests, of a source column or of a model column that renames one, so no difference is shown that those tests rule out. Types come from the seed files where a source is a dbt seed, else from how the SQL uses each column and from its name, and are changed until both queries run. The queries run with DuckDB's semantics, translated from the project's dialect by sqlglot. The tables are made by Konstruct, and only the two composed queries, each one query that only reads, run on them, with no access to files, URLs or extensions, a memory limit and one thread.
+
+```text
+$ konstruct verify --effect --base main --synthesise
+Konstruct: Order amount is now the sum of the distinct values of ([amount] divided by 100), not the sum of ([amount] divided by 100), against its approved definition
+
+...
+
+Smallest data that shows each change (made by Konstruct from the SQL, no warehouse):
+
+- orders: 1 column change; 8 cannot change (proved)
+  - amount changes: with 3 rows (raw_orders: (id 1, user_id 1, order_date '2024-01-01', status 'a'); raw_payments: (id 1, order_id 1, payment_method 'a', amount 1), (id 2, order_id 1, payment_method 'a', amount 1)) the base gives 0.02 and the head gives 0.01 for order_id 1
+  - cannot change (proved): the rows, order_id, customer_id, order_date, status, credit_card_amount, coupon_amount, bank_transfer_amount, gift_card_amount
+```
+
+The JSON document holds the verdicts under `examples`, a model at a time: its `key`, each column's `status` (`unchanged`, `changes` or `unknown`), `proof`, and `example` (the `tables` with their rows, the `key` of the output row, and what the base and the head give `before` and `after`), the source tables made with their types, and the databases searched. The rows are the column `(rows)`.
+
 ## Data Laws
 
 Column lineage says which columns a value comes from; the shape of each model's SQL says more. Where a model sums an amount through joins that can neither repeat nor drop a row, the total of its output must equal the total of its input. `konstruct verify --laws` reads each dbt model's compiled SQL and each SQL-built table, proposes the laws that follow, and checks them against the data, read-only:
