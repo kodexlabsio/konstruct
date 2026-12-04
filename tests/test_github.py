@@ -132,6 +132,116 @@ def test_the_commands_of_the_findings_name_the_graph_in_the_terminal_and_the_rep
     assert graphed and all(c.endswith(' --graph konstruct-out/acme-shop/graph.json') for c in graphed)
 
 
+def _another(here: Path, name: str, repository: str, into: Path | None = None) -> Path:
+    """A copy of the shop's graph in ``NAME`` of ``into`` (by default ``here``'s
+    konstruct-out), as if built from ``repository``."""
+    graph = json.loads((here / 'konstruct-out' / 'acme-shop' / 'graph.json').read_text())
+    graph['meta']['repository'] = {**graph['meta']['repository'], 'name': repository}
+    directory = (into or here / 'konstruct-out') / name
+    directory.mkdir(parents=True)
+    (directory / 'graph.json').write_text(json.dumps(graph))
+    return directory / 'graph.json'
+
+
+def test_commands_in_a_directory_with_nothing_to_build_read_the_repository_built_there(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The graph of a repository is in ``konstruct-out/OWNER-REPO``, not where the commands look
+    by default: run next in a directory with nothing to build, without ``--graph``, they read it,
+    with a warning that ``-q`` keeps, rather than build an empty graph. Status names it too."""
+    _served(tmp_path, github)
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    capsys.readouterr()
+    assert main(['--no-color', '-q', 'impact', 'raw.orders.amount', '--no-build']) == 0
+    printed = capsys.readouterr()
+    assert 'revenue.total_revenue' in printed.out
+    assert ' '.join(printed.err.split()) == (
+        'konstruct: reading konstruct-out/acme-shop/graph.json, the graph of acme/shop built just now: '
+        f'{here} has nothing to build --graph reads another graph'
+    )
+    assert not (here / 'konstruct-out' / 'graph.json').exists()
+    assert main(['--no-color', 'status', '--json']) == 0
+    graph = json.loads(capsys.readouterr().out)['graph']
+    assert [(g['path'], g['repository'], g['age']) for g in graph.pop('repositories')] == [
+        ('konstruct-out/acme-shop/graph.json', 'acme/shop', 'just now')
+    ]
+    assert graph == {'exists': False, 'path': 'konstruct-out/graph.json'}
+    assert main(['--no-color', 'status']) == 0
+    assert (
+        'not built yet; run `konstruct build`; commands here read konstruct-out/acme-shop/graph.json, '
+        'built from acme/shop just now'
+    ) in ' '.join(capsys.readouterr().out.split())
+
+
+def test_a_project_not_built_yet_builds_its_own_graph_beside_a_repository_s(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A directory with something to build is a project: a query command without a graph builds
+    it, as it always has, whatever repositories were built into its konstruct-out."""
+    _served(tmp_path, github)
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    (here / 'orders.sql').write_text('create table orders as select 1 as amount')
+    capsys.readouterr()
+    assert main(['--no-color', 'impact', 'orders.amount']) == 0
+    printed = capsys.readouterr()
+    assert 'acme' not in printed.err and 'building' in printed.err
+    assert json.loads((here / 'konstruct-out' / 'graph.json').read_text())['meta']['root'] == str(here)
+    assert main(['--no-color', 'status']) == 0
+    status = ' '.join(capsys.readouterr().out.split())
+    assert 'acme-shop' not in status
+
+
+def test_commands_name_the_graph_to_read_among_several_repositories(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With the graphs of two repositories and nothing to build, a command cannot tell which was
+    meant: it reads neither and exits with the usage error's status, listing the ``--graph`` of
+    each. Status lists them."""
+    _served(tmp_path, github)
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    _another(here, 'acme-depot', 'acme/depot')
+    capsys.readouterr()
+    assert main(['--no-color', '-q', 'impact', 'raw.orders.amount']) == 2
+    printed = capsys.readouterr()
+    assert printed.out == ''
+    assert ' '.join(printed.err.split()) == (
+        f'konstruct: error: {here} has nothing to build, and konstruct-out holds the graphs of 2 '
+        'repositories name the one to read with --graph: '
+        '`--graph konstruct-out/acme-depot/graph.json` for acme/depot, built just now '
+        '`--graph konstruct-out/acme-shop/graph.json` for acme/shop, built just now'
+    )
+    assert not (here / 'konstruct-out' / 'graph.json').exists()
+    assert main(['--no-color', 'status']) == 0
+    assert (
+        'commands here need --graph: konstruct-out/acme-depot/graph.json (acme/depot, built just now), '
+        'konstruct-out/acme-shop/graph.json (acme/shop, built just now)'
+    ) in ' '.join(capsys.readouterr().out.split())
+
+
+def test_only_the_graphs_of_repositories_built_from_github_are_read(
+    tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The scratch graphs of the hook and the gate (dot directories), the graph of a local
+    directory built with ``--out konstruct-out/NAME`` and a symbolic link to a directory are not
+    a repository's build, so the one that is is read, not refused as one of several."""
+    _served(tmp_path, github)
+    assert main(['--no-color', '-q', 'build', URL]) == 0
+    _another(here, '.hook', 'acme/hook')
+    _another(here, '.gate', 'acme/gate')
+    elsewhere = _another(here, 'linked', 'acme/linked', into=tmp_path).parent
+    (here / 'konstruct-out' / 'linked').symlink_to(elsewhere, target_is_directory=True)
+    local = tmp_path / 'local'
+    local.mkdir()
+    (local / 'orders.sql').write_text('create table orders as select 1 as amount')
+    assert main(['--no-color', '-q', 'build', str(local), '--out', 'konstruct-out/local']) == 0
+    assert (here / 'konstruct-out' / 'local' / 'graph.json').is_file()
+    capsys.readouterr()
+    assert main(['--no-color', '-q', 'impact', 'raw.orders.amount', '--no-build']) == 0
+    printed = capsys.readouterr()
+    assert 'revenue.total_revenue' in printed.out
+    assert 'reading konstruct-out/acme-shop/graph.json, the graph of acme/shop' in printed.err
+
+
 def test_lock_writes_nothing_where_the_removed_clone_was(
     tmp_path: Path, github: Path, here: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
