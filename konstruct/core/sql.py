@@ -1599,6 +1599,55 @@ def _repeats_matter(scope: Scope, which: bool) -> bool:
     return which and isinstance(query, exp.Select) and any(_counts_rows(item) for item in query.selects)
 
 
+def _plain_left(join: exp.Join) -> bool:
+    """Whether ``join`` is a LEFT JOIN that keeps every row of the other side once for each row it
+    finds, or once where it finds none: not an ASOF, SEMI or ANTI join, nor one of a table function
+    or a LATERAL subquery."""
+    return (
+        (join.side or '').upper() == 'LEFT'
+        and (join.kind or '').upper() in ('', 'OUTER')
+        and not join.args.get('method')
+        and not isinstance(join.this, (exp.Unnest, exp.Lateral, exp.TableFromRows))
+    )
+
+
+def _aliases_read(parts: Iterable[Any]) -> set[str]:
+    """The aliases of the query around ``parts``, expressions or lists of them, that their columns
+    are read through: in a query within them, only those of the columns that none of its own
+    relations names, which it reads from the query around it, as a correlated subquery does."""
+    found: set[str] = set()
+    stack = [
+        (value, frozenset[str]())
+        for part in parts
+        for value in (part if isinstance(part, list) else [part])
+        if isinstance(value, exp.Expr)
+    ]
+    while stack:
+        node, own = stack.pop()
+        if isinstance(node, exp.Column):
+            if node.table not in own:
+                found.add(node.table)
+            continue
+        if isinstance(node, exp.Select):
+            sources = [node.args.get('from_'), *(node.args.get('joins') or [])]
+            own = own | {source.this.alias_or_name for source in sources if source is not None}
+        stack.extend((child, own) for child in node.iter_expressions())
+    return found
+
+
+def _clauses_read(query: exp.Expr, which: bool) -> set[str]:
+    """The aliases the clauses of ``query`` that decide which rows it gives read: each but its CTEs,
+    its joins, its ORDER BY (unless a DISTINCT ON picks rows by it) and, unless what its rows hold
+    is read (``which``), its select list."""
+    skipped = {'with', 'joins', 'expressions', 'order'}
+    if which:
+        skipped.discard('expressions')
+    distinct = query.args.get('distinct')
+    if isinstance(distinct, exp.Distinct) and distinct.args.get('on'):
+        skipped.discard('order')  # it picks the row of each key by the order
+    return _aliases_read(value for key, value in query.args.items() if key not in skipped)
+
+
 def _repeating_joins(scope: Scope, which: bool) -> dict[int, exp.Join]:
     """The left joins of ``scope``, by the ``id`` of what each joins, that decide only how many
     times each row of the other side is read: those of a relation, CTE or subquery whose columns
@@ -1606,40 +1655,20 @@ def _repeating_joins(scope: Scope, which: bool) -> dict[int, exp.Join]:
     what its rows hold is read (``which``), its select list. Every row of the other side is read
     once whatever the joined side gives."""
     query = scope.expression
-    joins = [
-        join
-        for join in query.args.get('joins') or []
-        if (join.side or '').upper() == 'LEFT'
-        and (join.kind or '').upper() in ('', 'OUTER')
-        and not join.args.get('method')
-        and not isinstance(join.this, (exp.Unnest, exp.Lateral, exp.TableFromRows))
-    ]
+    joins = [join for join in query.args.get('joins') or [] if _plain_left(join)]
     if not joins:
         return {}
-    skipped = {'with', 'joins', 'expressions', 'order'}
-    if which:
-        skipped.discard('expressions')
-        if isinstance(query, exp.Select) and any(isinstance(item, exp.Star) for item in query.selects):
-            return {}  # a star reads every side
-    distinct = query.args.get('distinct')
-    if isinstance(distinct, exp.Distinct) and distinct.args.get('on'):
-        skipped.discard('order')  # it picks the row of each key by the order
-    parts = [value for key, value in query.args.items() if key not in skipped]
-    parts += [join for join in query.args.get('joins') or [] if join not in joins]
-
-    def aliases(parts: Iterable[Any]) -> set[str]:
-        return {
-            column.table
-            for part in parts
-            for value in (part if isinstance(part, list) else [part])
-            if isinstance(value, exp.Expr)
-            for column in value.find_all(exp.Column)
-        }
-
-    read = aliases(parts)
+    if which and isinstance(query, exp.Select) and any(isinstance(item, exp.Star) for item in query.selects):
+        return {}  # a star reads every side
+    read = _clauses_read(query, which) | _aliases_read(
+        join for join in query.args.get('joins') or [] if join not in joins
+    )
     # The ON of a left join whose side is read reads the sides it names in turn: which rows they
     # give decides which rows that side gives.
-    ons = {join.this.alias_or_name: aliases([join.args.get('on'), join.args.get('using')]) for join in joins}
+    ons = {
+        join.this.alias_or_name: _aliases_read([join.args.get('on'), join.args.get('using')])
+        for join in joins
+    }
     stack = [alias for alias in read if alias in ons]
     while stack:
         for alias in ons.pop(stack.pop(), set()) - read:
@@ -2468,8 +2497,8 @@ def _first_relation(start: exp.Expr, joins: list[exp.Join]) -> str:
     return str(kept)
 
 
-def _ons_hold(query: exp.Expr) -> dict[int, tuple[frozenset[str] | None, frozenset[str] | None]]:
-    """For each join of ``query`` (by id), the aliases whose values its ON holds on, and those whose
+def _ons_hold(scope: Scope) -> dict[int, tuple[frozenset[str] | None, frozenset[str] | None]]:
+    """For each join of ``scope`` (by id), the aliases whose values its ON holds on, and those whose
     values it shapes, None for every alias. Joins nest to the left: ``a JOIN c ON p RIGHT JOIN b ON
     q`` is ``b LEFT JOIN (a JOIN c ON p) ON q``. An outer join's ON holds only on its side that may
     find no row: the relation a LEFT JOIN joins, those before a RIGHT JOIN, and neither side of a
@@ -2479,32 +2508,64 @@ def _ons_hold(query: exp.Expr) -> dict[int, tuple[frozenset[str] | None, frozens
     at all, so it holds on the relations across a comma too. An ON shapes the values it holds on,
     and those of the relation a later LEFT or inner join joins by an ON that reads one of them,
     which finds its rows by what that side holds, NULL where the ON found none. It is not taken to
-    hold there: the later ON can find a row for a NULL, as ``COALESCE`` can."""
+    hold there: the later ON can find a row for a NULL, as ``COALESCE`` can. A FULL JOIN keeps
+    every row of both its sides, and its ON shapes neither's values. Where a clause after the join
+    that can drop rows reads an alias that is NULL where the ON finds no row, as a WHERE, an inner
+    or RIGHT JOIN's ON, or another clause that reads the side of a left join
+    (:func:`_repeating_joins`) does, or one picks rows by how many there are
+    (:func:`_repeats_matter`), the ON decides which rows of every side are kept, and shapes every
+    alias: even where the clause keeps the rows it found none for, as ``c.id IS NULL`` does, it
+    drops the others."""
+    query = scope.expression
+    position = {id(join): i for i, join in enumerate(query.args.get('joins') or [])}
+    # For each alias, the position of the last join other than a LEFT JOIN that reads it, each of
+    # which drops the rows it is NULL on, or one past them all where another clause reads it.
+    last_read = {
+        alias: i
+        for i, join in enumerate(query.args.get('joins') or [])
+        if not _plain_left(join)
+        for alias in _aliases_read([join])
+    }
+    last_read |= dict.fromkeys(_clauses_read(query, False), len(position))
+    picked = _repeats_matter(scope, False) or '' in last_read  # '' may be any alias
     found: dict[int, tuple[frozenset[str] | None, frozenset[str] | None]] = {}
     for start, joins in _join_groups(query):
         before = [start.this.alias_or_name]
         made: dict[int, frozenset[str] | None] = {}
-        shapes: dict[int, set[str]] = {}  # of the joins whose ON holds on some aliases only
+        # For each ON that holds on some aliases only, those that are NULL where it finds no row,
+        # from the join at the position given on.
+        nulls: dict[int, tuple[set[str], int]] = {}
         for join in joins:
             side = (join.side or '').upper()
             alias = join.this.alias_or_name
+            at = position[id(join)]
             if side in ('RIGHT', 'FULL'):
-                shapes |= {k: set(before) for k, v in made.items() if v is None}
+                nulls |= {k: (set(before), at) for k, v in made.items() if v is None}
                 made = {k: frozenset(before) if v is None else v for k, v in made.items()}
             else:
-                read = {column.table for column in (join.args.get('on') or exp.true()).find_all(exp.Column)}
-                for aliases in shapes.values():
-                    if not aliases.isdisjoint(read):
+                on = _aliases_read([join.args.get('on')])
+                for aliases, _ in nulls.values():
+                    if not aliases.isdisjoint(on):
                         aliases.add(alias)
             made[id(join)] = {
                 'LEFT': frozenset({alias}),
                 'RIGHT': frozenset(before),
                 'FULL': frozenset(),
             }.get(side)
-            if (holds := made[id(join)]) is not None:
-                shapes[id(join)] = set(holds)
+            if side == 'FULL':
+                nulls[id(join)] = ({*before, alias}, at)
+            elif (holds := made[id(join)]) is not None:
+                nulls[id(join)] = (set(holds), at)
             before.append(alias)
-        found |= {k: (v, None if v is None else frozenset(shapes[k])) for k, v in made.items()}
+        for k, v in made.items():
+            if k not in nulls:
+                found[k] = (v, None)
+                continue
+            aliases, since = nulls[k]
+            # A clause after the join that drops the rows those aliases are NULL on, or keeps only
+            # those, decides through the ON which rows of every side are kept.
+            dropped = picked or any(last_read.get(a, -1) > since for a in aliases)
+            found[k] = (v, None if dropped else frozenset(aliases) if v else v)
     return found
 
 
@@ -3921,7 +3982,7 @@ class Canonical:
                 continue
             side, before = scopes.sides.get(id(scope)), scopes.before.get(id(scope), [])
             commuting = _inner_joins(query)
-            holds = _ons_hold(query)
+            holds = _ons_hold(scope)
             inner_on: list[str] = []  # what the ONs of those joins say
             subqueries = {id(inner.expression): inner for inner in scope.subquery_scopes}
 
