@@ -709,8 +709,111 @@ impl Object for ApiColumn {
     }
 }
 
-/// dbt's own cross-database macros (`dbt.date_trunc` and friends), written as the profile's
-/// adapter writes them.
+/// dbt's own cross-database macros, each with its parameters and how many a call must give: dbt
+/// gives them as `dbt.date_trunc` and by their plain names, through its global macro namespace.
+const DBT_MACROS: &[(&str, &[&str], usize)] = &[
+    ("date_trunc", &["datepart", "date"], 2),
+    (
+        "dateadd",
+        &["datepart", "interval", "from_date_or_timestamp"],
+        3,
+    ),
+    ("datediff", &["first_date", "second_date", "datepart"], 3),
+    ("last_day", &["date", "datepart"], 2),
+    ("cast", &["field", "type"], 2),
+    ("safe_cast", &["field", "type"], 2),
+    ("concat", &["fields"], 1),
+    ("hash", &["field"], 1),
+    (
+        "split_part",
+        &["string_text", "delimiter_text", "part_number"],
+        3,
+    ),
+    ("replace", &["field", "old_chars", "new_chars"], 3),
+    ("length", &["expression"], 1),
+    ("any_value", &["expression"], 1),
+    ("bool_or", &["expression"], 1),
+    ("escape_single_quotes", &["expression"], 1),
+    ("right", &["string_text", "length_expression"], 2),
+    ("position", &["substring_text", "string_text"], 2),
+    (
+        "listagg",
+        &["measure", "delimiter_text", "order_by_clause", "limit_num"],
+        1,
+    ),
+    ("string_literal", &["value"], 1),
+    ("date_spine", &["datepart", "start_date", "end_date"], 3),
+    ("current_timestamp", &[], 0),
+    ("type_string", &[], 0),
+    ("type_int", &[], 0),
+    ("type_bigint", &[], 0),
+    ("type_numeric", &[], 0),
+    ("type_float", &[], 0),
+    ("type_boolean", &[], 0),
+    ("type_timestamp", &[], 0),
+];
+
+/// A call of one of dbt's own macros, written as the profile's adapter writes it, or `None` for
+/// a name that is not one of them.
+fn dbt_macro(
+    family: Family,
+    name: &str,
+    args: &[Value],
+    kwargs: &Kwargs,
+) -> Option<Result<Value, Error>> {
+    let &(_, params, required) = DBT_MACROS.iter().find(|(known, ..)| *known == name)?;
+    Some(bind(name, params, required, args, kwargs).and_then(|bound| {
+        let text = |at: usize| bound[at].map(Value::text).unwrap_or_default();
+        Ok(Value::from(match name {
+            "date_trunc" => family.date_trunc(&text(0), &text(1)),
+            "dateadd" => family.dateadd(&text(0), &text(1), &text(2)),
+            "datediff" => family.datediff(&text(0), &text(1), &text(2)).ok_or_else(|| {
+                type_error(format!("Unsupported datepart for macro datediff: '{}'", text(2)))
+            })?,
+            "last_day" => format!("last_day({})", text(0)),
+            "cast" => format!("cast({} as {})", text(0), text(1)),
+            "safe_cast" => format!("try_cast({} as {})", text(0), text(1)),
+            "concat" => {
+                let fields = bound[0]
+                    .and_then(Value::items)
+                    .ok_or_else(|| type_error("concat needs a list"))?;
+                fields.iter().map(Value::text).collect::<Vec<_>>().join(" || ")
+            }
+            "hash" => format!("md5(cast({} as varchar))", text(0)),
+            "split_part" => format!("split_part({}, {}, {})", text(0), text(1), text(2)),
+            "replace" => {
+                let function = if family == Family::Teradata {
+                    "oreplace"
+                } else {
+                    "replace"
+                };
+                format!("{function}({}, {}, {})", text(0), text(1), text(2))
+            }
+            "length" => format!("length({})", text(0)),
+            "right" => format!("right({}, {})", text(0), text(1)),
+            "position" => format!("position({} in {})", text(0), text(1)),
+            "any_value" => format!("any_value({})", text(0)),
+            "bool_or" => format!("bool_or({})", text(0)),
+            "listagg" => {
+                let delimiter = bound[1].map_or_else(|| "','".to_string(), Value::text);
+                format!("string_agg({}, {delimiter})", text(0))
+            }
+            "string_literal" => format!("'{}'", text(0).replace('\'', "''")),
+            "escape_single_quotes" => text(0).replace('\'', "''"),
+            "date_spine" => format!(
+                "select cast(spine as date) as date_{} from generate_series(cast({} as timestamp), cast({} as timestamp), interval 1 {}) as t(spine)",
+                text(0),
+                text(1),
+                text(2),
+                text(0)
+            ),
+            "current_timestamp" => "current_timestamp".to_string(),
+            other => family.data_type(other).unwrap_or_default(),
+        }))
+    }))
+}
+
+/// `dbt`, the namespace of dbt's own cross-database macros.
 struct DbtBuiltins(Family);
 
 impl Object for DbtBuiltins {
@@ -729,72 +832,7 @@ impl Object for DbtBuiltins {
         args: &[Value],
         kwargs: &Kwargs,
     ) -> Option<Result<Value, Error>> {
-        let (params, required): (&[&str], usize) = match name {
-            "date_trunc" => (&["datepart", "date"], 2),
-            "dateadd" => (&["datepart", "interval", "from_date_or_timestamp"], 3),
-            "datediff" => (&["first_date", "second_date", "datepart"], 3),
-            "last_day" => (&["date", "datepart"], 2),
-            "cast" | "safe_cast" => (&["field", "type"], 2),
-            "concat" => (&["fields"], 1),
-            "hash" => (&["field"], 1),
-            "split_part" => (&["string_text", "delimiter_text", "part_number"], 3),
-            "replace" => (&["field", "old_chars", "new_chars"], 3),
-            "length" | "any_value" | "bool_or" | "escape_single_quotes" => (&["expression"], 1),
-            "right" => (&["string_text", "length_expression"], 2),
-            "position" => (&["substring_text", "string_text"], 2),
-            "listagg" => (
-                &["measure", "delimiter_text", "order_by_clause", "limit_num"],
-                1,
-            ),
-            "string_literal" => (&["value"], 1),
-            "date_spine" => (&["datepart", "start_date", "end_date"], 3),
-            "current_timestamp" | "type_string" | "type_int" | "type_bigint" | "type_numeric"
-            | "type_float" | "type_boolean" | "type_timestamp" => (&[], 0),
-            _ => return None,
-        };
-        Some(bind(name, params, required, args, kwargs).and_then(|bound| {
-            let text = |at: usize| bound[at].map(Value::text).unwrap_or_default();
-            Ok(Value::from(match name {
-                "date_trunc" => self.0.date_trunc(&text(0), &text(1)),
-                "dateadd" => self.0.dateadd(&text(0), &text(1), &text(2)),
-                "datediff" => self.0.datediff(&text(0), &text(1), &text(2)).ok_or_else(|| {
-                    type_error(format!("Unsupported datepart for macro datediff: '{}'", text(2)))
-                })?,
-                "last_day" => format!("last_day({})", text(0)),
-                "cast" => format!("cast({} as {})", text(0), text(1)),
-                "safe_cast" => format!("try_cast({} as {})", text(0), text(1)),
-                "concat" => {
-                    let fields = bound[0].and_then(Value::items).ok_or_else(|| type_error("concat needs a list"))?;
-                    fields.iter().map(Value::text).collect::<Vec<_>>().join(" || ")
-                }
-                "hash" => format!("md5(cast({} as varchar))", text(0)),
-                "split_part" => format!("split_part({}, {}, {})", text(0), text(1), text(2)),
-                "replace" => {
-                    let function = if self.0 == Family::Teradata { "oreplace" } else { "replace" };
-                    format!("{function}({}, {}, {})", text(0), text(1), text(2))
-                }
-                "length" => format!("length({})", text(0)),
-                "right" => format!("right({}, {})", text(0), text(1)),
-                "position" => format!("position({} in {})", text(0), text(1)),
-                "any_value" => format!("any_value({})", text(0)),
-                "bool_or" => format!("bool_or({})", text(0)),
-                "listagg" => {
-                    let delimiter = bound[1].map_or_else(|| "','".to_string(), Value::text);
-                    format!("string_agg({}, {delimiter})", text(0))
-                }
-                "string_literal" => format!("'{}'", text(0).replace('\'', "''")),
-                "escape_single_quotes" => text(0).replace('\'', "''"),
-                "date_spine" => format!(
-                    "select cast(spine as date) as date_{} from generate_series(cast({} as timestamp), cast({} as timestamp), interval 1 {}) as t(spine)",
-                    text(0),
-                    text(1),
-                    text(2),
-                    text(0)
-                ),
-                "current_timestamp" => "current_timestamp".to_string(),
-                other => self.0.data_type(other).unwrap_or_default(),
-            }))
-        }))
+        dbt_macro(self.0, name, args, kwargs)
     }
 }
 
@@ -1028,22 +1066,13 @@ impl Renderer {
         let family = Family::of(adapter_type);
         add("dbt", Value::Object(Rc::new(DbtBuiltins(family))));
         add("api", Value::Object(Rc::new(Api(family))));
-        // dbt's own macros are seen by their plain names too, which a project's macro of the
-        // same name replaces.
-        for name in [
-            "type_string",
-            "type_int",
-            "type_bigint",
-            "type_numeric",
-            "type_float",
-            "type_boolean",
-            "type_timestamp",
-        ] {
+        // dbt's own macros are seen by their plain names too, as dbt's global macro namespace
+        // gives them, after the project's macros and the packages, which replace them.
+        for &(name, ..) in DBT_MACROS {
             add(
                 name,
                 native(name, move |_, args, kwargs| {
-                    bind(name, &[], 0, args, kwargs)?;
-                    Ok(Value::from(family.data_type(name).unwrap_or_default()))
+                    dbt_macro(family, name, args, kwargs).unwrap_or(Ok(Value::Undefined))
                 }),
             );
         }
@@ -1062,13 +1091,15 @@ impl Renderer {
         // of the project's macros for every model. A package named like a name of the context
         // (one Konstruct defines, or one of dbt's it leaves undefined), like the project or like
         // one of the project's macros would replace that name, so it is not used; dbt_utils,
-        // whose stand-in only keeps `dbt_utils.x()` rendering without the package, gives way.
+        // whose stand-in only keeps `dbt_utils.x()` rendering without the package, and dbt's own
+        // macros by their plain names, which dbt looks up after the packages, give way.
         let own = load(&macros.own, &base, &budget, &mut modules);
         let mut context = names;
         let mut packages: HashMap<String, Value> = HashMap::new();
         let mut clashes = Vec::new();
         for (name, text) in &macros.packages {
-            let placeholder = name == "dbt_utils";
+            let placeholder =
+                name == "dbt_utils" || DBT_MACROS.iter().any(|(known, ..)| known == name);
             if (context.contains_key(name) && !placeholder)
                 || DBT_CONTEXT.contains(&name.as_str())
                 || own.contains_key(name)
