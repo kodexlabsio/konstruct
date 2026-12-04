@@ -619,9 +619,10 @@ def test_a_gap_is_a_column_whose_sql_could_not_be_followed(tmp_path: Path) -> No
     project = gap_project(tmp_path)
     found = {f.kind: f for f in findings(project).findings}
     assert found['gap'].text == (
-        '2 columns of models have no upstream column, as the SQL that builds them could not be '
-        'analysed or selects * from relations whose columns are unknown: broken.total and wide.event_id'
+        'the SQL of 1 model could not be analysed and 1 selects * from relations whose columns are '
+        'unknown, so 2 of their columns have no upstream column: broken.total and wide.event_id'
     )
+    assert found['gap'].action == 'see why'
     assert found['gap'].command == 'konstruct explain broken.total'
     assert found['gap'].subjects == ['broken.total', 'wide.event_id']
     graph = project.graph
@@ -637,15 +638,82 @@ def test_a_gap_is_a_column_whose_sql_could_not_be_followed(tmp_path: Path) -> No
     [
         (
             True,
-            'wide.event_id has no upstream column: its SQL selects * from relations whose columns are '
-            'unknown',
+            'the SQL of 1 model selects * from relations whose columns are unknown, so 1 of its columns '
+            'has no upstream column: wide.event_id',
         ),
-        (False, 'broken.total has no upstream column: its SQL could not be analysed'),
+        (
+            False,
+            'the SQL of 1 model could not be analysed, so 1 of its columns has no upstream column: '
+            'broken.total',
+        ),
     ],
 )
 def test_a_single_gap_says_why(tmp_path: Path, star: bool, text: str) -> None:
     found = {f.kind: f for f in findings(gap_project(tmp_path, star=star, broken=not star)).findings}
     assert found['gap'].text == text
+
+
+def test_a_gap_counts_the_models_and_their_columns(tmp_path: Path) -> None:
+    """Many gaps are told by the models whose SQL could not be followed, and how many of their
+    columns that leaves without an upstream column, with the first few named."""
+    (tmp_path / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    models = tmp_path / 'models'
+    models.mkdir()
+    (models / 'schema.yml').write_text(
+        'version: 2\nmodels:\n'
+        + ''.join(f'  - name: broken_{n}\n    columns: [{{name: a}}, {{name: b}}]\n' for n in range(3))
+    )
+    for n in range(3):
+        (models / f'broken_{n}.sql').write_text('select sum( as a from')
+    project = Project(tmp_path)
+    project.build()
+    gap = {f.kind: f for f in findings(project).findings}['gap']
+    assert gap.text == (
+        'the SQL of 3 models could not be analysed, so 6 of their columns have no upstream column: '
+        'broken_0.a, broken_1.a, broken_2.a and 3 more'
+    )
+    assert gap.subjects == ['broken_0.a', 'broken_1.a', 'broken_2.a']
+
+
+PACKAGES = 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.3.0\n'
+
+
+@pytest.mark.parametrize('installed', [False, True])
+def test_a_gap_says_when_the_dbt_packages_are_not_installed(tmp_path: Path, installed: bool) -> None:
+    """Models whose SQL could not be analysed in a project read from its files, whose packages
+    are not installed, most often call a package's macro: the gap says to install them."""
+    (tmp_path / 'packages.yml').write_text(PACKAGES)
+    if installed:
+        (tmp_path / 'dbt_packages').mkdir()
+    gap = {f.kind: f for f in findings(gap_project(tmp_path, star=False)).findings}['gap']
+    hint = (
+        '; the dbt packages of shop are not installed, so their macros are not rendered: run dbt deps, '
+        'or set [dbt] fetch_packages = true in konstruct.toml'
+    )
+    assert gap.text.endswith(hint) is not installed
+
+
+def test_explain_says_why_a_column_has_no_upstream_column(tmp_path: Path) -> None:
+    """explain says why a column of a model whose SQL could not be followed has no expression,
+    with the warning the build gave for the model."""
+    project = gap_project(tmp_path)
+    graph = project.graph
+    parsed = 'could not parse the SQL rendered from models/broken.sql at line 1, column 14'
+    assert parsed in graph.nodes['model.shop.broken'].attrs['lineage_warning']
+    assert graph.nodes['model.shop.wide'].attrs['lineage_warning'] == (
+        'SELECT * over relations with unknown columns: shop.raw.events'
+    )
+    broken = project.explain('broken.total')
+    data = broken.to_dict()
+    assert data['partial_lineage'] == 'failed'
+    assert parsed in data['lineage_warning']
+    text = ' '.join(str(broken).split())
+    assert 'No expression recorded: the SQL that builds it could not be analysed.' in text
+    assert parsed in text
+    wide = ' '.join(str(project.explain('wide.event_id')).split())
+    assert 'the SQL that builds it selects * from relations whose columns are unknown' in wide
+    assert 'shop.raw.events' in wide
+    assert 'partial_lineage' not in project.explain('stg.amount').to_dict()
 
 
 STAR_SCHEMA = """\

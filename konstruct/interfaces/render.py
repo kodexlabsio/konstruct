@@ -560,6 +560,22 @@ def query_lines(result: QueryResult, style: Style) -> Lines:
 # Formulas
 
 
+def _no_expression(result: Explanation) -> str:
+    """Why ``result``'s column has no expression, as far as the graph says."""
+    from konstruct.analysis.findings import GAP_REASONS
+
+    if result.documented_only:
+        return (
+            "No expression recorded: this column is described in dbt's YAML, and the model does not build it."
+        )
+    if result.partial_lineage in GAP_REASONS:
+        return f'No expression recorded: the SQL that builds it {GAP_REASONS[result.partial_lineage]}.'
+    return (
+        'No expression recorded: this column is read from a source, or the SQL that builds it could not '
+        'be analysed.'
+    )
+
+
 def explanation_lines(result: Explanation, style: Style) -> Lines:
     lines = [header('Formula of', result.label, result.data_type)]
     lines += _note(style, result.description)
@@ -575,14 +591,8 @@ def explanation_lines(result: Explanation, style: Style) -> Lines:
     if result.expression is None:
         lines += [
             blank(),
-            *paragraph(
-                style,
-                "No expression recorded: this column is described in dbt's YAML, and the model does not "
-                'build it.'
-                if result.documented_only
-                else 'No expression recorded: this column is read from a source, or the SQL that builds it '
-                'could not be analysed.',
-            ),
+            *paragraph(style, _no_expression(result)),
+            *([blank(), *paragraph(style, result.lineage_warning)] if result.lineage_warning else []),
         ]
         return lines
     lines += [blank(), *formula(style, result.expression)]
