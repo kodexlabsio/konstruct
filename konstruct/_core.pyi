@@ -560,7 +560,8 @@ class Artefact:
         ``counts``, ``default_catalog``, ``default_schema``, ``manifest_checksum``,
         ``package_clashes`` (the packages not used, as :attr:`Renderer.clashes`),
         ``unparsed_macros`` (each macro file with macros that did not parse, as
-        :attr:`Renderer.unparsed` names it, with how many rendered models call one of them) and
+        :attr:`Renderer.unparsed` names it, with the names of the first ten of them, how many
+        there are, and how many rendered models call one of them) and
         ``unfollowed_overrides`` (as :attr:`Renderer.unfollowed`)."""
 
 def read_artefact(path: StrPath) -> Artefact | None:

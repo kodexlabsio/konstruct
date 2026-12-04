@@ -1369,3 +1369,41 @@ fn an_override_of_ref_or_source_calls_dbt_s_own_through_builtins() {
         "\"db\".\"raw\".\"events\""
     );
 }
+
+#[test]
+fn a_file_of_macro_tags_that_never_end_loads_in_linear_time() {
+    let mut own = String::new();
+    let mut count = 0;
+    while own.len() < 10 * 1024 * 1024 {
+        own.push_str(&format!("{{% macro m{count}(a) %}}\n"));
+        count += 1;
+    }
+    let started = std::time::Instant::now();
+    let found = renderer(&own, &[]);
+    let elapsed = started.elapsed();
+    assert_eq!(found.unparsed().len(), 1);
+    assert_eq!(found.unparsed()[0].macros.len(), count);
+    assert!(elapsed.as_secs_f64() < 5.0, "{elapsed:?}");
+}
+
+#[test]
+fn an_override_that_calls_itself_is_followed_and_counted_once_a_call() {
+    // dbt would recurse without end; the calls the override makes of itself resolve as dbt's own.
+    let own = "{% macro ref(m) %}{% if target.schema == 'x' %}{% endif %}\
+        {{ return(ref(m) ~ ref(m) ~ ref(m)) }}{% endmacro %}";
+    let found = renderer(own, &[]);
+    assert_eq!(
+        found.render("{{ ref('orders') }}").unwrap(),
+        "\"db\".\"main\".\"orders\""
+    );
+    assert_eq!(found.unfollowed(), [("ref".to_string(), 1)]);
+    let followed = renderer(
+        "{% macro ref(m) %}{{ return(ref(m) ~ '') }}{% endmacro %}",
+        &[],
+    );
+    assert_eq!(
+        followed.render("{{ ref('orders') }}").unwrap(),
+        "\"db\".\"main\".\"orders\""
+    );
+    assert!(followed.unfollowed().is_empty());
+}
