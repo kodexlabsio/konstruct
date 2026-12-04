@@ -36,7 +36,7 @@ import os
 import re
 import stat
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -394,21 +394,112 @@ def _snapshot_body(text: str, name: str) -> str | None:
 
 
 def _snapshots(text: str) -> list[tuple[str, str]]:
-    """The name and body of each ``{% snapshot %}`` block of a file that dbt runs: not one a Jinja
-    comment, a raw block or a string holds. Each body is the text as written between the block's
-    tags, comments and all, as dbt keeps it."""
+    """The name and body of each ``{% snapshot %}`` block of a file, as dbt's block extractor
+    (``extract_toplevel_blocks``) finds them among the file's tags (:func:`_block_tags`), which
+    it reads by its own rules rather than as Jinja's lexer does: not one a comment, a raw block or
+    a string holds, and not one whose tag carries the ``+`` marker (``{%+ snapshot s %}``). The
+    name is the first after the tag's ``snapshot`` (``{% snapshot s() %}`` is ``s``), and each
+    body is the text between the block's tags as dbt keeps it, but the whitespace a ``-`` marker
+    trims. dbt fails on a file whose block is inside an ``if`` or a ``for``, or another block, or
+    does not close, or that has an ``endif`` or ``endfor`` with no start: the blocks closed before
+    are kept, and what follows is not read."""
     found: list[tuple[str, str]] = []
-    opened: tuple[str, int] | None = None
-    for tag in _jinja(text).tags:
-        if not tag.statement:
-            continue
-        if opened is None:
-            if (named := _SNAPSHOT.fullmatch(text, tag.code_start, tag.code_end)) is not None:
-                opened = (named[1], tag.end)
-        elif _ENDSNAPSHOT.fullmatch(text, tag.code_start, tag.code_end) is not None:
-            found.append((opened[0], text[opened[1] : tag.start]))
+    opened: tuple[str | None, int] | None = None
+    flow: list[str] = []
+    for kind, name, start, end in _block_tags(text):
+        if kind in _FLOW:
+            flow.append(kind)
+        elif kind in _FLOW_ENDS and (not flow or _FLOW[flow.pop()] != kind):
+            return found
+        if kind == 'snapshot':
+            if flow or opened is not None:
+                return found
+            opened = (name, end)
+        elif kind == 'endsnapshot' and opened is not None:
+            if opened[0] is not None:  # dbt fails on a snapshot with no name
+                found.append((opened[0], text[opened[1] : start]))
             opened = None
     return found
+
+
+def _block_tags(text: str) -> Iterator[tuple[str, str | None, int, int]]:
+    """The statements of ``text`` as dbt's block extractor finds them (dbt_common's
+    ``TagIterator``): the tag's first name and the name after it, if any, and where the tag starts
+    and ends. A tag opens with ``{%`` or ``{%-`` (the ``-`` takes the whitespace before it into the
+    tag) and a name; it ends at the first ``%}`` outside its strings (``-%}`` takes the whitespace
+    after it). A ``{{`` expression ends at the first ``}}`` outside its strings, a ``{#`` comment at
+    the first ``#}``, and a ``raw`` tag at the first ``endraw`` after it. Where one does not close,
+    dbt fails, and nothing more is found. The text is read once: each string looked for is looked
+    for again only once the reading has passed where it was found."""
+    ahead: dict[str, int] = {}
+
+    def find(what: str, at: int) -> int:
+        found = ahead.get(what, -2)
+        if found == -2 or 0 <= found < at:
+            found = ahead[what] = text.find(what, at)
+        return found
+
+    def first(*found: int) -> int:
+        return min((f for f in found if f >= 0), default=-1)
+
+    dead: set[str] = set()
+
+    def string_end(at: int) -> int:
+        # Where the first whole string from ``at`` ends, as dbt searches for it: a quote that no
+        # quote of its kind closes starts none, and nor does any after it of its kind.
+        while (quote := first(*(find(q, at) for q in '\'"' if q not in dead))) >= 0:
+            if (string := _TOKEN.match(text, quote)) is not None and string.lastgroup == 'string':
+                return string.end()
+            dead.add(text[quote])
+            at = quote + 1
+        return -1
+
+    at = 0
+    while (match := _BLOCK_START.search(text, at)) is not None:
+        opening = match[0][:2]
+        if opening == '{#':
+            close = find('#}', match.end())
+            if close < 0:
+                return
+            at = close + 2
+            continue
+        if opening == '{{':
+            at = match.end()
+            while True:
+                close, quote = find('}}', at), first(find("'", at), find('"', at))
+                if quote < 0 or 0 <= close < quote:
+                    break
+                if (at := string_end(at)) < 0:
+                    return
+            if close < 0:
+                return
+            at = close + 2
+            continue
+        start = match.start()
+        if text.startswith('{%-', start):
+            while start > at and text[start - 1].isspace():
+                start -= 1
+        if match[1] == 'raw':
+            raw = _BLOCK_RAW.search(text, start)
+            endraw = _BLOCK_ENDRAW.search(text, raw.end()) if raw is not None else None
+            if endraw is None:
+                return
+            at = endraw.end()
+        else:
+            at = match.end()
+            while True:
+                close, quote = find('%}', at), first(find("'", at), find('"', at))
+                dash = close - 1 >= at and text[close - 1] == '-'
+                if quote < 0 or 0 <= close - dash < quote:
+                    break
+                if (at := string_end(quote)) < 0:
+                    return
+            if close < 0:
+                return
+            at = close + 2
+            if dash and (space := _SPACE.match(text, at)) is not None:
+                at = space.end()
+        yield match[1], match[2], start, at
 
 
 class _Tag(NamedTuple):
@@ -680,8 +771,11 @@ _TOKEN = re.compile(
     re.DOTALL,
 )
 _PAIRS = {')': '(', ']': '[', '}': '{'}
-_SNAPSHOT = re.compile(r'\s*snapshot\s+(\w+)\s*')
-_ENDSNAPSHOT = re.compile(r'\s*endsnapshot\s*')
+_BLOCK_START = re.compile(r'{%-?\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+([A-Za-z_][A-Za-z0-9_]*))?|{#|{{')
+_BLOCK_RAW = re.compile(r'{%-?\s*raw\s*(?:-%}\s*|%})')
+_BLOCK_ENDRAW = re.compile(r'{%-?\s*endraw\s*(?:-%}\s*|%})')
+_FLOW = {'if': 'endif', 'for': 'endfor'}
+_FLOW_ENDS = frozenset(_FLOW.values())
 _WORD = re.compile(r'\s*(\w*)')
 _SPACE = re.compile(r'\s*')
 _STATEMENT_HEAD = re.compile(r'\s*(?:do\s+|set\s+[\w.]+\s*=\s*)?')
