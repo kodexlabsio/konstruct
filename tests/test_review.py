@@ -1256,6 +1256,37 @@ def test_a_snapshot_read_from_its_files_is_reviewed(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ('path', 'before', 'after'),
+    [
+        # A snapshot block without a name is no snapshot dbt or Konstruct reads.
+        (
+            'snapshots/orders_snapshot.sql',
+            SNAPSHOT.replace('orders_snapshot', ''),
+            SNAPSHOT.replace('orders_snapshot', '').replace("= 'paid'", "<> 'refunded'"),
+        ),
+        # A model of a package installed in the repository, which is read only from dbt's manifest.
+        ('dbt_packages/totals/models/two_up.sql', 'select 3 as n\n', 'select 4 as n\n'),
+    ],
+)
+def test_a_changed_file_no_model_is_read_from_is_never_an_all_clear(
+    tmp_path: Path, path: str, before: str, after: str
+) -> None:
+    """A changed SQL file in a model or snapshot path that Konstruct reads no model or snapshot from
+    is named as not read, so the review is never quiet over it."""
+    files = {
+        'seeds/raw_orders.csv': ORDERS,
+        'models/customers.sql': READABLE,
+        'models/schema.yml': UNIQUE_CUSTOMER,
+        'dbt_packages/totals/dbt_project.yml': "name: totals\nversion: '1.0'\nconfig-version: 2\n",
+        path: before,
+    }
+    result = _shop(tmp_path / 'shop', files, {path: after}).review('main')
+    assert not result.quiet
+    assert [(u['path'], u['side']) for u in result.unreadable] == [(path, 'base and head')]
+    assert f'Konstruct could not read `{path}` at the base and head' in result.markdown()
+
+
 DEV_ONLY = (
     'select customer_id, sum(amount) as lifetime_value from {{ ref("raw_orders") }}\n'
     "{% if target.name == 'dev' %}where order_date >= date '2026-01-01'{% endif %}\n"

@@ -1528,6 +1528,56 @@ def _listed(diff: Diff) -> str:
 # Building the review
 
 
+def _unread_files(root: Path, changed: Diff) -> list[dict[str, Any]]:
+    """The changed SQL files in the model or snapshot paths of a dbt project, or of a package
+    installed in it, that no model or snapshot was read from at either side, as the models the
+    change alters that could not be read are: a change Konstruct did not read is no all clear."""
+    from konstruct.analysis.diff import run_git
+    from konstruct.inputs import dbt
+
+    here = root.resolve()
+    bases: list[tuple[Path, str]] = []
+    for project in dbt.find_projects(root):
+        bases += [
+            (b.resolve(), _NOT_READ) for kind in ('model', 'snapshot') for b in project.paths.get(kind, [])
+        ]
+        installed = project.root / 'dbt_packages'
+        for folder in sorted(installed.iterdir()) if installed.is_dir() else []:
+            package = dbt.read_project(folder) if (folder / 'dbt_project.yml').is_file() else None
+            if package is not None:
+                bases += [
+                    (b.resolve(), _PACKAGE_NOT_READ)
+                    for kind in ('model', 'snapshot')
+                    for b in package.paths.get(kind, [])
+                ]
+    read = {str(r.path) for r in changed.relations}
+    top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
+    found = []
+    for path, status in sorted(changed.files.items()):
+        try:
+            relative = (top / path).relative_to(here).as_posix()
+        except ValueError:
+            continue
+        if status == 'D' or not relative.endswith('.sql') or relative in read:
+            continue
+        reason = next((why for base, why in bases if (here / relative).is_relative_to(base)), None)
+        if reason is not None:
+            found.append(
+                {
+                    'path': relative,
+                    'relation': Path(relative).stem,
+                    'side': 'head' if status == 'A' else 'base and head',
+                    'reason': reason,
+                    'new': status == 'A',
+                }
+            )
+    return found
+
+
+_NOT_READ = 'no model or snapshot was read from it'
+_PACKAGE_NOT_READ = 'the models of an installed package are not compared'
+
+
 def review(
     graph: Graph,
     root: Path,
@@ -1581,6 +1631,7 @@ def review(
         for r in changed.relations
         if r.unread
     ]
+    unreadable += _unread_files(root, changed)
     result = Review(
         base=changed.base,
         head=changed.shown_head,
