@@ -243,17 +243,23 @@ def infer(root: Path) -> Inference:
     workflow (``.github/workflows``), the ``type`` of each target of a profiles file anywhere in it
     (``profiles.yml``, ``sample_profiles.yml``, ``ci/profiles.yml``). Only the :data:`ADAPTERS`
     are taken, and a dbt project's own ``profiles.yml``, beside its ``dbt_project.yml``, is not
-    read: it names that project's adapter alone. A ``dispatch`` to a shim package such as
-    ``spark_utils`` names none, as a package that runs on many adapters dispatches to it for the
-    one it would be used with. The files are those under ``root``, but not in the folders a walk
-    skips (``dbt_packages``, ``target``, ``.venv``), and, where ``root`` is a folder of a git
-    repository, those directly in each folder above it up to the repository's top (where a
-    repository built from GitHub keeps its requirements and workflows): only regular files, not
-    links, of at most :data:`EVIDENCE_SIZE` bytes, and at most :data:`EVIDENCE_FILES` of them."""
+    read: it names that project's adapter alone.
+
+    The files are those under ``root`` as discovery finds a project's: not in a hidden folder, a
+    folder a walk skips (``dbt_packages``, ``target``, ``.venv``), ``site-packages`` or a virtual
+    environment (a folder holding ``pyvenv.cfg``), where each installed adapter ships a sample
+    profile. Where ``root`` is a folder of a git repository, the files directly in each folder above
+    it up to the repository's top are read too (where a repository built from GitHub keeps its
+    requirements and workflows), with the workflows of each folder from ``root`` to the top. A
+    link is never followed, to a file or to a folder (``.github/workflows`` linked to the reader's
+    ``~/.dbt``), and a file whose real path is not under the top is not read: only regular files of
+    the repository, of at most :data:`EVIDENCE_SIZE` bytes, and at most :data:`EVIDENCE_FILES` of
+    them."""
     from konstruct._core import Tree
     from konstruct.inputs.dbt import SKIP_DIRS
 
-    root = Path(root).absolute()
+    # The real path, so the folders above are those the project is in, not those of a link to it.
+    root = Path(root).resolve()
     # The folders up to the top of the git repository the project is in, if it is in one.
     folders = [root]
     for above in root.parents[:_ABOVE]:
@@ -263,23 +269,36 @@ def infer(root: Path) -> Inference:
     if not (folders[-1] / '.git').exists():
         folders = [root]
     top = folders[-1]
-    walk = Tree(str(root), sorted(SKIP_DIRS), False, True)
-    walked = [Path(name) for name, link in walk.files(patterns=[*EVIDENCE, 'dbt_project.yml']) if not link]
+    walk = Tree(str(root), sorted(SKIP_DIRS | _INSTALLED))
+    walked = [
+        Path(name)
+        for name, link in walk.files(patterns=[*EVIDENCE, 'dbt_project.yml', 'pyvenv.cfg'])
+        if not link
+    ]
     # The profiles.yml beside a dbt_project.yml is that project's own profile, which names the
     # adapter of that project alone (profile_type), never another project's.
     own = {p.parent / 'profiles.yml' for p in walked if p.name == 'dbt_project.yml'}
-    found = [p for p in walked if p.name != 'dbt_project.yml' and p not in own]
+    environments = {p.parent for p in walked if p.name == 'pyvenv.cfg'}
+    found = [
+        p
+        for p in walked
+        if p.name not in ('dbt_project.yml', 'pyvenv.cfg')
+        and p not in own
+        and not environments.intersection(p.parents)
+    ]
     for folder in folders:
         workflows = folder / '.github' / 'workflows'
-        found += _listed_files(workflows, ('*.yml', '*.yaml'))
+        if _folder(folder / '.github') and _folder(workflows):
+            found += _listed_files(workflows, ('*.yml', '*.yaml'))
         if folder != root:
-            found += _listed_files(folder, EVIDENCE)
+            beside = (folder / 'dbt_project.yml').exists()
+            found += [p for p in _listed_files(folder, EVIDENCE) if not (beside and p.name == 'profiles.yml')]
     found = sorted(set(found), key=lambda p: (len(p.relative_to(top).parts), p.relative_to(top).as_posix()))
     named: dict[str, list[str]] = {}
     profiled: set[str] = set()
     read: list[Path] = []
     for path in found[:EVIDENCE_FILES]:
-        text = _text(path)
+        text = _text(path, top)
         if text is None:
             continue
         read.append(path)
@@ -296,6 +315,19 @@ def infer(root: Path) -> Inference:
     )
 
 
+_INSTALLED = frozenset({'site-packages', 'node_modules'})
+"""Folders of installed packages, beside :data:`konstruct.inputs.dbt.SKIP_DIRS`, whose files are
+not the repository's own: an adapter ships ``dbt/include/<adapter>/sample_profiles.yml``."""
+
+
+def _folder(path: Path) -> bool:
+    """Whether ``path`` is a folder and not a link to one."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def _listed_files(folder: Path, patterns: Sequence[str]) -> list[Path]:
     try:
         names = sorted(p.name for p in folder.iterdir())
@@ -304,14 +336,17 @@ def _listed_files(folder: Path, patterns: Sequence[str]) -> list[Path]:
     return [folder / n for n in names if any(fnmatchcase(n, pattern) for pattern in patterns)]
 
 
-def _text(path: Path) -> str | None:
-    """The text of a regular file that is not a link and holds at most :data:`EVIDENCE_SIZE` bytes."""
+def _text(path: Path, top: Path) -> str | None:
+    """The text of a regular file that is not a link, whose real path is under ``top`` (no folder
+    on the way to it is a link elsewhere) and that holds at most :data:`EVIDENCE_SIZE` bytes."""
     try:
         found = os.lstat(path)
         if not stat.S_ISREG(found.st_mode) or found.st_size > EVIDENCE_SIZE:
             return None
+        if not path.resolve().is_relative_to(top):
+            return None
         return path.read_bytes().decode('utf-8', 'replace')
-    except OSError:
+    except (OSError, RuntimeError):
         return None
 
 
