@@ -1162,6 +1162,9 @@ def test_a_model_moved_to_another_folder_keeps_the_macros_it_calls(tmp_path: Pat
         ("ref('shop', 'm', v=2)", 1, 2),
         ("ref('m')", 1, 1),
         ("ref('m')", None, 2),
+        # A version only dbt can work out is unknown here: the ref reads as unpinned.
+        ("ref('m', v=var('ver'))", 1, 1),
+        ("ref('m', version=var('ver', 2))", 1, 1),
     ],
 )
 def test_a_changed_model_depends_on_the_version_of_a_model_it_refs(
@@ -1189,6 +1192,24 @@ def test_a_changed_model_depends_on_the_version_of_a_model_it_refs(
     today = {'metadata': {'project_name': 'shop'}, 'nodes': {**versions, 'model.shop.x': _model('x')}}
     x = manifest_at(today, None, project).manifest['nodes']['model.shop.x']
     assert x['depends_on']['nodes'] == [f'model.shop.m.v{version}']
+
+
+@pytest.mark.parametrize(('call', 'expected'), [("ref('q', 'x')", []), ("ref('x')", ['model.p.x'])])
+def test_only_a_ref_without_a_package_falls_back_to_another_package(
+    tmp_path: Path, call: str, expected: list[str]
+) -> None:
+    """A ref that names its package names a model of that package only; one that names none is
+    the project's model, else a package's of that name."""
+    project = _project(tmp_path, **{'models/z.sql': f'select * from {{{{ {call} }}}}\n'})
+    today = {
+        'metadata': {'project_name': 'shop'},
+        'nodes': {
+            'model.p.x': _model('x', package_name='p', unique_id='model.p.x'),
+            'model.shop.z': _model('z', original_file_path='models/z.sql'),
+        },
+    }
+    z = manifest_at(today, None, project).manifest['nodes']['model.shop.z']
+    assert z['depends_on']['nodes'] == expected
 
 
 def test_only_models_rendered_without_their_package_macros_are_named(tmp_path: Path) -> None:
