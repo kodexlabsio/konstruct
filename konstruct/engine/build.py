@@ -285,6 +285,10 @@ class Builder:
         # them as the build found it just before reading it (konstruct._core.file_identity).
         self.watched: set[str] = set()
         self.seen: dict[str, list[int]] = {}
+        # The links in a watched folder that an untrusted project leaves out, as they lead outside
+        # it: what changed_inputs does not count as new while they still do. As many as the files
+        # it may note, so graph.json stays as small; one past that is reported as changed.
+        self.left_out: set[str] = set()
         # Whether an untrusted project had more files to note than it may (see _seen).
         self.watch_full = False
         # The files beside each file read with its extension, by its folder (relative to the root),
@@ -336,7 +340,8 @@ class Builder:
         named outright) is not watched: walking it would record the names, sizes and times of
         files elsewhere on the machine in graph.json. A trusted project watches the files outside
         it that it reads, such as a package installed as a link. Nor, in a folder that is watched,
-        is a file that is a link leading outside the project."""
+        is a file that is a link leading outside the project: it is recorded as left out, so
+        that :func:`changed_inputs` does not take it for a new file."""
         root = None if self.config.trusted else self.config.root.resolve()
         for path in paths:
             if root is not None and not within(path, root):
@@ -347,6 +352,8 @@ class Builder:
                 for relative, found_file in files_under(path):
                     if root is None or within(path / relative, root):
                         self._seen(str(Path(name) / relative), found_file)
+                    elif len(self.left_out) < MAX_WATCHED:
+                        self.left_out.add(str(Path(name) / relative))
                 continue
             self.watch_read(path, identity(path))
             folder = path.parent
@@ -924,6 +931,8 @@ class Builder:
         self.graph.meta['sources'] = self.sources
         self.graph.meta['watched'] = sorted(self.watched)
         self.graph.meta['watched_files'] = watched_files(self.seen)
+        if self.left_out:
+            self.graph.meta['watched_links_outside'] = sorted(self.left_out)
         self.graph.meta['watched_siblings'] = [
             {
                 'root': '.',
@@ -3625,6 +3634,11 @@ def merge_repository(
     for file, found in (seen_files(other.meta) or {}).items():
         seen.setdefault(moved(file), found)
     graph.meta['watched_files'] = watched_files(seen)
+    if left_out := [
+        *graph.meta.get('watched_links_outside', []),
+        *map(moved, other.meta.get('watched_links_outside', [])),
+    ]:
+        graph.meta['watched_links_outside'] = sorted(set(left_out))
     # Each repository's folders under the main root; its exclude patterns stay its own, matched
     # from its own root.
     graph.meta['watched_siblings'] = sorted(
