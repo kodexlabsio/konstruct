@@ -1750,6 +1750,45 @@ def test_a_model_dbt_disables_for_the_target_of_the_profile_in_dbt_profiles_dir_
     assert result.quiet
 
 
+@pytest.mark.parametrize(('built', 'trusted'), [('shop', True), ('.', False)])
+def test_whether_dbt_disables_a_changed_model_reads_the_macro_paths_elsewhere_in_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built: str, trusted: bool
+) -> None:
+    """A model enabled by a macro of a macro path beside the dbt project (``../shared``) is read
+    with that macro, at a commit and in the working tree, as the build reads it: once the project
+    is trusted where the path is above the folder built, and always where it is in that folder. A
+    model the build disables is then no model to read."""
+    if trusted:
+        monkeypatch.setenv('KONSTRUCT_TRUST_CONFIG', '1')
+    root = tmp_path / 'repo'
+    gated = '{{ config(enabled=is_on()) }}\nselect 3 as n\n'
+    files = {
+        '.gitignore': 'target/\nkonstruct-out/\n*.duckdb\n',
+        'shop/dbt_project.yml': "name: shop\nversion: '1.0'\nprofile: shop\nmacro-paths: [macros, '../shared']\n",
+        'shop/profiles.yml': 'shop:\n  target: dev\n  outputs:\n    dev: {type: duckdb, path: shop.duckdb}\n',
+        'shop/seeds/raw_orders.csv': ORDERS,
+        'shop/models/customers.sql': READABLE,
+        'shop/models/gated.sql': gated,
+        'shared/s.sql': '{% macro is_on() %}{{ return(false) }}{% endmacro %}\n',
+    }
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    git(root, 'init', '-q', '-b', 'main')
+    commit(root, 'Add the shop', 'Ada', '2026-01-05T10:00:00+00:00')
+    git(root, 'checkout', '-q', '-b', 'change')
+    (root / 'shop/models/gated.sql').write_text(gated.replace('3', '4'))
+    commit(root, 'Change the shop', 'Sam', '2026-02-01T10:00:00+00:00')
+    project = Project(root / built)
+    project.build(run_dbt=False, warehouses=False)
+    assert 'customers' in {n.name for n in project.graph.relations()}
+    assert 'gated' not in {n.name for n in project.graph.relations()}
+    for head in (None, 'HEAD'):
+        result = project.review('main', head=head)
+        assert result.unreadable == [], head
+        assert result.quiet, head
+
+
 def test_whether_dbt_disables_a_changed_model_at_a_commit_reads_no_seed_or_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

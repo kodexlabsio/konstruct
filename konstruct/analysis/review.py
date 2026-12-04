@@ -2660,9 +2660,11 @@ def _disabled_at(
     """The files among ``paths`` (from the project's root) that hold only models or snapshots dbt
     disables at the commit ``ref``, or in the working tree with None, read as the build reads them:
     for the ``target`` configured, the adapter of that side's profile and with the vars it was
-    ``given``, and the files outside the project only once it is ``trusted``."""
+    ``given``, with the macros of its macro paths elsewhere in the folder built, and the files
+    outside the project (a macro path above the folder built, a link out of it) only once it is
+    ``trusted``."""
     from konstruct.inputs import dbt
-    from konstruct.inputs.dbt_commit import disabled, project_at
+    from konstruct.inputs.dbt_commit import disabled, project_at, write_macro_paths
     from konstruct.inputs.dialect import profile_type, render_adapter
 
     def read(side: DbtProject) -> set[str]:
@@ -2671,9 +2673,17 @@ def _disabled_at(
         return disabled(side, paths, keep, target=dbt.target_name(side, target), vars=given, adapter=adapter)
 
     if ref is None:
-        return read(project)
+        if not (trusted and project.above):
+            return read(project)
+        # A copy, as the review reads the project it was given for the rest of what it says.
+        above = replace(project, paths=dict(project.paths))
+        above.read_above()
+        return read(above)
     with project_at(project, top, ref, lambda there, settings: _needed(there, paths, settings)) as there:
-        return set() if there is None else read(there)
+        if there is None:
+            return set()
+        write_macro_paths(project, there, top, ref, trusted)
+        return read(there)
 
 
 def _read_at(project: DbtProject, top: Path, ref: str, paths: list[str], trusted: bool) -> set[str]:
