@@ -85,6 +85,11 @@ class ModelSql:
     sql: str
     compiled: bool
     upstream: list[str]
+    columns_asked: list[str] = field(default_factory=list)
+    """The relations whose columns the render asked the warehouse for
+    (``adapter.get_columns_in_relation``), which Konstruct's sandbox does not have: what the SQL
+    builds from them, such as the NULL Fivetran's staging models write for each column a relation
+    lacks, is not what dbt builds."""
 
 
 @dataclass
@@ -844,6 +849,8 @@ def load(
         dispatch=dispatch_order(root),
     )
     models = [ModelSql(*row) for row in found['models']]
+    for at, relations in found['columns_asked'].items():
+        models[at].columns_asked = list(relations)
     for name in found['package_clashes']:
         graph.warn(
             f'dbt: {project.name}: the dbt package {name} is named like a name every model sees '

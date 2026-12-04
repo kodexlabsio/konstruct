@@ -922,7 +922,7 @@ impl Artefact {
     /// Adds the manifest's nodes, sources, exposures and tests to `graph`. Returns the models to
     /// analyse (each as node id, relation, SQL or None when its template did not render, whether
     /// dbt compiled it, and its upstream ids), the tables a plain reading of the uncompiled ones
-    /// needs, the nodes the catalog lists the columns of, the counts of each kind, the most common
+    /// needs, the relations whose columns each rendered model asked the warehouse for, the nodes the catalog lists the columns of, the counts of each kind, the most common
     /// database and schema, and the manifest's invocation id.
     #[pyo3(signature = (graph, catalog, project_name, root, graph_root, dialect, macro_paths, keep, variables=None, target_name=None, packages=None, dispatch=None))]
     #[allow(clippy::too_many_arguments)]
@@ -977,6 +977,9 @@ impl Artefact {
             let mut schemas: Vec<(SchemaKey, usize)> = Vec::new();
             let mut unrendered: Vec<usize> = Vec::new();
             let mut raws: Vec<(usize, String)> = Vec::new();
+            // The models whose render asked the warehouse for a relation's columns, by position,
+            // with the relations it asked for.
+            let mut asked: Vec<(usize, Vec<String>)> = Vec::new();
             // The project's on-run-start and on-run-end hooks, which dbt lists as operations: SQL
             // run around the whole build, which can change the rows of any model it built.
             let mut run_hooks: Vec<String> = Vec::new();
@@ -1069,11 +1072,20 @@ impl Artefact {
                             dispatch.clone(),
                         )?);
                     }
-                    let rendered = renderer.as_ref().and_then(|r| r.render(&raw).ok());
-                    if rendered.is_none() {
-                        unrendered.push(models.len());
-                        raws.push((models.len(), raw.into_owned()));
-                    }
+                    let rendered = renderer.as_ref().and_then(|r| r.render_asking(&raw).ok());
+                    let rendered = match rendered {
+                        Some((text, relations)) => {
+                            if !relations.is_empty() {
+                                asked.push((models.len(), relations));
+                            }
+                            Some(text)
+                        }
+                        None => {
+                            unrendered.push(models.len());
+                            raws.push((models.len(), raw.into_owned()));
+                            None
+                        }
+                    };
                     models.push((node_id, relation, rendered, false, upstream));
                 }
             }
@@ -1173,6 +1185,11 @@ impl Artefact {
                 failed.set_item(at, raw)?;
             }
             result.set_item("unrendered", failed)?;
+            let columns_asked = PyDict::new(py);
+            for (at, relations) in asked {
+                columns_asked.set_item(at, relations)?;
+            }
+            result.set_item("columns_asked", columns_asked)?;
             result.set_item("run_hooks", PyList::new(py, run_hooks)?)?;
             result.set_item(
                 "package_clashes",

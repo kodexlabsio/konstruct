@@ -808,7 +808,8 @@ class Project:
         approved term the code no longer matches, a claim of the graph the data contradicted when
         :meth:`verify` last ran (or that the lineage is unchecked, where there is data to check it
         against), the project's own column (not a dbt package's) whose change reaches the most
-        exposures, the column read most directly, and the models whose SQL could not be analysed
+        exposures, the column read most directly, and the models whose SQL could not be analysed,
+        renders a macro Konstruct does not know, asks the warehouse for the columns of a relation
         or selects * from relations whose columns are unknown, with how many of their columns that
         leaves with no upstream column. Each says what was found and the command that shows more;
         then :attr:`~konstruct.analysis.findings.TopFindings.next` opens graph.html, when one is

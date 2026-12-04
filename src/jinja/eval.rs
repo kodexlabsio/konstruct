@@ -51,6 +51,10 @@ pub trait Callable {
     /// Notes that the render stood in for what it does not know, as a `var` with no value and no
     /// default, so that a caller can tell a value it rendered from one it guessed.
     fn guess(&mut self);
+
+    /// Notes that the render asked the warehouse for the columns of `relation`, which it does
+    /// not have: what the template builds from them is not what dbt builds.
+    fn ask_columns(&mut self, relation: String);
 }
 
 enum Kind {
@@ -200,6 +204,8 @@ pub struct Interp {
     /// How many times the render stood in for what it does not know: an undefined name,
     /// attribute or call, or one of dbt's values that only a warehouse or the environment gives.
     pub(crate) guesses: usize,
+    /// The relations whose columns the render asked the warehouse for, in the order it asked.
+    pub(crate) columns_asked: Vec<String>,
 }
 
 /// Whether `name` is used anywhere in these statements: a macro takes `caller`, `varargs` and
@@ -287,6 +293,7 @@ impl Interp {
             macros: 0,
             returned: None,
             guesses: 0,
+            columns_asked: Vec::new(),
         }
     }
 
@@ -890,6 +897,12 @@ impl Interp {
 impl Callable for Interp {
     fn guess(&mut self) {
         self.guesses += 1;
+    }
+
+    fn ask_columns(&mut self, relation: String) {
+        if !self.columns_asked.contains(&relation) {
+            self.columns_asked.push(relation);
+        }
     }
 
     fn give_back(&mut self, value: Value) -> Result<Value, Error> {

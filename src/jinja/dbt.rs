@@ -333,6 +333,18 @@ impl Object for Adapter {
                     bound[0].map(Value::text).unwrap_or_default()
                 ))
             }),
+            "get_columns_in_relation" => {
+                // No warehouse answers here: the call is noted, then left to stand in for what is
+                // not known, as any other unknown call is.
+                let relation = args.first().or_else(|| {
+                    kwargs
+                        .iter()
+                        .find(|(key, _)| key == "relation")
+                        .map(|(_, value)| value)
+                });
+                call.ask_columns(relation.map(Value::text).unwrap_or_default());
+                return None;
+            }
             "dispatch" => {
                 bind("dispatch", &["name", "macro_namespace"], 1, args, kwargs).map(|bound| {
                     let name = bound[0].map(Value::text).unwrap_or_default();
@@ -769,10 +781,23 @@ impl Renderer {
     /// `env_var` with no default, or the type of an adapter no one named. With none, the text is
     /// what dbt renders from the same vars and target.
     pub fn render_guessed(&self, sql: &str) -> Result<(String, usize), Error> {
+        self.run(sql).map(|(text, interp)| (text, interp.guesses))
+    }
+
+    /// The rendered text, and the relations whose columns it asked the warehouse for
+    /// (`adapter.get_columns_in_relation`), which a render without a warehouse cannot know: what
+    /// the text builds from them (Fivetran's staging models write a NULL for each column a relation
+    /// lacks) is not what dbt builds.
+    pub fn render_asking(&self, sql: &str) -> Result<(String, Vec<String>), Error> {
+        self.run(sql)
+            .map(|(text, interp)| (text, interp.columns_asked))
+    }
+
+    fn run(&self, sql: &str) -> Result<(String, Interp), Error> {
         let body = parse(sql)?;
         let scope = Scope::root();
         let mut interp = Interp::new(Rc::clone(&self.host), Rc::clone(&self.budget));
         let text = interp.run(&body, &scope)?;
-        Ok((text, interp.guesses))
+        Ok((text, interp))
     }
 }

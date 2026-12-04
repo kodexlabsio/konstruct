@@ -857,6 +857,61 @@ def test_the_warning_of_a_macro_konstruct_does_not_know_names_it(tmp_path: Path)
     assert ' in place of a macro Konstruct does not know, ' in warning
 
 
+# fivetran_utils.fill_staging_columns, as the project's own macro: each column the relation lacks
+# is a NULL of its type, and the columns come from the warehouse.
+FILL_MACROS = """\
+{% macro fill_staging_columns(source_columns, staging_columns) -%}
+{%- set names = source_columns|map(attribute='name')|map('lower')|list -%}
+{%- for column in staging_columns %}
+    {% if column.name|lower in names %}{{ column.name }}{% else %}cast(null as {{ column.datatype }}){% endif %}
+    as {{ column.name }}{% if not loop.last %},{% endif %}
+{%- endfor %}
+{%- endmacro %}
+
+{% macro get_accounts_columns() %}
+{{ return([{'name': 'account_id', 'datatype': 'integer'}, {'name': 'name', 'datatype': 'text'}]) }}
+{% endmacro %}
+"""
+
+
+def test_a_model_built_from_columns_only_the_warehouse_knows_is_a_gap(tmp_path: Path) -> None:
+    """A model that asks the warehouse for a relation's columns (``adapter.get_columns_in_relation``)
+    gets none from Konstruct's sandbox, so Fivetran's fill_staging_columns writes a NULL for every
+    column: the lineage never claims those columns are NULL constants. The gap counts them and says
+    what would give the columns, and explain says the formula is not complete, and why."""
+    (tmp_path / 'dbt_project.yml').write_text("name: shop\nprofile: shop\nversion: '1.0'\n")
+    (tmp_path / 'macros').mkdir()
+    (tmp_path / 'macros' / 'fill.sql').write_text(FILL_MACROS)
+    models = tmp_path / 'models'
+    models.mkdir()
+    (models / 'schema.yml').write_text(FIVETRAN_SCHEMA)
+    (models / 'stg_accounts_tmp.sql').write_text("select * from {{ source('raw', 'accounts') }}")
+    (models / 'stg_accounts.sql').write_text(
+        FIVETRAN_STAGING.replace('fivetran_utils.fill_staging_columns', 'fill_staging_columns')
+    )
+    project = Project(tmp_path)
+    project.build()
+    staging = project.graph.nodes['model.shop.stg_accounts']
+    assert staging.attrs['partial_lineage'] == 'columns_unknown'
+    assert 'stg_accounts_tmp' in staging.attrs['lineage_warning']
+    for name in ('account_id', 'account_name'):
+        column = project.graph.column('model.shop.stg_accounts', name)
+        assert column is not None and 'NULL' not in str(column.attrs.get('expression', ''))
+    gap = {f.kind: f for f in findings(project).findings}['gap']
+    assert gap.text == (
+        'the SQL of 1 model asks the warehouse for the columns of a relation, so 2 of its columns have no '
+        'upstream column: stg_accounts.account_id and stg_accounts.account_name; Konstruct reads no '
+        'warehouse for these models, so the columns they ask for are unknown: run dbt compile or dbt docs '
+        'generate with a profile that reaches the warehouse, so that the models are read as dbt compiles them'
+    )
+    data = project.explain('stg_accounts.account_id').to_dict()
+    assert data['expression'] is None and data['complete'] is False
+    assert data['partial_lineage'] == 'columns_unknown'
+    text = ' '.join(str(project.explain('stg_accounts.account_id')).split())
+    assert '= CAST(NULL' not in text and 'adapter.get_columns_in_relation' in text
+    assert 'the SQL that builds it asks the warehouse for the columns of a relation' in text
+
+
 def test_a_gap_below_sql_that_could_not_be_analysed_says_when_the_packages_are_not_installed(
     tmp_path: Path,
 ) -> None:
