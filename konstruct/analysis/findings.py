@@ -112,6 +112,9 @@ class TopFindings:
     next: Finding | None = None
     """The one command to run next, after the findings: opening graph.html, when the build wrote
     one beside the graph and the graph holds a relation."""
+    conflicts: bool = True
+    """Whether conflicts were looked for: ``Project.build()`` leaves them out of REPORT.md's
+    findings, as looking compares every pair of candidate columns."""
 
     def summary(self) -> str:
         count = len(self.findings)
@@ -139,11 +142,17 @@ class TopFindings:
 
 
 def top_findings(
-    graph: Graph, out_dir: Path | None = None, root: Path | None = None, *, limit: int = LIMIT
+    graph: Graph,
+    out_dir: Path | None = None,
+    root: Path | None = None,
+    *,
+    limit: int = LIMIT,
+    conflicts: bool = True,
 ) -> TopFindings:
     """The findings worth acting on first (see the module docstring). ``out_dir`` is where earlier
     runs wrote ``verify.json`` and ``conflict_data.json``; ``root``, the project, for its seeds and
-    ``konstruct.lock``."""
+    ``konstruct.lock``. ``conflicts=False`` leaves out the conflicts, the one kind whose cost grows
+    with every pair of candidate columns."""
     started = time.perf_counter()
     notes: list[str] = []
 
@@ -159,8 +168,13 @@ def top_findings(
     found = [
         # Each reads the graph's record of its sources inside made(), as a graph.json written by
         # hand can hold anything there.
-        *made(
-            'conflict', lambda: _conflicts(graph, out_dir, _has_warehouse(graph), _seeds(graph, root), notes)
+        *(
+            made(
+                'conflict',
+                lambda: _conflicts(graph, out_dir, _has_warehouse(graph), _seeds(graph, root), notes),
+            )
+            if conflicts
+            else []
         ),
         *made('definition', lambda: _definition(graph, root)),
         *made('claim', lambda: _claim(graph, out_dir, _has_warehouse(graph))),
@@ -168,7 +182,7 @@ def top_findings(
     ]
     named = {subject for f in found for subject in f.subjects}
     found += [*made('read', lambda: _most_read(graph, named)), *made('gap', lambda: _gap(graph))]
-    result = TopFindings(found[:limit], notes=notes)
+    result = TopFindings(found[:limit], notes=notes, conflicts=conflicts)
     if out_dir is not None and (out_dir / 'graph.html').is_file() and any(graph.relations()):
         result.next = Finding(
             'next', 'graph.html draws the graph and its column lineage', 'open it', 'konstruct open'
@@ -276,7 +290,19 @@ def _conflicts(
     run it, how the two differ on the data. A pair only a name links is never one of them."""
     from konstruct.analysis.conflicts import find_conflicts
 
-    declared = [(c, said) for c in find_conflicts(graph).conflicts if (said := _declared(graph, c))]
+    # Each pair _declared keeps has a column bound to one of the project's own terms (_terms), so
+    # only the pairs with one are compared, at a cost that grows with those columns alone.
+    bound = {
+        e.target
+        for e in graph.edges
+        if e.kind == 'defines'
+        and e.attrs.get('role') != 'input'
+        and not graph.nodes[e.source].attrs.get('registry')
+    }
+    if not bound:
+        return []
+    found_pairs = find_conflicts(graph, touching=bound).conflicts
+    declared = [(c, said) for c in found_pairs if (said := _declared(graph, c))]
     recorded = _recorded(out_dir, notes) if declared else {}
 
     def disagree(conflict: Conflict) -> bool:
