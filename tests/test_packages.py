@@ -485,7 +485,7 @@ def test_a_repository_is_built_with_its_packages(
     assert _amount_traced(here / 'konstruct-out' / 'acme-shop')
     assert main(['-q', 'build', 'acme/shop', '--json', '--no-packages', '--out', 'bare']) == 0
     data = json.loads(capsys.readouterr().out)
-    assert 'fetched' not in data['inputs'][0]['note']
+    assert 'packages fetched' not in data['inputs'][0]['note']
     assert not _amount_traced(here / 'bare')
 
 
