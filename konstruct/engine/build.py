@@ -64,7 +64,7 @@ from konstruct.engine.config import (
 from konstruct.engine.snapshot import LFS_POINTER
 from konstruct.engine.watch import seen_files, watched_files
 from konstruct.inputs import airflow, dagster, dbt
-from konstruct.inputs.dialect import Choice, profile_type, render_adapter, unread_adapter
+from konstruct.inputs.dialect import Choice, Inference, adapter_for, infer, profile_type, unread_adapter
 from konstruct.inputs.warehouse import MissingDriver, RelationMeta
 from konstruct.plugins.api import briefly, json_problem, one_line
 from konstruct.plugins.registry import Plugin, PluginError, Plugins, describe
@@ -276,6 +276,8 @@ class Builder:
         )
         # The dialect of the first warehouse connected to, which comes before a dbt profile's.
         self.warehouse_dialect: str | None = None
+        # The adapter the repository's files name, read once a project needs it (see inferred).
+        self.inference: Inference | None = config.inferred
         self.default_catalog = config.default_catalog
         self.default_schema = config.default_schema
         self.inputs: dict[str, int] = {}
@@ -1016,10 +1018,11 @@ class Builder:
                         packages=None if fetched is None else fetched.packages,
                         vars=self.config.dbt_vars,
                         # Models dbt has not compiled are rendered for the profile's adapter, as
-                        # dbt would, so adapter.dispatch chooses the macros of the SQL's dialect.
+                        # dbt would, so adapter.dispatch chooses the macros of the SQL's dialect;
+                        # without a profile, for the dialect given or the repository's adapter.
                         adapter=None
                         if project.manifest_path.is_file()
-                        else render_adapter(profile_type(project, self.config.dbt_target)),
+                        else adapter_for(project, self.config.dbt_target, self.config.dialect, self.inferred),
                     )
             entry = {
                 'input': 'dbt',
@@ -1052,36 +1055,63 @@ class Builder:
 
     def settle_dialects(self) -> None:
         """The dialect of each dbt project that names none of its own (by an option, the
-        configuration or its manifest's adapter): the warehouse's, else its profile's, else the
-        build's; never another project's profile. The build's own, for the SQL outside dbt, is
-        then the first project's profile's when nothing else named one. An adapter type, the
-        manifest's or the profile's, whose dialect Konstruct does not read is warned of once for
-        each project. Each model whose dialect is not the build's then records its own
+        configuration or its manifest's adapter): the warehouse's, else its profile's, else, for
+        a project with no profile, the adapter the repository's files name (:meth:`inferred`),
+        else the build's; never another project's profile. The build's own, for the SQL outside
+        dbt, is then the first project's when nothing else named one, else, where no project has
+        a profile, the repository's adapter. An adapter type, the manifest's or the profile's,
+        whose dialect Konstruct does not read is warned of once for each project. Each model
+        whose dialect is not the build's then records its own
         (:func:`konstruct.inputs.dialect.dialect_of`), which ``diff`` and ``review`` read each
         changed model's SQL in."""
         from konstruct.core.sql import dialect_for
+        from konstruct.inputs.dbt import profile_target
 
         build = self.dialect
+        target = self.config.dbt_target
+        profiled = False
         for loaded in self.loads:
             if loaded.dialect is not None:
                 continue
             unread = loaded.adapter
             own = self.warehouse_dialect
+            choice = Choice(own, 'profile', (loaded.project.name,))
+            has_profile = profile_target(loaded.project, target) is not None
+            profiled |= has_profile
             if own is None:
-                kind = profile_type(loaded.project, self.config.dbt_target)
+                kind = profile_type(loaded.project, target)
                 own = dialect_for(kind)
+                choice = Choice(own, 'profile', (loaded.project.name,))
                 unread = unread or kind
+                found = None if has_profile else self.inferred().choice()
+                if found is not None and found.dialect:
+                    own, choice = found.dialect, found
             if unread and not dialect_for(unread):
                 self.graph.warn(unread_adapter(loaded.project.name, unread))
             loaded.dialect = own or build
             if self.dialect is None and own:
                 self.dialect = own
-                self.dialect_choice = Choice(own, 'profile', (loaded.project.name,))
+                self.dialect_choice = choice
+        if self.dialect is None and not profiled:
+            found = self.inferred().choice()
+            if found is not None:
+                self.dialect, self.dialect_choice = found.dialect, found
         for loaded in self.loads:
             if loaded.dialect != self.dialect:
                 for model in loaded.models:
                     if model.node_id in self.graph.nodes:
                         self.graph.nodes[model.node_id].attrs['dialect'] = loaded.dialect
+
+    def inferred(self) -> Inference:
+        """The dbt adapter the repository's own files name (:func:`konstruct.inputs.dialect.infer`),
+        read the first time a project without a profile, or a build no profile or option names a
+        dialect for, asks; or the one another build took (:attr:`Config.inferred`). The files read
+        in the project are watched, so a change to them makes the graph stale."""
+        if self.inference is None:
+            self.inference = infer(self.config.root)
+            root = self.config.root.resolve()
+            self.watch(*(p for p in self.inference.read if within(p, root)))
+        return self.inference
 
     def fetch_packages(self, project: dbt.DbtProject, stack: contextlib.ExitStack) -> Fetched | None:
         """The dbt packages of a project whose models are read from their files and that has no
