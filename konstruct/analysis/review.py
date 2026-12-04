@@ -1555,7 +1555,7 @@ def _unread_files(
     could not be read are: a change Konstruct did not read is no all clear. A file of the project is
     named for each side, of the commits ``base`` and ``head`` (None for the working tree), where it
     is and dbt does not disable it there; one dbt disables at both is no model to read."""
-    from konstruct.analysis.diff import run_git
+    from konstruct.analysis.diff import _configured, run_git
     from konstruct.inputs import dbt
 
     here = root.resolve()
@@ -1596,6 +1596,10 @@ def _unread_files(
         if where is not None:
             candidates.append((relative, status, *where))
     disabled: set[tuple[str, str]] = set()
+    # The target and vars the build read, from the konstruct.toml at the root, as a diff reads them.
+    settings = _configured(root)
+    target = settings.dbt_target if settings is not None else None
+    given = {**(settings.dbt_vars if settings is not None else {}), **dbt.built_vars(graph)}
     for project in {id(p): p for _, _, _, p, _ in candidates if p is not None}.values():
         own = [
             (here / r).relative_to(project.root.resolve()).as_posix()
@@ -1604,7 +1608,7 @@ def _unread_files(
         ]
         at = project.root.resolve().relative_to(here)
         for side, ref in (('base', base), ('head', head)):
-            for path in _disabled_at(project, top, ref, own, graph):
+            for path in _disabled_at(project, top, ref, own, target, given):
                 disabled.add((side, (at / path).as_posix()))
     found = []
     for relative, status, reason, _, package in candidates:
@@ -1627,21 +1631,24 @@ def _unread_files(
     return found
 
 
-def _disabled_at(project: DbtProject, top: Path, ref: str | None, paths: list[str], graph: Graph) -> set[str]:
+def _disabled_at(
+    project: DbtProject,
+    top: Path,
+    ref: str | None,
+    paths: list[str],
+    target: str | None,
+    given: Mapping[str, Any],
+) -> set[str]:
     """The files among ``paths`` (from the project's root) that hold only models or snapshots dbt
     disables at the commit ``ref``, or in the working tree with None, read as the build reads them:
-    for the target and with the vars it was given."""
+    for the ``target`` configured and with the vars it was ``given``."""
     import shutil
     import tempfile
 
-    from konstruct.analysis.diff import _configured
     from konstruct.engine import snapshot
     from konstruct.inputs import dbt
     from konstruct.inputs.dbt_commit import disabled
 
-    found = _configured(project.root)
-    target = found.dbt_target if found is not None else None
-    given = {**(found.dbt_vars if found is not None else {}), **dbt.built_vars(graph)}
     if ref is None:
         return disabled(project, paths, target=dbt.target_name(project, target), vars=given)
     tree = Path(tempfile.mkdtemp(prefix='konstruct-review-'))
