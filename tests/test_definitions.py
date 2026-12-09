@@ -276,6 +276,44 @@ def _shop(root: Path, definitions: str) -> Project:
     return Project(root)
 
 
+def test_search_finds_a_term_by_its_acronym_and_its_initials(tmp_path: Path) -> None:
+    project = _shop(
+        tmp_path,
+        """
+        terms:
+          - name: Signal-to-Noise Quality Indicator (SNQI)
+            definition: How clean a signal is.
+          - name: Return on Investment
+            definition: Gain over cost.
+        """,
+    )
+    project.build()
+    for mode in ('keyword', 'semantic'):
+        found = project.search('what is the SNQI of a channel', kinds=['term'], mode=mode)
+        assert found.results[0].label == 'Signal-to-Noise Quality Indicator (SNQI)'
+        assert project.search('ROI', kinds=['term'], mode=mode).results[0].label == 'Return on Investment'
+
+
+def test_two_letter_initials_do_not_change_ordinary_search(tmp_path: Path) -> None:
+    project = _shop(
+        tmp_path,
+        """
+        terms:
+          - name: Unique sessions
+            definition: Visits by distinct people.
+          - name: Invoice date
+            definition: When an invoice was raised.
+        """,
+    )
+    project.build()
+    for query in ('orders in the us', 'id'):
+        labels = [r.label for r in project.search(query, mode='keyword').results]
+        assert 'Unique sessions' not in labels[:1]
+        assert 'Invoice date' not in labels[:1]
+    # An acronym ranks below a node that is named by it.
+    assert project.search('ROI', mode='keyword').results == []
+
+
 def test_binding_and_filter_checks(tmp_path: Path) -> None:
     project = _shop(
         tmp_path,

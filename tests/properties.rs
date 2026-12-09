@@ -304,9 +304,17 @@ proptest! {
         for (ordinal, score) in &all {
             prop_assert!(*score > 0.0);
             prop_assert!(!only_columns || ordinal % 4 == 0);
-            // Every result shares a word with the query, or holds one in its label.
+            // Every result shares a word with the query, or holds one in its label, or is a term
+            // whose words' initials are one (its acronym).
             let label = &labels[*ordinal as usize];
-            prop_assert!(query.split(' ').filter(|w| !w.is_empty()).any(|w| label.contains(w)));
+            let initials = |keep_minor: bool| -> String {
+                label.split('.').filter(|w| keep_minor || *w != "a").filter_map(|w| w.chars().next()).collect()
+            };
+            let acronyms = [initials(true), initials(false)];
+            let shared = query.split(' ').filter(|w| !w.is_empty()).any(|w| {
+                label.contains(w) || (ordinal % 4 == 2 && w.len() >= 3 && acronyms.iter().any(|a| a == w))
+            });
+            prop_assert!(shared);
         }
     }
 }

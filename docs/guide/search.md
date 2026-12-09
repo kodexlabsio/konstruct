@@ -31,6 +31,10 @@ Every kind of node can be found: columns, models, tables, sources, tasks, tests,
 
 Search by meaning is fused with word search, so it never loses what word search finds: a node named exactly what was asked for comes first, and a node both searches rank highly comes before one only one of them finds. A question that reads as a formula, such as `price * quantity` or `coalesce(discount, 0)`, is answered by its formula: the columns that compute it, not the columns it names.
 
+## Acronyms
+
+A business term is found by its acronym and by its initials. A term named `Signal-to-Noise Quality Indicator (SNQI)` is found by `SNQI`, and so is `Return on Investment` by `ROI`: the initials of a term's words, when there are at least three, count as an acronym of it, with and without the short words (`a`, `an`, `and`, `for`, `in`, `of`, `on`, `per`, `the`, `to`). A trailing group in parentheses is a word of the name already. Word search and search by meaning both find a term this way. A node that is named by the query ranks above a term that only abbreviates to it. Only the names of terms are abbreviated, and a name of one word has no initials.
+
 ## Similar Columns
 
 `semantic.similar(graph, 'fct_sales.line_total')` lists the nodes most like one node: named alike, near it in the lineage, computed by the same formula, or built from the same sources by the same path. `similar` is a way to find the other copies of a measure.
