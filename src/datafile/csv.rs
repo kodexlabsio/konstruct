@@ -56,6 +56,12 @@ pub fn columns(head: &[u8], delimiter: Option<u8>, header: bool) -> Option<Vec<C
     Some(found)
 }
 
+/// Whether `byte` is a space or a tab: before a quote, it leaves the field not yet begun, as a
+/// reader that trims fields reads `a, "b, c"`.
+fn blank(byte: u8) -> bool {
+    byte == b' ' || byte == b'\t'
+}
+
 /// Whether `byte` ends a field: the `delimiter`, or any candidate when none is known.
 fn ends_field(byte: u8, delimiter: Option<u8>) -> bool {
     match delimiter {
@@ -88,7 +94,7 @@ pub(crate) fn first_record(head: &[u8], delimiter: Option<u8>) -> Option<&[u8]> 
         } else if byte == b'\n' || byte == b'\r' {
             return Some(&head[..at]);
         } else {
-            start = ends_field(byte, delimiter);
+            start = ends_field(byte, delimiter) || (start && blank(byte));
         }
         at += 1;
     }
@@ -139,7 +145,7 @@ pub(crate) fn records(
                     line += 1;
                     break;
                 } else {
-                    field_start = byte == delimiter;
+                    field_start = byte == delimiter || (field_start && blank(byte));
                 }
             }
             let record = &data[start..end];
@@ -172,8 +178,8 @@ pub(crate) fn sniff(line: &[u8]) -> u8 {
                 quoted = true;
                 start = false;
             } else {
-                start = byte == candidate;
-                count += usize::from(start);
+                start = byte == candidate || (start && blank(byte));
+                count += usize::from(byte == candidate);
             }
             at += 1;
         }
@@ -216,7 +222,7 @@ pub(crate) fn fields(line: &[u8], delimiter: u8) -> Option<Vec<String>> {
             start = true;
         } else {
             field.push(byte);
-            start = false;
+            start = start && blank(byte);
         }
         at += 1;
     }
@@ -365,6 +371,20 @@ mod tests {
             fields(b"\"a,b\",\"say \"\"hi\"\"\",c", b',').unwrap(),
             ["a,b", "say \"hi\"", "c"]
         );
+        // A space or tab between the delimiter and the quote leaves the quote the start of the field.
+        assert_eq!(
+            fields(b"id, \"name, full\",x", b',').unwrap(),
+            ["id", "name, full", "x"]
+        );
+        assert_eq!(fields(b"a,\t\"b,c\"", b',').unwrap(), ["a", "b,c"]);
+        assert_eq!(
+            first_record(b"id, \"a\nb\",x\ny", None),
+            Some(&b"id, \"a\nb\",x"[..])
+        );
+        assert_eq!(sniff(b"id; \"a,b,c\"; x; y"), b';');
+        let found: Vec<_> = records(b"n, d\nR, \"in,\nnet\"\nC, ok\n", b',').collect();
+        assert_eq!(found.len(), 3);
+        assert_eq!(fields(found[1].1, b',').unwrap(), ["R", "in,\nnet"]);
         assert_eq!(sniff(b"a;b;c;\"d,e,f\""), b';');
         assert_eq!(first_record(b"x,5\"\ny", None), Some(&b"x,5\""[..]));
         assert_eq!(
