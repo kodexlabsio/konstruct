@@ -528,6 +528,25 @@ def emptied(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope='module')
+def keyed(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A DuckDB warehouse that declares a foreign key, read into the graph."""
+    import duckdb
+
+    root = tmp_path_factory.mktemp('interfaces') / 'keyed'
+    root.mkdir()
+    con = duckdb.connect(str(root / 'shop.duckdb'))
+    con.execute('create table main.regions (id integer unique, name varchar)')
+    con.execute(
+        'create table main.sites (id integer, region_id integer, '
+        'foreign key (region_id) references main.regions(id))'
+    )
+    con.close()
+    (root / 'report.sql').write_text('create table main.report as select id from main.sites')
+    Project(root).build()
+    return root
+
+
+@pytest.fixture(scope='module')
 def misbound(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """An entity whose key has no uniqueness test: an ontology rule broken."""
     from tests.test_ontology import _sql_project
@@ -1128,6 +1147,7 @@ def test_json_documents(
     checked: Path,
     measured: Path,
     emptied: Path,
+    keyed: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -1226,7 +1246,7 @@ def test_json_documents(
         '--json',
     )
     add('compile-metric', '-C', str(filtered), 'compile-metric', 'net revenue', '--by', 'region', '--json')
-    for root in (copy, small, revenue, unexplained, landed, measured):
+    for root in (copy, small, revenue, unexplained, landed, measured, keyed):
         documents.setdefault('graph.json', []).append(
             json.loads((root / 'konstruct-out' / 'graph.json').read_text())
         )
