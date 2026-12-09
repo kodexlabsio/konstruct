@@ -11,8 +11,6 @@ changes nothing either.
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -23,11 +21,11 @@ from konstruct._core import (
     bounded_condition,
     condition_id,
     unique_keys,
-    world_evidence,
     world_resolved,
 )
 from konstruct._core import world_diff as _diffed
-from konstruct.core.graph import Graph, Node
+from konstruct._core import world_of as _world_of
+from konstruct.core.graph import Graph
 
 if TYPE_CHECKING:
     from konstruct.analysis.history import Commit
@@ -131,128 +129,7 @@ def world_of(
     of a range compose only what their SQL changed, or with no previous world, for every column
     unless ``every`` is false. ``formulas`` is the graph's :class:`Formulas`, when the caller keeps
     it to compose texts of this world later."""
-    from konstruct.analysis.lock import Pinner
-    from konstruct.semantics.ontology import derive
-    from konstruct.semantics.world import all_metrics, properties
-
-    ontology = ontology or derive(graph)
-    pinner = Pinner(graph, root or Path(str(graph.meta.get('root') or '.')), None)
-    formulas = formulas or Formulas(graph, pinner.explainer)
-
-    dialect = graph.meta.get('dialect')
-    world = World(dialect=dialect if isinstance(dialect, str) else None)
-    for item in ontology.entities:
-        world.entities[item.name] = {
-            'key': item.key,
-            'keys': list(item.keys),
-            'relations': list(item.relations),
-            'term': item.term,
-            **_approval(graph, item.term),
-            'description': item.description,
-            'confidence': item.confidence,
-            'check': item.check,
-            'evidence': _evidence(item.evidence),
-        }
-        # A property's type is left out: dbt's catalog, which gives most types, is today's.
-        holding = {graph.nodes[k].parent for k in item.key_ids if k in graph.nodes}
-        by_label = {graph.label(c): c for r in holding if r for c in graph.columns_of(r)}
-        for prop in properties(graph, ontology, item):
-            listed = []
-            for label in prop.columns:
-                column = by_label.get(label)
-                if column is None:
-                    continue
-                digest = formulas.digest(column)
-                world.digests[label] = digest
-                formulas.labels[label] = column
-                listed.append({'column': label, 'formula': digest})
-                changed = previous is not None and previous.digests.get(label) != digest
-                if changed or (previous is None and every):
-                    formulas.word(column, world.texts)
-            world.properties[f'{item.name}.{prop.name}'] = {
-                'entity': item.name,
-                'name': prop.name,
-                'columns': list(prop.columns),
-                'formulas': listed,
-                'description': prop.description,
-                'terms': list(prop.terms),
-                'refers_to': prop.refers_to,
-            }
-    for relationship in ontology.relationships:
-        world.relationships[f'{relationship.source} -> {relationship.target} ({relationship.via})'] = {
-            'source': relationship.source,
-            'target': relationship.target,
-            'via': relationship.via,
-            'cardinality': relationship.cardinality,
-            'tested': relationship.tested,
-            'confidence': relationship.confidence,
-            'check': relationship.check,
-            'evidence': _evidence(relationship.evidence),
-        }
-    found = all_metrics(graph, ontology)
-    by_name: dict[str, list[dict[str, Any]]] = {}
-    rows_of: dict[str, list[str]] = {}
-
-    def rows(column: Node) -> list[str]:
-        # A relation's columns share most of their conditions, and a world holds each once.
-        if column.id not in rows_of:
-            ids = []
-            for text in sorted(_rows(graph, pinner, column)):
-                text = _bounded(text)
-                key = condition_id(text)
-                world.conditions[key] = text
-                ids.append(key)
-            rows_of[column.id] = ids
-        return rows_of[column.id]
-
-    for metric in found:
-        held = [graph.nodes[c.id] for c in metric.columns if c.id in graph.nodes]
-        by_name.setdefault(metric.name, []).append(
-            {
-                'name': metric.name,
-                'source': metric.source,
-                'proposed': metric.proposed,
-                'confidence': metric.confidence,
-                'definition': metric.definition,
-                'status': metric.status,
-                'owner': metric.owner,
-                'approved': str(metric.approved) if metric.approved else None,
-                'entity': metric.entity,
-                'grain': metric.grain,
-                'unit': metric.unit,
-                'currency': metric.currency,
-                'filters': list(metric.filters),
-                'formula': metric.formula,
-                'aggregation': metric.aggregation,
-                'additive': metric.additive,
-                'synonyms': list(metric.synonyms),
-                'columns': sorted(c.column for c in metric.columns),
-                'rows': sorted(
-                    {c for column in held for c in rows(column)}, key=world.conditions.__getitem__
-                ),
-                # A formula composed only so far (MAX_COMPOSED) reads alike past where it stops,
-                # so the digest of its whole way to source says whether it changed there.
-                'digest': _digest_of(formulas, held) if any(not c.complete for c in metric.columns) else None,
-                # Each column's own formula and rows, so a number another model joins (a new
-                # model whose column proposes the same number) is compared by the columns that
-                # held it before.
-                'by_column': {
-                    c.column: {'formula': c.formula, 'rows': rows(graph.nodes[c.id])}
-                    for c in metric.columns
-                    if c.id in graph.nodes
-                }
-                if len(metric.columns) > 1
-                else None,
-                'evidence': _evidence(metric.evidence),
-            }
-        )
-    for name, same in by_name.items():
-        world.metrics.update(zip(unique_keys(name, same), same, strict=True))
-    return world
-
-
-_FILTERS = ('WHERE', 'HAVING', 'QUALIFY')
-"""The clauses that keep some rows and leave out the rest."""
+    return World(**_world_of(graph, ontology, root, previous, formulas, every))
 
 
 def _bounded(text: str) -> str:
@@ -263,57 +140,6 @@ def _bounded(text: str) -> str:
 MAX_CONDITION = WORLD_MAX_CONDITION
 """The longest condition on a metric's rows a world holds in full; a longer one is held by its
 clause and the digest of its text, as :data:`konstruct.core.sql.MAX_CANONICAL` holds a formula."""
-
-
-def _digest_of(formulas: Formulas, columns: list[Node]) -> str | None:
-    """One digest of the whole way to source of ``columns``' formulas (see :class:`Formulas`)."""
-    if not columns:
-        return None
-    found = sorted(formulas.digest(c) for c in columns)
-    return hashlib.sha256('|'.join(found).encode()).hexdigest()
-
-
-def _rows(graph: Graph, pinner: Any, column: Node) -> set[str]:
-    """The conditions on the rows ``column`` is computed over: those the pin composes for its
-    relation and every relation on its way, less the filters of its own relation that sit on no
-    query it is computed through (``shaped_by``), such as a CTE beside the one it reads. A join or
-    a grouping is kept whichever query it is in, as which rows it matches or merges can change any
-    column of the relation."""
-    found = set(pinner.pin(column).conditions)
-    relation = graph.parent_of(column)
-    positions = column.attrs.get('shaped_by')
-    conditions = relation.attrs.get('conditions') if relation is not None else None
-    if relation is None or not isinstance(positions, list) or not conditions:
-        return found
-    kept: set[str] = set()
-    dropped: set[str] = set()
-    for index, text in enumerate(map(str, conditions)):
-        label = text.partition(': ')[0].partition(' BEFORE ')[0]
-        shaping = label in _FILTERS or label.endswith(' JOIN WHERE')
-        composed = pinner.condition(relation, text)[0]
-        (dropped if shaping and index not in positions else kept).update(composed)
-    return found - (dropped - kept)
-
-
-def _approval(graph: Graph, name: str | None) -> dict[str, Any]:
-    """The status, owner and approval date of the business term called ``name``."""
-    from konstruct.semantics import definitions
-
-    term = graph.nodes.get(f'term.{definitions.slug(name)}') if name else None
-    attrs = term.attrs if term is not None else {}
-    owner = attrs.get('owner')
-    return {
-        'status': attrs.get('status'),
-        'owner': owner.get('name') if isinstance(owner, dict) else None,
-        'approved': str(attrs['approved']) if attrs.get('approved') else None,
-    }
-
-
-def _evidence(items: Iterable[str]) -> list[str]:
-    """Evidence by its kind, without the file and line it was found in, and without the count of
-    lineage edges on the way that ``konstruct verify`` confirmed: a model added on the way changes
-    the count, and the metric's confidence already says what verify found."""
-    return world_evidence(items)
 
 
 # Comparing two worlds

@@ -20,13 +20,12 @@ fn generalized(text: &Bound<'_, PyString>) -> PyResult<Vec<u8>> {
 /// The id a world holds a condition under: the same text has the same id in every world.
 #[pyfunction]
 pub fn condition_id(text: &Bound<'_, PyString>) -> PyResult<String> {
-    Ok(text::condition_id(&generalized(text)?))
+    condition_key(text)
 }
 
 /// `text` (`WHERE: ...`), or, past the longest a world holds in full, its clause and the digest of
 /// its text, as `KONSTRUCT_DIGEST('<digest>')` (the name `konstruct.core.sql.DIGEST` gives).
-#[pyfunction]
-pub fn bounded_condition<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+pub(super) fn bounded_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
     let py = text.py();
     let bytes = generalized(text)?;
     if !text::is_long(&bytes) {
@@ -40,6 +39,18 @@ pub fn bounded_condition<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py
     let held = keys::from_generalized_utf8(&bounded)
         .ok_or_else(|| PyTypeError::new_err("a condition is text"))?;
     string(py, &held)
+}
+
+/// The id a world holds `text` under (see [`condition_id`]).
+pub(super) fn condition_key(text: &Bound<'_, PyString>) -> PyResult<String> {
+    Ok(text::condition_id(&generalized(text)?))
+}
+
+/// `text` (`WHERE: ...`), or, past the longest a world holds in full, its clause and the digest of
+/// its text.
+#[pyfunction]
+pub fn bounded_condition<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    bounded_text(text)
 }
 
 /// Evidence by its kind, without the file and line it was found in, and without the count of
@@ -144,4 +155,25 @@ pub fn world_diff<'py>(
     b: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<Bound<'py, PyTuple>>> {
     diff::world_diff(a, b)
+}
+
+/// The world of `graph` as the dicts of `World`: its ontology's entities and relationships, each
+/// entity's properties with the digest of their composed formulas, and every metric, proposals
+/// included, with the conditions on its rows, its trust and its approvals. `root` is the project
+/// the graph was built from, whose files the conditions' composition may read.
+///
+/// A property's formula is compared by its digest, and its text composed only where it will be
+/// worded: where the digest differs from the `previous` world's, or with no previous world, for
+/// every column unless `every` is false.
+#[pyfunction]
+#[pyo3(signature = (graph, ontology=None, root=None, previous=None, formulas=None, every=true))]
+pub fn world_of<'py>(
+    graph: &Bound<'py, crate::model::Graph>,
+    ontology: Option<Bound<'py, PyAny>>,
+    root: Option<Bound<'py, PyAny>>,
+    previous: Option<Bound<'py, PyAny>>,
+    formulas: Option<Bound<'py, Formulas>>,
+    every: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    super::world::world_of(graph, ontology, root, previous, formulas, every)
 }

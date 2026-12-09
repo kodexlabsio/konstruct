@@ -1097,3 +1097,18 @@ def world_diff(
     """What changed from world ``a`` to world ``b`` (``konstruct.semantics.world_facts.World``), by
     kind and then by name, as rows of ``(kind, name, status, before, after, fields,
     renamed_from)``."""
+
+def world_of(
+    graph: Graph,
+    ontology: Any = None,
+    root: Path | None = None,
+    previous: Any = None,
+    formulas: Formulas | None = None,
+    every: bool = True,
+) -> dict[str, Any]:
+    """The facts of the world of ``graph``, as the arguments of
+    ``konstruct.semantics.world_facts.World``: its ontology's entities and relationships, each
+    entity's properties with the digest of their composed formulas, and every metric, proposals
+    included, with the conditions on its rows, its trust and its approvals. A property's text is
+    composed only where its digest differs from ``previous``'s, or with no ``previous``, for every
+    column unless ``every`` is false."""
