@@ -142,8 +142,8 @@ _NOT_SENSITIVE = frozenset(
 
 
 PERSONAL_WORDS = frozenset(
-    'ssn dob ip mail tel mobile pwd pin cvv otp jwt cookie zip city street hash salt iban '
-    'passport postcode'.split()
+    'ssn dob mail tel mobile pwd pin cvv otp jwt cookie hash salt iban passport postcode kin mrn '
+    'blood lat lon lng latitude longitude'.split()
 )  # fmt: skip
 """Whole words of a column's name that say it holds personal data or a secret."""
 
@@ -154,22 +154,46 @@ SPECIAL_WORDS = frozenset(
 )  # fmt: skip
 """Whole words that name the special categories of personal data, and pay."""
 
+QUALIFIED_WORDS = frozenset('ip zip city street owner contact'.split())
+"""Whole words that name personal data unless a qualifier follows that says the column is about
+the kind of thing and not the thing (``city_tier``, ``ip_version``, ``zip_type``)."""
+
 PERSONAL_PARTS = (
     'email phone address birth passw secret token apikey postal firstname lastname fullname surname '
     'forename middlename maidenname nickname username'.split()
 )
-"""Parts of a column's name that say the same, wherever they fall in it."""
+"""Parts of a column's name that say the same, wherever they fall in it. ``address`` takes a
+qualifier as :data:`QUALIFIED_WORDS` do (``address_type``)."""
 
 CONTEXT_WORDS = frozenset('name account card key'.split())
-"""Whole words that name personal data or a secret unless the column is about something else."""
+"""Whole words that name personal data or a secret unless the column is about something else:
+the word before is one of :data:`BENIGN_BEFORE` (``product_name``) or one of :data:`QUALIFIERS`
+follows (``card_type``). A benign word further away does not count: ``product_owner_name`` is a
+person's name."""
 
-BENIGN_WORDS = frozenset(
+BENIGN_BEFORE = frozenset(
     'type kind category class status tier level group method plan segment country product file '
     'table column schema database brand item currency language model event campaign channel source '
-    'store department project region'.split()
+    'store department project region team sort partition idempotency cluster shard primary foreign '
+    'surrogate cache'.split()
 )  # fmt: skip
-"""Words that say a column holding a context word is about something else (``product_name``,
-``card_type``, ``account_status``)."""
+"""Words that, right before a context word, say the column is about something else."""
+
+QUALIFIERS = frozenset('type kind category class status tier level group method plan segment version'.split())
+"""Words that, right after a word that names personal data, say the column describes its kind."""
+
+PHRASES = (
+    ('social', 'security'),
+    ('credit', 'score'),
+    ('license', 'plate'),
+    ('licence', 'plate'),
+    ('user', 'agent'),
+    ('vat', 'number'),
+    ('vat', 'no'),
+    ('vat', 'id'),
+    ('vat', 'code'),
+)
+"""Words that name personal data only side by side."""
 
 ID_WORDS = frozenset('device session national tax patient driver licence license'.split())
 """Words that make an ``id`` personal (``device_id``, ``tax_id``)."""
@@ -178,19 +202,32 @@ ID_WORDS = frozenset('device session national tax patient driver licence license
 def looks_sensitive(name: str) -> bool:
     """Whether a column's *name* says it holds personal data, a special category of it or a secret
     (``customer_email``, ``apiKey``, ``password_hash``, ``FullName``, ``diagnosis``). A heuristic,
-    and the last net behind what marks a column sensitive: it guesses from words, so it misses
+    and the last net behind what marks a column sensitive: it guesses from whole words, so it misses
     names it does not know and flags some it should not. It leans to flagging."""
     spaced = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', name)
-    words = [w.removesuffix('s') if len(w) > 3 else w for w in re.split(r'[^a-z0-9]+', spaced.lower()) if w]
     raw = [w for w in re.split(r'[^a-z0-9]+', spaced.lower()) if w]
+    words = [w.removesuffix('s') if len(w) > 3 else w for w in raw]
+    if any(
+        pair == tuple(words[i : i + 2]) or pair == tuple(raw[i : i + 2])
+        for i in range(len(raw))
+        for pair in PHRASES
+    ):
+        return True
+    for i, word in enumerate(words):
+        forms = {word, raw[i]}
+        before = words[i - 1] if i else ''
+        after = words[i + 1] if i + 1 < len(words) else ''
+        if forms & (PERSONAL_WORDS | SPECIAL_WORDS):
+            return True
+        if forms & QUALIFIED_WORDS and after not in QUALIFIERS:
+            return True
+        if forms & CONTEXT_WORDS and before not in BENIGN_BEFORE and after not in QUALIFIERS:
+            return True
+        for part in PERSONAL_PARTS:
+            if part in raw[i] and not (part == 'address' and after in QUALIFIERS):
+                return True
     every = {*words, *raw}
-    if every & (PERSONAL_WORDS | SPECIAL_WORDS):
-        return True
-    if any(part in word for word in raw for part in PERSONAL_PARTS):
-        return True
-    if 'id' in every and every & ID_WORDS:
-        return True
-    return bool(every & CONTEXT_WORDS) and not every & BENIGN_WORDS
+    return 'id' in every and bool(every & ID_WORDS)
 
 
 _CALL = re.compile(r'([A-Za-z_][A-Za-z0-9_$]*)\s*\(')
