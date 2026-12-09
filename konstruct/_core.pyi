@@ -751,6 +751,13 @@ def split_reading(name: str) -> tuple[str, str]:
     :func:`reading_key`): ``db.main.orders#2`` is reading ``2`` of ``db.main.orders``, and
     ``main.events##2`` is the relation ``main.events#2``."""
 
+def shortest_key_path(
+    links: list[tuple[int, int]], starts: list[int], ends: list[int]
+) -> list[tuple[int, bool]] | None:
+    """The fewest links, each joining two relations by number, from any of ``starts`` to any of
+    ``ends``, as ``(link index, walked from the link's first relation)``, links tried in order;
+    None when no chain of links joins them. A relation number out of range raises ``ValueError``."""
+
 def relation_key(*parts: str | None) -> str:
     """Canonical, case-insensitive key for a warehouse relation, e.g. ``jaffle.main.orders``."""
 

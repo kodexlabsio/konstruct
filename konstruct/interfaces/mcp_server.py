@@ -442,7 +442,8 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         the shortest path between them, each walked with its cardinality, columns and confidence;
         the cardinality of the whole path (`one-to-many` means aggregate before joining); its
         weakest confidence; and the SQL joins that follow it. `found` is false when no
-        relationship connects them. Use before writing a query that joins two entities."""
+        relationship connects them. A table that no entity holds is joined over the warehouse's
+        declared foreign keys. Use before writing a query that joins two entities or tables."""
         return run(project.relate, start, end)
 
     @server.tool(annotations=READS)

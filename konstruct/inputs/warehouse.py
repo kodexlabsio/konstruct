@@ -122,6 +122,17 @@ class DuckDBConnector:
                     [current],
                 ).fetchall()
             }
+            foreign_keys: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+            for catalog, schema, table, columns_of, target, target_columns in con.execute(
+                'select database_name, schema_name, table_name, constraint_column_names, '
+                'referenced_table, referenced_column_names '
+                "from duckdb_constraints() where constraint_type = 'FOREIGN KEY' and database_name = ?",
+                [current],
+            ).fetchall():
+                # duckdb_constraints() names the referenced table without its schema.
+                foreign_keys.setdefault((catalog, schema, table), []).append(
+                    _foreign_key(columns_of, relation_key(catalog, schema, target), target_columns)
+                )
         finally:
             con.close()
 
@@ -137,7 +148,10 @@ class DuckDBConnector:
                     comment=comment or (view[1] if view else None),
                     columns=columns.get((catalog, schema, table), []),
                     view_sql=view[0] if view else None,
-                    attrs=_primary_key_attrs(primary_keys.get((catalog, schema, table))),
+                    attrs={
+                        **_primary_key_attrs(primary_keys.get((catalog, schema, table))),
+                        **_foreign_key_attrs(foreign_keys.get((catalog, schema, table))),
+                    },
                 )
             )
         return relations
@@ -203,7 +217,7 @@ class PostgresConnector:
                        case c.relkind when 'v' then 'view' when 'm' then 'view' else 'table' end,
                        obj_description(c.oid, 'pg_class'),
                        case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid, true) end,
-                       c.oid, c.relkind = 'm'
+                       c.oid, c.relkind = 'm', c.relkind = 'f'
                 from pg_class c
                 join pg_namespace n on n.oid = c.relnamespace
                 where c.relkind in ('r', 'p', 'v', 'm', 'f')
@@ -241,9 +255,31 @@ class PostgresConnector:
                 """
             )
             primary_keys: dict[int, list[str]] = {oid: list(names) for oid, names in cur.fetchall()}
+            cur.execute(
+                """
+                select con.conrelid, current_database(), tn.nspname, t.relname,
+                       (select array_agg(a.attname order by k.ordinality)
+                          from unnest(con.conkey) with ordinality as k(attnum, ordinality)
+                          join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum),
+                       (select array_agg(a.attname order by k.ordinality)
+                          from unnest(con.confkey) with ordinality as k(attnum, ordinality)
+                          join pg_attribute a on a.attrelid = con.confrelid and a.attnum = k.attnum)
+                from pg_constraint con
+                join pg_class r on r.oid = con.conrelid and r.relkind <> 'f'
+                join pg_class t on t.oid = con.confrelid and t.relkind <> 'f'
+                join pg_namespace tn on tn.oid = t.relnamespace
+                where con.contype = 'f'
+                order by con.conrelid, con.conname
+                """
+            )
+            foreign_keys: dict[int, list[dict[str, Any]]] = {}
+            for oid, database, target_schema, target, columns_of, target_columns in cur.fetchall():
+                foreign_keys.setdefault(oid, []).append(
+                    _foreign_key(columns_of, relation_key(database, target_schema, target), target_columns)
+                )
 
         relations = []
-        for database, schema, table, kind, comment, view_sql, oid, materialised in tables:
+        for database, schema, table, kind, comment, view_sql, oid, materialised, foreign in tables:
             if wanted and schema.lower() not in wanted:
                 continue
             relations.append(
@@ -257,11 +293,23 @@ class PostgresConnector:
                     else None,
                     attrs={
                         **_primary_key_attrs(primary_keys.get(oid)),
+                        **_foreign_key_attrs(foreign_keys.get(oid)),
                         **({'materialized_view': True} if materialised else {}),
+                        **({'foreign_table': True} if foreign else {}),
                     },
                 )
             )
         return relations
+
+
+def _foreign_key(columns: Any, table: str, references: Any) -> dict[str, Any]:
+    """One declared foreign key: the referring ``columns``, the key of the relation they refer to
+    and the columns there."""
+    return {'columns': [str(c) for c in columns], 'table': table, 'references': [str(c) for c in references]}
+
+
+def _foreign_key_attrs(keys: list[dict[str, Any]] | None) -> dict[str, Any]:
+    return {'foreign_keys': keys} if keys else {}
 
 
 def _primary_key_attrs(columns: list[str] | None) -> dict[str, Any]:
