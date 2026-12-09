@@ -74,22 +74,20 @@ On the 2,000-model project, after the graph is loaded:
 | `path` from a column of the 11th model to one of the last | 4.0 ms |
 | `describe` of a model | 0.7 ms |
 
-The questions of `konstruct.analysis.query` (`impact`, `trace`, `path`, `search`, `query`, `describe`, `define`, `list` and the suggestions made for a name that matches nothing) are answered by the native core over the graph's nodes and its edge index, so a walk makes no object for each step it takes. Median time of one question after the graph is loaded, on the jaffle_shop example and on a generated graph of 50,000 columns in 2,500 models, on a four-core Intel Xeon cloud machine at 2.1 GHz with Python 3.12 that was running other work at the time (`uv run .kodex/scripts/query_benchmark.py --repeat 51 --reference REF`, which asks each question of `konstruct/analysis/query.py` at the revision `REF` and of the current one by turns):
+The questions of `konstruct.analysis.query` (`impact`, `trace`, `path`, `search`, `query`, `describe`, `define`, `list` and the suggestions made for a name that matches nothing) are answered by the native core over the graph's nodes and its edge index, so a walk makes no object for each step it takes. Median time of one question after the graph is loaded, on the jaffle_shop example and on a generated graph of 50,000 columns in 2,500 models, on a four-core Intel Xeon cloud machine at 2.1 GHz with Python 3.12 (`uv run .kodex/scripts/query_benchmark.py --repeat 51 --reference REF`, which asks each question of `konstruct/analysis/query.py` at the revision `REF` and of the current one by turns):
 
 | Question | jaffle_shop before | after | 50,000 columns before | after |
 |---|---:|---:|---:|---:|
 | `impact` of a column | 0.21 ms | 0.08 ms | 8.5 ms | 1.5 ms |
 | `impact` of a model that reaches 6,000 nodes | 0.42 ms | 0.17 ms | 129 ms | 43 ms |
 | `trace` of a model | 0.16 ms | 0.06 ms | 1.4 ms | 0.4 ms |
-| `path` | 0.07 ms | 0.03 ms | 5.2 ms | 3.0 ms |
-| `search` | 0.05 ms | 0.02 ms | 6.7 ms | 4.6 ms |
 | `query "what breaks if I change m0010"` | 0.40 ms | 0.22 ms | 127 ms | 44 ms |
 | `describe` of a model | 0.62 ms | 0.51 ms | 0.18 ms | 0.06 ms |
 | `define` of a term | 0.03 ms | 0.02 ms | 6.4 ms | 0.09 ms |
 | `list` | 0.09 ms | 0.02 ms | 38 ms | 2.8 ms |
 | suggestions for `custmers.amout` | 0.34 ms | 0.07 ms | 28 ms | 6.7 ms |
 
-`describe` on the example spends most of its time shortening SQL for display. The time of `path` and `search` is the walk and the ranking themselves, which were already native.
+`describe` on the example spends most of its time shortening SQL for display. `path` and `search` take the time they took: the walk and the ranking were already native, and they take between 3 and 5 ms and between 5 and 7 ms on the 50,000 columns, and under 0.1 ms on the example.
 
 The index walks and paths use comes with the graph as Konstruct reads it, so the first `impact` or `path` is as fast as the next; the first `search` or `query` builds the search index, about 70 ms on 2,000 models. Reading `graph.json` takes about 0.36 s at that size (see [Reading the Graph](#reading-the-graph)), so a single CLI command still spends much of its time reading the graph; the MCP server, the Python API and `konstruct diff` and `conflicts`, which ask many questions of one graph, gain the most.
 
