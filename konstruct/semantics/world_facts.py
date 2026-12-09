@@ -12,18 +12,38 @@ changes nothing either.
 from __future__ import annotations
 
 import hashlib
-import re
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from konstruct.core import jsonio
+from konstruct._core import (
+    WORLD_MAX_CONDITION,
+    Formulas,
+    bounded_condition,
+    condition_id,
+    unique_keys,
+    world_evidence,
+    world_resolved,
+)
+from konstruct._core import world_diff as _diffed
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
     from konstruct.analysis.history import Commit
     from konstruct.semantics.ontology import Ontology
+
+__all__ = [
+    'KINDS',
+    'MAX_CONDITION',
+    'Formulas',
+    'World',
+    'WorldChange',
+    'condition_id',
+    'unique_keys',
+    'world_diff',
+    'world_of',
+]
 
 KINDS = ('entity', 'relationship', 'property', 'metric')
 """What a world holds, in the order changes are listed."""
@@ -33,12 +53,6 @@ _PLURAL = {
     'property': 'properties',
     'metric': 'metrics',
 }
-_FILE = r'[\w./\\-]+\.(?:ya?ml|sql|json|lkml|py|tmdl|bim|ttl|owl|rdf|csv|md|toml)(?::\d+)?'
-_IN_FILE = re.compile(rf'\s+in\s+{_FILE}\b|\s*\({_FILE}\)')
-"""Where a piece of evidence was found (``term in definitions.yml``, ``(models/schema.yml:12)``)."""
-_BARE = re.compile(r'^[\w$`"\[\]]+(?:\.[\w$`"\[\]]+)*$')
-"""An expression that is a column and nothing more, which passes that column on."""
-_EDGES = re.compile(r'konstruct verify: \d+ of \d+ lineage edges? confirmed$')
 
 
 @dataclass
@@ -96,16 +110,7 @@ class World:
     def resolved(self, facts: dict[str, Any]) -> dict[str, Any]:
         """A metric's ``facts`` with its ``rows``, and each column's, as the conditions' texts, not
         their ids."""
-        rows = facts.get('rows')
-        if not rows or not any(r in self.conditions for r in rows):
-            return facts
-        found = {**facts, 'rows': [self.conditions.get(r, r) for r in rows]}
-        if isinstance(facts.get('by_column'), dict):
-            found['by_column'] = {
-                label: {**item, 'rows': [self.conditions.get(r, r) for r in item.get('rows') or []]}
-                for label, item in facts['by_column'].items()
-            }
-        return found
+        return world_resolved(facts, self.conditions)
 
 
 def world_of(
@@ -248,25 +253,16 @@ def world_of(
 
 _FILTERS = ('WHERE', 'HAVING', 'QUALIFY')
 """The clauses that keep some rows and leave out the rest."""
-MAX_CONDITION = 2000
-"""The longest condition on a metric's rows a world holds in full; a longer one is held by its
-clause and the digest of its text, as :data:`konstruct.core.sql.MAX_CANONICAL` holds a formula."""
-
-
-def condition_id(text: str) -> str:
-    """The id a world holds a condition under: the same text has the same id in every world."""
-    return hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:20]
 
 
 def _bounded(text: str) -> str:
     """``text`` (``WHERE: ...``), or past :data:`MAX_CONDITION`, its clause and its digest."""
-    if len(text) <= MAX_CONDITION:
-        return text
-    from konstruct.core.sql import DIGEST
+    return bounded_condition(text)
 
-    label, _, body = text.partition(': ')
-    digest = hashlib.sha256(body.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
-    return f"{label}: {DIGEST}('{digest}')"
+
+MAX_CONDITION = WORLD_MAX_CONDITION
+"""The longest condition on a metric's rows a world holds in full; a longer one is held by its
+clause and the digest of its text, as :data:`konstruct.core.sql.MAX_CANONICAL` holds a formula."""
 
 
 def _digest_of(formulas: Formulas, columns: list[Node]) -> str | None:
@@ -299,125 +295,6 @@ def _rows(graph: Graph, pinner: Any, column: Node) -> set[str]:
     return found - (dropped - kept)
 
 
-def unique_keys(name: str, metrics: list[dict[str, Any]]) -> list[str]:
-    """Keys for the metrics that share ``name``, made from what each is, so the same metrics get
-    the same keys whatever order they are found in: the name alone for one, then with its
-    source, then with its entity and columns too, then with all its facts."""
-    levels: list[Callable[[dict[str, Any]], str]] = [
-        lambda m: name,
-        lambda m: f'{name} ({m["source"]})',
-        lambda m: f'{name} ({m["source"]}: {m["entity"] or "no entity"}; {", ".join(m["columns"])})',
-        lambda m: f'{name} {jsonio.dumps(m, sort_keys=True, default=str)}',
-    ]
-    for level in levels:
-        keys = [level(m) for m in metrics]
-        if len(set(keys)) == len(keys):
-            return keys
-    return [f'{key} #{index}' for index, key in enumerate(keys)]  # the same facts twice over
-
-
-class Formulas:
-    """The composed formulas of one graph's columns, by digest.
-
-    A column's digest covers everything its composed formula depends on: the dialect, its expression and each
-    edge to the columns it is derived from, with their own digests, and for a source column, its
-    relation's full name and its name. Two graphs give a column the same digest exactly when its
-    formula's whole way to source is the same, and a column renamed, or one that only passes
-    another on, keeps its input's. The text, with full relation names, is composed only when
-    asked for (:meth:`word`)."""
-
-    def __init__(self, graph: Graph, explainer: Any = None) -> None:
-        from konstruct.analysis.explain import Explainer
-
-        self.graph = graph
-        self.explainer = explainer if explainer is not None else Explainer(graph, qualified=True)
-        self.digests: dict[str, str] = {}
-        self.labels: dict[str, Node] = {}
-        """The column each property label of the world stood for: a label can name more than one
-        column of the graph (a model and the source it reads)."""
-        dialect = graph.meta.get('dialect')
-        self.dialect = dialect if isinstance(dialect, str) else None
-        """The dialect the expressions are read in, which is part of what they mean."""
-
-    def word(self, column: Node, texts: dict[str, str]) -> None:
-        """Add ``column``'s composed formula to ``texts`` under its digest."""
-        digest = self.digest(column)
-        if digest not in texts:
-            text = _formula(self.graph, self.explainer, column)
-            if text is not None:
-                texts[digest] = text
-
-    def text(self, label: str, texts: dict[str, str]) -> None:
-        """:meth:`word` for the property column a world called ``label``, when it had one."""
-        column = self.labels.get(label)
-        if column is not None:
-            self.word(column, texts)
-
-    def digest(self, column: Node) -> str:
-        graph = self.graph
-        # Depth first without recursion: a column's digest is made once its inputs' are.
-        pending = [(column, False)]
-        visiting: set[str] = set()
-        while pending:
-            node, ready = pending.pop()
-            if node.id in self.digests:
-                continue
-            edges = sorted(graph.out_edges(node.id, 'derived_from'), key=lambda e: e.target)
-            if not ready:
-                if node.id in visiting:
-                    continue
-                visiting.add(node.id)
-                pending.append((node, True))
-                # A column on a cycle back to one being visited stands in by its id.
-                pending += [
-                    (graph.nodes[e.target], False)
-                    for e in edges
-                    if e.target in graph.nodes and e.target not in self.digests and e.target not in visiting
-                ]
-                continue
-            expression = node.attrs.get('expression')
-            passes = expression is None or (
-                isinstance(expression, str) and _BARE.match(expression) is not None
-            )
-            if passes and len(edges) == 1 and edges[0].target in self.digests:
-                # A column that only passes another on is that one.
-                self.digests[node.id] = self.digests[edges[0].target]
-                continue
-            parent = graph.parent_of(node)
-            parts: list[Any] = [
-                self.dialect,
-                expression,
-                [
-                    (self.digests.get(e.target, e.target), sorted((k, str(v)) for k, v in e.attrs.items()))
-                    for e in edges
-                ],
-            ]
-            if not edges:
-                parts += [parent.relation or parent.id if parent is not None else '', node.name]
-            self.digests[node.id] = hashlib.sha256(jsonio.dumps(parts, default=str).encode()).hexdigest()
-        return self.digests[column.id]
-
-
-def _formula(graph: Graph, explainer: Any, column: Any) -> str | None:
-    """A column's formula composed down to source, with full relation names; for a column that
-    only passes another on, the formula of the column it passes on, and at the end of that, the
-    source column itself."""
-    seen = set()
-    while 'expression' not in column.attrs and column.id not in seen:
-        seen.add(column.id)
-        upstream = graph.out_edges(column.id, 'derived_from')
-        if len(upstream) != 1 or upstream[0].target not in graph.nodes:
-            if upstream:
-                return None
-            parent = graph.parent_of(column)
-            return (
-                f'{parent.relation or graph.label(parent)}.{column.name}' if parent is not None else column.id
-            )
-        column = graph.nodes[upstream[0].target]
-    found: str | None = explainer.composed_text(column)
-    return found
-
-
 def _approval(graph: Graph, name: str | None) -> dict[str, Any]:
     """The status, owner and approval date of the business term called ``name``."""
     from konstruct.semantics import definitions
@@ -436,7 +313,7 @@ def _evidence(items: Iterable[str]) -> list[str]:
     """Evidence by its kind, without the file and line it was found in, and without the count of
     lineage edges on the way that ``konstruct verify`` confirmed: a model added on the way changes
     the count, and the metric's confidence already says what verify found."""
-    return list(dict.fromkeys(_IN_FILE.sub('', i) for i in items if not _EDGES.match(i)))
+    return world_evidence(items)
 
 
 # Comparing two worlds
@@ -516,27 +393,7 @@ class WorldChange:
         }
 
 
-_NAMES = {'metric': 'name', 'property': 'name'}
-"""The fact that holds an item's own name, which a rename changes and the diff leaves out."""
-
-
-def _signature(kind: str, facts: dict[str, Any]) -> str | None:
-    """What stays the same when something is renamed: an entity's keys; a metric's columns,
-    formula and definition together; a property's entity and composed formulas. None for what is
-    never taken as renamed (a relationship, or a property or metric with nothing to tell it by)."""
-    found: Any = None
-    if kind == 'entity':
-        found = facts.get('keys') or None
-    elif kind == 'metric' and (facts.get('columns') or facts.get('formula')):
-        found = [facts.get('columns'), facts.get('formula'), facts.get('definition')]
-    elif kind == 'property' and facts.get('formulas'):
-        found = [facts.get('entity'), sorted({f['formula'] for f in facts['formulas']})]
-    return jsonio.dumps(found, sort_keys=True, default=str) if found is not None else None
-
-
-_HELD = frozenset({'by_column'})
-"""Facts a world keeps to compare a metric by, which are not facts of its own."""
-_UNSHOWN = _HELD | {'digest'}
+_UNSHOWN = frozenset({'by_column', 'digest'})
 """Facts a world keeps that its JSON does not show with a thing's facts: a digest is shown only
 where it changed, among the fields that did."""
 
@@ -545,99 +402,10 @@ def _shown(facts: dict[str, Any] | None) -> dict[str, Any] | None:
     return {k: v for k, v in facts.items() if k not in _UNSHOWN} if facts is not None else None
 
 
-def _fields(kind: str, before: dict[str, Any], after: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
-    own = _NAMES.get(kind)
-    return {
-        k: (before.get(k), after.get(k))
-        for k in sorted(set(before) | set(after))
-        if k != own and k not in _HELD and before.get(k) != after.get(k)
-    }
-
-
-def _renamed_in_place(
-    old: dict[str, dict[str, Any]],
-    new: dict[str, dict[str, Any]],
-    removed: list[str],
-    added: list[str],
-    renames: dict[str, str],
-) -> dict[str, str]:
-    """Proposed metrics renamed in their relation, perhaps changed besides, so their signatures
-    differ: where one proposal is gone from a relation and one is new in it that holds the same
-    columns (a grouping column renamed names each number of the relation anew: ``fare by order
-    year`` as ``fare by revenue month``), or, one of each left, their names share a word, the new
-    one is the old one renamed (``net_revenue`` as ``net_revenue_settled``)."""
-    by_relation: dict[str, tuple[list[str], list[str]]] = {}
-    taken = set(renames.values())
-    sides = (
-        (0, [n for n in removed if n not in taken], old),
-        (1, [n for n in added if n not in renames], new),
-    )
-    for side, names, facts in sides:
-        for name in names:
-            if not facts[name].get('proposed'):
-                continue
-            relations = {str(c).rpartition('.')[0] for c in facts[name].get('columns') or []}
-            if len(relations) == 1:
-                by_relation.setdefault(relations.pop(), ([], []))[side].append(name)
-    found = {}
-    for gone, came in by_relation.values():
-        held: dict[str, tuple[list[str], list[str]]] = {}
-        for side, names, facts in ((0, gone, old), (1, came, new)):
-            for name in names:
-                columns = jsonio.dumps(sorted(str(c) for c in facts[name].get('columns') or []))
-                held.setdefault(columns, ([], []))[side].append(name)
-        paired = {c[0]: g[0] for g, c in held.values() if len(g) == len(c) == 1}
-        found.update(paired)
-        gone = [n for n in gone if n not in paired.values()]
-        came = [n for n in came if n not in paired]
-        if len(gone) == len(came) == 1 and _words(gone[0]) & _words(came[0]):
-            found[came[0]] = gone[0]
-    return found
-
-
-def _words(name: str) -> set[str]:
-    return {w for w in re.split(r'\W+', name.lower()) if len(w) > 2 and w not in ('and', 'the')} - {'by'}
-
-
 def world_diff(a: World, b: World) -> list[WorldChange]:
     """What changed from world ``a`` to world ``b``, by kind and then by name. Something that is
-    gone and something new with the same signature (see :func:`_signature`), where exactly one of
-    each has it, is one thing renamed. The diff of a world with itself is empty, and
-    ``world_diff(b, a)`` is ``world_diff(a, b)`` with each change mirrored."""
-    changes: list[WorldChange] = []
-    for kind in KINDS:
-        old, new = a.of(kind), b.of(kind)
-        if kind == 'metric':
-            # Compared by the texts of their conditions, which equal ids stand for alike.
-            old = {k: a.resolved(v) for k, v in old.items()}
-            new = {k: b.resolved(v) for k, v in new.items()}
-        removed = sorted(set(old) - set(new))
-        added = sorted(set(new) - set(old))
-        by_signature: dict[str, tuple[list[str], list[str]]] = {}
-        for side, names, facts in ((0, removed, old), (1, added, new)):
-            for name in names:
-                signature = _signature(kind, facts[name])
-                if signature is not None:
-                    by_signature.setdefault(signature, ([], []))[side].append(name)
-        renames = {came[0]: gone[0] for gone, came in by_signature.values() if len(gone) == len(came) == 1}
-        if kind == 'metric':
-            renames.update(_renamed_in_place(old, new, removed, added, renames))
-        found: list[WorldChange] = []
-        for name in sorted(set(old) & set(new)):
-            fields = _fields(kind, old[name], new[name])
-            if fields:
-                found.append(WorldChange(kind, name, 'changed', old[name], new[name], fields))
-        for name in added:
-            was = renames.get(name)
-            if was is not None:
-                found.append(
-                    WorldChange(
-                        kind, name, 'renamed', old[was], new[name], _fields(kind, old[was], new[name]), was
-                    )
-                )
-            else:
-                found.append(WorldChange(kind, name, 'added', None, new[name]))
-        taken = set(renames.values())
-        found += [WorldChange(kind, n, 'removed', old[n], None) for n in removed if n not in taken]
-        changes += sorted(found, key=lambda c: c.name)
-    return changes
+    gone and something new with the same signature (an entity's keys, a metric's columns, formula
+    and definition, a property's entity and composed formulas), where exactly one of each has it,
+    is one thing renamed. The diff of a world with itself is empty, and ``world_diff(b, a)`` is
+    ``world_diff(a, b)`` with each change mirrored."""
+    return [WorldChange(*row) for row in _diffed(a, b)]
