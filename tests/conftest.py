@@ -18,6 +18,20 @@ settings.load_profile(os.environ.get('HYPOTHESIS_PROFILE', 'dev'))
 REPO = Path(__file__).resolve().parents[1]
 EXAMPLE = REPO / 'examples' / 'jaffle_shop'
 
+# A git hook runs with the repository it serves in these variables (GIT_DIR and GIT_INDEX_FILE in a
+# linked worktree), and every git a test starts would inherit them: a test that makes a repository
+# in a temporary directory would then add to, commit to or reinitialise the checkout being pushed.
+for _name in (
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_PREFIX',
+):
+    os.environ.pop(_name, None)
+
 
 def cpu_seconds() -> float:
     """The CPU time this process and the children it has waited for have used, in seconds.
