@@ -2,8 +2,9 @@
 
 Exit status: 0 on success, 1 on an error (or, with ``build --strict``, on warnings, and when
 ``compile-metric`` refuses a query), 2 on a usage error, 3 when ``path`` or ``relate`` finds no
-connection, ``joins`` finds no data to read, or ``define``, ``entity``, ``metric``, ``relate`` or
-``compile-metric`` finds nothing by that name.
+connection, ``joins`` finds no data to read, or ``define``, ``brief``, ``entity``, ``metric``,
+``relate`` or ``compile-metric`` finds nothing by that name (``brief``: a term to hide).
+
 """
 
 from __future__ import annotations
@@ -557,6 +558,15 @@ def _found(console: Console, question: Any) -> Any:
 def cmd_entity(args: argparse.Namespace, console: Console) -> int:
     project = _ready(_project(args), args, console)
     result = _found(console, lambda: project.entity(' '.join(args.name)))
+    if result is None:
+        return 3
+    _emit(console, result, args.json)
+    return 0
+
+
+def cmd_brief(args: argparse.Namespace, console: Console) -> int:
+    project = _ready(_project(args), args, console)
+    result = _found(console, lambda: project.brief(' '.join(args.question), args.hide))
     if result is None:
         return 3
     _emit(console, result, args.json)
@@ -1389,6 +1399,7 @@ GROUPS = (
         'Business meaning',
         (
             'define',
+            'brief',
             'ontology',
             'entity',
             'metric',
@@ -1488,6 +1499,10 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     'entity': (
         ('konstruct entity customer', 'its key, properties, relationships and metrics'),
         ('konstruct entity customer --json', 'the same as JSON, for an agent'),
+    ),
+    'brief': (
+        ('konstruct brief "average SNQI by channel"', 'the terms, tables and joins the question needs'),
+        ('konstruct brief "average SNQI by channel" --hide SNQI --json', 'with a term hidden, as JSON'),
     ),
     'metric': (
         ('konstruct metric', 'every metric, defined and proposed'),
@@ -2146,6 +2161,20 @@ def parser() -> argparse.ArgumentParser:
     entity.add_argument('name', nargs='+', metavar='NAME', help='an entity, or the term naming it')
     _query_options(entity)
     entity.set_defaults(func=cmd_entity)
+
+    briefing = add('brief', 'what a question needs: its terms, tables, column meanings and joins')
+    briefing.add_argument('question', nargs='+', metavar='QUESTION', help='a business question, in words')
+    briefing.add_argument(
+        '--hide',
+        action='extend',
+        nargs='+',
+        default=[],
+        metavar='TERM',
+        help='leave out these terms, the terms only reachable through them, and the formula of any '
+        'term built from one',
+    )
+    _query_options(briefing)
+    briefing.set_defaults(func=cmd_brief)
 
     metric = add('metric', 'business metrics, defined and proposed, with formula, grain and confidence')
     metric.add_argument(
