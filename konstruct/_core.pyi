@@ -1164,3 +1164,106 @@ def world_of(
     included, with the conditions on its rows, its trust and its approvals. A property's text is
     composed only where its digest differs from ``previous``'s, or with no ``previous``, for every
     column unless ``every`` is false."""
+
+class ColumnSketch:
+    """What the join search knows of a column: its smallest hashes, row and distinct counts."""
+
+    @property
+    def rows(self) -> int:
+        """The non-null values read, repeats included."""
+
+    @property
+    def nulls(self) -> int: ...
+    @property
+    def distinct(self) -> float:
+        """The distinct values: exact when ``exact``, else an estimate."""
+
+    @property
+    def distinct_error(self) -> float:
+        """The relative standard error of ``distinct``; 0 when exact."""
+
+    @property
+    def exact(self) -> bool: ...
+    @property
+    def truncated(self) -> bool:
+        """Whether the source stopped at its row limit."""
+
+    @property
+    def integer(self) -> bool: ...
+    @property
+    def unique(self) -> bool:
+        """Whether the column is a key: its rows are distinct values."""
+
+    @property
+    def uniqueness(self) -> float: ...
+
+class SketchBuilder:
+    """Reads a column's values into a :class:`ColumnSketch`."""
+
+    def __init__(self, k: int = 2048) -> None: ...
+    def add_rows(self, rows: Iterable[Any], column: int = 0) -> None:
+        """Adds the value at ``column`` of every row (a tuple), or the row itself when it is not
+        one. An integer and the text of the same integer are one value; None is null."""
+
+    def finish(self, truncated: bool = False) -> ColumnSketch:
+        """The sketch; ``truncated`` says the rows stopped at a limit."""
+
+def sketch_csv(
+    root: StrPath,
+    relative: str,
+    *,
+    k: int = 2048,
+    rows: int = 1_000_000,
+    bytes: int = 536_870_912,
+    delimiter: str | None = None,
+    header: bool = True,
+) -> list[tuple[str, ColumnSketch]] | None:
+    """The columns of the CSV file at ``relative`` under ``root``, each a name and its sketch;
+    None when it is no regular file under real directories, or no CSV."""
+
+class FoundJoin:
+    """A join the data supports; ``referring`` and ``key`` index the columns searched."""
+
+    referring: int
+    key: int
+    containment: float
+    low: float
+    high: float
+    sample: int
+    exact: bool
+    coverage: float | None
+    cardinality: str
+    affinity: float
+    score: float
+    confidence: str
+    alternatives: int
+    key_truncated: bool
+
+class JoinStats:
+    """What each stage of the search kept."""
+
+    columns: int
+    referring: int
+    keys: int
+    pairs: int
+    after_cardinality: int
+    after_probe: int
+    compared: int
+
+def find_joins(
+    columns: list[tuple[str, str, ColumnSketch]],
+    *,
+    min_containment: float = 0.95,
+    key_uniqueness: float = 0.98,
+    min_distinct: float = 2.0,
+    use_names: bool = True,
+) -> tuple[list[FoundJoin], JoinStats]:
+    """The joins the data supports among ``columns`` (each a relation key, a name and a sketch),
+    best first."""
+
+def sketch_containment(
+    inner: ColumnSketch, outer: ColumnSketch
+) -> tuple[float, float, float, int, bool] | None:
+    """The share of ``inner``'s distinct values found in ``outer``: the estimate, the ends of its
+    95% interval, the distinct values it rests on and whether it is exact; None when none can be
+    judged."""

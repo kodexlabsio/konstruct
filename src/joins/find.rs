@@ -72,6 +72,9 @@ pub struct Join {
     pub score: f64,
     /// `high`, `medium` or `low`.
     pub confidence: &'static str,
+    /// How many other keys also hold every value of the referring column: a column refers to one
+    /// key, so a join with rivals is less certain.
+    pub alternatives: usize,
     /// The key's rows stopped at the row limit, so it may lack values the referring column holds.
     pub key_truncated: bool,
 }
@@ -122,7 +125,7 @@ fn generic(word: &str) -> bool {
 }
 
 /// How much the names of a referring column and of a key, with its table, agree: 1 for
-/// `customer_id` and `customers.id` or `customer_id`, 0.9 for `o_custkey` and `c_custkey`, 0.5
+/// `customer_id` and `customers.id` or `customer_id`, 0.9 for `o_custkey` and `c_custkey`, 0.3
 /// for `buyer_id` and `customers.id`, 0.4 for any other shared word, 0 for none.
 pub fn affinity(referring: &str, key_table: &str, key: &str) -> f64 {
     let (r, k) = (tokens(referring), tokens(key));
@@ -143,11 +146,11 @@ pub fn affinity(referring: &str, key_table: &str, key: &str) -> f64 {
             return 1.0;
         }
         if k.len() == 1 && generic(&k[0]) {
-            return 0.5;
+            return 0.3;
         }
     }
     // A prefix that abbreviates the table (`o_custkey`, `c_custkey`): the same name after it.
-    if r.len() > 1 && k.len() > 1 && r[1..] == k[1..] && !generic(&r[r.len() - 1]) {
+    if r.len() > 1 && k.len() > 1 && r[1..] == k[1..] && r[1..].iter().any(|t| !generic(t)) {
         return 0.9;
     }
     if r.iter().any(|t| !generic(t) && k.contains(t)) {
@@ -156,12 +159,37 @@ pub fn affinity(referring: &str, key_table: &str, key: &str) -> f64 {
     0.0
 }
 
-/// The score of a join from the evidence: the lower end of the containment interval, how much
-/// distinct evidence the referring column offers (a few small numbers fit any dense key by
-/// chance), and the names.
-fn score(c: &Containment, referring_distinct: f64, affinity: f64, truncated: bool) -> f64 {
-    let strength = (referring_distinct.max(1.0).ln() / 50f64.ln()).min(1.0);
-    let mut score = c.low * (0.5 + 0.5 * strength) * (0.55 + 0.45 * affinity);
+/// How much containment says, from 0 to 1, when the referring column's values were drawn at
+/// random from the key's range: each of its `distinct` values lands in the key with probability
+/// `density` (the key's share of the integers in its range; 0 for text, whose values are nowhere
+/// near dense). A key that is every integer from 1 to N holds any column of smaller integers, so
+/// its containment says nothing; a sparse key holds a column by chance with probability
+/// `density^distinct`, so the bits of surprise are `distinct * -log2(density)`.
+fn surprise(distinct: f64, density: f64) -> f64 {
+    let per_value = -density.clamp(1.0 / 65536.0, 1.0).log2();
+    (distinct * per_value / 24.0).min(1.0)
+}
+
+/// How far the share of the key that a column refers to counts as evidence.
+const COVERAGE_WEIGHT: f64 = 0.7;
+
+/// The score of a join from the evidence: the lower end of the containment interval, the
+/// stronger of what the data and the names say, and how many distinct values it rests on.
+fn score(
+    c: &Containment,
+    distinct: f64,
+    density: f64,
+    coverage: f64,
+    affinity: f64,
+    truncated: bool,
+) -> f64 {
+    // A foreign key refers to much of its key; a column that sits inside a key by chance seldom
+    // fills it, whatever the key's range.
+    let evidence = surprise(distinct, density)
+        .max(affinity)
+        .max(COVERAGE_WEIGHT * coverage);
+    let strength = (distinct.max(1.0).ln() / 50f64.ln()).min(1.0);
+    let mut score = c.low * (0.15 + 0.85 * evidence) * (0.5 + 0.5 * strength);
     if truncated {
         score *= 0.7;
     }
@@ -214,7 +242,7 @@ pub fn find(columns: &[Column], options: &Options) -> (Vec<Join>, Stats) {
     let keys: Vec<usize> = (0..columns.len())
         .filter(|&i| {
             let s = &columns[i].sketch;
-            classes[i].is_some() && s.distinct() >= 2.0 && s.uniqueness() >= options.key_uniqueness
+            classes[i].is_some() && s.distinct() >= 2.0 && s.is_unique(options.key_uniqueness)
         })
         .collect();
     let referring: Vec<usize> = (0..columns.len())
@@ -263,6 +291,7 @@ pub fn find(columns: &[Column], options: &Options) -> (Vec<Join>, Stats) {
         stats.compared += part.compared;
     }
     drop_mirrors(&mut joins, columns);
+    share_among_rivals(&mut joins);
     joins.sort_by(|x, y| {
         y.score.total_cmp(&x.score).then_with(|| {
             let name = |j: &Join| {
@@ -294,7 +323,7 @@ fn judge(
     let (ca, cb) = (&columns[a], &columns[b]);
     let (sa, sb) = (&ca.sketch, &cb.sketch);
     stats.pairs += 1;
-    let a_unique = sa.uniqueness() >= options.key_uniqueness;
+    let a_unique = sa.is_unique(options.key_uniqueness);
     // Two unique columns of one table are one column under two names, not a join.
     if ca.table == cb.table && a_unique {
         return;
@@ -326,7 +355,7 @@ fn judge(
     if c.estimate < options.min_containment {
         return;
     }
-    let b_unique = sb.uniqueness() >= options.key_uniqueness;
+    let b_unique = sb.is_unique(options.key_uniqueness);
     let coverage = containment(sb, sa).map(|c| c.estimate);
     let affinity = if options.use_names {
         affinity(&ca.name, &cb.table, &cb.name)
@@ -334,7 +363,23 @@ fn judge(
         0.0
     };
     let truncated = sb.is_truncated() && !sa.is_truncated();
-    let value = score(&c, sa.distinct(), affinity, truncated);
+    let density = match (sa.is_integer(), sb.range()) {
+        (true, Some((low, high))) => {
+            // An estimate of the key's distinct values is a little under or over; a key that
+            // fills its range to within two and a half standard errors is taken to fill it.
+            let share = sb.distinct() / (high as f64 - low as f64 + 1.0);
+            (share * (1.0 + 2.5 * sb.distinct_error())).min(1.0)
+        }
+        _ => 0.0,
+    };
+    let value = score(
+        &c,
+        sa.distinct(),
+        density,
+        coverage.unwrap_or(0.0),
+        affinity,
+        truncated,
+    );
     found.push(Join {
         referring: a,
         key: b,
@@ -348,8 +393,43 @@ fn judge(
         affinity,
         score: value,
         confidence: label(value),
+        alternatives: 0,
         key_truncated: truncated,
     });
+}
+
+/// A column refers to one key, so where other keys hold its values too, the best join keeps most
+/// of its score (a quarter less when a rival is as good) and each other keeps half.
+fn share_among_rivals(joins: &mut [Join]) {
+    use std::collections::HashMap;
+    // The best two scores of each referring column.
+    let mut best: HashMap<usize, [f64; 2]> = HashMap::new();
+    let mut count: HashMap<usize, usize> = HashMap::new();
+    for j in joins.iter() {
+        *count.entry(j.referring).or_default() += 1;
+        let top = best.entry(j.referring).or_default();
+        if j.score > top[0] {
+            *top = [j.score, top[0]];
+        } else if j.score > top[1] {
+            top[1] = j.score;
+        }
+    }
+    for j in joins.iter_mut() {
+        j.alternatives = count[&j.referring] - 1;
+        if j.alternatives == 0 || j.score <= 0.0 {
+            continue;
+        }
+        let top = best[&j.referring];
+        j.score *= if j.score >= top[0] {
+            // The best of them loses a quarter at most, when a rival is as good.
+            let closeness = (top[1] / j.score).min(1.0);
+            1.0 - 0.25 * closeness * closeness
+        } else {
+            // One that a rival is ahead of keeps half.
+            0.5
+        };
+        j.confidence = label(j.score);
+    }
 }
 
 /// Of a pair that refers both ways (two unique columns holding the same values) keeps the
@@ -403,7 +483,7 @@ mod tests {
             1.0
         );
         assert_eq!(affinity("o_custkey", "db.main.customer", "c_custkey"), 0.9);
-        assert_eq!(affinity("buyer_id", "db.main.customers", "id"), 0.5);
+        assert_eq!(affinity("buyer_id", "db.main.customers", "id"), 0.3);
         assert_eq!(affinity("id", "db.main.customers", "id"), 0.0);
         assert_eq!(affinity("status", "db.main.customers", "id"), 0.0);
     }

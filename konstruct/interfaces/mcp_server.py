@@ -78,7 +78,7 @@ PROMPT_PREFACE = """\
 Konstruct's MCP tools take the names and main arguments of the commands below (`impact`, `trace`,
 `describe`, `explain`, `define`, `ontology`, `entity`, `metric`, `relate`, `conflicts`,
 `sensitivity`, `erasure`, `history`, `compile_metric` for `konstruct compile-metric`,
-`path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
+`joins` for `konstruct joins`, `path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
 for `konstruct check-sql --history`, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
 --mutate`, `why` for `konstruct verify --why`, `definition_effect` for `konstruct verify
 --effect`, `receipt` for `konstruct receipts issue`, `laws` for `konstruct verify --laws` and
@@ -444,6 +444,29 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         weakest confidence; and the SQL joins that follow it. `found` is false when no
         relationship connects them. Use before writing a query that joins two entities."""
         return run(project.relate, start, end)
+
+    @server.tool(annotations=READS)
+    def joins(
+        min_containment: float = 0.95,
+        min_confidence: str = 'medium',
+        status: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Joins the data supports, found by reading column values read-only from the warehouse the
+        build read (and the CSV seeds it lacks): a column whose distinct values are contained in a
+        unique key column's. Each has `containment` with its 95% `low` and `high` interval (or
+        `exact`), distinct counts, `cardinality`, `confidence` and a `status`: `known` (a declared
+        relationship already joins them), `new`, or `contradicts` (the graph declares the
+        reverse). `contradicted` lists declared relationships the data does not bear out. A
+        proposal is evidence, not a declaration: say so, and confirm a `new` one with `verify`
+        before relying on it. `min_confidence` (`low`, `medium` or `high`) sets the weakest reported: below `medium`,
+        proposals are often keys whose numbers merely nest. `status` keeps one status; `limit` the best N."""
+
+        return run(
+            lambda: project.joins(min_containment=min_containment, min_confidence=min_confidence).only(
+                status, limit
+            )
+        )
 
     @server.tool(annotations=READS)
     def compile_metric(

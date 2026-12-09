@@ -187,6 +187,13 @@ impl Sketch {
         }
     }
 
+    /// Whether the column is a key: at least `threshold` of its rows are distinct values, to within
+    /// two and a half standard errors of the estimate, since an estimate of a large key falls a
+    /// little under its rows as often as over.
+    pub fn is_unique(&self, threshold: f64) -> bool {
+        self.rows > 0 && self.uniqueness() + 2.5 * self.distinct_error() >= threshold
+    }
+
     /// The share of the rows that are distinct values: 1 for a column whose values are all
     /// different.
     pub fn uniqueness(&self) -> f64 {
