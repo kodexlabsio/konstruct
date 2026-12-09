@@ -129,7 +129,7 @@ CPU time counts Konstruct's process and the worker processes the builds start; t
 | `world_of` of the graph | 56.5 s | 54.5 s |
 | `world_of` of the graph, no formula texts | 26.9 s | 28.4 s |
 
-Composing a formula's text and the conditions on a metric's rows (the explainer and the lineage pins) is most of what `world_of` does, and it is not in the core: the times of `world_of` are those of the questions it asks. On `examples/jaffle_shop` (48 columns, 3 entities, 12 metrics) the digests take 0.1 ms, `world_diff` 0.1 ms and `world_of` 20 ms, as before.
+`world_of` takes the same time as before: the two figures above, 56.5 s and 54.5 s, are the same within the noise of a shared machine, not a gain. Composing a formula's text and the conditions on a metric's rows (the explainer and the lineage pins) is most of what it does, and that is not in the core: its time is that of the questions it asks. On `examples/jaffle_shop` (48 columns, 3 entities, 12 metrics) the digests take 0.1 ms, `world_diff` 0.1 ms and `world_of` 20 ms, as before.
 
 `uv run .kodex/scripts/world_facts_benchmark.py --models 2000 --old FILE` measures them on your machine, with `FILE` the module as an earlier commit has it, and `--example` times `examples/jaffle_shop`.
 
