@@ -36,6 +36,7 @@ pub mod graph;
 pub mod hcl;
 pub mod identity;
 pub mod jinja;
+pub mod joins;
 pub mod json;
 pub mod keys;
 pub mod load;
