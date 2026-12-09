@@ -272,3 +272,11 @@ def test_a_query_stops_walking_when_nothing_is_left_to_reach() -> None:
     assert done.returncode == 0, done.stderr[-300:]
     shallow = query.query(small_graph(), 'orders', depth=50)
     assert done.stdout.split() == [str(len(shallow.edges)), shallow.matches[0].label]
+
+
+def test_columns_that_name_each_other_as_parent_have_the_label_the_graph_gives() -> None:
+    graph = Graph()
+    graph.add_node(Node('a#x', 'column', 'x', parent='b#y'))
+    graph.add_node(Node('b#y', 'column', 'y', parent='a#x'))
+    for node in graph.nodes.values():
+        assert query.item(graph, node).label == graph.label(node)
