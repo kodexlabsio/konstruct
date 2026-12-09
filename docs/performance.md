@@ -296,6 +296,18 @@ Konstruct reads `manifest.json` and `catalog.json` and renders the Jinja of mode
 
 The renderer output is the same text as Jinja2's on every model. `uv run .kodex/scripts/benchmark.py 2000` measures the right column and `uv run .kodex/scripts/benchmark.py 2000 --oracles` the left, on the same machine.
 
+## Query History and Usage
+
+The counts of `[usage]` (runs and distinct users per column) and the query texts of `konstruct check-sql --history` are worked out in the Rust core: rows are counted as they arrive, each distinct query text is parsed once, and its columns are counted by number, not by string. `uv run .kodex/scripts/usage_benchmark.py --ref v0.13.52` times the core against the Python it replaced (`konstruct/inputs/usage.py` at that tag, loaded from a temporary file) on 500,000 history rows of 5,000 distinct texts and 800 users, the parser a lookup so that the counting is what is timed; the best of five runs, and the answers are checked equal before they are timed:
+
+| Job | Python | Core | Speedup |
+|---|---:|---:|---:|
+| Counting runs and users per column of 500,000 rows | 1.92 s | 0.46 s | 4.2x |
+| Splitting 500,000 history rows into texts shown and runs withheld | 0.48 s | 0.50 s | 1.0x |
+| Building the five queries the readers send, 20,000 times each | 0.13 s | 0.10 s | 1.3x |
+
+Splitting history rows is no faster: almost all of its time is building one `HistoryQuery` per row in Python, in both versions, and a history holds at most `--limit` rows (5,000 by default). In a build the counting is dominated by sqlglot parsing each distinct BigQuery text, which is not part of these numbers.
+
 ## Finding Files
 
 A build walks the repository once, on every CPU, and each input finds its files in that walk: the directories are read by a pool of threads, put in name order afterwards so the answer does not depend on which thread was first, and matched against suffixes, name patterns and `exclude` patterns as they are found. The record a build keeps of each file it read (size, times, device and inode) and of the folders beside it is made in the same native code. On the 2,000-model project of `tests/test_scale.py` (four cores, a release build), the time spent finding files in an `--update` build fell from about 0.22 s to 0.016 s, the median of three builds, and the whole build from about 3.3 s to 2.8 s; on the 500-model project discovery fell from about 55 ms to 6 ms. `.kodex/scripts/benchmark.py` prints the time to discover every input of each size it builds. The rest of an `--update` build is spent reading dbt's selectors for each Airflow task, building nodes and edges and writing graph.json, and the viewer's formulas.

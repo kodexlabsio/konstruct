@@ -318,3 +318,43 @@ def test_query_history_of_every_warehouse_the_project_configures(
     history = project_history(load_config(tmp_path), max_queries=7)
     assert history.queries == [HistoryQuery('select 1', 'ANN', 3)]
     assert 'dateadd(day, -14,' in log[-1] and "not in ('DBT')" in log[-1] and 'limit 7' in log[-1]
+
+
+def test_history_reads_runs_as_int_and_only_for_rows_with_text() -> None:
+    from konstruct.inputs.usage import HistoryQuery, _history
+
+    rows = [
+        ('select 1', 'ann', '5'),
+        ('   ', 'bob', None),
+        ('select 2', None, 3.0),
+        ('<REDACTED>', 'eve', '2'),
+    ]
+    history = _history(rows, '<REDACTED>')
+    assert history.queries == [HistoryQuery('select 1', 'ann', 5), HistoryQuery('select 2', None, 3)]
+    assert history.redacted == 2
+
+
+def test_days_and_limit_past_a_machine_integer_are_written_as_they_are() -> None:
+    from konstruct.inputs.usage import snowflake_history_sql
+
+    huge = 10**30
+    settings = UsageSettings(days=huge, max_queries=huge)
+    assert f'current_date(), {huge})' in databricks_sql(settings)
+    assert f'interval {huge} day' in bigquery_sql('acme', 'us', settings)
+    assert f'limit {huge}' in snowflake_history_sql(settings)
+
+
+def test_rows_are_counted_as_they_arrive() -> None:
+    log: list[str] = []
+
+    def rows() -> Any:
+        for text in ('q1', 'q1', 'q2'):
+            log.append(f'row {text}')
+            yield (text, 'ann', 1)
+
+    def parse(sql: str) -> list[tuple[str, str]]:
+        log.append(f'parse {sql}')
+        return [('shop.orders', 'amount')]
+
+    assert [u.queries for u in aggregate_queries(rows(), parse)] == [3]
+    assert log == ['row q1', 'parse q1', 'row q1', 'row q2', 'parse q2']
