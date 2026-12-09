@@ -2229,6 +2229,11 @@ class Builder:
             return
         if not self.warehouse_relations:
             return
+        for pattern in categories.catch_all(settings.columns):
+            self.graph.warn(
+                f'[categories] columns lists {pattern!r}, every column of every relation: only the '
+                'check of column names then keeps personal data out of the graph; list the columns'
+            )
         deadline = time.monotonic() + settings.seconds
         sensitive = sensitive_columns(self.graph, Settings.read(self.config.sections.get('sensitivity')))
         notes: list[str] = []

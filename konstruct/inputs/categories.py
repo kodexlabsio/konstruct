@@ -141,6 +141,12 @@ def _where(connector: Any) -> str:
     return str(connector.path) if isinstance(connector, DuckDBConnector) else 'the Postgres database'
 
 
+def catch_all(patterns: tuple[str, ...]) -> list[str]:
+    """The patterns that name every column of every relation (``*``, ``*.*``): only the name check
+    then stands between a column and the graph."""
+    return [p for p in patterns if re.fullmatch(r'[*.]*\*[*.]*', p)]
+
+
 def listed(meta: RelationMeta, column: str, patterns: tuple[str, ...]) -> bool:
     """Whether a pattern of ``[categories] columns`` names ``column`` of the relation: by the
     relation's name, its schema and name, or its whole key."""

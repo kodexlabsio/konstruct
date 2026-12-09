@@ -74,7 +74,7 @@ days = 90
 exclude_users = ["DBT_SERVICE"]
 
 [categories]                      # the values of low-cardinality text columns; nothing is read unless columns lists it
-columns = ["orders.status", "customers.segment", "orders.*_type"]  # patterns, relation.column; trusted projects only
+columns = ["orders.status", "customers.segment", "orders.*_type"]  # patterns, relation.column; trusted projects only; a bare "*" warns
 max_values = 20                   # the most distinct values a category column may have
 max_rows = 100000                 # rows read of each table
 seconds = 30                      # time the whole build is given for these reads (at most 86400)
