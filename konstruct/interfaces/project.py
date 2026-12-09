@@ -1140,6 +1140,7 @@ class Project:
         warehouse: str | Path | None = None,
         rows: int = 1_000_000,
         timeout: float = 30.0,
+        budget: float = 600.0,
         min_containment: float = 0.95,
         sketch_size: int = 2048,
         names: bool = True,
@@ -1160,6 +1161,8 @@ class Project:
                 build read, or else the project's dbt seeds alone.
             rows: The most rows read from a table; 0 reads them all.
             timeout: The longest one statement may run, in seconds.
+            budget: The longest the reading may take in all, in seconds; tables left are named in
+                ``notes``.
             min_containment: The least share of a column's distinct values found in a key.
             sketch_size: The hashes kept per column; an estimate's error falls with its root.
             names: Whether agreeing names (``customer_id`` and ``customers.id``) add to a score.
@@ -1171,8 +1174,9 @@ class Project:
             counts, cardinality, confidence and status.
 
         Raises:
-            konstruct.QueryError: No warehouse and no seed file was found, or ``warehouse`` is
-                not a DuckDB file or a Postgres URL.
+            konstruct.QueryError: An option is out of range, no warehouse and no seed file was
+                found, ``warehouse`` is not a DuckDB file or a Postgres URL, or no table could be
+                read.
 
         Example::
 
@@ -1182,6 +1186,14 @@ class Project:
         from konstruct.analysis import joins as joins_module
         from konstruct.analysis.seedfiles import seed_files
 
+        joins_module.check_options(
+            rows=rows,
+            timeout=timeout,
+            budget=budget,
+            min_containment=min_containment,
+            sketch_size=sketch_size,
+            min_confidence=min_confidence,
+        )
         seeds = seed_files(self.graph, self.root)
         target: str | None
         try:
@@ -1204,6 +1216,7 @@ class Project:
             seeds=seeds,
             rows=rows,
             timeout=timeout,
+            budget=budget,
             min_containment=min_containment,
             sketch_size=sketch_size,
             use_names=names,

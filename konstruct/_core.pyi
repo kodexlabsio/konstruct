@@ -1192,7 +1192,15 @@ class ColumnSketch:
     def integer(self) -> bool: ...
     @property
     def unique(self) -> bool:
-        """Whether the column is a key: its rows are distinct values."""
+        """Whether the column is a key: its rows are distinct values, or nearly so when estimated."""
+
+    @property
+    def strictly_unique(self) -> bool:
+        """Whether the column was read whole and no value repeats."""
+
+    @property
+    def joinable(self) -> bool:
+        """Whether most of its values are of a kind a join is made on (not floats, booleans or dates)."""
 
     @property
     def uniqueness(self) -> float: ...
@@ -1231,7 +1239,7 @@ class FoundJoin:
     high: float
     sample: int
     exact: bool
-    coverage: float | None
+    coverage: float
     cardinality: str
     affinity: float
     score: float

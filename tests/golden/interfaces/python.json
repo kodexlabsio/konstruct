@@ -369,6 +369,7 @@
  "python konstruct.Project.impact ref": "#0 str, required",
  "python konstruct.Project.joins": "method",
  "python konstruct.Project.joins ->": "Joins",
+ "python konstruct.Project.joins budget": "keyword float = 600.0",
  "python konstruct.Project.joins min_confidence": "keyword str = 'medium'",
  "python konstruct.Project.joins min_containment": "keyword float = 0.95",
  "python konstruct.Project.joins names": "keyword bool = True",

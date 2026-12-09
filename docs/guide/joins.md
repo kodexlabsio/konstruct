@@ -16,22 +16,22 @@ Joins found in the data (duckdb shop.duckdb): 9 columns read, 14 pairs of a kind
 
 ## What is read
 
-Reading values is opt-in: nothing in a build reads data, and this command does. It reads values only, with `select` statements that name a table's columns and a row limit, never a write and never a model's SQL:
+Reading values is opt-in: nothing in a build reads data, and this command does. It reads values only, with `select` statements that name a table's columns and a row limit, never a write and never a model's SQL. Only base tables are read: a view is a model's SQL, so it is left out, and so is a table the graph does not know:
 
-- from the DuckDB file or Postgres database the build read, or the one `--warehouse` names (a DuckDB file or a `postgresql://` URL). DuckDB is opened read-only and a Postgres session is set read-only, each statement with a time limit (`--timeout`, 30 seconds by default). Each table is read by one statement per 64 columns, up to `--rows` rows (1,000,000 by default; `0` reads them all);
+- from the DuckDB file or Postgres database the build read, or the one `--warehouse` names (a DuckDB file or a `postgresql://` URL). DuckDB is attached read-only on a connection that cannot reach files or load extensions, and each Postgres read runs in a read-only transaction. Each statement has a time limit (`--timeout`, 30 seconds by default) and the reading as a whole has one (`--budget`, 600 seconds by default; the tables left are named in the notes). Each table is read by one statement per 64 columns, up to `--rows` rows (1,000,000 by default; `0` reads them all), and only the columns the warehouse has;
 - from the CSV files of dbt seeds that the warehouse does not hold, which the core opens itself under the same rules as the other files a project ships: a regular file inside the project under no link, read up to the row limit.
 
-Columns of floating point, boolean, date and time, binary, JSON and nested types are not compared. A table that cannot be read (it is not in the warehouse yet, or the statement timed out) is named in the notes and left out.
+Columns of floating point, boolean, date and time, binary, JSON and nested types are not compared; where a column has no type, values of those kinds are recognised and it is not compared either. A table that cannot be read (the statement timed out, or the role may not select from it) is named in the notes and left out, and when no table can be read the command exits 3 with the reason.
 
 ## How columns are compared
 
 The core reads each column once into a sketch: the 2,048 smallest 64-bit hashes of its distinct values (`--sketch-size` changes the number), with its row and null counts and, when every value is an integer, their range. A value is compared as written: `7`, `+7`, ` 7 ` and `7.0` are one value, an integer and its text are one value, and `007` is another. A column with fewer distinct values than the sketch holds is kept whole, so its counts and its containment are exact.
 
-A pair is compared only when it passes, in order: the same kind of value (integers with integers, text with text); the referenced column is a key (its rows are distinct values, to within the error of the estimate); the referring column has at least two distinct values and no more than the key has; their integer ranges meet; and a look at 32 hashes does not already show most of the column missing. This leaves a few hundred full comparisons for a warehouse of hundreds of columns.
+A pair is compared only when it passes, in order: the same kind of value (integers with integers, text with text); the referenced column is a key (its rows are distinct values; when it was only sketched, nearly so, to within the error of the estimate); the referring column has at least two distinct values and no more than the key has; their integer ranges meet; and a look at 32 hashes does not already show most of the column missing. This leaves a few hundred full comparisons for a warehouse of hundreds of columns.
 
 For a pair, the share of the referring column's distinct values found in the key is estimated from the hashes below the smaller of the two sketches' largest hashes, where both are complete and a value's hash is uniform, so those values are a uniform sample of the referring column's distinct values. The result is `containment` with a 95% interval (`low` and `high`, Wilson's) and the `sample` it rests on. The interval has no width, and `exact` is true, when both columns were kept whole. The distinct counts of a column that exceeds the sketch are estimates with a relative standard error of about `1/sqrt(k-2)`, which is 2.2% for 2,048 hashes.
 
-The same arithmetic gives the `coverage` of the key (the share of its values the referring column holds) and the cardinality: `many-to-one` where the referring column repeats values, `one-to-one` where both columns are unique.
+The same arithmetic gives the `coverage` of the key (the share of its values the referring column holds) and the cardinality: `many-to-one` where the referring column repeats values, `one-to-one` where both columns were read whole and have no repeat, and `probably one-to-one` (never above `medium`) where both are only nearly unique. A column is `unique` only when it was read whole and no value repeats; a sketched one is described as nearly unique, with the share of its rows that are distinct.
 
 ## Confidence
 
@@ -63,6 +63,7 @@ By default only `medium` and above are shown; `--min-confidence low` shows the r
 | `--warehouse W` | A DuckDB file or `postgresql://` URL; by default the one the build read, or the project's seeds alone |
 | `--rows N` | Read at most N rows of a table; `0` for all |
 | `--timeout S` | Run a statement for at most S seconds |
+| `--budget S` | Spend at most S seconds reading in all (600) |
 | `--min-containment F` | The least share of distinct values found in a key (0.95) |
 | `--min-confidence C` | `low`, `medium` or `high` (medium) |
 | `--sketch-size K` | Hashes kept per column (2048) |
@@ -77,8 +78,8 @@ A column with a single distinct value, or a key with one row, cannot be judged. 
 
 | Interface | |
 |---|---|
-| `konstruct joins` | As above; exits 3 when there is no warehouse and no seed file to read |
+| `konstruct joins` | As above; exits 2 for an option out of range, and 3 when there is no warehouse and no seed file to read or no table could be read |
 | MCP `joins` | `min_containment`, `min_confidence`, `status` and `limit`; reads the warehouse the build read, never one the agent names |
-| Python | `Project.joins(warehouse=None, rows=1_000_000, timeout=30.0, min_containment=0.95, sketch_size=2048, names=True, min_confidence='medium')` returns `Joins` with `joins`, `contradicted`, `stats` and `notes` |
+| Python | `Project.joins(warehouse=None, rows=1_000_000, timeout=30.0, budget=600.0, min_containment=0.95, sketch_size=2048, names=True, min_confidence='medium')` returns `Joins` with `joins`, `contradicted`, `stats` and `notes` |
 
 Timings and the agreement with declared foreign keys on public schemas are in [Performance](../performance.md#joins-found-in-the-data).
