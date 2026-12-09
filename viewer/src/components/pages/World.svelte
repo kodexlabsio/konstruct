@@ -487,45 +487,54 @@
                         {/if}
                         <g class="nodes">
                             {#each nodes as n, i (n.name)}
-                                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                                <!-- The count is drawn beside the button, not in it, so that what the button shows
+                                     is its name, as its label says, and the label says the count in words. -->
                                 <g
-                                    class="node t-{n.trust}"
+                                    class="at"
                                     class:selected={i === selectedNode}
                                     class:near={selectedNode >= 0 && neighbours[selectedNode]!.has(i)}
                                     transform="translate({X(n)} {Y(n)})"
-                                    data-node={i}
-                                    role="button"
-                                    tabindex={i === cursor ? 0 : -1}
-                                    aria-label={nodeLabel(i)}
-                                    aria-pressed={i === selectedNode}
-                                    onkeydown={event => onkeydown(event, i)}
-                                    onfocus={() => (cursor = i)}
                                 >
-                                    {#if i === selectedNode || i === cursor}
-                                        <circle class="halo" r={n.r + 6} />
-                                    {/if}
-                                    <circle class="disc" r={n.r} />
-                                    {#if n.metrics.length && labelled[i]}
-                                        <g class="fixed">
-                                            <text class="num">{i18n.number(n.metrics.length)}</text>
-                                        </g>
-                                    {/if}
-                                    {#if labelled[i] && (n.trust === 'verified' || n.trust === 'failed')}
-                                        <g transform="translate({n.r * 0.72} {-n.r * 0.72})">
-                                            <g class="fixed mark">
-                                                {#if n.trust === 'verified'}
-                                                    <circle class="fill" r="9" />
-                                                    <path class="cut" d="M-4 0.4l2.6 2.6 5-5.4" />
-                                                {:else}
-                                                    <path class="fill" d="M0 -10.5 10 7.5H-10z" />
-                                                    <path class="cut" d="M0 -3.5v4.5M0 4v.1" />
-                                                {/if}
+                                    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                                    <g
+                                        class="node t-{n.trust}"
+                                        class:selected={i === selectedNode}
+                                        data-node={i}
+                                        role="button"
+                                        tabindex={i === cursor ? 0 : -1}
+                                        aria-label={nodeLabel(i)}
+                                        aria-pressed={i === selectedNode}
+                                        onkeydown={event => onkeydown(event, i)}
+                                        onfocus={() => (cursor = i)}
+                                    >
+                                        {#if i === selectedNode || i === cursor}
+                                            <circle class="halo" r={n.r + 6} />
+                                        {/if}
+                                        <circle class="disc" r={n.r} />
+                                        {#if labelled[i] && (n.trust === 'verified' || n.trust === 'failed')}
+                                            <g transform="translate({n.r * 0.72} {-n.r * 0.72})">
+                                                <g class="fixed mark">
+                                                    {#if n.trust === 'verified'}
+                                                        <circle class="fill" r="9" />
+                                                        <path class="cut" d="M-4 0.4l2.6 2.6 5-5.4" />
+                                                    {:else}
+                                                        <path class="fill" d="M0 -10.5 10 7.5H-10z" />
+                                                        <path class="cut" d="M0 -3.5v4.5M0 4v.1" />
+                                                    {/if}
+                                                </g>
                                             </g>
-                                        </g>
-                                    {/if}
-                                    {#if labelled[i]}
-                                        <g transform="translate(0 {n.r})">
-                                            <g class="fixed"><text class="label" y="22">{n.name}</text></g>
+                                        {/if}
+                                        {#if labelled[i]}
+                                            <g transform="translate(0 {n.r})">
+                                                <g class="fixed">
+                                                    <text class="label" y="22">{n.name}</text>
+                                                </g>
+                                            </g>
+                                        {/if}
+                                    </g>
+                                    {#if n.metrics.length && labelled[i]}
+                                        <g class="fixed" aria-hidden="true">
+                                            <text class="num">{i18n.number(n.metrics.length)}</text>
                                         </g>
                                     {/if}
                                 </g>
@@ -778,7 +787,7 @@
         pointer-events: none;
     }
     /* With an entity selected, the rest of the map steps back. */
-    .selecting .node:not(.selected, .near),
+    .selecting .at:not(.selected, .near),
     .selecting .edge:not(.near),
     .selecting .end:not(.near) {
         opacity: 0.32;
@@ -802,7 +811,7 @@
     }
     @media (prefers-reduced-motion: no-preference) {
         .node .disc,
-        .node,
+        .at,
         .edge,
         .end {
             transition:
