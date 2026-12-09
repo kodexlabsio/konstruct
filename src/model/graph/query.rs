@@ -264,6 +264,9 @@ fn to_list<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {
     Ok(list)
 }
 
+/// The names of terms, as Python objects.
+type Names<'py> = Vec<Bound<'py, PyAny>>;
+
 impl<'a, 'py> Ask<'a, 'py> {
     fn new(handle: &'a Bound<'py, Graph>) -> PyResult<Self> {
         let py = handle.py();
@@ -977,6 +980,7 @@ impl<'a, 'py> Ask<'a, 'py> {
             }
         }
         narrower.sort_by(|a, b| a.0.cmp(&b.0));
+        let (uses, built_from) = self.uses_of(traversal, &id)?;
         let status = get_or(&attrs, "status", &PyString::new(py, "draft").into_any())?.str()?;
         let metric = get("dbt_metric")?;
         let metric_type = if metric.is_truthy()? {
@@ -1013,6 +1017,8 @@ impl<'a, 'py> Ask<'a, 'py> {
             "narrower",
             narrower.into_iter().map(|(_, n)| n).collect::<Vec<_>>(),
         )?;
+        kwargs.set_item("uses", uses)?;
+        kwargs.set_item("built_from", built_from)?;
         kwargs.set_item("exceptions", get("exceptions")?)?;
         kwargs.set_item("path", this.path.bind(py))?;
         kwargs.set_item("line", get("line")?)?;
@@ -1025,6 +1031,45 @@ impl<'a, 'py> Ask<'a, 'py> {
             .term_definition
             .bind(py)
             .call((), Some(&kwargs))
+    }
+
+    /// The ids of the terms `id` uses: the ends of its `relates_to` edges with the role `uses`.
+    fn used_ids(&self, traversal: &Traversal, id: &str) -> PyResult<Vec<String>> {
+        let mut used = Vec::new();
+        for (edge, target) in self.ends(traversal, id, EdgeKind::RelatesTo, false) {
+            let edge = self.edge(traversal, edge)?;
+            let role = attr_get(edge.borrow().attrs.bind(self.py), "role")?;
+            if role.is_some_and(|role| role.eq("uses").unwrap_or(false)) {
+                used.push(target);
+            }
+        }
+        Ok(used)
+    }
+
+    /// The names of the terms `id` uses, and of those it is built from, directly or not (the
+    /// latter empty where that is too much to work out): worked out here when asked, never
+    /// stored, by the glossary's walk over the `uses` edges.
+    fn uses_of(&self, traversal: &Traversal, id: &str) -> PyResult<(Names<'py>, Names<'py>)> {
+        let direct = self.used_ids(traversal, id)?;
+        if direct.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let named = |ids: &[String]| -> PyResult<Vec<Bound<'py, PyAny>>> {
+            let mut names: Vec<(String, Bound<'py, PyAny>)> = Vec::with_capacity(ids.len());
+            for id in ids {
+                let name = self.node_required(id)?.borrow().name.bind(self.py).clone();
+                names.push((text_of(&name)?, name));
+            }
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(names.into_iter().map(|(_, n)| n).collect())
+        };
+        let reached =
+            crate::glossary::uses::reach_by(&id.to_owned(), |term| self.used_ids(traversal, term))?;
+        let built_from = match reached {
+            Some(ids) => named(&ids)?,
+            None => Vec::new(),
+        };
+        Ok((named(&direct)?, built_from))
     }
 
     /// The terms in `terms`, approved first and retired last, each as its definition.

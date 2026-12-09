@@ -56,6 +56,7 @@ guide/release-notes
 guide/timeline
 guide/github-action
 guide/definitions
+guide/glossary
 guide/ontology
 guide/joins
 guide/metric-queries

@@ -28,6 +28,10 @@ Example ``konstruct.toml``::
     [definitions]
     paths = ["definitions.yml"]           # business terms; default: every definitions.yml
 
+    [glossary]
+    paths = ["glossary.csv"]              # a glossary of business terms (.jsonl, .yml, .csv); default:
+                                          # every glossary.* and *.glossary.* file
+
     [ossie]
     paths = ["semantic/"]                 # Apache Ossie models; default: every *.ossie.yaml
 
@@ -307,6 +311,8 @@ class Config:
     vocabulary_paths: list[Path] = field(default_factory=list)
     """SKOS or OWL vocabularies to read as business terms."""
     repositories: list[Path] = field(default_factory=list)
+    glossary_paths: list[Path] | None = None
+    """Glossary files of business terms, or directories of them; None to discover them."""
     ossie_paths: list[Path] | None = None
     ingestion_paths: list[Path] | None = None
     sql_paths: list[str] | None = None
@@ -611,6 +617,7 @@ PATH_SETTINGS: tuple[tuple[str | None, str, str], ...] = (
     ('powerbi', 'paths', 'powerbi_paths'),
     ('definitions', 'paths', 'definitions_paths'),
     ('vocabularies', 'paths', 'vocabulary_paths'),
+    ('glossary', 'paths', 'glossary_paths'),
     ('ossie', 'paths', 'ossie_paths'),
     ('ingestion', 'paths', 'ingestion_paths'),
     ('sql', 'paths', 'sql_paths'),
@@ -808,6 +815,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         dlt_lineage=_flag(data.get('dlt', {}), 'lineage', '[dlt] lineage', True),
         vocabulary_paths=_listed(data, root, 'vocabularies', 'paths') or [],
         definitions_paths=_listed(data, root, 'definitions', 'paths'),
+        glossary_paths=_listed(data, root, 'glossary', 'paths'),
         ossie_paths=_listed(data, root, 'ossie', 'paths'),
         ingestion_paths=_listed(data, root, 'ingestion', 'paths'),
         warehouses=[
@@ -987,6 +995,12 @@ def _is_definitions(path: Path, relative: str, patterns: tuple[str, ...]) -> boo
     return name_accepts(path.name, patterns=list(FILE_NAMES))
 
 
+def _is_glossary(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
+    from konstruct.semantics.glossary import FILE_NAMES
+
+    return name_accepts(path.name, patterns=list(FILE_NAMES))
+
+
 def _is_ossie(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
     from konstruct.semantics.ossie import FILE_SUFFIXES
 
@@ -1056,6 +1070,7 @@ FINDS: dict[str, Callable[[Path, str, tuple[str, ...]], bool]] = {
     'dagster': _is_dagster,
     'spark': _is_spark,
     'definitions': _is_definitions,
+    'glossary': _is_glossary,
     'ossie': _is_ossie,
     'names': _is_named,
     'globs': _is_globbed,
@@ -1100,6 +1115,7 @@ def how_found(config: Config, kind: str, path: Path, patterns: Iterable[str] = (
         'spark': ('spark', 'any'),
         'powerbi': ('any', 'any'),
         'definitions': ('definitions', 'definitions'),
+        'glossary': ('glossary', 'glossary'),
         'ossie': ('ossie', 'ossie'),
         'loader': ('loader', 'loader'),
     }.get(kind, ('names', 'names'))
@@ -1109,6 +1125,7 @@ def how_found(config: Config, kind: str, path: Path, patterns: Iterable[str] = (
         'spark': config.spark_paths,
         'powerbi': config.powerbi_paths,
         'definitions': config.definitions_paths,
+        'glossary': config.glossary_paths,
         'ossie': config.ossie_paths,
         'loader': config.ingestion_paths,
     }.get(kind, config.paths_for(kind))
@@ -1264,6 +1281,22 @@ def discover_definitions_files(config: Config) -> list[Path]:
                 files.append(path)
         return config.inside(files)
     return [p for name in FILE_NAMES for p in config.inside_walked(_walk(config, patterns=[name]))]
+
+
+def discover_glossary_files(config: Config) -> list[Path]:
+    """Glossary files of business terms: the configured paths, or every ``glossary.*`` and
+    ``*.glossary.*`` file of a format Konstruct reads in the repository."""
+    from konstruct.semantics.glossary import FILE_NAMES
+
+    if config.glossary_paths is not None:
+        files: list[Path] = []
+        for path in config.glossary_paths:
+            if path.is_dir():
+                files.extend(_under(path, patterns=list(FILE_NAMES), skip=False))
+            elif path.is_file():
+                files.append(path)
+        return config.inside(files)
+    return config.inside_walked(_walk(config, patterns=list(FILE_NAMES)))
 
 
 def discover_ossie_files(config: Config) -> list[Path]:

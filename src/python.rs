@@ -612,6 +612,8 @@ mod core_module {
         world_of, world_resolved,
     };
     #[pymodule_export]
+    use crate::glossary::python::{GlossaryRead, GlossaryTerm, glossary_read};
+    #[pymodule_export]
     use crate::hcl::python::{Block, Ref, hcl_parse};
     #[pymodule_export]
     use crate::identity::python::FormulaSet;
@@ -666,6 +668,7 @@ mod core_module {
         crate::airflow::python::add_tables(module)?;
         crate::dagster::python::add_tables(module)?;
         crate::hcl::python::install(module)?;
+        crate::glossary::python::add_constants(module)?;
         crate::yaml::python::add_exceptions(module)
     }
 }

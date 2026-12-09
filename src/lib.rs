@@ -33,6 +33,7 @@ pub mod difflib;
 pub mod discover;
 pub mod facts;
 pub mod fnv;
+pub mod glossary;
 pub mod graph;
 pub mod hcl;
 pub mod identity;

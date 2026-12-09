@@ -487,6 +487,8 @@ def term_lines(term: TermDefinition, style: Style, *, indent: int = 0) -> Lines:
         ('related', ', '.join(term.related)),
         ('a kind of', ', '.join(term.broader)),
         ('kinds', ', '.join(term.narrower)),
+        ('built from', ', '.join(term.uses)),
+        ('and so from', ', '.join(n for n in term.built_from if n not in term.uses)),
         ('defined in', _where(term.path, term.line, term.iri)),
     ]
     if term.columns:

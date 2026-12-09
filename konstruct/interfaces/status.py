@@ -19,6 +19,7 @@ from konstruct.engine.config import (
     discover_dag_files,
     discover_dagster_files,
     discover_definitions_files,
+    discover_glossary_files,
     discover_ingestion_files,
     discover_looker_files,
     discover_ossie_files,
@@ -49,6 +50,7 @@ class Status:
     powerbi_files: list[str] = field(default_factory=list)
     definitions_files: list[str] = field(default_factory=list)
     dagster_files: list[str] = field(default_factory=list)
+    glossary_files: list[str] = field(default_factory=list)
     ossie_files: list[str] = field(default_factory=list)
     ingestion_files: list[str] = field(default_factory=list)
     """Loader configuration files: dlt pipelines, meltano.yml, Singer catalogs and the rest."""
@@ -84,6 +86,7 @@ class Status:
             'powerbi_files': self.powerbi_files,
             'definitions_files': self.definitions_files,
             'dagster_files': self.dagster_files,
+            'glossary_files': self.glossary_files,
             'ossie_files': self.ossie_files,
             'ingestion_files': self.ingestion_files,
             'vocabulary_files': self.vocabulary_files,
@@ -155,6 +158,8 @@ class Status:
         rows.append(('definitions', _files(self.definitions_files, 'definitions file')))
         if self.vocabulary_files:
             rows.append(('vocabularies', _files(self.vocabulary_files, 'vocabulary file')))
+        if self.glossary_files:
+            rows.append(('glossary', _files(self.glossary_files, 'glossary file')))
         if self.ossie_files:
             rows.append(('ossie', _files(self.ossie_files, 'Ossie model')))
         if self.ingestion_files:
@@ -244,6 +249,7 @@ _INPUT_KEYS = (
     'definitions_files',
     'vocabulary_files',
     'ingestion_files',
+    'glossary_files',
     'ossie_files',
 )
 
@@ -394,6 +400,7 @@ def inspect(
     status.looker_files = [_relative(p, root) for p in discover_looker_files(config)]
     status.powerbi_files = [_relative(p, root) for p in discover_powerbi_files(config)]
     status.dagster_files = [_relative(p, root) for p in discover_dagster_files(config)]
+    status.glossary_files = [_relative(p, root) for p in discover_glossary_files(config)]
     status.ossie_files = [_relative(p, root) for p in discover_ossie_files(config)]
     status.ingestion_files = [_relative(p, root) for p, _ in discover_ingestion_files(config)]
     status.vocabulary_files = [_relative(p, root) for p in config.vocabulary_paths if p.is_file()]
@@ -420,6 +427,7 @@ def inspect(
                 _count(len(other.powerbi_files), 'TMDL file'),
                 _count(len(other.definitions_files), 'definitions file'),
                 _count(len(other.vocabulary_files), 'vocabulary file'),
+                _count(len(other.glossary_files), 'glossary file'),
                 _count(len(other.ossie_files), 'Ossie model'),
                 _count(len(other.ingestion_files), 'loader configuration file'),
             ]
