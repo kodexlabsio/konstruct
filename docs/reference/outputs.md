@@ -91,6 +91,7 @@ misread it; `konstruct status` reports such a graph rather than failing.
 | `entity` | 1 |
 | `metric` | 1 |
 | `relate` | 1 |
+| `joins` | 1 |
 | `sensitivity` | 1 |
 | `erasure` | 1 |
 | `compile-metric` | 1 |

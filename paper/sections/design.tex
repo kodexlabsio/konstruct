@@ -259,9 +259,9 @@ grain, a numeric column named as a measure, an entity count), which is always in
 approved; and the shortest, most trusted path of relationships between a pair of entities, whose
 confidence is the weakest on the way, with its composed cardinality and the joins that follow it.
 \cmd{konstruct joins} proposes joins from the data itself: it reads the values of each column
-read-only, keeps for each the smallest of the 64-bit hashes of its distinct values, and for each
-pair of a unique column and a column of the same kind estimates the share of the second's distinct
-values that the first holds, with a 95\% interval that is exact when both sketches hold their
+read-only, keeps for each the smallest of the hashes of its distinct values, and for each
+pair of a unique column and a column of the same kind estimates how much of one column's distinct
+values the other holds, with a confidence interval that has no width when both sketches hold their
 column whole. A proposal carries its cardinality and its evidence, and says whether the graph has
 the relationship already, lacks it, or declares the reverse.
 \cmd{konstruct compile-metric} compiles a metric, grouped by entities, properties and time grains

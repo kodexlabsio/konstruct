@@ -33,6 +33,8 @@
  "gate fails": 1,
  "gate passes": 0,
  "interrupted": 130,
+ "joins finds no data": 3,
+ "joins reads the warehouse": 0,
  "list with an unknown kind": 2,
  "lock": 0,
  "lock --check with a changed pin": 1,
