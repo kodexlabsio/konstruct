@@ -623,6 +623,11 @@ mod core_module {
         sketch_csv,
     };
     #[pymodule_export]
+    use crate::model::query::{
+        NodeSearch, define, describe, item, list_nodes, path, query, resolve_one, search,
+        search_nodes, suggest, term_definition, walk, walk_of,
+    };
+    #[pymodule_export]
     use crate::model::{
         Edge, Graph, Node, Step, column_id, file_key, key_part, reading_key, relation_key,
         split_reading,

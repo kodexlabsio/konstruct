@@ -9,9 +9,13 @@ entities on relations. Used by ``query_benchmark.py`` and ``query_differential.p
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
+from types import ModuleType
 
 from konstruct.core.graph import Graph, Node
 
@@ -127,3 +131,23 @@ def jaffle_graph(root: Path) -> Graph:
     finally:
         os.chdir(here)
     return Graph.read(project / 'konstruct-out' / 'graph.json')
+
+
+def load_reference(ref: str) -> ModuleType:
+    """``konstruct/analysis/query.py`` at the git revision ``ref``, as a module of its own, to
+    answer the questions the current one answers. It keeps its words of a graph under a name of
+    its own, as a graph keeps each index under one name, made by one class."""
+    source = subprocess.run(
+        ['git', 'show', f'{ref}:konstruct/analysis/query.py'],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    source = source.replace("indexed('search',", "indexed('search_reference',")
+    spec = importlib.util.spec_from_loader('konstruct_query_reference', loader=None)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    exec(compile(source, f'<{ref}:query.py>', 'exec'), module.__dict__)
+    return module
