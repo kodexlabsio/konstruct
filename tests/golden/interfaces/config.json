@@ -1,6 +1,11 @@
 {
  "airflow": "key",
  "airflow.dags": "key",
+ "categories": "key",
+ "categories.columns": "key",
+ "categories.max_rows": "key",
+ "categories.max_values": "key",
+ "categories.seconds": "key",
  "dagster": "key",
  "dagster.paths": "key",
  "dbt": "key",

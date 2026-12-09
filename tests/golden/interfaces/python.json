@@ -13,6 +13,7 @@
  "python konstruct.Description.after": "field list[str]",
  "python konstruct.Description.attrs": "field dict[str, Any]",
  "python konstruct.Description.before": "field list[str]",
+ "python konstruct.Description.categories": "field dict[str, Any]",
  "python konstruct.Description.columns": "field list[Item]",
  "python konstruct.Description.conditions": "field list[str]",
  "python konstruct.Description.defines": "field list[str]",

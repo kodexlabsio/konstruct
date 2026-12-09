@@ -1569,7 +1569,7 @@ pub(crate) fn describe<'py>(
         let skip = match name.cast::<PyString>() {
             Ok(name) => {
                 let name = name.to_str()?;
-                matches!(name, "expression" | "conditions")
+                matches!(name, "expression" | "conditions" | "categories")
                     || (is_term && matches!(name, "columns" | "related" | "line"))
             }
             Err(_) => false,
@@ -1577,6 +1577,12 @@ pub(crate) fn describe<'py>(
         if !skip {
             described.set_item(name, value)?;
         }
+    }
+    // The values a build profiled for a column are a field of their own, not an attribute.
+    if let Some(categories) = attr_get(&attrs, "categories")?
+        && categories.is_instance_of::<PyDict>()
+    {
+        kwargs.set_item("categories", categories)?;
     }
     let expression = attr_get(&attrs, "expression")?.unwrap_or_else(|| none.clone());
     let conditions = attr_get(&attrs, "conditions")?.unwrap_or_else(|| none.clone());

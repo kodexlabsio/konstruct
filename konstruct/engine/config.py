@@ -46,6 +46,12 @@ Example ``konstruct.toml``::
     days = 90
     exclude_users = ["DBT_SERVICE"]       # leave out pipeline accounts
 
+    [categories]                          # the values of low-cardinality text columns, from DuckDB and Postgres
+    columns = ["orders.status"]           # read only these columns (patterns); needs `konstruct trust`
+    max_values = 20                       # the most distinct values a category column may have
+    max_rows = 100000                     # rows read of each table
+    seconds = 30                          # time for the whole build's reads
+
     [[warehouse]]
     type = "postgres"
     dsn = "${WAREHOUSE_DSN}"              # ${VAR} reads the environment
@@ -79,6 +85,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 if TYPE_CHECKING:
+    from konstruct.inputs.categories import CategorySettings
     from konstruct.inputs.dialect import Inference
     from konstruct.inputs.usage import UsageSettings
 
@@ -333,6 +340,7 @@ class Config:
     another build took it, for a build of a commit's files that reads them as that build did;
     None to read the files."""
     usage: UsageSettings = field(default_factory=lambda: _usage_settings({}))
+    categories: CategorySettings = field(default_factory=lambda: _category_settings({}))
     plugins: list[str] = field(default_factory=list)
     """The installed plugins this project runs, by distribution name (``[plugins] enabled``)."""
     use_plugins: bool = True
@@ -606,6 +614,48 @@ def _usage_settings(data: dict[str, Any]) -> UsageSettings:
     )
 
 
+MAX_CATEGORY_SECONDS = 86_400
+"""The longest time a build may give the reads of category values: a day."""
+
+
+def _category_settings(data: dict[str, Any]) -> CategorySettings:
+    import math
+
+    from konstruct.inputs.categories import CategorySettings
+
+    if not isinstance(data, dict):
+        raise ConfigError('[categories] must be a table')
+    unknown = sorted(set(data) - {'columns', 'max_values', 'max_rows', 'seconds'})
+    if unknown:
+        raise ConfigError(
+            f'[categories] has no setting {unknown[0]!r}; it takes columns, max_values, max_rows, seconds'
+        )
+
+    def count(key: str, default: int) -> int:
+        value = data.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(f'[categories] {key} must be a whole number of at least 1')
+        return value
+
+    columns = data.get('columns', [])
+    if not isinstance(columns, list) or not all(isinstance(c, str) and c.strip() for c in columns):
+        raise ConfigError('[categories] columns must be a list of patterns: columns = ["orders.status"]')
+    seconds = data.get('seconds', 30)
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, int | float)
+        or not math.isfinite(seconds)
+        or not 0 < seconds <= MAX_CATEGORY_SECONDS
+    ):
+        raise ConfigError(f'[categories] seconds must be a number above 0 and at most {MAX_CATEGORY_SECONDS}')
+    return CategorySettings(
+        columns=tuple(c.strip() for c in columns),
+        max_values=count('max_values', 20),
+        max_rows=count('max_rows', 100_000),
+        seconds=float(seconds),
+    )
+
+
 PATH_SETTINGS: tuple[tuple[str | None, str, str], ...] = (
     (None, 'out_dir', 'out_dir'),
     (None, 'repositories', 'repositories'),
@@ -811,6 +861,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         ontology_packs=_packs(data.get('ontologies', {}), plugins),
         sql_paths=list(sql['paths']) if 'paths' in sql else None,
         usage=_usage_settings(data.get('usage', {})),
+        categories=_category_settings(data.get('categories', {})),
         fivetran_lineage=_flag(data.get('fivetran', {}), 'lineage', '[fivetran] lineage', True),
         dlt_lineage=_flag(data.get('dlt', {}), 'lineage', '[dlt] lineage', True),
         vocabulary_paths=_listed(data, root, 'vocabularies', 'paths') or [],
