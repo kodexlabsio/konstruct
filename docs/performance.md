@@ -118,6 +118,21 @@ A build writes `graph.json` once, and every command that changes the graph (`kon
 
 CPU time counts Konstruct's process and the worker processes the builds start; the wall times were taken on a shared machine of four cores. The first commit the timeline builds analyses every model; each commit after it is analysed only where its SQL differs, and a property's formula is composed only where what it is computed from changed. `uv run .kodex/scripts/timeline_benchmark.py` measures both on your machine, and `--models` sets the size.
 
+## Comparing Worlds
+
+`konstruct timeline` and `konstruct review` make the facts of a build's world (its entities, relationships, properties and metrics, with a digest of each property column's composed formula) and compare two of them. The digests and the comparison are done by the native core. On the 2,000-model project, with an entity and a measure in each model (30,150 columns, 2,000 entities and 4,000 metrics), against a world in which a tenth of the metrics changed, a tenth were renamed and some were added and removed, as the CPU time of the median of three runs on a four-core machine shared with other work:
+
+| Run | Python | Core |
+|---|---:|---:|
+| The digest of every column's formula | 291 ms | 115 ms |
+| `world_diff` of two worlds | 260 ms | 182 ms |
+| `world_of` of the graph | 56.5 s | 54.5 s |
+| `world_of` of the graph, no formula texts | 26.9 s | 28.4 s |
+
+Composing a formula's text and the conditions on a metric's rows (the explainer and the lineage pins) is most of what `world_of` does, and it is not in the core: the times of `world_of` are those of the questions it asks. On `examples/jaffle_shop` (48 columns, 3 entities, 12 metrics) the digests take 0.1 ms, `world_diff` 0.1 ms and `world_of` 20 ms, as before.
+
+`uv run .kodex/scripts/world_facts_benchmark.py --models 2000 --old FILE` measures them on your machine, with `FILE` the module as an earlier commit has it, and `--example` times `examples/jaffle_shop`.
+
 ## The Pull Request Review
 
 `konstruct review` builds the project at the base and at the head, as the timeline builds a commit, and compares their worlds; `konstruct verify --effect --base REF --seeds` then builds, at both sides, the measured model and every model on its way from the project's seeds. On the 2,000-model project, with the tables its first ten models read as seeds of 500 rows each and a change to the formula of a model three quarters of the way down, run once each with no cache, as in CI, on a four-core Intel Xeon cloud machine shared with other work:
