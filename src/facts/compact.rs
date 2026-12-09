@@ -46,11 +46,65 @@ pub(super) fn write(
         sequence(out, tuple.iter(), sorted, depth)?;
     } else if let Ok(dict) = value.cast::<PyDict>() {
         mapping(out, dict, sorted, depth)?;
+    } else if let Some(native) = native(value)? {
+        write(out, &native, sorted, depth + 1)?;
     } else {
         // `default=str`.
         string(out, utf8(&value.str()?)?.as_bytes());
     }
     Ok(())
+}
+
+/// What orjson writes for a value of a type it knows beyond JSON's own, as the value it stands
+/// for: a date or time as its ISO 8601 text, an enumeration as its value and a dataclass as a dict
+/// of its fields. None for any other.
+fn native<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let py = value.py();
+    let datetime = py.import("datetime")?;
+    for kind in ["datetime", "date", "time"] {
+        if value.is_instance(&datetime.getattr(kind)?)? {
+            return Ok(Some(value.call_method0("isoformat")?));
+        }
+    }
+    if value.is_instance(&py.import("enum")?.getattr("Enum")?)? {
+        return Ok(Some(value.getattr("value")?));
+    }
+    let dataclasses = py.import("dataclasses")?;
+    if !value.is_instance_of::<pyo3::types::PyType>()
+        && dataclasses
+            .getattr("is_dataclass")?
+            .call1((value,))?
+            .is_truthy()?
+    {
+        let fields = PyDict::new(py);
+        for field in dataclasses.getattr("fields")?.call1((value,))?.try_iter()? {
+            let name = field?.getattr("name")?.cast_into::<PyString>()?;
+            fields.set_item(&name, value.getattr(&name)?)?;
+        }
+        return Ok(Some(fields.into_any()));
+    }
+    Ok(None)
+}
+
+/// A dict key as the text orjson writes for it with `OPT_NON_STR_KEYS`: text as it is, and a
+/// number, a boolean or None as the text its value would have.
+fn key_text(key: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(text) = key.cast::<PyString>() {
+        return Ok(utf8(text)?.to_owned());
+    }
+    let mut out = Vec::new();
+    if key.is_none()
+        || key.is_instance_of::<PyBool>()
+        || key.is_instance_of::<PyInt>()
+        || key.is_instance_of::<PyFloat>()
+    {
+        write(&mut out, key, false, 0)?;
+    } else if let Some(native) = native(key)? {
+        return key_text(&native);
+    } else {
+        return Err(PyTypeError::new_err("Dict key must be str"));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn sequence<'py>(
@@ -84,13 +138,7 @@ fn mapping(
     }
     let mut items = Vec::with_capacity(dict.len());
     for (key, value) in dict.iter() {
-        let text = if let Ok(text) = key.cast::<PyString>() {
-            utf8(text)?.to_owned()
-        } else if key.is_instance_of::<PyInt>() && !key.is_instance_of::<PyBool>() {
-            key.str()?.to_str()?.to_owned()
-        } else {
-            return Err(PyTypeError::new_err("Dict key must be str"));
-        };
+        let text = key_text(&key)?;
         items.push((text, value));
     }
     if sorted {

@@ -10,7 +10,7 @@ reads the graph files itself and asks ``konstruct.interfaces.http_api`` for ever
 orchestrators' files, whose records here are the ones the build and the plugins read, and
 ``konstruct.inputs.jinja`` the renderer of dbt's Jinja."""
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import Field
 from os import PathLike
 from pathlib import Path
@@ -1082,12 +1082,12 @@ def world_evidence(items: Iterable[str]) -> list[str]:
     """Evidence by its kind, without the file and line it was found in, and without the count of
     lineage edges ``konstruct verify`` confirmed, each kind once, in the order found."""
 
-def unique_keys(name: str, metrics: list[dict[str, Any]]) -> list[str]:
+def unique_keys(name: str, metrics: Iterable[Mapping[str, Any]]) -> list[str]:
     """Keys for the metrics that share ``name``, made from what each is, so the same metrics get
     the same keys whatever order they are found in: the name alone for one, then with its source,
     then with its entity and columns too, then with all its facts."""
 
-def world_resolved(facts: dict[str, Any], conditions: dict[str, str]) -> dict[str, Any]:
+def world_resolved(facts: dict[str, Any], conditions: Mapping[str, str]) -> dict[str, Any]:
     """A metric's ``facts`` with its ``rows``, and each column's, as the conditions' texts, not
     their ids."""
 
