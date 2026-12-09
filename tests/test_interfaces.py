@@ -703,6 +703,8 @@ def test_exit_statuses(
         'path finds no connection': status('-C', str(small), 'path', 'orders', 'refunds'),
         'entity matches nothing': status('-C', str(small), 'entity', 'no such entity'),
         'relate finds no connection': status('-C', str(apart), 'relate', 'store', 'region'),
+        'joins reads the warehouse': status('-C', str(apart), 'joins'),
+        'joins finds no data': status('-C', str(small), 'joins'),
         'compile-metric compiles': status(
             '-C', str(jaffle_built_graph), 'compile-metric', 'lifetime value', '--by', 'customer'
         ),
@@ -922,6 +924,7 @@ QUESTIONS: dict[str, list[list[str]]] = {
     'entity': [['entity', 'customer'], ['entity', 'order']],
     'metric': [['metric'], ['metric', 'lifetime', 'value']],
     'relate': [['relate', 'customer', 'payment'], ['relate', 'payment', 'customer']],
+    'joins': [['joins'], ['joins', '--min-confidence', 'low', '--status', 'new']],
     'compile-metric': [
         ['compile-metric', 'lifetime', 'value', '--by', 'customer'],
         ['compile-metric', 'lifetime', 'value', '--by', 'order.status'],
@@ -957,6 +960,7 @@ QUESTIONS: dict[str, list[list[str]]] = {
 _DOWNSTREAM = 'only a downstream walk (impact) reaches tests, exposures and relations that join or filter'
 _UPSTREAM = "only a trace lists the columns that filter or join the traced column's relation"
 EMPTY: dict[str, str] = {
+    'json joins .contradicted': 'only a declared relationship the data does not hold fills it (tests/test_joins.py)',
     'json explain .english.verbatim': 'the grammar words every formula in the example; the parts it '
     'quotes are listed as strings (tests/test_english.py)',
     'json trace .tests': _DOWNSTREAM,
@@ -1163,6 +1167,7 @@ def test_json_documents(
     add('ontology', '-C', str(copy), 'ontology', '--json')
     add('entity', '-C', str(copy), 'entity', 'customer', '--json')
     add('relate', '-C', str(copy), 'relate', 'customer', 'payment', '--json')
+    add('joins', '-C', str(copy), 'joins', '--min-confidence', 'low', '--json')
     add('verify', '-C', str(copy), 'verify', '-m', 'orders', '--json')  # a run limited to one model
     add('verify --conflicts', '-C', str(copy), 'verify', '--conflicts', '--json')
     from tests.test_conflict_data import SALES

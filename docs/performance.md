@@ -172,6 +172,33 @@ The times of `metric`, `entity`, `relate` and `compile-metric` do not include de
 
 `uv run .kodex/scripts/benchmark.py 2000` measures them with the rest, and `tests/test_scale.py` checks them on 300 models.
 
+## Joins Found in the Data
+
+`konstruct joins` reads the values of every column once, sketches each in the core (the 2,048 smallest hashes of its distinct values) and compares the pairs that pass the kind, key, cardinality, range and probe tests. `uv run python .kodex/scripts/joins_benchmark.py tpch tpcds jaffle` builds each dataset with no declared keys, runs `Project.joins` and scores the proposals against the foreign keys of the TPC specifications (single-column ones; composite keys are not counted) and the two of jaffle_shop's seeds that its tests declare. TPC-H and TPC-DS are DuckDB's `tpch` and `tpcds` extensions at scale factor 0.1, read in full (`--rows 0`), on 4 shared cores.
+
+| Dataset | Columns | Pairs of a kind that can join | Compared in full | Reading values | Search |
+|---|---:|---:|---:|---:|---:|
+| jaffle_shop seeds | 11 | 15 | 10 | 1 ms | 1 ms |
+| TPC-H | 48 | 522 | 213 | 4.0 s | 5 ms |
+| TPC-DS | 334 | 5,857 | 1,899 | 5.9 s | 29 ms |
+
+Agreement with the declared foreign keys, with names scoring and from the data alone, at each lowest confidence:
+
+| Dataset (declared) | Confidence | With names: proposed, precision, recall | Data only: proposed, precision, recall |
+|---|---|---:|---:|
+| TPC-H (9) | high | 7, 1.00, 0.78 | 1, 1.00, 0.11 |
+| TPC-H | medium | 10, 0.90, 1.00 | 9, 0.89, 0.89 |
+| TPC-H | low | 41, 0.22, 1.00 | 41, 0.22, 1.00 |
+| TPC-DS (103) | high | 14, 0.86, 0.12 | 2, 0.00, 0.00 |
+| TPC-DS | medium | 58, 0.67, 0.38 | 49, 0.63, 0.30 |
+| TPC-DS | low | 871, 0.10, 0.84 | 871, 0.10, 0.84 |
+| jaffle_shop seeds (2) | medium | 3, 0.33, 0.50 | 3, 0.33, 0.50 |
+| jaffle_shop seeds | low | 9, 0.22, 1.00 | 9, 0.22, 1.00 |
+
+A proposal that is not a declared foreign key is often a true containment: these schemas number their keys from 1, so the key of one table holds every column of smaller integers, and `low` lists them all. The recall that `low` does not reach in TPC-DS is tables of a row or two at this scale (a column with one distinct value cannot be judged) and keys much larger than the sketch that few distinct values refer to.
+
+The exact approach on the same columns reads the distinct values of every column into Python sets and intersects each unique column with every column of the same kind. Its intersections take 0.08 s on TPC-H (438 pairs) and 1.0 s on TPC-DS (4,590 pairs), against 5 ms and 29 ms for the search over sketches, whose pruning compares 213 and 1,899 pairs in full. Reading the values, which both approaches do, takes 4 to 7 s here and dominates; a sketch holds at most 2,048 hashes whatever the column's size, where the sets hold every distinct value. Times are one run on a machine shared with other builds.
+
 ## Proposing Numbers
 
 Whether a column is a number Konstruct proposes (an aggregate, a ratio of aggregates, a measure column, a flag, or the largest or smallest of a measure) is read from one parse of its SQL, which every test of it shares, and a column records which of its relation's conditions shape it (`shaped_by`) only when one does not. On the 500-model project, on the same shared machine, `--update` with nothing changed takes 1.07 s, against 1.52 s with a parse for each test, and after editing one model 0.98 s against 1.33 s; graph.html is 8.6 MB against 8.8 MB. `uv run .kodex/scripts/benchmark.py 500` measures both.
