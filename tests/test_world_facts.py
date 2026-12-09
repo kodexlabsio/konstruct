@@ -8,7 +8,11 @@ writes, so none of them may change.
 from __future__ import annotations
 
 import datetime
-from typing import Any
+import uuid
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+import pytest
 
 from konstruct._core import world_evidence
 from konstruct.core.graph import Graph, Node
@@ -223,3 +227,63 @@ def test_conditions_compare_by_their_texts_not_their_ids() -> None:
     )
     (change,) = world_diff(first, other)
     assert change.fields == {'rows': (['WHERE: x > 1'], ['WHERE: x > 2'])}
+
+
+class _Float(float):
+    pass
+
+
+class P(NamedTuple):
+    a: int
+    b: int
+
+
+@dataclass
+class _Hidden:
+    shown: int = 1
+    _kept_back: int = 2
+
+
+def _key_with(value: Any) -> str:
+    first = {'source': 's', 'entity': None, 'columns': ['a']}
+    return unique_keys('m', [{**first, 'x': value}, {**first, 'x': 'o'}])[0]
+
+
+def test_a_dataclass_field_with_a_leading_underscore_is_left_out_as_orjson_leaves_it() -> None:
+    assert _key_with(_Hidden()) == 'm {"columns":["a"],"entity":null,"source":"s","x":{"shown":1}}'
+
+
+def test_a_float_or_tuple_subclass_is_written_as_its_text_as_orjson_writes_it() -> None:
+    assert _key_with(_Float(1.5)) == 'm {"columns":["a"],"entity":null,"source":"s","x":"1.5"}'
+    assert _key_with(P(1, 2)) == 'm {"columns":["a"],"entity":null,"source":"s","x":"P(a=1, b=2)"}'
+    assert _key_with((1, 2)) == 'm {"columns":["a"],"entity":null,"source":"s","x":[1,2]}'
+
+
+def test_a_time_with_a_time_zone_is_refused_and_a_uuid_key_is_its_text() -> None:
+    with pytest.raises(TypeError):
+        _key_with(datetime.time(1, 2, tzinfo=datetime.UTC))
+    assert _key_with(datetime.time(1, 2)) == 'm {"columns":["a"],"entity":null,"source":"s","x":"01:02:00"}'
+    identity = uuid.UUID('12345678-1234-5678-1234-567812345678')
+    assert _key_with({identity: 1}) == (
+        'm {"columns":["a"],"entity":null,"source":"s","x":{"12345678-1234-5678-1234-567812345678":1}}'
+    )
+
+
+def test_an_expression_of_those_types_has_the_digest_the_json_of_it_gave() -> None:
+    def digest(expression: Any) -> str:
+        graph = Graph()
+        graph.meta['dialect'] = 'duckdb'
+        source = graph.add_node(Node(id='source.a', kind='source', name='a', relation='db.a'))
+        model = graph.add_node(Node(id='model.m', kind='model', name='m', relation='db.m'))
+        read = graph.add_column(source, 'c', origin='sql')
+        column = graph.add_column(model, 'c', origin='sql', attrs={'expression': expression})
+        graph.add_edge(column.id, read.id, 'derived_from', attrs={'w': 1})
+        return Formulas(graph).digest(column)
+
+    identity = uuid.UUID('12345678-1234-5678-1234-567812345678')
+    assert digest(_Float(1.5)) == '9965badc40472ac2a438a92d636948f616cd5ff4c0becf064fc08d6c0a50f792'
+    assert digest(P(1, 2)) == 'b960c66d17d06a72297068815547b1a3e7150f8ecb803d922a274c61ba0d0645'
+    assert digest(_Hidden()) == '13093e6b43a1d5060a773d44ed78a973c38e4f0704964318c8af625965b9b8f7'
+    assert digest({identity: 1}) == '606af3f56cfbb7c613284d637edd5e1d8dcc9ded7a7865edf942ca46ed8022cf'
+    with pytest.raises(TypeError):
+        digest(datetime.time(1, 2, tzinfo=datetime.UTC))

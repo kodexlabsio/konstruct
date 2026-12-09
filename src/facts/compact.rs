@@ -38,11 +38,11 @@ pub(super) fn write(
         } else {
             return Err(PyTypeError::new_err("Integer exceeds 64-bit range"));
         }
-    } else if let Ok(number) = value.cast::<PyFloat>() {
+    } else if let Ok(number) = value.cast_exact::<PyFloat>() {
         float(out, number.value());
     } else if let Ok(list) = value.cast::<PyList>() {
         sequence(out, list.iter(), sorted, depth)?;
-    } else if let Ok(tuple) = value.cast::<PyTuple>() {
+    } else if let Ok(tuple) = value.cast_exact::<PyTuple>() {
         sequence(out, tuple.iter(), sorted, depth)?;
     } else if let Ok(dict) = value.cast::<PyDict>() {
         mapping(out, dict, sorted, depth)?;
@@ -57,14 +57,24 @@ pub(super) fn write(
 
 /// What orjson writes for a value of a type it knows beyond JSON's own, as the value it stands
 /// for: a date or time as its ISO 8601 text, an enumeration as its value and a dataclass as a dict
-/// of its fields. None for any other.
+/// of its fields (but those named with a leading underscore), a UUID as its text. None for any
+/// other.
 fn native<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     let py = value.py();
     let datetime = py.import("datetime")?;
     for kind in ["datetime", "date", "time"] {
         if value.is_instance(&datetime.getattr(kind)?)? {
+            // orjson writes no time that has a time zone.
+            if kind == "time" && !value.getattr("tzinfo")?.is_none() {
+                return Err(PyTypeError::new_err(
+                    "datetime.time with a tzinfo is not serializable",
+                ));
+            }
             return Ok(Some(value.call_method0("isoformat")?));
         }
+    }
+    if value.is_instance(&py.import("uuid")?.getattr("UUID")?)? {
+        return Ok(Some(value.str()?.into_any()));
     }
     if value.is_instance(&py.import("enum")?.getattr("Enum")?)? {
         return Ok(Some(value.getattr("value")?));
@@ -79,6 +89,10 @@ fn native<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>>
         let fields = PyDict::new(py);
         for field in dataclasses.getattr("fields")?.call1((value,))?.try_iter()? {
             let name = field?.getattr("name")?.cast_into::<PyString>()?;
+            // orjson leaves out a field whose name starts with an underscore.
+            if name.to_str().is_ok_and(|n| n.starts_with('_')) {
+                continue;
+            }
             fields.set_item(&name, value.getattr(&name)?)?;
         }
         return Ok(Some(fields.into_any()));
@@ -96,7 +110,7 @@ fn key_text(key: &Bound<'_, PyAny>) -> PyResult<String> {
     if key.is_none()
         || key.is_instance_of::<PyBool>()
         || key.is_instance_of::<PyInt>()
-        || key.is_instance_of::<PyFloat>()
+        || key.cast_exact::<PyFloat>().is_ok()
     {
         write(&mut out, key, false, 0)?;
     } else if let Some(native) = native(key)? {
