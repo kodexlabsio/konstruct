@@ -2,8 +2,8 @@
 
 Exit status: 0 on success, 1 on an error (or, with ``build --strict``, on warnings, and when
 ``compile-metric`` refuses a query), 2 on a usage error, 3 when ``path`` or ``relate`` finds no
-connection, or ``define``, ``entity``, ``metric``, ``relate`` or ``compile-metric`` finds nothing by
-that name.
+connection, ``joins`` finds no data to read, or ``define``, ``entity``, ``metric``, ``relate`` or
+``compile-metric`` finds nothing by that name.
 """
 
 from __future__ import annotations
@@ -607,6 +607,26 @@ def cmd_relate(args: argparse.Namespace, console: Console) -> int:
         return 3
     _emit(console, result, args.json)
     return 0 if result.found else 3
+
+
+def cmd_joins(args: argparse.Namespace, console: Console) -> int:
+    project = _ready(_project(args), args, console)
+    result = _found(
+        console,
+        lambda: project.joins(
+            warehouse=args.warehouse,
+            rows=args.rows,
+            timeout=args.timeout,
+            min_containment=args.min_containment,
+            sketch_size=args.sketch_size,
+            names=not args.no_names,
+            min_confidence=args.min_confidence,
+        ),
+    )
+    if result is None:
+        return 3
+    _emit(console, result.only(args.status, args.limit), args.json)
+    return 0
 
 
 def cmd_sensitivity(args: argparse.Namespace, console: Console) -> int:
@@ -1357,6 +1377,7 @@ GROUPS = (
             'entity',
             'metric',
             'relate',
+            'joins',
             'compile-metric',
             'conflicts',
             'check-sql',
@@ -1460,6 +1481,12 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     'relate': (
         ('konstruct relate customer payment', 'the relationships between them and the joins'),
         ('konstruct relate order customer --json', 'the same as JSON'),
+    ),
+    'joins': (
+        ('konstruct joins', 'the joins the data supports, with containment and confidence'),
+        ('konstruct joins --status new --json', 'only those the graph lacks, as JSON'),
+        ('konstruct joins --min-confidence low', 'every pair whose values nest, weakest too'),
+        ('konstruct joins --warehouse dev.duckdb --rows 0', 'read a named warehouse in full'),
     ),
     'compile-metric': (
         ('konstruct compile-metric lifetime value --by customer', 'the SQL of a metric by an entity'),
@@ -2117,6 +2144,42 @@ def parser() -> argparse.ArgumentParser:
     relating.add_argument('end', metavar='TO', help='another entity, such as payment')
     _query_options(relating)
     relating.set_defaults(func=cmd_relate)
+
+    joining = add('joins', 'joins the data supports: columns whose values another column contains')
+    joining.add_argument(
+        '--warehouse',
+        metavar='W',
+        help='a DuckDB file or postgresql:// URL to read values from; default the one the build read',
+    )
+    joining.add_argument(
+        '--rows', type=int, default=1_000_000, metavar='N', help='read at most N rows of a table; 0 for all'
+    )
+    joining.add_argument(
+        '--timeout', type=float, default=30.0, metavar='S', help='run a statement for at most S seconds'
+    )
+    joining.add_argument(
+        '--min-containment',
+        type=float,
+        default=0.95,
+        metavar='F',
+        help="the least share of a column's distinct values found in the key (default 0.95)",
+    )
+    joining.add_argument(
+        '--sketch-size', type=int, default=2048, metavar='K', help='hashes kept per column (default 2048)'
+    )
+    joining.add_argument(
+        '--min-confidence',
+        choices=('low', 'medium', 'high'),
+        default='medium',
+        help='the lowest confidence shown (default medium)',
+    )
+    joining.add_argument('--no-names', action='store_true', help='score from the data alone, not names')
+    joining.add_argument(
+        '--status', choices=('new', 'known', 'contradicts'), help='only the joins with this status'
+    )
+    joining.add_argument('-n', '--limit', type=int, metavar='N', help='the best N joins')
+    _query_options(joining)
+    joining.set_defaults(func=cmd_joins)
 
     compiling = add(
         'compile-metric', 'a metric by entities and properties, compiled to SQL that joins safely, unrun'

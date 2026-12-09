@@ -57,6 +57,12 @@ impl ColumnSketch {
         self.0.is_integer()
     }
 
+    /// Whether the column is a key: its rows are distinct values.
+    #[getter]
+    fn unique(&self) -> bool {
+        self.0.is_unique(0.98)
+    }
+
     #[getter]
     fn uniqueness(&self) -> f64 {
         self.0.uniqueness()
@@ -175,6 +181,7 @@ pub struct FoundJoin {
     pub affinity: f64,
     pub score: f64,
     pub confidence: &'static str,
+    pub alternatives: usize,
     pub key_truncated: bool,
 }
 
@@ -232,6 +239,7 @@ pub fn find_joins(
             affinity: j.affinity,
             score: j.score,
             confidence: j.confidence,
+            alternatives: j.alternatives,
             key_truncated: j.key_truncated,
         })
         .collect();
@@ -245,4 +253,14 @@ pub fn find_joins(
         compared: stats.compared,
     };
     (joins, stats)
+}
+
+/// The share of `inner`'s distinct values found in `outer`, as `(estimate, low, high, sample,
+/// exact)`; None when none of them can be judged.
+#[pyfunction]
+pub fn sketch_containment(
+    inner: &ColumnSketch,
+    outer: &ColumnSketch,
+) -> Option<(f64, f64, f64, u64, bool)> {
+    super::containment(&inner.0, &outer.0).map(|c| (c.estimate, c.low, c.high, c.sample, c.exact))
 }

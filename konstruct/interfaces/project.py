@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.findings import TopFindings
     from konstruct.analysis.gate import Gate
     from konstruct.analysis.history import History
+    from konstruct.analysis.joins import Joins
     from konstruct.analysis.laws import Laws
     from konstruct.analysis.lock import LockCheck, LockResult
     from konstruct.analysis.mutation import MutationTesting
@@ -1132,6 +1133,85 @@ class Project:
         from konstruct.semantics.world import relate
 
         return relate(self.graph, start, end, self._world())
+
+    def joins(
+        self,
+        *,
+        warehouse: str | Path | None = None,
+        rows: int = 1_000_000,
+        timeout: float = 30.0,
+        min_containment: float = 0.95,
+        sketch_size: int = 2048,
+        names: bool = True,
+        min_confidence: str = 'medium',
+    ) -> Joins:
+        """The joins the data supports, with the evidence for each.
+
+        Reads the values of every column read-only (one bounded ``select`` per table, from the
+        DuckDB file or Postgres database the build read, and the CSV files of dbt seeds the
+        warehouse does not hold), sketches them in the Rust core and compares the columns that can
+        join: a column whose distinct values are contained in a key column's, which is unique,
+        is proposed as referring to it. Each proposal says how its columns compare with the
+        graph's relationships: ``known``, ``new`` or ``contradicts`` (the graph declares the reverse),
+        and declared relationships the data does not bear out are listed apart.
+
+        Args:
+            warehouse: A DuckDB file or a ``postgresql://`` URL. By default, the warehouse the
+                build read, or else the project's dbt seeds alone.
+            rows: The most rows read from a table; 0 reads them all.
+            timeout: The longest one statement may run, in seconds.
+            min_containment: The least share of a column's distinct values found in a key.
+            sketch_size: The hashes kept per column; an estimate's error falls with its root.
+            names: Whether agreeing names (``customer_id`` and ``customers.id``) add to a score.
+            min_confidence: The lowest confidence reported (``low``, ``medium`` or ``high``); the
+                count of those below it is in ``stats['below_confidence']``.
+
+        Returns:
+            The proposals, best first, each with containment and its 95% interval, distinct
+            counts, cardinality, confidence and status.
+
+        Raises:
+            konstruct.QueryError: No warehouse and no seed file was found, or ``warehouse`` is
+                not a DuckDB file or a Postgres URL.
+
+        Example::
+
+            for join in project.joins().joins:
+                print(join.via, join.cardinality, join.confidence, join.status)
+        """
+        from konstruct.analysis import joins as joins_module
+        from konstruct.analysis.seedfiles import seed_files
+
+        seeds = seed_files(self.graph, self.root)
+        target: str | None
+        try:
+            found = self._target(warehouse)
+        except query.QueryError:
+            if warehouse is not None or not seeds:
+                raise
+            target = None
+        else:
+            if not isinstance(found, str):
+                raise query.QueryError('joins reads a DuckDB file or a Postgres database')
+            target = found
+        if target and not target.startswith(('postgres://', 'postgresql://')) and not Path(target).is_file():
+            raise query.QueryError(f'no DuckDB file at {target}')
+        result = joins_module.find(
+            self.graph,
+            self.root,
+            target,
+            self._world(),
+            seeds=seeds,
+            rows=rows,
+            timeout=timeout,
+            min_containment=min_containment,
+            sketch_size=sketch_size,
+            use_names=names,
+            min_confidence=min_confidence,
+        )
+        if target is not None:
+            result.source = result.source.replace(Path(target).name, self._shown(target, Path(target).name))
+        return result
 
     def sensitivity(self, ref: str | None = None) -> Sensitivity:
         """Where sensitive data is, where the column lineage takes it and where a transform stops it.
