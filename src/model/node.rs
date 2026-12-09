@@ -719,24 +719,40 @@ pub fn install_dataclass_metadata<'py>(
         ),
     ];
     for (name, fields) in classes {
-        let made = dataclasses
-            .getattr("make_dataclass")?
-            .call1((name, fields))?;
-        let ours = module.getattr(name)?;
-        for attribute in [
-            "__dataclass_fields__",
-            "__dataclass_params__",
-            "__match_args__",
-            "__annotations__",
-        ] {
-            ours.setattr(attribute, made.getattr(attribute)?)?;
-        }
+        install_dataclass(py, module, name, fields, false)?;
+    }
+    Ok(())
+}
+
+/// Copies the metadata of a throwaway dataclass of `fields` (see [`spec`]) onto the class `name`
+/// of `module`, which is `frozen` if the dataclass it stands for was.
+pub(crate) fn install_dataclass<'py>(
+    py: Python<'py>,
+    module: &Bound<'py, PyModule>,
+    name: &str,
+    fields: Vec<Bound<'py, PyTuple>>,
+    frozen: bool,
+) -> PyResult<()> {
+    let options = PyDict::new(py);
+    options.set_item("frozen", frozen)?;
+    let made = py
+        .import("dataclasses")?
+        .getattr("make_dataclass")?
+        .call((name, fields), Some(&options))?;
+    let ours = module.getattr(name)?;
+    for attribute in [
+        "__dataclass_fields__",
+        "__dataclass_params__",
+        "__match_args__",
+        "__annotations__",
+    ] {
+        ours.setattr(attribute, made.getattr(attribute)?)?;
     }
     Ok(())
 }
 
 /// One field of the throwaway dataclass: `(name, type)`, with a default or a default factory.
-fn spec<'py>(
+pub(crate) fn spec<'py>(
     py: Python<'py>,
     field: &Bound<'py, PyAny>,
     list: &Bound<'py, PyType>,

@@ -984,6 +984,58 @@ class Graph:
         """
     def stats(self) -> dict[str, int]: ...
 
+class HclFailure(Exception):
+    """A text that is not HCL the reader understands. ``args`` is ``(problem, line)``;
+    ``konstruct.inputs.hcl`` raises ``HclError`` from it."""
+
+    args: tuple[str, int]
+
+@final
+class Ref:
+    """An HCL expression Terraform evaluates, kept as its text."""
+
+    __dataclass_fields__: ClassVar[dict[str, Field[Any]]]
+    __match_args__: ClassVar[tuple[str, ...]]
+    @property
+    def text(self) -> str: ...
+    def __init__(self, text: str) -> None: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+class Block:
+    """An HCL block such as ``resource "fivetran_connector" "pg" { ... }``."""
+
+    __dataclass_fields__: ClassVar[dict[str, Field[Any]]]
+    __match_args__: ClassVar[tuple[str, ...]]
+    type: str
+    labels: list[str]
+    line: int
+    arguments: dict[str, Any]
+    """Its arguments written as attributes (``service = "postgres"``)."""
+    blocks: list[Block]
+    def __init__(
+        self,
+        type: str,
+        labels: Iterable[str],
+        line: int,
+        arguments: dict[str, Any] | None = None,
+        blocks: list[Block] | None = None,
+    ) -> None: ...
+    def block(self, type: str) -> Block | None:
+        """The first nested block of a type."""
+    def __eq__(self, other: object) -> bool: ...
+    def __copy__(self) -> Self: ...
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+def hcl_parse(text: str, max_digits: int = 4300) -> list[Block]:
+    """The top-level blocks of an HCL file, as Terraform resource arguments use it: values for
+    what is written out, a ``Ref`` for an expression Terraform evaluates. Raises
+    :class:`HclFailure` for text it does not understand, ``RecursionError`` for blocks or
+    expressions nested more than 1000 levels, ``MemoryError`` for a text over 16 MiB and
+    ``ValueError`` for an integer of more than ``max_digits`` digits (0 for no limit)."""
+
 class YamlFailure(Exception):
     """A YAML text that cannot be read. ``args`` is ``(stage, context, context_mark, problem,
     problem_mark)``: the stage that refused it (``reader``, ``scanner``, ``parser``,

@@ -16,6 +16,7 @@ use pyo3::types::PyString;
 
 pub use graph::{Graph, RELATION_KINDS, priority};
 pub use node::{Edge, Node, Step, install_dataclass_metadata};
+pub(crate) use node::{install_dataclass, spec};
 
 /// An index into a list of at most 2^32 items.
 pub(crate) fn ordinal(index: usize) -> u32 {

@@ -4,8 +4,8 @@
 //! file here and fails when it runs.
 
 use super::eval::Error;
-use super::stack::deeper;
 use super::value::Value;
+use crate::stack::deeper;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {

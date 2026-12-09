@@ -8,8 +8,8 @@ use std::rc::{Rc, Weak};
 
 use super::builtins;
 use super::parse::{Arg, Bin, Cmp, Esc, Expr, ForDef, MacroDef, Stmt, Target};
-use super::stack::deeper;
 use super::value::{Object, Value, range_len};
+use crate::stack::deeper;
 
 #[derive(Debug, Clone)]
 pub struct Error(pub String);
