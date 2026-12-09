@@ -919,12 +919,13 @@ def test_sql_that_fails_a_check_of_sqlglots_reports_its_lineage_failed(sql: str)
         (None, "select * from 'a;b'"),
         ('postgres', 'select * from "a;b"'),
         ('bigquery', 'create table x as select * from `a;b`'),
-        # The input the SQL fuzz target found, as it decodes it: the dialect, then the text.
+        # The input the SQL fuzz target found, as it decodes it: the dialect, then the text, up to
+        # the statement `m @r` after it, which sqlglot no longer parses in Redshift from 30.35, so
+        # that the whole input would fail to parse before qualify reads the names.
         (
             'redshift',
             "IIIIIIIII;;;;;;;;;;\x0b\nselect * from rena 'coupon', 'bank_tra;coupon',  rena 'co;\x7fupon', "
-            "'bank_transfer'\x00\x00G\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00;m @r;;;;;;;;;;;;;\x05;\x0b\n;"
-            '\x00\x00\x00;;;;;;;;;;;\x0b\nselect;\x01\x00;;;;;;\x00\x00\x00\x00\x00\x00;3\x00;\n;\n',
+            "'bank_transfer'\x00\x00G\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
         ),
     ],
 )
