@@ -121,7 +121,7 @@ pub fn sketch_file(
     delimiter: Option<u8>,
     header: bool,
 ) -> Option<Vec<(String, Sketch)>> {
-    let (file, _) = datafile::open_regular(root, Path::new(relative))?;
+    let (file, length) = datafile::open_regular(root, Path::new(relative))?;
     let mut reader = BufReader::with_capacity(1 << 16, file.take(limits.bytes));
     let mut head = vec![0u8; csv::MAX_HEAD];
     let mut got = 0;
@@ -148,38 +148,49 @@ pub fn sketch_file(
     });
     let count = columns.len();
     let mut builders: Vec<Builder> = (0..count).map(|_| Builder::new(k)).collect();
-    let mut seen = vec![false; count];
     let skip_header = std::cell::Cell::new(header);
     let rows = std::cell::Cell::new(0u64);
-    let truncated = std::cell::Cell::new(false);
+    // The file is longer than what may be read, so the last record may be cut.
+    let cut = length > limits.bytes;
+    let truncated = std::cell::Cell::new(cut);
     {
+        // A record's fields are held until it ends, so one cut short by a limit adds nothing.
+        let row: std::cell::RefCell<Vec<Vec<u8>>> =
+            std::cell::RefCell::new(vec![Vec::new(); count]);
+        let seen = std::cell::RefCell::new(vec![false; count]);
         let builders = std::cell::RefCell::new(&mut builders);
-        let seen = std::cell::RefCell::new(&mut seen);
         let mut on_field = |i: usize, bytes: &[u8]| {
-            if skip_header.get() || i >= count {
-                return;
+            if i < count {
+                let mut row = row.borrow_mut();
+                row[i].clear();
+                row[i].extend_from_slice(bytes);
+                seen.borrow_mut()[i] = true;
             }
-            seen.borrow_mut()[i] = true;
-            let text = String::from_utf8_lossy(bytes);
-            builders.borrow_mut()[i].add(&text);
         };
         let mut on_record = || {
+            let mut seen = seen.borrow_mut();
             if skip_header.get() {
                 skip_header.set(false);
+                seen.iter_mut().for_each(|s| *s = false);
                 return true;
             }
-            // A short record leaves its last columns null.
-            for (i, was) in seen.borrow_mut().iter_mut().enumerate() {
-                if !*was {
-                    builders.borrow_mut()[i].add_null();
-                }
-                *was = false;
-            }
-            rows.set(rows.get() + 1);
             if rows.get() >= limits.rows {
+                // A record past the limit: the column is a prefix of what the file holds.
                 truncated.set(true);
                 return false;
             }
+            let row = row.borrow();
+            let mut builders = builders.borrow_mut();
+            for (i, was) in seen.iter_mut().enumerate() {
+                if *was {
+                    builders[i].add(&String::from_utf8_lossy(&row[i]));
+                    *was = false;
+                } else {
+                    // A short record leaves its last columns null.
+                    builders[i].add_null();
+                }
+            }
+            rows.set(rows.get() + 1);
             true
         };
         let mut records = Records {
@@ -198,7 +209,11 @@ pub fn sketch_file(
         while more {
             let n = reader.read(&mut buffer).ok()?;
             if n == 0 {
-                records.finish();
+                // The end of the file: its last record has no line end. After a byte limit it is
+                // cut short, and left out.
+                if !cut {
+                    records.finish();
+                }
                 break;
             }
             more = records.feed(&buffer[..n]);
@@ -276,5 +291,63 @@ mod tests {
     fn a_path_that_leaves_the_root_is_refused() {
         let dir = std::env::temp_dir();
         assert!(sketch_file(&dir, "../etc/passwd", 64, Limits::default(), None, true).is_none());
+    }
+
+    fn sketch_with(content: &str, limits: Limits) -> Vec<(String, Sketch)> {
+        let dir = std::env::temp_dir().join(format!(
+            "konstruct-joins-lim-{}-{}-{}",
+            std::process::id(),
+            content.len(),
+            limits.bytes
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("t.csv"), content).unwrap();
+        let found = sketch_file(&dir, "t.csv", 64, limits, None, true).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        found
+    }
+
+    #[test]
+    fn exactly_the_row_limit_is_not_truncated() {
+        let content = "a\n1\n2\n3\n";
+        let limits = Limits {
+            rows: 3,
+            ..Limits::default()
+        };
+        let found = sketch_with(content, limits);
+        assert_eq!(found[0].1.rows(), 3);
+        assert!(!found[0].1.is_truncated());
+        let found = sketch_with(
+            content,
+            Limits {
+                rows: 2,
+                ..Limits::default()
+            },
+        );
+        assert_eq!(found[0].1.rows(), 2);
+        assert!(found[0].1.is_truncated());
+    }
+
+    #[test]
+    fn a_byte_limit_marks_truncation_and_drops_the_partial_row() {
+        let mut content = String::from("id,name\n");
+        for i in 0..50 {
+            content.push_str(&format!("{i},name{i}\n"));
+        }
+        // Cut inside a record: the field before the cut must not count either.
+        let cut = content.find("30,name30").unwrap() + 4;
+        let found = sketch_with(
+            &content,
+            Limits {
+                bytes: cut as u64,
+                ..Limits::default()
+            },
+        );
+        assert!(found[0].1.is_truncated() && found[1].1.is_truncated());
+        assert_eq!(found[0].1.rows(), 30);
+        assert_eq!(found[1].1.rows(), 30);
+        let whole = sketch_with(&content, Limits::default());
+        assert!(!whole[0].1.is_truncated());
+        assert_eq!(whole[0].1.rows(), 50);
     }
 }

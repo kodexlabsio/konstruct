@@ -63,7 +63,7 @@ pub struct Join {
     /// The share of the referring column's distinct values in the key.
     pub containment: Containment,
     /// The share of the key's distinct values in the referring column; 1 for a one-to-one join.
-    pub coverage: Option<f64>,
+    pub coverage: f64,
     /// `many-to-one` or `one-to-one`.
     pub cardinality: &'static str,
     /// How much the names agree, from 0 to 1.
@@ -86,7 +86,7 @@ enum Class {
 }
 
 fn class(sketch: &Sketch) -> Option<Class> {
-    if sketch.rows() == 0 {
+    if !sketch.is_joinable() {
         None
     } else if sketch.is_integer() {
         Some(Class::Integer)
@@ -194,6 +194,40 @@ fn score(
         score *= 0.7;
     }
     score
+}
+
+/// The score a join that rests on an estimated uniqueness may not pass: below `high`.
+const MEDIUM_CEILING: f64 = 0.79;
+
+/// Whether a column is named as a measure: an amount, a count, a price, which numbers a key's
+/// range holds by chance.
+fn measure_name(name: &str) -> bool {
+    tokens(name).iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "amount"
+                | "total"
+                | "price"
+                | "cost"
+                | "qty"
+                | "quantity"
+                | "count"
+                | "balance"
+                | "revenue"
+                | "value"
+                | "score"
+                | "rate"
+                | "weight"
+                | "age"
+                | "year"
+                | "month"
+                | "day"
+                | "rank"
+                | "level"
+                | "size"
+                | "duration"
+        )
+    })
 }
 
 fn label(score: f64) -> &'static str {
@@ -356,7 +390,11 @@ fn judge(
         return;
     }
     let b_unique = sb.is_unique(options.key_uniqueness);
-    let coverage = containment(sb, sa).map(|c| c.estimate);
+    // The share of the key referred to: measured the other way where the sketches allow, else from
+    // the distinct counts.
+    let coverage = containment(sb, sa)
+        .map(|c| c.estimate)
+        .unwrap_or_else(|| (sa.distinct() * c.estimate / sb.distinct().max(1.0)).min(1.0));
     let affinity = if options.use_names {
         affinity(&ca.name, &cb.table, &cb.name)
     } else {
@@ -372,24 +410,31 @@ fn judge(
         }
         _ => 0.0,
     };
-    let value = score(
-        &c,
-        sa.distinct(),
-        density,
-        coverage.unwrap_or(0.0),
-        affinity,
-        truncated,
-    );
+    let mut value = score(&c, sa.distinct(), density, coverage, affinity, truncated);
+    // Two columns that repeat nothing are one to one; but where either is only estimated to be
+    // nearly unique, that is a probability, and the score may not rise above medium on it.
+    let cardinality = match (a_unique, b_unique) {
+        (true, true) if sa.is_strictly_unique() && sb.is_strictly_unique() => "one-to-one",
+        (true, true) => {
+            value = value.min(MEDIUM_CEILING);
+            "probably one-to-one"
+        }
+        _ => "many-to-one",
+    };
+    // A column of the key's own table that merely has numbers in the key's range is a measure,
+    // not a reference to it; only a name that says otherwise keeps its score.
+    if ca.table == cb.table && affinity < 0.3 {
+        value *= 0.5;
+    }
+    if options.use_names && affinity == 0.0 && measure_name(&ca.name) {
+        value *= 0.5;
+    }
     found.push(Join {
         referring: a,
         key: b,
         containment: c,
         coverage,
-        cardinality: if a_unique && b_unique {
-            "one-to-one"
-        } else {
-            "many-to-one"
-        },
+        cardinality,
         affinity,
         score: value,
         confidence: label(value),
@@ -587,5 +632,53 @@ mod tests {
         let (joins, _) = find(&columns, &Options::default());
         assert_eq!(joins.len(), 1);
         assert_eq!(columns[joins[0].referring].table, "db.main.lines");
+    }
+
+    #[test]
+    fn columns_that_are_only_estimated_unique_are_never_one_to_one_with_high_confidence() {
+        // Two columns of 100,000 rows with 93,000 distinct values each, one inside the other.
+        let mut a: Vec<u64> = (0..93_000).collect();
+        a.extend(0..7_000);
+        let mut b: Vec<u64> = (0..96_000).collect();
+        b.extend(0..4_000);
+        let columns = [
+            column("db.main.users", "id", b),
+            column("db.main.accounts", "user_id", a),
+        ];
+        let (joins, _) = find(&columns, &Options::default());
+        for join in &joins {
+            assert_ne!(join.cardinality, "one-to-one");
+            assert_ne!(join.confidence, "high");
+        }
+    }
+
+    #[test]
+    fn a_measure_in_the_keys_table_is_not_a_reference_to_it() {
+        let columns = [
+            column("db.main.orders", "id", 1..=500),
+            column("db.main.orders", "amount", (0..500).map(|i| 1 + i % 90)),
+            column("db.main.orders", "parent_id", (0..500).map(|i| 1 + i % 200)),
+        ];
+        let (joins, _) = find(&columns, &Options::default());
+        let by = |name: &str| joins.iter().find(|j| columns[j.referring].name == name);
+        assert!(
+            by("amount").is_none_or(|j| j.confidence == "low"),
+            "{joins:?}"
+        );
+        assert!(by("parent_id").is_some());
+    }
+
+    #[test]
+    fn floats_are_never_compared() {
+        let floats = |table: &str, name: &str, n: u64| {
+            let values: Vec<String> = (0..n).map(|i| format!("{i}.5")).collect();
+            Column {
+                table: table.to_owned(),
+                name: name.to_owned(),
+                sketch: Sketch::of(2048, values.iter().map(String::as_str)),
+            }
+        };
+        let columns = [floats("db.main.a", "k", 300), floats("db.main.b", "k", 100)];
+        assert!(find(&columns, &Options::default()).0.is_empty());
     }
 }

@@ -178,9 +178,9 @@ The times of `metric`, `entity`, `relate` and `compile-metric` do not include de
 
 | Dataset | Columns | Pairs of a kind that can join | Compared in full | Reading values | Search |
 |---|---:|---:|---:|---:|---:|
-| jaffle_shop seeds | 11 | 15 | 10 | 1 ms | 1 ms |
-| TPC-H | 48 | 522 | 213 | 4.0 s | 5 ms |
-| TPC-DS | 334 | 5,857 | 1,899 | 5.9 s | 29 ms |
+| jaffle_shop seeds | 11 | 15 | 10 | 1 ms | 3 ms |
+| TPC-H | 48 | 522 | 213 | 3.4 s | 12 ms |
+| TPC-DS | 334 | 5,696 | 1,865 | 3.8 s | 19 ms |
 
 Agreement with the declared foreign keys, with names scoring and from the data alone, at each lowest confidence:
 
@@ -189,15 +189,15 @@ Agreement with the declared foreign keys, with names scoring and from the data a
 | TPC-H (9) | high | 7, 1.00, 0.78 | 1, 1.00, 0.11 |
 | TPC-H | medium | 10, 0.90, 1.00 | 9, 0.89, 0.89 |
 | TPC-H | low | 41, 0.22, 1.00 | 41, 0.22, 1.00 |
-| TPC-DS (103) | high | 14, 0.86, 0.12 | 2, 0.00, 0.00 |
-| TPC-DS | medium | 58, 0.67, 0.38 | 49, 0.63, 0.30 |
+| TPC-DS (103) | high | 13, 0.92, 0.12 | 0, none, 0.00 |
+| TPC-DS | medium | 60, 0.65, 0.38 | 52, 0.62, 0.31 |
 | TPC-DS | low | 871, 0.10, 0.84 | 871, 0.10, 0.84 |
 | jaffle_shop seeds (2) | medium | 3, 0.33, 0.50 | 3, 0.33, 0.50 |
 | jaffle_shop seeds | low | 9, 0.22, 1.00 | 9, 0.22, 1.00 |
 
 A proposal that is not a declared foreign key is often a true containment: these schemas number their keys from 1, so the key of one table holds every column of smaller integers, and `low` lists them all. The recall that `low` does not reach in TPC-DS is tables of a row or two at this scale (a column with one distinct value cannot be judged) and keys much larger than the sketch that few distinct values refer to.
 
-The exact approach on the same columns reads the distinct values of every column into Python sets and intersects each unique column with every column of the same kind. Its intersections take 0.08 s on TPC-H (438 pairs) and 1.0 s on TPC-DS (4,590 pairs), against 5 ms and 29 ms for the search over sketches, whose pruning compares 213 and 1,899 pairs in full. Reading the values, which both approaches do, takes 4 to 7 s here and dominates; a sketch holds at most 2,048 hashes whatever the column's size, where the sets hold every distinct value. Times are one run on a machine shared with other builds.
+The exact approach on the same columns reads the distinct values of every column into Python sets and intersects each unique column with every column of the same kind. Its intersections take 0.08 s on TPC-H (438 pairs) and 0.45 s on TPC-DS (4,590 pairs), against 12 ms and 19 ms for the search over sketches, whose pruning compares 213 and 1,865 pairs in full. Reading the values, which both approaches do, takes about 4 s here and dominates; a sketch holds at most 2,048 hashes whatever the column's size, where the sets hold every distinct value. Times are one run on a machine shared with other builds.
 
 ## Proposing Numbers
 

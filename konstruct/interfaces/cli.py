@@ -610,6 +610,21 @@ def cmd_relate(args: argparse.Namespace, console: Console) -> int:
 
 
 def cmd_joins(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.joins import check_options
+    from konstruct.analysis.query import QueryError
+
+    try:
+        check_options(
+            rows=args.rows,
+            timeout=args.timeout,
+            budget=args.budget,
+            min_containment=args.min_containment,
+            sketch_size=args.sketch_size,
+            min_confidence=args.min_confidence,
+        )
+    except QueryError as error:
+        console.error(str(error))
+        return 2
     project = _ready(_project(args), args, console)
     result = _found(
         console,
@@ -617,6 +632,7 @@ def cmd_joins(args: argparse.Namespace, console: Console) -> int:
             warehouse=args.warehouse,
             rows=args.rows,
             timeout=args.timeout,
+            budget=args.budget,
             min_containment=args.min_containment,
             sketch_size=args.sketch_size,
             names=not args.no_names,
@@ -2152,10 +2168,25 @@ def parser() -> argparse.ArgumentParser:
         help='a DuckDB file or postgresql:// URL to read values from; default the one the build read',
     )
     joining.add_argument(
-        '--rows', type=int, default=1_000_000, metavar='N', help='read at most N rows of a table; 0 for all'
+        '--rows',
+        type=int,
+        default=1_000_000,
+        metavar='N',
+        help='read at most N rows of a table; 0 for all',
     )
     joining.add_argument(
-        '--timeout', type=float, default=30.0, metavar='S', help='run a statement for at most S seconds'
+        '--timeout',
+        type=float,
+        default=30.0,
+        metavar='S',
+        help='run a statement for at most S seconds',
+    )
+    joining.add_argument(
+        '--budget',
+        type=float,
+        default=600.0,
+        metavar='S',
+        help='spend at most S seconds reading in all; tables left are named in the notes',
     )
     joining.add_argument(
         '--min-containment',
@@ -2165,7 +2196,11 @@ def parser() -> argparse.ArgumentParser:
         help="the least share of a column's distinct values found in the key (default 0.95)",
     )
     joining.add_argument(
-        '--sketch-size', type=int, default=2048, metavar='K', help='hashes kept per column (default 2048)'
+        '--sketch-size',
+        type=int,
+        default=2048,
+        metavar='K',
+        help='hashes kept per column, from 16 (default 2048)',
     )
     joining.add_argument(
         '--min-confidence',

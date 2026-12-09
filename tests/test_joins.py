@@ -164,3 +164,145 @@ def test_a_proposal_says_how_the_graph_stands_with_it(tmp_path: Path) -> None:
     assert [c.relationship for c in result.contradicted] == ['raw_orders.id = raw_customers.id']
     assert result.contradicted[0].containment == pytest.approx(0.25)
     assert result.counts()['known'] >= 1 and result.counts()['contradicts'] >= 1
+
+
+def test_a_view_that_reads_a_file_is_neither_run_nor_able_to(tmp_path: Path) -> None:
+    root = shop(tmp_path / 'p')
+    secret = tmp_path / 'secret.txt'
+    secret.write_text('TOP-SECRET-LINE\n')
+    con = duckdb.connect(str(root / 'shop.duckdb'))
+    con.execute(f"create view leak as select content as v, 1 as one from read_text('{secret}')")
+    con.close()
+    (root / 'konstruct.toml').write_text('[[warehouse]]\ntype = "duckdb"\npath = "shop.duckdb"\n')
+    assert main(['build', str(root), '-q', '--no-dbt']) == 0
+    result = Project(root).joins(min_confidence='low')
+    assert 'TOP-SECRET' not in json.dumps(result.to_dict())
+    # Views are never read: no model SQL runs here.
+    assert not any('leak' in column.id for join in result.joins for column in (join.referring, join.key))
+    from konstruct.analysis.joins import _DuckDB
+
+    source = _DuckDB(str(root / 'shop.duckdb'))
+    try:
+        assert {t.name for t in source.tables()} == {'customers', 'orders', 'payments', 'audit'}
+        with pytest.raises(duckdb.Error):
+            source.con.execute(f"select * from read_text('{secret}')")
+        with pytest.raises(duckdb.Error):
+            source.con.execute(f'create table "{source.tables()[0].catalog}".main.x as select 1')
+    finally:
+        source.close()
+
+
+def test_a_column_the_warehouse_lost_does_not_hide_the_rest_of_its_table(tmp_path: Path) -> None:
+    root = shop(tmp_path)
+    con = duckdb.connect(str(root / 'shop.duckdb'))
+    con.execute('alter table customers drop column name')
+    con.close()
+    found = pairs(Project(root).joins())
+    assert ('orders.customer_id', 'customers.id') in found
+
+
+def test_exactly_the_row_limit_is_not_a_truncation(tmp_path: Path) -> None:
+    root = shop(tmp_path)
+    exact = pairs(Project(root).joins(rows=400, min_confidence='low')).get(
+        ('orders.customer_id', 'customers.id')
+    )
+    assert exact is not None and not exact.key_truncated  # type: ignore[attr-defined]
+
+
+def test_a_table_name_with_a_dot_is_read(tmp_path: Path) -> None:
+    root = tmp_path
+    con = duckdb.connect(str(root / 'd.duckdb'))
+    con.execute('create table "a.b" as select i as id from range(1, 200) t(i)')
+    con.execute('create table "c.d" as select 1 + i % 150 as ab_id from range(1, 600) t(i)')
+    con.close()
+    (root / 'konstruct.toml').write_text('[[warehouse]]\ntype = "duckdb"\npath = "d.duckdb"\n')
+    assert main(['build', str(root), '-q', '--no-dbt']) == 0
+    result = Project(root).joins(min_confidence='low')
+    assert any(j.key.name == 'id' and j.referring.name == 'ab_id' for j in result.joins), result.notes
+
+
+def test_when_no_table_can_be_read_it_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from konstruct.analysis import joins as module
+
+    root = shop(tmp_path)
+
+    def broken(*args: object, **kwargs: object) -> object:
+        raise duckdb.Error('boom')
+
+    monkeypatch.setattr(module._DuckDB, 'read', broken)
+    with pytest.raises(QueryError, match='no table could be read'):
+        Project(root).joins()
+    assert main(['joins', '-C', str(root)]) == 3
+
+
+@pytest.mark.parametrize(
+    'option', [['--rows', '-1'], ['--sketch-size', '3'], ['--min-containment', '0'], ['--timeout', '0']]
+)
+def test_an_option_out_of_range_is_a_usage_error(tmp_path: Path, option: list[str]) -> None:
+    assert main(['joins', '-C', str(tmp_path), *option]) == 2
+
+
+def test_the_python_api_refuses_options_no_run_could_honour(tmp_path: Path) -> None:
+    project = Project(shop(tmp_path))
+    for options in ({'min_confidence': 'strong'}, {'rows': -5}, {'sketch_size': 2}, {'min_containment': 2.0}):
+        with pytest.raises(QueryError):
+            project.joins(**options)
+
+
+def test_the_evidence_is_worded_and_rounded_truthfully() -> None:
+    from konstruct.analysis.joins import _percent
+
+    assert _percent(0.9996) == '99.9%'
+    assert _percent(1.0) == '100%'
+    assert _percent(0.5) == '50%'
+
+
+def test_an_estimated_key_is_nearly_unique_never_unique(tmp_path: Path) -> None:
+    root = tmp_path
+    con = duckdb.connect(str(root / 'big.duckdb'))
+    con.execute('create table keys as select i as id from range(1, 30001) t(i)')
+    con.execute('create table refs as select 1 + (i * 7) % 20000 as key_id from range(1, 60001) t(i)')
+    con.close()
+    (root / 'konstruct.toml').write_text('[[warehouse]]\ntype = "duckdb"\npath = "big.duckdb"\n')
+    assert main(['build', str(root), '-q', '--no-dbt']) == 0
+    result = Project(root).joins(min_confidence='low', sketch_size=256)
+    join = pairs(result)['refs.key_id', 'keys.id']
+    assert not join.key.unique  # type: ignore[attr-defined]
+    assert any('nearly unique' in line for line in join.evidence)  # type: ignore[attr-defined]
+    assert join.cardinality != 'one-to-one'  # type: ignore[attr-defined]
+
+
+@pytest.mark.usefixtures('trust_config')
+@pytest.mark.postgres
+def test_postgres_tables_are_read_in_a_read_only_transaction(tmp_path: Path) -> None:
+    import os
+    import uuid
+
+    import psycopg
+
+    from .test_warehouse import require
+
+    dsn = require('KONSTRUCT_TEST_PG_DSN')
+    schema = f'kj_{uuid.uuid4().hex[:8]}'
+    with psycopg.connect(dsn, autocommit=True) as con:
+        con.execute(f'create schema {schema}')
+        con.execute(f'create table {schema}.customers as select i as id from generate_series(1, 300) i')
+        con.execute(
+            f'create table {schema}.orders as select i as id, 1 + (i * 7) % 250 as customer_id '
+            'from generate_series(1, 1000) i'
+        )
+        con.execute(f'create view {schema}.v as select * from {schema}.orders')
+    try:
+        os.environ['KJ_TEST_DSN'] = dsn
+        (tmp_path / 'konstruct.toml').write_text(
+            f'[[warehouse]]\ntype = "postgres"\ndsn = "${{KJ_TEST_DSN}}"\nschemas = ["{schema}"]\n'
+        )
+        assert main(['build', str(tmp_path), '-q', '--no-dbt']) == 0
+        result = Project(tmp_path).joins(warehouse=dsn)
+        assert result.notes == []
+        assert ('orders.customer_id', 'customers.id') in pairs(result)
+        assert not any(c.relation.endswith('.v') for j in result.joins for c in (j.referring, j.key))
+    finally:
+        os.environ.pop('KJ_TEST_DSN', None)
+        with psycopg.connect(dsn, autocommit=True) as con:
+            con.execute(f'drop schema {schema} cascade')

@@ -76,6 +76,32 @@ pub fn normalise(value: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Owned(format!("{sign}{whole}")))
 }
 
+/// Whether a normalised value is written as a float with a fraction, a boolean, a date or a time.
+fn looks_unjoinable(normal: &str) -> bool {
+    let bytes = normal.as_bytes();
+    let digits = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_digit);
+    if normal.eq_ignore_ascii_case("true") || normal.eq_ignore_ascii_case("false") {
+        return true;
+    }
+    if let Some((whole, fraction)) = normal.strip_prefix('-').unwrap_or(normal).split_once('.')
+        && digits(whole.as_bytes())
+        && digits(fraction.as_bytes())
+    {
+        return true;
+    }
+    // 2024-01-31, with a time after it or not.
+    let date = bytes.len() >= 10
+        && digits(&bytes[..4])
+        && bytes[4] == b'-'
+        && digits(&bytes[5..7])
+        && bytes[7] == b'-'
+        && digits(&bytes[8..10])
+        && (bytes.len() == 10 || matches!(bytes[10], b' ' | b'T'));
+    // 10:00:00
+    let time = bytes.len() >= 5 && digits(&bytes[..2]) && bytes[2] == b':' && digits(&bytes[3..5]);
+    date || time
+}
+
 /// The value as an integer, when it is written as one the same way `normalise` writes it.
 fn as_integer(normal: &str) -> Option<i64> {
     let digits = normal.strip_prefix('-').unwrap_or(normal);
@@ -101,6 +127,8 @@ pub struct Sketch {
     rows: u64,
     /// The null values seen.
     nulls: u64,
+    /// The values that look like floats, booleans, dates or times: not what a join is made on.
+    flagged: u64,
     /// Every value was an integer, so `range` holds the smallest and the largest.
     integers: bool,
     range: (i64, i64),
@@ -141,6 +169,12 @@ impl Sketch {
     /// Whether the source ended at its row limit, so what was read is a prefix of the column.
     pub fn is_truncated(&self) -> bool {
         self.truncated
+    }
+
+    /// Whether the values are of a kind a join is made on: most are not floats, booleans, dates or
+    /// times, which two unrelated columns hold the same values of by chance and which no key is.
+    pub fn is_joinable(&self) -> bool {
+        self.rows > 0 && self.flagged * 2 <= self.rows
     }
 
     /// Whether every value is an integer.
@@ -187,11 +221,17 @@ impl Sketch {
         }
     }
 
-    /// Whether the column is a key: at least `threshold` of its rows are distinct values, to within
-    /// two and a half standard errors of the estimate, since an estimate of a large key falls a
-    /// little under its rows as often as over.
+    /// Whether no value repeats among the rows read: known only of a column held whole.
+    pub fn is_strictly_unique(&self) -> bool {
+        !self.dropped && self.rows > 0 && self.hashes.len() as u64 == self.rows
+    }
+
+    /// Whether the column is a key candidate: at least `threshold` of its rows are distinct values.
+    /// An estimate must clear it with two standard errors to spare, so a column in which seven of
+    /// a hundred rows repeat is not one, while a large key whose estimate falls a little under its
+    /// rows is.
     pub fn is_unique(&self, threshold: f64) -> bool {
-        self.rows > 0 && self.uniqueness() + 2.5 * self.distinct_error() >= threshold
+        self.rows > 0 && self.uniqueness() + 2.0 * self.distinct_error() >= threshold
     }
 
     /// The share of the rows that are distinct values: 1 for a column whose values are all
@@ -215,6 +255,7 @@ pub struct Builder {
     dropped: bool,
     rows: u64,
     nulls: u64,
+    flagged: u64,
     integers: bool,
     range: (i64, i64),
 }
@@ -230,6 +271,7 @@ impl Builder {
             dropped: false,
             rows: 0,
             nulls: 0,
+            flagged: 0,
             integers: true,
             range: (i64::MAX, i64::MIN),
         }
@@ -252,6 +294,17 @@ impl Builder {
         match normalise(value) {
             None => self.nulls += 1,
             Some(normal) => self.add_normal(&normal),
+        }
+    }
+
+    /// A value the source knows is a float, a boolean, a date or a time, as text.
+    pub fn add_flagged(&mut self, value: &str) {
+        match normalise(value) {
+            None => self.nulls += 1,
+            Some(normal) => {
+                self.flagged += 1;
+                self.add_normal_unflagged(&normal);
+            }
         }
     }
 
@@ -285,6 +338,14 @@ impl Builder {
 
     #[inline]
     fn add_normal(&mut self, normal: &str) {
+        if looks_unjoinable(normal) {
+            self.flagged += 1;
+        }
+        self.add_normal_unflagged(normal);
+    }
+
+    #[inline]
+    fn add_normal_unflagged(&mut self, normal: &str) {
         self.rows += 1;
         match as_integer(normal) {
             Some(integer) => self.integers_seen(integer),
@@ -319,6 +380,7 @@ impl Builder {
             dropped: self.dropped,
             rows: self.rows,
             nulls: self.nulls,
+            flagged: self.flagged,
             integers: self.integers,
             range: self.range,
             truncated,
@@ -558,5 +620,42 @@ mod tests {
         let shuffled = sketch_of(256, values.iter().copied().chain(values.iter().copied()));
         assert_eq!(forward.hashes(), shuffled.hashes());
         assert_eq!(forward.distinct(), shuffled.distinct());
+    }
+
+    #[test]
+    fn a_column_with_a_repeat_is_not_strictly_unique_however_few() {
+        let values: Vec<String> = (0..1000).map(|i| (i % 985).to_string()).collect();
+        let sketch = Sketch::of(2048, values.iter().map(String::as_str));
+        assert_eq!((sketch.rows(), sketch.distinct()), (1000, 985.0));
+        assert!(!sketch.is_strictly_unique());
+        let whole = Sketch::of(2048, ["a", "b", "c"]);
+        assert!(whole.is_strictly_unique());
+    }
+
+    #[test]
+    fn an_estimated_key_is_nearly_unique_and_never_strictly() {
+        // 93,000 distinct values in 100,000 rows: seven in a hundred repeat. The estimate cannot
+        // tell that from a key at this sketch size, which is why it is never called unique.
+        let mut values: Vec<u64> = (0..93_000).collect();
+        values.extend(0..7_000);
+        let sketch = sketch_of(2048, values);
+        assert!(!sketch.is_strictly_unique());
+        let key = sketch_of(2048, 0..100_000);
+        assert!(key.is_unique(0.98));
+        assert!(!key.is_strictly_unique());
+    }
+
+    #[test]
+    fn floats_booleans_and_dates_are_not_joinable() {
+        let floats = Sketch::of(64, ["1.5", "2.25", "3.75"]);
+        let flags = Sketch::of(64, ["true", "FALSE", "true"]);
+        let dates = Sketch::of(64, ["2024-01-02", "2024-01-03 10:00:00"]);
+        let ids = Sketch::of(64, ["1", "2", "3"]);
+        let codes = Sketch::of(64, ["a1", "b2"]);
+        assert!(!floats.is_joinable() && !flags.is_joinable() && !dates.is_joinable());
+        assert!(ids.is_joinable() && codes.is_joinable());
+        let mut builder = Builder::new(64);
+        builder.add_flagged("2024-01-01");
+        assert!(!builder.finish(false).is_joinable());
     }
 }
