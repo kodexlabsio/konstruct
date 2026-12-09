@@ -38,6 +38,37 @@ fn forms(token: &str) -> Vec<&str> {
     forms
 }
 
+/// Short words an acronym leaves out ("Return on Investment" is ROI).
+const MINOR: &[&str] = &[
+    "a", "an", "and", "for", "in", "of", "on", "per", "the", "to",
+];
+
+/// The acronyms a business term's label can be abbreviated to: the initials of its words, with
+/// and without the minor ones, leaving out a trailing parenthesised group, which is usually the
+/// acronym itself and is a word of the label already. An acronym has at least three letters: two
+/// are the initials of too many ordinary phrases ("us" is "Unique sessions"). A label of one word
+/// has none.
+fn initials(words: &mut Words, label: &str) -> Vec<String> {
+    let label = label.trim_end();
+    let label = match label.strip_suffix(')').and_then(|rest| rest.rfind('(')) {
+        Some(open) => &label[..open],
+        None => label,
+    };
+    let all: Vec<&str> = words.of(label).collect();
+    let mut found = Vec::new();
+    for keep in [false, true] {
+        let acronym: String = all
+            .iter()
+            .filter(|w| keep || MINOR.binary_search(w).is_err())
+            .filter_map(|w| w.chars().next())
+            .collect();
+        if acronym.chars().count() >= 3 && !found.contains(&acronym) {
+            found.push(acronym);
+        }
+    }
+    found
+}
+
 /// How a node's kind weighs its score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
@@ -84,6 +115,8 @@ struct Entry {
     label: Box<str>,
     /// Word numbers, sorted.
     names: Vec<u32>,
+    /// The word numbers of a business term's acronyms, sorted.
+    acronyms: Vec<u32>,
     description: Vec<u32>,
     synonyms: Vec<Box<str>>,
 }
@@ -111,7 +144,17 @@ impl SearchIndex {
     /// Add the next node; nodes are numbered in the order added.
     pub fn add(&mut self, document: Document<'_>) {
         let names = self.word_numbers(document.names);
-        for &word in &names {
+        // Kept apart from the names, so that an acronym ranks below a name it is not.
+        let mut acronyms = Vec::new();
+        if document.standing == Standing::Term {
+            for acronym in initials(&mut self.words, document.label) {
+                acronyms.extend(self.word_numbers(&acronym));
+            }
+            acronyms.sort_unstable();
+            acronyms.dedup();
+            acronyms.retain(|a| names.binary_search(a).is_err());
+        }
+        for &word in names.iter().chain(&acronyms) {
             self.frequency[word as usize] += 1;
         }
         let description = self.word_numbers(document.description);
@@ -123,6 +166,7 @@ impl SearchIndex {
             name: document.name.into(),
             label: document.label.into(),
             names,
+            acronyms,
             description,
             synonyms: document.synonyms.into_iter().map(Into::into).collect(),
         });
@@ -213,6 +257,11 @@ impl SearchIndex {
             for (forms, numbers, weight) in &query {
                 if numbers.iter().any(|n| entry.names.binary_search(n).is_ok()) {
                     score += 3.0 * weight;
+                } else if numbers
+                    .iter()
+                    .any(|n| entry.acronyms.binary_search(n).is_ok())
+                {
+                    score += 2.0 * weight;
                 } else if forms
                     .iter()
                     .any(|f| substring::contains(entry.label.as_bytes(), f.as_bytes()))
@@ -281,6 +330,58 @@ mod tests {
             description,
             synonyms: Vec::new(),
         }
+    }
+
+    #[test]
+    fn minor_words_are_sorted_for_binary_search() {
+        assert!(MINOR.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn terms_are_found_by_their_acronym_and_their_initials() {
+        let index = SearchIndex::new([
+            document(
+                "term.a",
+                "term",
+                "signal-to-noise quality indicator (snqi)",
+                "",
+            ),
+            document("term.b", "term", "return on investment", ""),
+            document("term.c", "term", "revenue", ""),
+            document("column.d", "column", "sales.net_revenue_rate", ""),
+        ]);
+        let found = |query: &str| -> Vec<u32> {
+            index
+                .search(query, query, None, &[])
+                .iter()
+                .map(|r| r.0)
+                .collect()
+        };
+        assert_eq!(found("snqi"), [0]);
+        assert_eq!(found("sqi"), Vec::<u32>::new());
+        // Initials of the content words, and of every word.
+        assert_eq!(found("roi"), [1]);
+        // Two letters are the initials of too many phrases to be an acronym.
+        assert!(found("ri").is_empty());
+        assert!(found("sq").is_empty());
+        // A column is not abbreviated, and a one-word term has no initials.
+        assert!(found("snr").is_empty());
+        assert!(found("nrr").is_empty());
+    }
+
+    #[test]
+    fn a_name_ranks_above_an_acronym() {
+        let index = SearchIndex::new([
+            document("term.a", "term", "return on investment", ""),
+            document("column.b", "column", "sales.roi", ""),
+        ]);
+        let found: Vec<u32> = index
+            .search("roi", "roi", None, &[])
+            .iter()
+            .map(|r| r.0)
+            .collect();
+        // The column is named roi, the term only abbreviates to it.
+        assert_eq!(found, [1, 0]);
     }
 
     #[test]
