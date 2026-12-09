@@ -64,7 +64,8 @@ const SPACE: &str = r"[\s\x1c-\x1f]";
 const FILE: &str =
     r"[\w./\\-]+\.(?:ya?ml|sql|json|lkml|py|tmdl|bim|ttl|owl|rdf|csv|md|toml)(?::\d+)?";
 
-/// Where a piece of evidence was found (`term in definitions.yml`, `(models/schema.yml:12)`).
+/// Where a piece of evidence was found (`term in definitions.yml`, `(models/schema.yml:12)`), in
+/// text made by [`plain`], where every character is one byte and `\w` and `\b` are Python's.
 static IN_FILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"{SPACE}+in{SPACE}+{FILE}\b|{SPACE}*\({FILE}\)")).expect("a valid pattern")
 });
@@ -75,6 +76,48 @@ static EDGES: LazyLock<Regex> = LazyLock::new(|| {
         .expect("a valid pattern")
 });
 
+/// The characters Python's `\w` matches beyond ASCII: letters and numbers (`str.isalnum`), not the
+/// marks and symbols that Unicode's `Alphabetic` property adds, as Rust's `is_alphanumeric` does.
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}]$").expect("a valid pattern"));
+
+/// The decimal digits Python's `\d` matches beyond ASCII.
+static DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{Nd}$").expect("a valid pattern"));
+
+/// Whether `character` is one `\w` matches in Python's patterns on text.
+fn is_word(character: char) -> bool {
+    if character.is_ascii() {
+        character.is_ascii_alphanumeric() || character == '_'
+    } else {
+        WORD.is_match(character.encode_utf8(&mut [0; 4]))
+    }
+}
+
+/// `item` with each character one byte that stands for its class in Python's patterns: ASCII as it
+/// is, white space as a space, a digit as `0`, any other word character as `z` (no extension is
+/// spelled with it), and anything else as U+0001. Each character's offset in `item` is in the
+/// second.
+fn plain(item: &str) -> (String, Vec<usize>) {
+    let mut proxy = String::with_capacity(item.len());
+    let mut offsets = Vec::with_capacity(item.len() + 1);
+    for (offset, character) in item.char_indices() {
+        offsets.push(offset);
+        proxy.push(if character.is_ascii() {
+            character
+        } else if character.is_whitespace() {
+            ' '
+        } else if DIGIT.is_match(character.encode_utf8(&mut [0; 4])) {
+            '0'
+        } else if is_word(character) {
+            'z'
+        } else {
+            '\u{1}'
+        });
+    }
+    offsets.push(item.len());
+    (proxy, offsets)
+}
+
 /// Evidence without the file and line it was found in: None for the count of lineage edges
 /// `konstruct verify` confirmed, which a model added on the way changes, and which the metric's
 /// confidence already says.
@@ -83,12 +126,15 @@ pub fn evidence(item: &str) -> Option<String> {
     if EDGES.is_match(item.strip_suffix('\n').unwrap_or(item)) {
         return None;
     }
-    Some(IN_FILE.replace_all(item, "").into_owned())
-}
-
-/// Whether `character` is one `\w` matches in Python's patterns on text.
-fn is_word(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
+    let (proxy, offsets) = plain(item);
+    let mut kept = String::with_capacity(item.len());
+    let mut from = 0;
+    for found in IN_FILE.find_iter(&proxy) {
+        kept.push_str(&item[offsets[from]..offsets[found.start()]]);
+        from = found.end();
+    }
+    kept.push_str(&item[offsets[from]..]);
+    Some(kept)
 }
 
 /// Whether `expression` is a column and nothing more (`orders.amount`, `"a"."b"`), which passes
@@ -153,6 +199,30 @@ mod tests {
             None
         );
         assert!(evidence("konstruct verify: 1 of 1 lineage edge confirmed\n\n").is_some());
+    }
+
+    #[test]
+    fn a_word_is_a_letter_or_a_number_as_python_counts_them() {
+        // Letters, numbers of any kind and `_`; not the marks and symbols Unicode calls alphabetic.
+        for word in ['a', 'Z', '_', '7', 'é', 'क', '½', '²', '٣', 'Ⅻ'] {
+            assert!(is_word(word), "{word:?}");
+        }
+        for other in [
+            'ि', 'ा', '\u{301}', '\u{24b6}', '\u{203f}', '\u{200d}', '-', ' ', '🙂',
+        ] {
+            assert!(!is_word(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn evidence_finds_a_file_by_python_word_characters() {
+        // Decomposed accents are marks, so the name ends where Python's `\w` ends it.
+        assert_eq!(
+            evidence("term in models/kpi\u{301}.yml").unwrap(),
+            "term in models/kpi\u{301}.yml"
+        );
+        assert_eq!(evidence("x in a\u{bd}.sql").unwrap(), "x");
+        assert_eq!(evidence("x in ab.sql\u{bd}").unwrap(), "x in ab.sql\u{bd}");
     }
 
     #[test]

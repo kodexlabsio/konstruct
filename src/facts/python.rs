@@ -1,9 +1,9 @@
 //! The functions of `konstruct._core` that make and compare a world's facts; the module
 //! `konstruct.semantics.world_facts` holds the records and calls these.
 
-use pyo3::exceptions::{PyKeyError, PyTypeError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 
 use super::text;
 use super::{compact, diff};
@@ -77,73 +77,71 @@ pub fn world_evidence<'py>(
     Ok(found)
 }
 
+/// `str(value)` as a key of the indexes, which keeps a lone surrogate.
+fn text_of(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(key(&value.str()?)?.into_owned())
+}
+
 /// Keys for the metrics that share `name`, made from what each is, so the same metrics get the
 /// same keys whatever order they are found in: the name alone for one, then with its source, then
 /// with its entity and columns too, then with all its facts.
 #[pyfunction]
-pub fn unique_keys(
-    py: Python<'_>,
-    name: &Bound<'_, PyString>,
-    metrics: &Bound<'_, PyList>,
-) -> PyResult<Vec<String>> {
-    let name = name.to_str()?;
-    let facts: Vec<Bound<'_, PyDict>> = metrics
-        .iter()
-        .map(|m| m.cast_into::<PyDict>().map_err(PyErr::from))
-        .collect::<PyResult<_>>()?;
-    fn get<'py>(m: &Bound<'py, PyDict>, field: &str) -> PyResult<Bound<'py, PyAny>> {
-        m.get_item(field)?
-            .ok_or_else(|| PyKeyError::new_err(field.to_owned()))
-    }
-    type Level<'a> = &'a dyn Fn(&Bound<'_, PyDict>) -> PyResult<String>;
-    let levels: [Level<'_>; 4] = [
-        &|_| Ok(name.to_owned()),
-        &|m| Ok(format!("{name} ({})", get(m, "source")?.str()?)),
+pub fn unique_keys<'py>(
+    py: Python<'py>,
+    name: &Bound<'py, PyString>,
+    metrics: &Bound<'py, PyAny>,
+) -> PyResult<Vec<Bound<'py, PyString>>> {
+    let name = key(name)?.into_owned();
+    let facts: Vec<Bound<'py, PyAny>> = metrics.try_iter()?.collect::<PyResult<_>>()?;
+    type Level<'a, 'py> = &'a dyn Fn(&Bound<'py, PyAny>) -> PyResult<String>;
+    let levels: [Level<'_, 'py>; 4] = [
+        &|_| Ok(name.clone()),
+        &|m| Ok(format!("{name} ({})", text_of(&m.get_item("source")?)?)),
         &|m| {
-            let entity = get(m, "entity")?;
+            let entity = m.get_item("entity")?;
             let entity = if entity.is_truthy()? {
-                entity.str()?.to_string()
+                text_of(&entity)?
             } else {
                 "no entity".to_owned()
             };
             let mut columns = Vec::new();
-            for column in get(m, "columns")?.try_iter()? {
-                columns.push(column?.cast_into::<PyString>()?.to_string());
+            for column in m.get_item("columns")?.try_iter()? {
+                columns.push(key(&column?.cast_into::<PyString>()?)?.into_owned());
             }
             Ok(format!(
                 "{name} ({}: {entity}; {})",
-                get(m, "source")?.str()?,
+                text_of(&m.get_item("source")?)?,
                 columns.join(", ")
             ))
         },
         &|m| {
-            let json = compact::dumps(m.as_any(), true)?;
-            Ok(format!("{name} {}", String::from_utf8_lossy(&json)))
+            let json = String::from_utf8(compact::dumps(m, true)?)
+                .map_err(|_| PyTypeError::new_err("str is not valid UTF-8"))?;
+            Ok(format!("{name} {}", keys::from_str(&json)))
         },
     ];
-    let mut keys = Vec::new();
+    let mut found = Vec::new();
     for level in levels {
-        keys = facts.iter().map(level).collect::<PyResult<Vec<_>>>()?;
-        let unique: std::collections::HashSet<&String> = keys.iter().collect();
-        if unique.len() == keys.len() {
-            return Ok(keys);
+        found = facts.iter().map(level).collect::<PyResult<Vec<_>>>()?;
+        let unique: std::collections::HashSet<&String> = found.iter().collect();
+        if unique.len() == found.len() {
+            return found.iter().map(|k| string(py, k)).collect();
         }
     }
-    let _ = py;
     // The same facts twice over.
-    Ok(keys
-        .into_iter()
+    found
+        .iter()
         .enumerate()
-        .map(|(at, key)| format!("{key} #{at}"))
-        .collect())
+        .map(|(at, key)| string(py, &format!("{key} #{at}")))
+        .collect()
 }
 
 /// A metric's `facts` with its `rows`, and each column's, as the conditions' texts, not their ids.
 #[pyfunction]
 pub fn world_resolved<'py>(
-    facts: &Bound<'py, PyDict>,
-    conditions: &Bound<'py, PyDict>,
-) -> PyResult<Bound<'py, PyDict>> {
+    facts: &Bound<'py, PyAny>,
+    conditions: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     diff::resolved(facts, conditions)
 }
 

@@ -13,7 +13,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
-use super::compact::utf8;
+use super::compact::{utf8, write};
 use super::text::{is_bare, sha256_hex};
 use crate::model::{Graph, Node};
 use crate::python::{key, string};
@@ -218,14 +218,7 @@ impl Formulas {
             None => out.extend_from_slice(b"null"),
         }
         out.push(b',');
-        let mut plain = true;
-        if expression.is_none() {
-            out.extend_from_slice(b"null");
-        } else if let Ok(text) = expression.cast::<PyString>() {
-            json_string(&mut out, utf8(text)?.as_bytes());
-        } else {
-            plain = false;
-        }
+        write(&mut out, expression, false, 0)?;
         out.extend_from_slice(b",[");
         for (at, edge) in edges.iter().enumerate() {
             if at > 0 {
@@ -237,32 +230,27 @@ impl Formulas {
                 .unwrap_or_else(|| edge.target.clone().into_any());
             json_string(&mut out, utf8(input.cast::<PyString>()?)?.as_bytes());
             out.extend_from_slice(b",[");
+            // Sorted as Python sorts the pairs: by name, then by the text of the value.
             let attrs = edge.attrs.cast::<PyDict>()?;
-            let mut pairs = Vec::with_capacity(attrs.len());
-            for (name, value) in attrs.iter() {
-                let name = name
-                    .cast_into::<PyString>()
-                    .map_err(|_| PyTypeError::new_err("an edge's attribute names are text"))?;
-                pairs.push((utf8(&name)?.to_owned(), value.str()?));
+            let pairs = PyList::empty(py);
+            if !attrs.is_empty() {
+                for (name, value) in attrs.iter() {
+                    pairs.append((name, value.str()?))?;
+                }
+                pairs.sort()?;
             }
-            pairs.sort_by(|a, b| a.0.cmp(&b.0));
-            for (at, (name, value)) in pairs.iter().enumerate() {
+            for (at, pair) in pairs.iter().enumerate() {
                 if at > 0 {
                     out.push(b',');
                 }
-                out.push(b'[');
-                json_string(&mut out, name.as_bytes());
-                out.push(b',');
-                json_string(&mut out, utf8(value)?.as_bytes());
-                out.push(b']');
+                write(&mut out, &pair, false, 2)?;
             }
             out.extend_from_slice(b"]]");
         }
         out.push(b']');
         if edges.is_empty() {
             out.push(b',');
-            let parent = graph.parent(py, &this)?;
-            let relation = match &parent {
+            let relation = match graph.parent(py, &this)? {
                 Some(parent) => {
                     let parent = parent.bind(py).borrow();
                     let relation = parent.relation.bind(py);
@@ -274,81 +262,12 @@ impl Formulas {
                 }
                 None => PyString::new(py, "").into_any(),
             };
-            let name = this.name.bind(py);
-            match (relation.cast::<PyString>(), name.cast::<PyString>()) {
-                (Ok(relation), Ok(name)) => {
-                    json_string(&mut out, utf8(relation)?.as_bytes());
-                    out.push(b',');
-                    json_string(&mut out, utf8(name)?.as_bytes());
-                }
-                _ => plain = false,
-            }
+            write(&mut out, &relation, false, 1)?;
+            out.push(b',');
+            write(&mut out, this.name.bind(py), false, 1)?;
         }
         out.push(b']');
-        if plain {
-            return Ok(sha256_hex(&out));
-        }
-        // An expression, a relation or a name that is not text is written as JSON writes it.
-        let text = self.written(node, expression, edges)?;
-        Ok(sha256_hex(text.as_bytes()))
-    }
-
-    /// The same document made as Python values and written by `konstruct.core.jsonio`, for the
-    /// values that are not text.
-    fn written(
-        &self,
-        node: &Bound<'_, Node>,
-        expression: &Bound<'_, PyAny>,
-        edges: &[Derived<'_>],
-    ) -> PyResult<String> {
-        let py = node.py();
-        let graph = self.graph.bind(py).get();
-        let digests = self.digests.bind(py);
-        let this = node.borrow();
-        let inputs = PyList::empty(py);
-        for edge in edges {
-            let input = digests
-                .get_item(&edge.target)?
-                .unwrap_or_else(|| edge.target.clone().into_any());
-            let pairs = PyList::empty(py);
-            for (name, value) in edge.attrs.cast::<PyDict>()?.iter() {
-                pairs.append((name, value.str()?))?;
-            }
-            pairs.sort()?;
-            inputs.append((input, pairs))?;
-        }
-        let parts = PyList::new(
-            py,
-            [
-                self.dialect.as_ref().map_or_else(
-                    || py.None().into_bound(py),
-                    |d| d.bind(py).clone().into_any(),
-                ),
-                expression.clone(),
-                inputs.into_any(),
-            ],
-        )?;
-        if edges.is_empty() {
-            let relation = match graph.parent(py, &this)? {
-                Some(parent) => {
-                    let parent = parent.bind(py).borrow();
-                    if parent.relation.bind(py).is_truthy()? {
-                        parent.relation.bind(py).clone()
-                    } else {
-                        parent.id.bind(py).clone()
-                    }
-                }
-                None => PyString::new(py, "").into_any(),
-            };
-            parts.append(relation)?;
-            parts.append(this.name.bind(py))?;
-        }
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("default", py.get_type::<PyString>())?;
-        py.import("konstruct.core.jsonio")?
-            .getattr("dumps")?
-            .call((parts,), Some(&kwargs))?
-            .extract()
+        Ok(sha256_hex(&out))
     }
 
     /// A column's formula composed down to source, with full relation names; for a column that
