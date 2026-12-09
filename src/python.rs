@@ -618,6 +618,10 @@ mod core_module {
     #[pymodule_export]
     use crate::jinja::python::Renderer;
     #[pymodule_export]
+    use crate::joins::python::{
+        ColumnSketch, FoundJoin, JoinStats, SketchBuilder, find_joins, sketch_csv,
+    };
+    #[pymodule_export]
     use crate::model::{
         Edge, Graph, Node, Step, column_id, file_key, key_part, reading_key, relation_key,
         split_reading,
