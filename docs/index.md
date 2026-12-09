@@ -24,6 +24,7 @@ What it provides:
 
 - [Getting Started](getting-started.md): install Konstruct and build a graph in a minute.
 - [The Ontology](guide/ontology.md): the entities, measures and relationships Konstruct derives, and the rules it holds them to.
+- [Joins Found in the Data](guide/joins.md): the joins a warehouse's values support, with containment, cardinality and confidence.
 - [The Graph Viewer](guide/viewer.md): the single-file page Konstruct writes with every build.
 - [The GitHub Action](guide/github-action.md): review pull requests column by column.
 - [Konstruct on Public dbt Projects](guide/public-projects.md): what a build, `konstruct conflicts` and `konstruct review` find in six public dbt projects, each read against the project's SQL.
@@ -56,6 +57,7 @@ guide/timeline
 guide/github-action
 guide/definitions
 guide/ontology
+guide/joins
 guide/metric-queries
 guide/ontology-packs
 guide/ossie

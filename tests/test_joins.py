@@ -117,3 +117,50 @@ def test_no_data_to_read_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(QueryError):
         Project(tmp_path).joins()
     assert main(['joins', '-C', str(tmp_path)]) == 3
+
+
+def test_a_proposal_says_how_the_graph_stands_with_it(tmp_path: Path) -> None:
+    seeds = tmp_path / 'seeds'
+    seeds.mkdir()
+    (seeds / 'raw_customers.csv').write_text('id,name\n' + ''.join(f'{i},n{i}\n' for i in range(1, 51)))
+    (seeds / 'raw_orders.csv').write_text(
+        'id,user_id\n' + ''.join(f'{i},{1 + i % 40}\n' for i in range(1, 201))
+    )
+    (seeds / 'raw_items.csv').write_text(
+        'id,order_id\n' + ''.join(f'{i},{1 + i % 200}\n' for i in range(1, 401))
+    )
+    (seeds / 'schema.yml').write_text(
+        'version: 2\n'
+        'seeds:\n'
+        '  - name: raw_customers\n'
+        '    columns:\n'
+        '      - name: id\n'
+        '        tests: [unique, not_null]\n'
+        '  - name: raw_orders\n'
+        '    columns:\n'
+        '      - name: id\n'
+        '        tests:\n'
+        '          - unique\n'
+        '          - not_null\n'
+        '          - relationships: {to: "ref(\'raw_customers\')", field: id}\n'
+        '  - name: raw_items\n'
+        '    columns:\n'
+        '      - name: id\n'
+        '        tests: [unique, not_null]\n'
+        '      - name: order_id\n'
+        '        tests:\n'
+        '          - relationships: {to: "ref(\'raw_orders\')", field: id}\n'
+    )
+    (tmp_path / 'dbt_project.yml').write_text("name: p\nversion: '1'\nprofile: p\nseed-paths: ['seeds']\n")
+    assert main(['build', str(tmp_path), '-q', '--no-warehouse', '--no-dbt']) == 0
+    result = Project(tmp_path).joins(min_confidence='low')
+    found = pairs(result)
+    assert found['raw_items.order_id', 'raw_orders.id'].status == 'known'  # type: ignore[attr-defined]
+    # Customers' ids are all order ids, and the graph declares the reverse (orders refer to customers).
+    reverse = found['raw_customers.id', 'raw_orders.id']
+    assert reverse.status == 'contradicts'  # type: ignore[attr-defined]
+    assert 'the graph declares the reverse' in ' '.join(reverse.evidence)  # type: ignore[attr-defined]
+    # The declared relationship holds 50 of the 200 order ids in customers.
+    assert [c.relationship for c in result.contradicted] == ['raw_orders.id = raw_customers.id']
+    assert result.contradicted[0].containment == pytest.approx(0.25)
+    assert result.counts()['known'] >= 1 and result.counts()['contradicts'] >= 1
