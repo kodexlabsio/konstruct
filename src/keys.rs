@@ -124,6 +124,16 @@ pub fn to_generalized_utf8(key: &str) -> Cow<'_, [u8]> {
     Cow::Owned(bytes)
 }
 
+/// The code point an escape stands for, given the character after [`ESCAPE`].
+pub fn escaped_point(after: char) -> Option<u32> {
+    let offset = u32::from(after).checked_sub(ESCAPED)?;
+    match offset {
+        0 => Some(u32::from(ESCAPE)),
+        1..=0x800 => Some(SURROGATES.start() + offset - 1),
+        _ => None,
+    }
+}
+
 /// The length of the string `key` stands for, in code points, as Python's `len` counts it.
 pub fn length(key: &str) -> usize {
     key.chars().filter(|&c| c != ESCAPE).count()
