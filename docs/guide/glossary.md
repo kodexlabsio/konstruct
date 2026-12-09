@@ -11,7 +11,7 @@ Name the files in `konstruct.toml`, or give them a conventional name and Konstru
 paths = ["glossary/terms.csv", "glossary/finance.jsonl"]   # files or directories
 ```
 
-Without `paths`, every file named `glossary.jsonl`, `glossary.yml`, `glossary.yaml` or `glossary.csv`, or ending in `.glossary.` and one of those extensions (`sales.glossary.csv`), is read. A directory in `paths` is searched for the same names. The format is the file's extension: `.jsonl` or `.ndjson`, `.yml` or `.yaml`, and `.csv` or `.tsv`. `konstruct status` lists the files found.
+Without `paths`, every file named `glossary.jsonl`, `glossary.ndjson`, `glossary.yml`, `glossary.yaml`, `glossary.csv` or `glossary.tsv`, or ending in `.glossary.` and one of those extensions (`sales.glossary.csv`), is read. A directory in `paths` is searched for the same names. The format is the file's extension: `.jsonl` or `.ndjson`, `.yml` or `.yaml`, and `.csv` or `.tsv`. `konstruct status` lists the files found.
 
 ## Entries
 
