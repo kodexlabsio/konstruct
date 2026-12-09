@@ -911,6 +911,7 @@ class Builder:
         self.load_ossie()
         self.load_semantic_layer()
         self.load_usage()
+        self.load_categories()
         # On the graph, so that what reads it later (diff, the lockfile) takes the same relations'
         # columns as guessed.
         for relation in self.guessed(self.schema_columns()):
@@ -2205,6 +2206,50 @@ class Builder:
                 found.update((s.relation, s.column) for s in sources)
             found.update(statement.references)
         return sorted(found)
+
+    def load_categories(self) -> None:
+        """The values of the low-cardinality text columns that ``[categories] columns`` lists, with
+        their counts, on the columns. Only from a trusted configuration: the values are copied into
+        the graph, and a list from a repository that is not trusted is ignored, with a warning.
+        A column that is sensitive (by a term, a tag, a masking policy or the lineage of one) is
+        not read. What could not be read is noted on ``meta.categories``, never a warning, so a
+        limit cannot fail a strict build."""
+        import time
+
+        from konstruct.analysis.sensitivity import Settings, sensitive_columns
+        from konstruct.inputs import categories
+
+        settings = self.config.categories
+        if not settings.enabled:
+            return
+        if not self.config.trusted:
+            # A cloned repository could otherwise copy any column of a warehouse the user has
+            # connected, such as the one in their own dbt profile, into the graph it shares.
+            self.untrusted.append('the values of the columns [categories] columns lists')
+            return
+        if not self.warehouse_relations:
+            return
+        deadline = time.monotonic() + settings.seconds
+        sensitive = sensitive_columns(self.graph, Settings.read(self.config.sections.get('sensitivity')))
+        notes: list[str] = []
+        unprofiled: list[str] = []
+        for connector, relations in self.warehouse_relations:
+            skip = frozenset(
+                (relation.key, column.name)
+                for relation in relations
+                for node in self.graph.nodes_for_relation(relation.key)
+                for column in self.graph.columns_of(node.id)
+                if column.id in sensitive
+            )
+            result = categories.profile(connector, relations, settings, skip, deadline)
+            notes += result.notes
+            unprofiled += result.unprofiled
+            for (relation, name), found in result.found.items():
+                for node in self.graph.nodes_for_relation(relation):
+                    column = self.graph.column(node.id, name)
+                    if column is not None:
+                        column.attrs['categories'] = found
+        self.graph.meta['categories'] = {'notes': notes, 'not_profiled': sorted(set(unprofiled))}
 
     def load_usage(self) -> None:
         """Query history from the warehouses that have it, as usage counts on columns."""

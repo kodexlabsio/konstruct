@@ -26,6 +26,25 @@
 | **Databricks** | Unity Catalog `information_schema` for each catalogue, including struct columns, through `konstruct[databricks]` | v0 |
 | **Trino** | Tables, views, columns, types (with `row` fields as `parent.child`), view definitions and column comments from each catalogue's `information_schema`, and table comments from `system.metadata.table_comments` when the user may read it, through `konstruct[trino]`; Starburst too. SQL is read in the Trino dialect | v0 |
 
+## Category Values
+
+`[categories] columns` in `konstruct.toml` lists the columns whose values a build reads from a DuckDB file or a Postgres database it already reads, so that `describe` shows an invoice's `status` as `Paid`, `Overdue` and `Disputed` with how often each occurs, spelt as the warehouse spells them:
+
+```toml
+[categories]
+columns = ["orders.status", "customers.segment", "orders.*_type"]
+```
+
+Each entry is a `relation.column` pattern in the shell's style (`*` and `?`, any case; the relation may be written with its schema, `main.orders.status`). Profiling reads only the columns listed, and nothing is read when there is no list. The list is honoured only from trusted configuration, like the settings that reach outside the project: after `konstruct trust`, or `--trust-config`. A repository's list that is not trusted is ignored, and the build says so in a warning.
+
+A listed text column of a base table is a category when it has at most 20 distinct values and each repeats at least twice on average; identifiers, names and notes are not. The values are on the column as `attrs.categories` in `graph.json`: `values` (each a `value`, cut at 80 characters, and its `count`, most frequent first), `rows` (the rows read), `nulls` when there are any, and `sampled` when a table is larger than the rows read, so the counts are those of its first rows. The values are copied into `graph.json`, `graph.html`, `describe`, `brief` and the MCP tools, which people share, so list only columns whose values you are content to share.
+
+The reads are bounded and only read. Each is one query over at most 100,000 rows of a table, and the whole build is given 30 seconds for all of them (`seconds`, at most a day), in the order of the relations' keys. They run in the sandbox of [`konstruct verify`](verify.md): a DuckDB file attached read-only, a Postgres transaction that only reads.
+
+A listed column is still not read when [`konstruct sensitivity`](sensitivity.md) marks it (a term with a `sensitivity`, a warehouse tag, a masking policy, or a column computed from one), or when its name looks like personal data, a special category of it or a secret (an email, phone, address, birth date, password, token, key, hash, a diagnosis, gender, ethnicity, religion or salary, a person's name, and the like). The name check is a heuristic safety net, not a guarantee: it matches words, misses names it does not know and flags some it should not, so the list is the control. A view, a materialised view, a Postgres foreign table (which may run a program on the server or query another server), an array and a nested field are never read either.
+
+What could not be read does not fail a build, `--strict` included. `meta.categories` in `graph.json` lists `notes` (a column that could not be read and why, a warehouse that could not be reached, the time limit) and `not_profiled` (the relations the time ran out before), so two builds of the same input give the same graph unless a limit was reached. `max_values`, `max_rows` and `seconds` set the limits ([Configuration](../reference/configuration.md)).
+
 ## Loaders
 
 Konstruct recognises a loader's tables only by the full set of marks the loader documents, so an application's own `op`, `deleted` or `received_at` column, or a `tracks` table of its own, is not taken for a loader's. A mark that several tools share names the family (`singer`, `segment_spec`); a companion table that only one of them leaves in the same schema refines it, and so does a loader the project names for the table in a dbt source's `loader:`. A dbt source whose `loader:` names a tool, with no mark in the warehouse or no warehouse at all, is that tool's landed table all the same, under the name in lower case with words joined by `_` (`Fivetran` is `fivetran`).

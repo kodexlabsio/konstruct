@@ -226,6 +226,25 @@ def test_fetching_packages_and_their_hosts_are_part_of_what_is_trusted(tmp_path:
     assert trust.check(root).state == 'trusted'
 
 
+def test_the_columns_whose_values_are_copied_are_part_of_what_is_trusted(tmp_path: Path) -> None:
+    """``[categories] columns`` chooses which values of a warehouse are copied into the graph, so
+    listing a column after `konstruct trust` withdraws it; the limits do not."""
+    root = tmp_path / 'repo'
+    root.mkdir()
+    toml = root / 'konstruct.toml'
+    toml.write_text('[categories]\nmax_rows = 10\n')
+    Project(root).trust()
+    toml.write_text('[categories]\nmax_rows = 20\n')
+    assert trust.check(root).state == 'trusted'
+    toml.write_text('[categories]\nmax_rows = 20\ncolumns = ["orders.status"]\n')
+    assert trust.check(root).state == 'changed'
+    assert not load_config(root).trusted
+    Project(root).trust()
+    assert trust.check(root).state == 'trusted' and load_config(root).trusted
+    toml.write_text('[categories]\ncolumns = ["orders.status", "orders.tier"]\n')
+    assert trust.check(root).state == 'changed'
+
+
 def test_dbt_vars_are_part_of_what_is_trusted(tmp_path: Path) -> None:
     """``[dbt] vars`` are passed to dbt, which renders profiles.yml with them, so a var can choose
     a connection's host or user: setting or changing them after `konstruct trust` withdraws it.

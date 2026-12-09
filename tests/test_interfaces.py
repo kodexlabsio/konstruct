@@ -51,6 +51,7 @@ from mcp import Client
 
 import konstruct
 from konstruct import Project, _core
+from konstruct.engine.trust import trusting
 from konstruct.interfaces import cli
 from konstruct.interfaces.cli import main, parser
 from konstruct.interfaces.mcp_server import build_server
@@ -529,7 +530,8 @@ def emptied(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope='module')
 def keyed(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A DuckDB warehouse that declares a foreign key, read into the graph."""
+    """A DuckDB warehouse that declares a foreign key and has a text column of few values (some
+    null, in more rows than are read), read into the graph with the category values profiled."""
     import duckdb
 
     root = tmp_path_factory.mktemp('interfaces') / 'keyed'
@@ -540,9 +542,16 @@ def keyed(tmp_path_factory: pytest.TempPathFactory) -> Path:
         'create table main.sites (id integer, region_id integer, '
         'foreign key (region_id) references main.regions(id))'
     )
+    con.execute('create table main.tickets (id integer, status varchar)')
+    con.execute(
+        "insert into main.tickets values (1, 'open'), (2, 'open'), (3, 'open'), (4, 'closed'), "
+        "(5, null), (6, null), (7, 'closed'), (8, 'open'), (9, 'open'), (10, 'closed')"
+    )
     con.close()
     (root / 'report.sql').write_text('create table main.report as select id from main.sites')
-    Project(root).build()
+    (root / 'konstruct.toml').write_text('[categories]\ncolumns = ["tickets.status"]\nmax_rows = 8\n')
+    with trusting(True):
+        Project(root).build()
     return root
 
 
@@ -1020,6 +1029,9 @@ EMPTY: dict[str, str] = {
     "the repository's files for one; each is an object (tests/test_dialect.py)",
     'json graph.json .meta.watched_siblings[].exclude': "the projects' konstruct.toml sets no exclude patterns; "
     'each is a string (tests/test_build.py)',
+    'json graph.json .meta.categories.notes': 'only a read that fails fills it (tests/test_categories.py)',
+    'json graph.json .meta.categories.not_profiled': 'only a build that spends its time limit fills it '
+    '(tests/test_categories.py)',
     'json build .next.subjects': 'the command to run next opens graph.html, which is no column, relation or term',
 }
 # Fields the projects only ever fill with null, each with why; every other field must show the

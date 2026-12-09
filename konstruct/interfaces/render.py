@@ -435,6 +435,9 @@ def description_lines(result: Description, style: Style) -> Lines:
         lines += [blank(), section('Columns', len(result.columns))]
         rows = [[c.name, _type(c), (' '.join((c.description or '').split()), 'dim')] for c in result.columns]
         lines += table(style, rows, flex=2)
+    if result.categories:
+        lines += [blank(), section('Values', len(result.categories['values']))]
+        lines += _values(style, result.categories)
     for key, heading in result.LISTS:
         values: list[str] = getattr(result, key)
         if not values:
@@ -449,6 +452,17 @@ def description_lines(result: Description, style: Style) -> Lines:
         else:
             lines += table(style, [[v] for v in values])
     return lines
+
+
+def _values(style: Style, categories: dict[str, Any]) -> Lines:
+    """The values of a category column and how often each occurs, with how many rows were read."""
+    rows: list[list[Cell]] = [[str(c['value']), (f'{c["count"]:,}', 'dim')] for c in categories['values']]
+    lines = table(style, rows, flex=1)
+    read = f'{categories["rows"]:,} rows read' + (
+        ', the first of the table' if categories.get('sampled') else ''
+    )
+    nulls = f', {categories["nulls"]:,} null' if categories.get('nulls') else ''
+    return [*lines, Text(('  ', ''), (read + nulls, 'dim'))]
 
 
 # Definitions

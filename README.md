@@ -310,7 +310,7 @@ The full list, with a link to the guide for each. Try the [live demo](https://ko
 - `konstruct path`: how two tables or columns are connected.
 - `konstruct explain`: a column's formula composed through every model upstream, down to source columns, with the joins and filters on the way; `--english` words it, its conditions, grain and terms in plain English by a fixed grammar, so the sentence says only what the SQL says ([in plain English](https://kodexlabsio.github.io/konstruct/guide/explain.html#in-plain-english)).
 - `konstruct build --update`: an incremental rebuild that reanalyses only what changed.
-- `konstruct search`, `konstruct describe`, `konstruct list` and `konstruct query`: find anything in the graph by name, inspect one node, list a kind, or ask in plain words.
+- `konstruct search`, `konstruct describe`, `konstruct list` and `konstruct query`: find anything in the graph by name, inspect one node (a text column that `[categories] columns` lists, with few distinct values, shows them, with their counts, from the warehouse), list a kind, or ask in plain words.
 - One graph across repositories that share a warehouse, and across warehouses.
 
 ### Where else to use it
