@@ -17,3 +17,5 @@ mod diff;
 mod formulas;
 #[cfg(feature = "python")]
 pub mod python;
+#[cfg(feature = "python")]
+mod world;

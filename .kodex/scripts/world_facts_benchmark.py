@@ -1,7 +1,7 @@
 """Times the world's facts (konstruct/semantics/world_facts.py and its Rust core, src/facts/) on a
 generated project of ``--models`` models, each with an entity and a measure (the project of
 tests/test_scale.py): the digests of every column's composed formula, the world of the graph
-(``world_of``), and the comparison of that world with one in which a tenth of the metrics changed,
+(``world_of``, with and without the texts of formulas), and the comparison of that world with one in which a tenth of the metrics changed,
 a tenth were renamed, and some were added and removed (``world_diff``). Each is the median of
 ``--repeat`` runs of CPU time, in milliseconds.
 
@@ -12,6 +12,7 @@ a tenth were renamed, and some were added and removed (``world_diff``). Each is 
 
 Usage:
     uv run .kodex/scripts/world_facts_benchmark.py                 # 20 models and 2000
+    uv run .kodex/scripts/world_facts_benchmark.py --example       # examples/jaffle_shop
     uv run .kodex/scripts/world_facts_benchmark.py --models 300 --repeat 7
 """
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import copy
 import importlib.util
+import shutil
 import statistics
 import sys
 import tempfile
@@ -77,11 +79,26 @@ def changed(world: Any) -> Any:
     return type(world).from_dict(data)
 
 
-def measure(models: int, repeat: int, old: ModuleType | None) -> list[tuple[str, float, float | None]]:
+def generated(models: int) -> tuple[Graph, Path]:
+    """The project of ``models`` models of tests/test_scale.py, built, with an entity and a measure
+    in each model."""
     root = Path(tempfile.mkdtemp()) / 'big'
     make_project(root, models=models)
     graph: Graph = Project(root).build(run_dbt=False, warehouses=False).graph
     give_entities(graph)
+    return graph, root
+
+
+def example() -> tuple[Graph, Path]:
+    """examples/jaffle_shop, built from its files."""
+    root = Path(tempfile.mkdtemp()) / 'jaffle_shop'
+    shutil.copytree(ROOT / 'examples' / 'jaffle_shop', root, ignore=shutil.ignore_patterns('target', 'logs'))
+    return Project(root).build(run_dbt=False, warehouses=False).graph, root
+
+
+def measure(
+    graph: Graph, root: Path, repeat: int, old: ModuleType | None, name: str
+) -> list[tuple[str, float, float | None]]:
     ontology = derive(graph)
     columns = [n for n in graph.nodes.values() if n.kind == 'column']
     rows: list[tuple[str, float, float | None]] = []
@@ -97,6 +114,9 @@ def measure(models: int, repeat: int, old: ModuleType | None) -> list[tuple[str,
     def world(module: ModuleType) -> Any:
         return lambda: module.world_of(graph, ontology, root)
 
+    def world_without_texts(module: ModuleType) -> Any:
+        return lambda: module.world_of(graph, ontology, root, every=False)
+
     now = world_facts.world_of(graph, ontology, root)
     other = changed(now)
     assert world_facts.world_diff(now, other), 'the changed world differs'
@@ -105,8 +125,13 @@ def measure(models: int, repeat: int, old: ModuleType | None) -> list[tuple[str,
         a, b = module.World.from_dict(now.to_dict()), module.World.from_dict(other.to_dict())
         return lambda: module.world_diff(a, b)
 
-    label = f'{models} models, {len(columns)} columns, {len(now.entities)} entities, {len(now.metrics)} metrics'
-    for what, make in (('digest of every column', digests), ('world_of', world), ('world_diff', diff)):
+    label = f'{name}: {len(columns)} columns, {len(now.entities)} entities, {len(now.metrics)} metrics'
+    for what, make in (
+        ('digest of every column', digests),
+        ('world_of', world),
+        ('world_of without formula texts (every=False)', world_without_texts),
+        ('world_diff', diff),
+    ):
         new = median_ms(make(world_facts), repeat)
         was = median_ms(make(old), repeat) if old is not None else None
         rows.append((f'{label}: {what}', new, was))
@@ -114,16 +139,22 @@ def measure(models: int, repeat: int, old: ModuleType | None) -> list[tuple[str,
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument('--models', type=int, action='append', help='models in the project (repeatable)')
+    parser.add_argument('--example', action='store_true', help='examples/jaffle_shop as well')
     parser.add_argument('--repeat', type=int, default=5)
     parser.add_argument('--old', type=Path, help="an earlier commit's world_facts.py to time as well")
     args = parser.parse_args()
     old = load(args.old) if args.old else None
     print('| Run | Now (ms) | Before (ms) |\n|---|---:|---:|')
-    for models in args.models or [20, 2000]:
-        for name, new, was in measure(models, args.repeat, old):
-            print(f'| {name} | {new:.1f} | {"" if was is None else f"{was:.1f}"} |')
+    worlds = [('examples/jaffle_shop', *example())] if args.example else []
+    for models in args.models or ([] if args.example else [20, 2000]):
+        worlds.append((f'{models} models', *generated(models)))
+    for name, graph, root in worlds:
+        for row, new, was in measure(graph, root, args.repeat, old, name):
+            print(f'| {row} | {new:.1f} | {"" if was is None else f"{was:.1f}"} |')
     return 0
 
 

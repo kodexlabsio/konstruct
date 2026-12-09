@@ -24,13 +24,13 @@ const HELD: &str = "by_column";
 
 /// A name in a world, with the key that orders it as Python orders text.
 #[derive(Clone)]
-struct Name<'py> {
-    order: String,
-    text: Bound<'py, PyString>,
+pub(super) struct Name<'py> {
+    pub(super) order: String,
+    pub(super) text: Bound<'py, PyString>,
 }
 
 impl<'py> Name<'py> {
-    fn of(text: Bound<'py, PyString>) -> PyResult<Self> {
+    pub(super) fn of(text: Bound<'py, PyString>) -> PyResult<Self> {
         Ok(Self {
             order: key(&text)?.into_owned(),
             text,
