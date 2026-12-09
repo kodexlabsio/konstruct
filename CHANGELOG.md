@@ -1,3 +1,11 @@
+## v0.13.52 (2026-12-09)
+
+### Fix
+
+- **deps**: Raise filelock to 4.4.1 and serde_json to 1.0.157 for published advisories
+- **deps**: Bump hyper from 1.12.0 to 1.13.0
+- **deps**: Bump github/codeql-action from 4.39.4 to 4.39.5
+
 ## v0.13.51 (2026-12-04)
 
 ### Feat
