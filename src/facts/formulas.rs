@@ -39,6 +39,26 @@ pub struct Formulas {
     dialect: Option<Py<PyString>>,
 }
 
+impl Formulas {
+    /// The formulas of `graph`, whose text `explainer` composes.
+    pub(super) fn made(graph: &Bound<'_, Graph>, explainer: Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = graph.py();
+        let dialect = graph
+            .getattr("meta")?
+            .cast_into::<PyDict>()?
+            .get_item("dialect")?
+            .and_then(|d| d.cast_into::<PyString>().ok())
+            .map(Bound::unbind);
+        Ok(Self {
+            graph: graph.clone().unbind(),
+            explainer: explainer.unbind(),
+            digests: PyDict::new(py).unbind(),
+            labels: PyDict::new(py).unbind(),
+            dialect,
+        })
+    }
+}
+
 #[pymethods]
 impl Formulas {
     #[new]
@@ -58,19 +78,7 @@ impl Formulas {
                     .call((graph,), Some(&kwargs))?
             }
         };
-        let dialect = graph
-            .getattr("meta")?
-            .cast_into::<PyDict>()?
-            .get_item("dialect")?
-            .and_then(|d| d.cast_into::<PyString>().ok())
-            .map(Bound::unbind);
-        Ok(Self {
-            graph: graph.clone().unbind(),
-            explainer: explainer.unbind(),
-            digests: PyDict::new(py).unbind(),
-            labels: PyDict::new(py).unbind(),
-            dialect,
-        })
+        Self::made(graph, explainer)
     }
 
     /// The graph whose columns these are.
@@ -94,18 +102,18 @@ impl Formulas {
     /// The column each property label of the world stood for: a label can name more than one
     /// column of the graph (a model and the source it reads).
     #[getter]
-    fn labels(&self, py: Python<'_>) -> Py<PyDict> {
+    pub(super) fn labels(&self, py: Python<'_>) -> Py<PyDict> {
         self.labels.clone_ref(py)
     }
 
     /// The dialect the expressions are read in, which is part of what they mean.
     #[getter]
-    fn dialect(&self, py: Python<'_>) -> Option<Py<PyString>> {
+    pub(super) fn dialect(&self, py: Python<'_>) -> Option<Py<PyString>> {
         self.dialect.as_ref().map(|d| d.clone_ref(py))
     }
 
     /// Adds `column`'s composed formula to `texts` under its digest.
-    fn word(&self, column: &Bound<'_, Node>, texts: &Bound<'_, PyDict>) -> PyResult<()> {
+    pub(super) fn word(&self, column: &Bound<'_, Node>, texts: &Bound<'_, PyDict>) -> PyResult<()> {
         let digest = self.digest(column)?;
         if texts.contains(&digest)? {
             return Ok(());
@@ -130,7 +138,7 @@ impl Formulas {
     }
 
     /// The digest of `column`'s formula, made with its inputs' where they are not yet.
-    fn digest<'py>(&self, column: &Bound<'py, Node>) -> PyResult<Bound<'py, PyAny>> {
+    pub(super) fn digest<'py>(&self, column: &Bound<'py, Node>) -> PyResult<Bound<'py, PyAny>> {
         let py = column.py();
         let graph = self.graph.bind(py).get();
         let digests = self.digests.bind(py);

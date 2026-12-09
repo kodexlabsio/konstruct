@@ -609,7 +609,7 @@ mod core_module {
     #[pymodule_export]
     use crate::facts::python::{
         Formulas, bounded_condition, condition_id, unique_keys, world_diff, world_evidence,
-        world_resolved,
+        world_of, world_resolved,
     };
     #[pymodule_export]
     use crate::identity::python::FormulaSet;
