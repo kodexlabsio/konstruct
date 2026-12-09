@@ -903,7 +903,7 @@ def _reach(graph: Graph) -> Finding | None:
     reach as much the first is named. What it reaches is counted as ``konstruct impact`` counts it,
     the command the finding names: a package's columns too, and the relations that only join or
     filter on it."""
-    from konstruct.analysis.query import _walk
+    from konstruct.analysis.query import impact
 
     own = _own(graph)
 
@@ -939,7 +939,7 @@ def _reach(graph: Graph) -> Finding | None:
     if best is None or best[1] < 2:
         return None
     _, _, column, steps = best
-    walk = _walk(graph, column, steps, 'downstream')
+    walk = impact(graph, column.id)
     label = graph.label(column)
     parts = []
     if walk.exposures:

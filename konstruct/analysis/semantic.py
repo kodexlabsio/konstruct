@@ -151,9 +151,9 @@ def search(
     ``structure``."""
     if limit <= 0:
         return SearchResult(text, [])
-    from konstruct.analysis.query import _SearchIndex
+    from konstruct import _core
 
-    words = graph.indexed('search', _SearchIndex)
+    words = graph.indexed('search', _core.NodeSearch)
     vectors = vector_index(graph, out_dir)
     found = vectors.core.hybrid(words.core, text, text.lower(), text.strip().lower(), limit, kinds or [])
     return SearchResult(

@@ -729,27 +729,6 @@ impl<'a, 'py> Ask<'a, 'py> {
         Ok(reached)
     }
 
-    /// The reaches of `steps`, the `Step`s a graph's walk or path reported.
-    fn reaches_of(&self, steps: &Bound<'py, PyAny>) -> PyResult<Vec<Reach<'py>>> {
-        let mut reached = Vec::new();
-        for step in steps.try_iter()? {
-            let step = step?;
-            let step = step.cast::<Step>()?.borrow();
-            let via = step.via.bind(self.py);
-            reached.push(Reach {
-                node: step.node.bind(self.py).clone().cast_into::<Node>()?,
-                depth: step.depth.bind(self.py).clone(),
-                via: if via.is_none() {
-                    None
-                } else {
-                    Some(via.clone().cast_into::<Edge>()?)
-                },
-                previous: step.previous.bind(self.py).clone(),
-            });
-        }
-        Ok(reached)
-    }
-
     /// The sources of the `defines` edges that arrive at each of `ids`.
     fn defining(&self, traversal: &Traversal, ids: &HashSet<String>) -> BTreeSet<String> {
         let mut sources = BTreeSet::new();
@@ -1276,19 +1255,6 @@ fn walk_node<'py>(
     let (traversal, visits) = ask.graph.walk_visits(ask.py, node, max_depth, downstream)?;
     let reached = ask.reaches(traversal.get(), visits)?;
     ask.walk(node, reached, downstream, filtered)
-}
-
-/// `query._walk`: the walk of `start` that `steps` report.
-#[pyfunction]
-pub(crate) fn walk_of<'py>(
-    graph: &Bound<'py, Graph>,
-    start: &Bound<'py, Node>,
-    steps: &Bound<'py, PyAny>,
-    downstream: bool,
-) -> PyResult<Bound<'py, PyAny>> {
-    let ask = Ask::new(graph)?;
-    let reached = ask.reaches_of(steps)?;
-    ask.walk(start, reached, downstream, false)
 }
 
 /// `query.path`.
