@@ -447,3 +447,15 @@ def test_a_list_naming_every_column_of_a_table_of_personal_data_reads_only_the_s
     assert '"open"' in text
     for value in extras.values():
         assert value not in text, value
+
+
+@pytest.mark.parametrize('pattern', ['*', '*.*', '**', '*.*.*'])
+def test_a_pattern_naming_every_column_is_warned_about(shop: Path, pattern: str) -> None:
+    project = build_with(shop, f'[categories]\ncolumns = ["{pattern}"]\n')
+    assert any('every column' in w and 'list the columns' in w for w in project.graph.warnings)
+
+
+@pytest.mark.parametrize('pattern', ['invoices.*', '*.status', 'invoices.status', 'main.*.status'])
+def test_a_pattern_naming_some_columns_is_not_warned_about(shop: Path, pattern: str) -> None:
+    project = build_with(shop, f'[categories]\ncolumns = ["{pattern}"]\n')
+    assert not any('every column' in w for w in project.graph.warnings)
