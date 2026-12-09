@@ -1313,9 +1313,6 @@ def suggest(graph: Graph, reference: str, limit: int = 3) -> list[str]:
 def walk(graph: Graph, reference: str, downstream: bool, max_depth: int | None = None) -> Walk:
     """Everything downstream (impact) or upstream (trace) of the node ``reference`` names."""
 
-def walk_of(graph: Graph, start: Node, steps: Iterable[Step], downstream: bool) -> Walk:
-    """The walk of ``start`` that ``steps`` report."""
-
 def path(graph: Graph, start: str, end: str) -> PathResult:
     """The shortest connection between the nodes two references name."""
 
