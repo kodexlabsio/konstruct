@@ -222,3 +222,24 @@ def test_describe_and_query_answer_for_each_kind_of_node() -> None:
     assert answer.impact is not None
     assert answer.matches[0].label in {'orders.amount', 'orders'}
     assert query.query(graph, 'zzzz').matches == []
+
+
+def test_describe_finds_the_tests_on_the_columns_of_a_node_of_any_kind() -> None:
+    graph = Graph()
+    exposure = graph.add_node(Node('exposure.p.e', 'exposure', 'e'))
+    graph.add_column(exposure, 'col')
+    graph.add_node(Node('test.p.t', 'test', 'tt'))
+    graph.add_edge('test.p.t', 'exposure.p.e#col', 'tests')
+    described = query.describe(graph, 'exposure.p.e')
+    assert described.tests == ['tt']
+    assert described.columns == []
+
+
+def test_an_item_has_every_field_in_its_dict_as_the_dataclass_has() -> None:
+    graph = small_graph()
+    made = query.item(graph, graph.nodes['model.shop.orders'])
+    bare = Item(id=made.id, kind=made.kind, label=made.label, name=made.name)
+    assert {k: v for k, v in vars(made).items() if k != 'path'} == {
+        k: v for k, v in vars(bare).items() if k != 'path'
+    }
+    assert list(vars(made)) == [f.name for f in dataclasses.fields(Item)]
