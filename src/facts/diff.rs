@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyMapping, PyString, PyTuple};
 
 use super::compact;
 use super::text::words;
@@ -72,12 +72,14 @@ fn fact<'py>(facts: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<'py, PyAn
 }
 
 /// A metric's `facts` with its `rows`, and each column's, as the conditions' texts, not their ids.
+/// `facts` and `conditions` are mappings, a metric's `rows` any sequence.
 pub(super) fn resolved<'py>(
-    facts: &Bound<'py, PyDict>,
-    conditions: &Bound<'py, PyDict>,
-) -> PyResult<Bound<'py, PyDict>> {
+    facts: &Bound<'py, PyAny>,
+    conditions: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     let py = facts.py();
-    let rows = fact(facts, "rows")?;
+    let get = |from: &Bound<'py, PyAny>, name: &str| from.call_method1("get", (name,));
+    let rows = get(facts, "rows")?;
     if !rows.is_truthy()? {
         return Ok(facts.clone());
     }
@@ -95,18 +97,19 @@ pub(super) fn resolved<'py>(
         let swapped = PyList::empty(py);
         for row in rows.try_iter()? {
             let row = row?;
-            swapped.append(conditions.get_item(&row)?.unwrap_or(row))?;
+            swapped.append(conditions.call_method1("get", (&row, &row))?)?;
         }
         Ok(swapped)
     };
-    let found = facts.copy()?;
+    let found = PyDict::new(py);
+    found.update(facts.cast::<PyMapping>()?)?;
     found.set_item("rows", swap(&rows)?)?;
-    if let Ok(by_column) = fact(facts, HELD)?.cast_into::<PyDict>() {
+    if let Ok(by_column) = get(facts, HELD)?.cast_into::<PyDict>() {
         let mapped = PyDict::new(py);
         for (label, each) in by_column.iter() {
-            let each = each.cast_into::<PyDict>()?;
-            let own = each.copy()?;
-            let held = fact(&each, "rows")?;
+            let own = PyDict::new(py);
+            own.update(each.cast::<PyMapping>()?)?;
+            let held = get(&each, "rows")?;
             let held = if held.is_truthy()? {
                 held
             } else {
@@ -117,7 +120,7 @@ pub(super) fn resolved<'py>(
         }
         found.set_item(HELD, mapped)?;
     }
-    Ok(found)
+    Ok(found.into_any())
 }
 
 /// What stays the same when something is renamed: an entity's keys; a metric's columns, formula
@@ -348,7 +351,7 @@ pub(super) fn world_diff<'py>(
                 let conditions = facts_of(world, "conditions")?;
                 let swapped = PyDict::new(py);
                 for (name, each) in facts.iter() {
-                    swapped.set_item(name, resolved(&each.cast_into::<PyDict>()?, &conditions)?)?;
+                    swapped.set_item(name, resolved(&each, conditions.as_any())?)?;
                 }
                 *facts = swapped;
             }

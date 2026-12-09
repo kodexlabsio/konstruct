@@ -7,6 +7,7 @@ writes, so none of them may change.
 
 from __future__ import annotations
 
+import datetime
 from typing import Any
 
 from konstruct._core import world_evidence
@@ -61,6 +62,31 @@ def test_a_column_has_the_digest_it_always_had() -> None:
     )
 
 
+def _passing(expression: Any) -> str:
+    """The digest of a column named in Devanagari, computed by `expression`, that reads one column."""
+    graph = Graph()
+    graph.meta['dialect'] = 'duckdb'
+    source = graph.add_node(Node(id='source.a', kind='source', name='a', relation='db.a'))
+    model = graph.add_node(Node(id='model.m', kind='model', name='m', relation='db.m'))
+    read = graph.add_column(source, 'कीमत', origin='sql')
+    column = graph.add_column(model, 'कीमत', origin='sql', attrs={'expression': expression})
+    graph.add_edge(column.id, read.id, 'derived_from', attrs={'w': expression})
+    return Formulas(graph).digest(column)
+
+
+def test_a_name_with_vowel_signs_is_not_a_bare_column_as_python_counted_words() -> None:
+    """Python's \\w is a letter or a number, not a mark: these digests are the ones it gave."""
+    assert _passing('"कीमत"') == '671317459d03969a1806ecfade21b7f5b8de076c97f9f841c6320fcfd52a6e1a'
+    assert _passing('कीमत') == '280cf89f20cb0a22826f078da3699990a0ee58b5be2190a0ca7685884de65b2a'
+    assert _passing('a.कि') == 'de45466b67c4a7605027d56053565ed9118a55ef144374f76df97e4892949c48'
+
+
+def test_an_expression_that_is_not_text_has_the_digest_the_json_of_it_gave() -> None:
+    assert _passing(42) == '51d689c0129417b7779e0d605152b843c2f29814907440057caeeb1e7fe8d715'
+    assert _passing(1.5) == 'fde7c3f9868f9a1668c52f180763fa25820749dac99f816258ed8ec6a9d02b2a'
+    assert _passing({'b': 1, 'a': 2}) == '366c33deaed0f2dcec9c21a43fc7c835dcb52ddee79927f83604330a98c25a1e'
+
+
 def test_an_expression_that_is_not_text_is_still_digested() -> None:
     """An expression that is not text is written as JSON writes it, as before."""
     graph, columns = _graph()
@@ -94,6 +120,25 @@ def test_evidence_keeps_its_kind_but_not_its_file_or_the_count_of_edges_verify_c
     assert found == ['term', 'key', 'plain']
 
 
+def test_a_file_is_named_by_letters_and_numbers_not_marks_or_symbols() -> None:
+    found = world_evidence(
+        [
+            'term in models/kpi\u0301.yml',
+            'x in a\u00bd.sql',
+            'x in ab.sql\u00bd',
+            'x in a\u24b6.sql',
+            'x in a\u203fb.md',
+        ]
+    )
+    assert found == [
+        'term in models/kpi\u0301.yml',
+        'x',
+        'x in ab.sql\u00bd',
+        'x in a\u24b6.sql',
+        'x in a\u203fb.md',
+    ]
+
+
 def test_metrics_that_share_a_name_and_all_their_facts_are_keyed_by_the_facts_and_a_count() -> None:
     first: dict[str, Any] = {'source': 's', 'entity': 'e', 'columns': ['a.x'], 'k': 1.5}
     second = {**first, 'k': 2}
@@ -106,6 +151,20 @@ def test_metrics_that_share_a_name_and_all_their_facts_are_keyed_by_the_facts_an
         'Rev {"columns":["a.x"],"entity":"e","source":"s"} #0',
         'Rev {"columns":["a.x"],"entity":"e","source":"s"} #1',
     ]
+
+
+def test_keys_keep_a_lone_surrogate_and_read_any_sequence_of_metrics() -> None:
+    metric = {'source': 's', 'entity': 'e', 'columns': ['a']}
+    assert unique_keys('\ud800', ({**metric}, {**metric, 'source': 'z'})) == ['\ud800 (s)', '\ud800 (z)']
+    assert unique_keys('\ud800', (metric,)) == ['\ud800']
+
+
+def test_keys_made_of_all_the_facts_write_them_as_orjson_does() -> None:
+    first = {'source': 's', 'entity': 'e', 'columns': ['a']}
+    keys = unique_keys('Rev', [{**first, 'at': datetime.datetime(2024, 1, 2, 3, 4, 5)}, {**first, 'at': 1}])
+    assert keys[0] == 'Rev {"at":"2024-01-02T03:04:05","columns":["a"],"entity":"e","source":"s"}'
+    keys = unique_keys('Rev', [{**first, 'x': {True: 1, None: 2}}, {**first, 'x': 1}])
+    assert keys[0] == 'Rev {"columns":["a"],"entity":"e","source":"s","x":{"null":2,"true":1}}'
 
 
 def _metric(name: str, formula: str, columns: list[str], **facts: Any) -> dict[str, Any]:
