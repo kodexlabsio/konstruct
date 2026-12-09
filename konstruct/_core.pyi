@@ -1027,3 +1027,73 @@ def odcs_check(facts: str, contracts: str) -> str:
     """The result, as JSON, of testing the claims of the ODCS contracts (a JSON array of the parsed
     documents) against the facts. Raises ``ValueError`` when either is not JSON (a lone surrogate
     is refused) or a document is not a data contract."""
+
+WORLD_MAX_CONDITION: int
+"""The longest condition on a metric's rows a world holds in full, in characters."""
+
+@final
+class Formulas:
+    """The composed formulas of one graph's columns, by digest.
+
+    A column's digest covers everything its composed formula depends on: the dialect, its
+    expression and each edge to the columns it is derived from, with their own digests, and for a
+    source column, its relation's full name and its name. Two graphs give a column the same digest
+    exactly when its formula's whole way to source is the same, and a column renamed, or one that
+    only passes another on, keeps its input's. The text, with full relation names, is composed only
+    when asked for (:meth:`word`)."""
+
+    def __init__(self, graph: Graph, explainer: Any = None) -> None: ...
+    @property
+    def graph(self) -> Graph: ...
+    @property
+    def explainer(self) -> Any:
+        """What composes a column's text (``konstruct.analysis.explain.Explainer``)."""
+
+    @property
+    def digests(self) -> dict[str, str]:
+        """The digest of each column made so far, by the column's id."""
+
+    @property
+    def labels(self) -> dict[str, Node]:
+        """The column each property label of the world stood for: a label can name more than one
+        column of the graph (a model and the source it reads)."""
+
+    @property
+    def dialect(self) -> str | None:
+        """The dialect the expressions are read in, which is part of what they mean."""
+
+    def digest(self, column: Node) -> str:
+        """The digest of ``column``'s formula."""
+
+    def word(self, column: Node, texts: dict[str, str]) -> None:
+        """Add ``column``'s composed formula to ``texts`` under its digest."""
+
+    def text(self, label: str, texts: dict[str, str]) -> None:
+        """:meth:`word` for the property column a world called ``label``, when it had one."""
+
+def condition_id(text: str) -> str:
+    """The id a world holds a condition under: the same text has the same id in every world."""
+
+def bounded_condition(text: str) -> str:
+    """``text`` (``WHERE: ...``), or, past ``WORLD_MAX_CONDITION`` characters, its clause and the
+    digest of what follows it."""
+
+def world_evidence(items: Iterable[str]) -> list[str]:
+    """Evidence by its kind, without the file and line it was found in, and without the count of
+    lineage edges ``konstruct verify`` confirmed, each kind once, in the order found."""
+
+def unique_keys(name: str, metrics: list[dict[str, Any]]) -> list[str]:
+    """Keys for the metrics that share ``name``, made from what each is, so the same metrics get
+    the same keys whatever order they are found in: the name alone for one, then with its source,
+    then with its entity and columns too, then with all its facts."""
+
+def world_resolved(facts: dict[str, Any], conditions: dict[str, str]) -> dict[str, Any]:
+    """A metric's ``facts`` with its ``rows``, and each column's, as the conditions' texts, not
+    their ids."""
+
+def world_diff(
+    a: Any, b: Any
+) -> list[tuple[str, str, str, Any, Any, dict[str, tuple[Any, Any]], str | None]]:
+    """What changed from world ``a`` to world ``b`` (``konstruct.semantics.world_facts.World``), by
+    kind and then by name, as rows of ``(kind, name, status, before, after, fields,
+    renamed_from)``."""

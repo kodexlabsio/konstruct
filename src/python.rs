@@ -602,6 +602,15 @@ mod core_module {
     use crate::discover::python::{
         Tree, file_digest, file_identity, files_under, folder_digest, folder_files, name_accepts,
     };
+    /// The longest condition on a metric's rows a world holds in full, in characters.
+    #[pymodule_export]
+    const WORLD_MAX_CONDITION: usize = crate::facts::text::MAX_CONDITION;
+
+    #[pymodule_export]
+    use crate::facts::python::{
+        Formulas, bounded_condition, condition_id, unique_keys, world_diff, world_evidence,
+        world_resolved,
+    };
     #[pymodule_export]
     use crate::identity::python::FormulaSet;
     #[pymodule_export]

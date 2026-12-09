@@ -360,7 +360,7 @@ impl Graph {
     }
 
     /// The edges at `node` that leave it or arrive, of kind `kind` if given.
-    fn adjacent(
+    pub(crate) fn adjacent(
         &self,
         py: Python<'_>,
         node: &Bound<'_, PyAny>,
@@ -389,7 +389,7 @@ impl Graph {
             .collect()
     }
 
-    fn node(&self, py: Python<'_>, id: &Bound<'_, PyAny>) -> PyResult<Option<Py<Node>>> {
+    pub(crate) fn node(&self, py: Python<'_>, id: &Bound<'_, PyAny>) -> PyResult<Option<Py<Node>>> {
         Ok(self
             .nodes
             .bind(py)
@@ -713,7 +713,7 @@ impl Graph {
             .map(|n| n.clone_ref(py)))
     }
 
-    fn label_of<'py>(
+    pub(crate) fn label_of<'py>(
         &self,
         py: Python<'py>,
         node: &Bound<'py, Node>,
@@ -746,7 +746,7 @@ impl Graph {
         }
     }
 
-    fn parent(&self, py: Python<'_>, node: &Node) -> PyResult<Option<Py<Node>>> {
+    pub(crate) fn parent(&self, py: Python<'_>, node: &Node) -> PyResult<Option<Py<Node>>> {
         if node.parent.bind(py).is_truthy()? {
             self.node(py, node.parent.bind(py))
         } else {
