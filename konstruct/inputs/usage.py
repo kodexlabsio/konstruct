@@ -30,12 +30,11 @@ place of a statement's text to anyone but account admins and members of the acco
 
 from __future__ import annotations
 
-import contextlib
-from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from konstruct import _core
 from konstruct.inputs.warehouse import (
     BigQueryConnector,
     DatabricksConnector,
@@ -59,7 +58,6 @@ __all__ = [
 ]
 
 SUPPORTED = ('snowflake', 'bigquery', 'databricks')
-SNOWFLAKE_DOMAINS = ('Table', 'View', 'Materialized view', 'External table', 'Dynamic table', 'Iceberg table')
 
 
 @dataclass
@@ -82,57 +80,17 @@ class ColumnUsage:
     users: int
 
 
-def _literals(values: Iterable[str]) -> str:
-    return ', '.join("'" + v.replace("'", "''") + "'" for v in values)
-
-
 def snowflake_sql(settings: UsageSettings) -> str:
-    source = 'base_objects_accessed' if settings.objects == 'base' else 'direct_objects_accessed'
-    exclude = (
-        f'\n  and upper(ah.user_name) not in ({_literals(u.upper() for u in settings.exclude_users)})'
-        if settings.exclude_users
-        else ''
-    )
-    return (
-        'select f.value:"objectName"::string as object_name, c.value:"columnName"::string as column_name, '
-        'count(distinct ah.query_id) as queries, count(distinct ah.user_name) as users\n'
-        f'from snowflake.account_usage.access_history ah,\n'
-        f'  lateral flatten(input => ah.{source}) f,\n'
-        '  lateral flatten(input => f.value:"columns") c\n'
-        f'where ah.query_start_time >= dateadd(day, -{int(settings.days)}, current_timestamp())\n'
-        f'  and f.value:"objectDomain"::string in ({_literals(SNOWFLAKE_DOMAINS)}){exclude}\n'
-        'group by 1, 2'
-    )
+    return _core.usage_snowflake_sql(int(settings.days), settings.exclude_users, settings.objects == 'base')
 
 
 def databricks_sql(settings: UsageSettings) -> str:
-    exclude = (
-        f'\n  and created_by not in ({_literals(settings.exclude_users)})' if settings.exclude_users else ''
-    )
-    return (
-        'select source_table_full_name, source_column_name, '
-        'count(distinct coalesce(statement_id, event_id)) as queries, count(distinct created_by) as users\n'
-        'from system.access.column_lineage\n'
-        f'where event_date >= date_sub(current_date(), {int(settings.days)})\n'
-        '  and source_table_full_name is not null and source_column_name is not null'
-        f'{exclude}\n'
-        'group by 1, 2'
-    )
+    return _core.usage_databricks_sql(int(settings.days), settings.exclude_users)
 
 
 def bigquery_sql(project: str, region: str, settings: UsageSettings) -> str:
-    exclude = (
-        f'\n  and user_email not in ({_literals(settings.exclude_users)})' if settings.exclude_users else ''
-    )
-    return (
-        'select query, user_email, count(*) as runs\n'
-        f'from `{project}`.`region-{region.lower()}`.INFORMATION_SCHEMA.JOBS\n'
-        f'where creation_time >= timestamp_sub(current_timestamp(), interval {int(settings.days)} day)\n'
-        "  and job_type = 'QUERY' and statement_type <> 'SCRIPT' and state = 'DONE' and error_result is null"
-        f'{exclude}\n'
-        'group by query, user_email\n'
-        'order by runs desc\n'
-        f'limit {int(settings.max_queries)}'
+    return _core.usage_bigquery_sql(
+        project, region, int(settings.days), settings.exclude_users, int(settings.max_queries)
     )
 
 
@@ -175,22 +133,7 @@ def bigquery_usage(connector: BigQueryConnector, settings: UsageSettings, parse:
 
 def aggregate_queries(rows: Iterable[tuple[str, str | None, int]], parse: Parser) -> list[ColumnUsage]:
     """Count runs and distinct users per column, parsing each distinct query text once."""
-    parsed: dict[str, list[tuple[str, str]]] = {}
-    runs: dict[tuple[str, str], int] = defaultdict(int)
-    users: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for query, user, count in rows:
-        if not query:
-            continue
-        if query not in parsed:
-            columns: list[tuple[str, str]] = []
-            with contextlib.suppress(Exception):  # unparseable text is skipped, not fatal
-                columns = parse(query)
-            parsed[query] = sorted(set(columns))
-        for key in parsed[query]:
-            runs[key] += count
-            if user:
-                users[key].add(user)
-    return [ColumnUsage(r, c, runs[(r, c)], len(users[(r, c)])) for r, c in sorted(runs)]
+    return [ColumnUsage(*found) for found in _core.usage_aggregate(rows, parse)]
 
 
 def fetch(connector: Any, settings: UsageSettings, parse: Parser) -> list[ColumnUsage]:
@@ -214,11 +157,7 @@ SOURCES = {
 # Query texts, for checking them against the project
 
 
-DATABRICKS_REDACTED = '<REDACTED>'
-DATABRICKS_TEXT_ACCESS = (
-    "Databricks shows a statement's text only to account admins and members of the account-level "
-    'databricks_pii_access group'
-)
+DATABRICKS_REDACTED = _core.USAGE_DATABRICKS_REDACTED
 
 
 @dataclass
@@ -248,52 +187,21 @@ class QueryHistory:
 
 def snowflake_history_sql(settings: UsageSettings) -> str:
     """Distinct query texts with user and runs from ``SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY``."""
-    exclude = (
-        f'\n  and upper(user_name) not in ({_literals(u.upper() for u in settings.exclude_users)})'
-        if settings.exclude_users
-        else ''
-    )
-    return (
-        'select query_text, user_name, count(*) as runs\n'
-        'from snowflake.account_usage.query_history\n'
-        f'where start_time >= dateadd(day, -{int(settings.days)}, current_timestamp())\n'
-        "  and query_type = 'SELECT' and upper(execution_status) = 'SUCCESS'"
-        f'{exclude}\n'
-        'group by query_text, user_name\n'
-        'order by runs desc\n'
-        f'limit {int(settings.max_queries)}'
+    return _core.usage_snowflake_history_sql(
+        int(settings.days), settings.exclude_users, int(settings.max_queries)
     )
 
 
 def databricks_history_sql(settings: UsageSettings) -> str:
     """Distinct statement texts with user and runs from ``system.query.history``."""
-    exclude = (
-        f'\n  and executed_by not in ({_literals(settings.exclude_users)})' if settings.exclude_users else ''
-    )
-    return (
-        'select statement_text, executed_by, count(*) as runs\n'
-        'from system.query.history\n'
-        f'where start_time >= date_sub(current_date(), {int(settings.days)})\n'
-        "  and statement_type = 'SELECT' and execution_status = 'FINISHED'"
-        f'{exclude}\n'
-        'group by statement_text, executed_by\n'
-        'order by runs desc\n'
-        f'limit {int(settings.max_queries)}'
+    return _core.usage_databricks_history_sql(
+        int(settings.days), settings.exclude_users, int(settings.max_queries)
     )
 
 
 def _history(rows: Iterable[tuple[Any, Any, Any]], redacted: str | None = None) -> QueryHistory:
-    found = QueryHistory()
-    for text, user, runs in rows:
-        if not text or not str(text).strip():
-            continue
-        if redacted is not None and str(text).strip() == redacted:
-            found.redacted += int(runs)
-            continue
-        found.queries.append(HistoryQuery(str(text), str(user) if user else None, int(runs)))
-    if found.redacted:
-        found.notes.append(f'{DATABRICKS_TEXT_ACCESS}; {found.redacted} runs were redacted and not checked.')
-    return found
+    queries, withheld, notes = _core.usage_history(rows, redacted)
+    return QueryHistory([HistoryQuery(*q) for q in queries], withheld, notes)
 
 
 class HistoryError(Exception):
