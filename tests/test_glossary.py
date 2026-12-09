@@ -228,3 +228,14 @@ def test_the_one_slug_is_the_core_s() -> None:
     samples += [a + b for a in 'aZ9_ \u0130\u212a' for b in 'b\u00c0\u0307\u212a ']
     for sample in samples:
         assert slug(sample) == old(sample.encode('utf-8', 'replace').decode('utf-8')), repr(sample)
+
+
+def test_a_space_before_a_quote_still_opens_it(tmp_path: Path) -> None:
+    (tmp_path / 'glossary.csv').write_text(
+        'name, description\nRevenue, "Money in, net"\nCost, "Money out"\nTab,\t"Tabbed, text"\n'
+    )
+    graph = build(tmp_path)
+    assert graph.nodes['term.revenue'].description == 'Money in, net'
+    assert graph.nodes['term.cost'].description == 'Money out'
+    assert graph.nodes['term.tab'].description == 'Tabbed, text'
+    assert not graph.warnings
