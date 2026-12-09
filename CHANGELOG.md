@@ -1,3 +1,28 @@
+## v0.13.53 (2026-12-09)
+
+### Feat
+
+- **query**: Add konstruct joins, the joins the data supports
+- **query**: Add the core's search for joins in the data
+
+### Fix
+
+- **viewer**: Show only its name inside an entity of the world map
+- **cli**: Match copied warehouses, bound seed and Postgres reads by time
+- **cli**: Read base tables in a sandbox and say only what the data shows
+- **graph**: Write more of a world's facts as orjson does
+- **graph**: Match Python's word characters and keys in the world facts
+- **deps**: Bump sqlglot from 30.33.0 to 30.35.0
+
+### Refactor
+
+- **graph**: Make a world's facts in the Rust core
+- **graph**: Digest formulas and compare worlds in the Rust core
+
+### Perf
+
+- **build**: Read Terraform in the Rust core
+
 ## v0.13.52 (2026-12-09)
 
 ### Fix
