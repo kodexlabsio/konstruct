@@ -1395,6 +1395,6 @@ def glossary_slug(name: str) -> str:
 
 def glossary_read(files: list[tuple[str, bytes]], existing: list[tuple[str, list[str], str]]) -> GlossaryRead:
     """Reads glossary files, given as (path, bytes), against the terms of definitions.yml, given as
-    (name, synonyms, where). The format of each is its extension: ``.jsonl``, ``.yml``, ``.yaml``,
-    ``.csv`` or ``.tsv``. A term whose name definitions.yml has is left out and reported, and a
+    (name, synonyms, where). The format of each is its extension: ``.jsonl``, ``.ndjson``, ``.yml``,
+    ``.yaml``, ``.csv`` or ``.tsv``. A term whose name definitions.yml has is left out and reported, and a
     ``uses`` that names no term, a term that uses itself and a cycle of ``uses`` are problems."""
