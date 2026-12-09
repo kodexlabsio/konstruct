@@ -612,6 +612,8 @@ mod core_module {
         world_of, world_resolved,
     };
     #[pymodule_export]
+    use crate::hcl::python::{Block, Ref, hcl_parse};
+    #[pymodule_export]
     use crate::identity::python::FormulaSet;
     #[pymodule_export]
     use crate::jinja::python::Renderer;
@@ -653,6 +655,7 @@ mod core_module {
         crate::model::install_dataclass_metadata(py, module)?;
         crate::airflow::python::add_tables(module)?;
         crate::dagster::python::add_tables(module)?;
+        crate::hcl::python::install(module)?;
         crate::yaml::python::add_exceptions(module)
     }
 }

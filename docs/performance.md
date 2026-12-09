@@ -274,6 +274,24 @@ Konstruct finds the files that declare Airflow DAGs or Dagster definitions by lo
 
 Listing the files, which takes about 0.5 s and is done once for DAG files and once for Dagster files, is the largest part of finding them. The look at a file's bytes runs at about 20 GB/s on a megabyte of source (`cargo bench --bench core scan`).
 
+## Reading Terraform
+
+The Terraform files of Airbyte and Fivetran resources are read by one reader in the Rust core, which turns blocks, arguments, strings, heredocs, lists and objects into values and keeps what Terraform would evaluate (references, calls, conditionals, `for` expressions) as text. It builds the values with the interpreter's lock released, so files can be read from several threads. `uv run .kodex/scripts/hcl_benchmark.py` generates a Terraform tree (an Airbyte source, destination and connection with six streams, and a Fivetran connector and schema configuration, per pipeline, with heredocs, interpolation and expressions among them) in files of 100 resources, and times reading every file in one thread. The table is the median CPU time of reading all the files, over five runs (three for the Python reader at 10,000 resources). `--old-hcl PATH` adds a `hcl.py` to time as well, here the Python reader on main at 6aa3f44:
+
+```
+git show 6aa3f44:konstruct/inputs/hcl.py > /tmp/old_hcl.py
+uv run .kodex/scripts/hcl_benchmark.py --old-hcl /tmp/old_hcl.py
+```
+
+| Resources | Files | Size | Reader | Time | MB/s | Time, against the core |
+|---:|---:|---:|---|---:|---:|---:|
+| 200 | 2 | 0.13 MB | the core | 2.6 ms | 51 | 1.0x |
+| 200 | 2 | 0.13 MB | Python reader | 105.6 ms | 1.3 | 40x |
+| 10,000 | 100 | 6.77 MB | the core | 171 ms | 40 | 1.0x |
+| 10,000 | 100 | 6.77 MB | Python reader | 5.15 s | 1.3 | 30x |
+
+A file is at most 2 MB in a build, so a file costs a few milliseconds. The core refuses blocks and expressions nested more than 1,000 levels deep, which a file reports as nested too deeply, and a text of more than 16 MiB.
+
 ## Reading YAML
 
 Every YAML file Konstruct reads, a dbt project's schema files first among them, goes through one reader in the Rust core. It reads YAML as PyYAML's safe loader did (YAML 1.1) and builds the Python values itself, with the interpreter's lock released while it scans, so files can be read from several threads. `uv run .kodex/scripts/benchmark.py --yaml 2000` times the readers on the schema files of 2,000 models of 20 columns each (descriptions, tests with arguments, tags, anchors and a merge key in every model: 40 files of 13.5 MB). Each reader is one thread and the time is the CPU time of reading all the files, the best of five runs (one for the readers in Python), on the bytes of the files already read. `--old-yamlio PATH` adds a `yamlio.py` to time as well, here the one on main at d08c73d, which read through PyYAML's pure Python loader:

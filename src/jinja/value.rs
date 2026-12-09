@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use super::eval::{Callable, Error};
-use super::stack::deeper;
+use crate::stack::deeper;
 
 /// A key of a dict: what Python hashes, with `True` equal to `1` and `1.0` to `1`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
