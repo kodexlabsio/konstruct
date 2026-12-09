@@ -13,6 +13,7 @@ import datetime
 import enum
 import importlib
 import json
+import re
 import subprocess
 import sys
 import textwrap
@@ -1717,6 +1718,19 @@ def test_the_attribute_scan_sees_each_way_code_reads_an_attribute() -> None:
     }
 
 
+def _rust_attribute_reads(source: str) -> set[str]:
+    """Every attribute name the Rust core reads from a node's or an edge's ``attrs``: the name
+    given to ``attr_get``, ``get_or``, ``attr`` or ``listed``, and those listed as ``attributes`` of the
+    result classes."""
+
+    names = set(re.findall(r'\b(?:attr_get|get_or)\([^,()]+,\s*"(\w+)"', source))
+    names |= set(re.findall(r'\b(?:attr|listed)\("(\w+)"\)', source))
+    listed = re.search(r'attributes:\s*\[([^\]]*)\]', source)
+    if listed is not None:
+        names |= set(re.findall(r'"(\w+)"', listed.group(1)))
+    return names
+
+
 def test_attributes_konstruct_reads_are_reserved() -> None:
     """Every attribute name Konstruct reads from a node or an edge, in the package or the viewer,
     is one a plugin may not set, bar the few a plugin sets with the meaning Konstruct gives them:
@@ -1734,6 +1748,8 @@ def test_attributes_konstruct_reads_are_reserved() -> None:
     for path in (ROOT / 'konstruct').rglob('*.py'):
         if path.parent.name != 'plugins':
             read |= _python_attribute_reads(path.read_text())
+    # The questions over a graph are answered by the core, which reads attributes in Rust.
+    read |= _rust_attribute_reads((ROOT / 'src' / 'model' / 'graph' / 'query.rs').read_text())
     viewer = {
         path: _viewer_attribute_reads(path.read_text())
         for path in [*(ROOT / 'viewer' / 'src').rglob('*.ts'), *(ROOT / 'viewer' / 'src').rglob('*.svelte')]

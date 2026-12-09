@@ -446,12 +446,18 @@ impl<'a, 'py> Ask<'a, 'py> {
                 values[LABEL] = match &parent {
                     Some(parent) => {
                         let parent = parent.bind(py);
-                        {
+                        let in_column = {
                             let held = parent.borrow();
                             values[RELATION_KIND] = held.kind.bind(py).clone();
                             values[PATH] = held.path.bind(py).clone();
+                            kind_is(py, &held, "column")
+                        };
+                        // A column in a column is labelled as `Graph.label` labels it.
+                        if in_column {
+                            self.label(node)?
+                        } else {
+                            self.column_label(parent, this.name.bind(py))?
                         }
-                        self.column_label(parent, this.name.bind(py))?
                     }
                     None => this.name.bind(py).clone(),
                 };

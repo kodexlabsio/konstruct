@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from konstruct.core.graph import RELATION_KINDS, Graph, Node, Step
+from konstruct.core.graph import RELATION_KINDS, Graph, Node
 
 if TYPE_CHECKING:
     from konstruct.analysis.conflict_data import PairOnData
@@ -926,7 +926,7 @@ def _reach(graph: Graph) -> Finding | None:
         ),
         key=lambda item: (-item[0], -item[1], item[2]),
     )
-    best: tuple[int, int, Node, list[Step]] | None = None
+    best: tuple[int, int, Node] | None = None
     for _, _, column_id in roots:
         column = graph.nodes[column_id]
         steps = graph.impact(column)
@@ -935,10 +935,10 @@ def _reach(graph: Graph) -> Finding | None:
             1 for s in steps if s.node.kind == 'column' and s.node.id != column_id and owned(s.node)
         )
         if best is None or (exposures, downstream) > best[:2]:
-            best = (exposures, downstream, column, steps)
+            best = (exposures, downstream, column)
     if best is None or best[1] < 2:
         return None
-    _, _, column, steps = best
+    column = best[2]
     walk = impact(graph, column.id)
     label = graph.label(column)
     parts = []
