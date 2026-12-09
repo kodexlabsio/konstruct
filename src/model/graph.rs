@@ -720,14 +720,49 @@ impl Graph {
         py: Python<'py>,
         node: &Bound<'py, Node>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        // A column is its parent's label and its own name. The parents are followed in a loop
+        // and a column met twice is taken to have none, so columns that name each other as
+        // parent, or a very long chain of them, are labelled instead of recursing forever.
+        let mut names = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut current = node.clone();
+        let mut base = None;
+        loop {
+            let this = current.borrow();
+            if !kind_is(py, &this, "column") {
+                drop(this);
+                base = Some(self.plain_label(py, &current)?);
+                break;
+            }
+            names.push(this.name.bind(py).clone());
+            seen.insert(current.as_ptr() as usize);
+            match self.parent(py, &this)? {
+                Some(parent) if !seen.contains(&(parent.as_ptr() as usize)) => {
+                    drop(this);
+                    current = parent.into_bound(py);
+                }
+                _ => break,
+            }
+        }
+        let mut names = names.into_iter().rev();
+        let mut label = match base {
+            Some(base) => base,
+            None => names.next().expect("a column was met"),
+        };
+        for name in names {
+            label = label.add(".")?.add(name)?;
+        }
+        Ok(label)
+    }
+
+    /// The label of a node that is not a column.
+    fn plain_label<'py>(
+        &self,
+        py: Python<'py>,
+        node: &Bound<'py, Node>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let this = node.borrow();
         let name = this.name.bind(py).clone();
-        if kind_is(py, &this, "column") {
-            return match self.parent(py, &this)? {
-                Some(parent) => self.label_of(py, parent.bind(py))?.add(".")?.add(name),
-                None => Ok(name),
-            };
-        }
         let attrs = this.attrs.bind(py);
         let attr = |key: &str| -> PyResult<Option<Bound<'py, PyAny>>> {
             match attr_get(attrs, key)? {

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import itertools
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -418,3 +420,17 @@ def test_a_finaliser_that_runs_as_the_graph_lets_go_of_a_value_may_ask_the_graph
     worker.join(timeout=30)
     assert not worker.is_alive(), 'the graph waited on its own lock'
     assert len(answers) >= 3
+
+
+def test_two_columns_that_name_each_other_as_parent_are_labelled() -> None:
+    # Run apart: a label that recursed without end would take the interpreter down with it.
+    code = (
+        'from konstruct.core.graph import Graph, Node\n'
+        'g = Graph()\n'
+        "g.add_node(Node('a#x', 'column', 'x', parent='b#y'))\n"
+        "g.add_node(Node('b#y', 'column', 'y', parent='a#x'))\n"
+        "print(g.label(g.nodes['a#x']), g.label(g.nodes['b#y']))\n"
+    )
+    done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-300:]
+    assert done.stdout.split() == ['y.x', 'x.y']
