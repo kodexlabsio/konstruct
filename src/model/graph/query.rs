@@ -407,13 +407,15 @@ impl<'a, 'py> Ask<'a, 'py> {
             if let Some(suggestions) = suggestions {
                 kwargs.set_item("suggestions", list_of(self.py, suggestions)?)?;
             }
+            // The text was made from keys, so a lone surrogate in it is escaped: it is
+            // given back as the string it was.
             if let Some(hint) = hint {
-                kwargs.set_item("hint", hint)?;
+                kwargs.set_item("hint", string(self.py, &hint)?)?;
             }
             self.classes
                 .query_error
                 .bind(self.py)
-                .call((message,), Some(&kwargs))
+                .call((string(self.py, &message)?,), Some(&kwargs))
         })();
         match made {
             Ok(error) => PyErr::from_value(error),

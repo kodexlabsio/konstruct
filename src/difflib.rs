@@ -8,32 +8,62 @@
 //! earliest in `a`, then the earliest in `b`, as difflib's do.
 
 use crate::fnv::FnvHashMap;
+use crate::keys;
+
+/// The elements of a name: its code points, as Python's `difflib` sees a string. A name is a key
+/// of the indexes ([`keys`]), in which a lone surrogate is two characters; here it is one element,
+/// the code point it stands for.
+fn symbols(text: &str) -> Vec<u32> {
+    let mut symbols = Vec::with_capacity(text.len());
+    symbols_into(text, &mut symbols);
+    symbols
+}
+
+fn symbols_into(text: &str, into: &mut Vec<u32>) {
+    if !keys::holds_escape(text) {
+        into.extend(text.chars().map(u32::from));
+        return;
+    }
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == keys::ESCAPE
+            && let Some(point) = characters
+                .peek()
+                .and_then(|&next| keys::escaped_point(next))
+        {
+            characters.next();
+            into.push(point);
+        } else {
+            into.push(u32::from(character));
+        }
+    }
+}
 
 /// The sequence `b`, indexed for matching against any number of sequences `a`.
 pub struct Matcher {
-    b: Vec<char>,
+    b: Vec<u32>,
     /// For each element still indexed, where it is in `b`, in order.
-    positions: FnvHashMap<char, Vec<usize>>,
+    positions: FnvHashMap<u32, Vec<usize>>,
     /// How many times each element is in `b`, popular ones too.
-    counts: FnvHashMap<char, usize>,
+    counts: FnvHashMap<u32, usize>,
     /// The counts of the ASCII elements, to answer for a sequence of them without a map.
     ascii: [u32; 128],
 }
 
 impl Matcher {
     pub fn new(b: &str) -> Self {
-        let b: Vec<char> = b.chars().collect();
-        let mut positions: FnvHashMap<char, Vec<usize>> = FnvHashMap::default();
+        let b = symbols(b);
+        let mut positions: FnvHashMap<u32, Vec<usize>> = FnvHashMap::default();
         for (index, &element) in b.iter().enumerate() {
             positions.entry(element).or_default().push(index);
         }
-        let counts: FnvHashMap<char, usize> = positions
+        let counts: FnvHashMap<u32, usize> = positions
             .iter()
             .map(|(&element, at)| (element, at.len()))
             .collect();
         let mut ascii = [0; 128];
         for (&element, &count) in &counts {
-            if element.is_ascii() {
+            if element < 128 {
                 ascii[element as usize] = u32::try_from(count).unwrap_or(u32::MAX);
             }
         }
@@ -53,7 +83,7 @@ impl Matcher {
     /// `(i, j, k)`.
     fn longest(
         &self,
-        a: &[char],
+        a: &[u32],
         (alo, ahi): (usize, usize),
         (blo, bhi): (usize, usize),
         scratch: &mut Scratch,
@@ -110,7 +140,7 @@ impl Matcher {
     }
 
     /// How many elements of `a` are in matching blocks with `b`.
-    fn matches(&self, a: &[char], scratch: &mut Scratch) -> usize {
+    fn matches(&self, a: &[u32], scratch: &mut Scratch) -> usize {
         let mut total = 0;
         let mut queue = vec![((0, a.len()), (0, self.b.len()))];
         while let Some(((alo, ahi), (blo, bhi))) = queue.pop() {
@@ -128,7 +158,7 @@ impl Matcher {
         total
     }
 
-    fn quotient(&self, a: &[char], matches: usize) -> f64 {
+    fn quotient(&self, a: &[u32], matches: usize) -> f64 {
         let length = a.len() + self.b.len();
         if length == 0 {
             1.0
@@ -138,14 +168,14 @@ impl Matcher {
     }
 
     /// An upper bound on the ratio of `a` from the lengths alone.
-    fn real_quick_ratio(&self, a: &[char]) -> f64 {
+    fn real_quick_ratio(&self, a: &[u32]) -> f64 {
         self.quotient(a, a.len().min(self.b.len()))
     }
 
     /// An upper bound on the ratio of `a` from the elements the two share.
-    fn quick_ratio(&self, a: &[char]) -> f64 {
+    fn quick_ratio(&self, a: &[u32]) -> f64 {
         let mut matches = 0;
-        if a.iter().all(char::is_ascii) {
+        if a.iter().all(|&element| element < 128) {
             let mut available = self.ascii;
             for &element in a {
                 let left = &mut available[element as usize];
@@ -155,7 +185,7 @@ impl Matcher {
                 }
             }
         } else {
-            let mut available: FnvHashMap<char, usize> = FnvHashMap::default();
+            let mut available: FnvHashMap<u32, usize> = FnvHashMap::default();
             for element in a {
                 let left = available
                     .entry(*element)
@@ -171,7 +201,7 @@ impl Matcher {
 
     /// `SequenceMatcher(None, a, b).ratio()`, `a` being what is asked of the matcher.
     pub fn ratio(&self, a: &str) -> f64 {
-        let a: Vec<char> = a.chars().collect();
+        let a = symbols(a);
         let mut scratch = Scratch::new(self.b.len());
         self.quotient(&a, self.matches(&a, &mut scratch))
     }
@@ -209,11 +239,11 @@ pub fn ratio(a: &str, b: &str) -> f64 {
 pub fn close_matches(word: &str, possibilities: &[&str], n: usize, cutoff: f64) -> Vec<usize> {
     let matcher = Matcher::new(word);
     let mut scratch = Scratch::new(matcher.b.len());
-    let mut a: Vec<char> = Vec::new();
+    let mut a: Vec<u32> = Vec::new();
     let mut found: Vec<(f64, usize)> = Vec::new();
     for (index, possibility) in possibilities.iter().enumerate() {
         a.clear();
-        a.extend(possibility.chars());
+        symbols_into(possibility, &mut a);
         if matcher.real_quick_ratio(&a) >= cutoff && matcher.quick_ratio(&a) >= cutoff {
             let score = matcher.quotient(&a, matcher.matches(&a, &mut scratch));
             if score >= cutoff {
@@ -243,6 +273,15 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_surrogate_is_one_element_as_python_counts_it() {
+        // U+DCFF is lone in Python; as a key it is U+D7FF then U+F0500.
+        let escaped = "ab\u{D7FF}\u{F0500}";
+        assert_eq!(symbols(escaped), [97, 98, 0xDCFF]);
+        assert_eq!(ratio(escaped, escaped), 1.0);
+        assert_eq!(ratio(escaped, "abc"), 2.0 * 2.0 / 6.0);
+    }
+
+    #[test]
     fn close_matches_are_those_difflib_finds() {
         let words = ["ape", "apple", "peach", "puppy"];
         let found: Vec<&str> = close_matches("appel", &words, 3, 0.6)
@@ -269,10 +308,7 @@ mod tests {
         let b = format!("{}abcde", "x".repeat(245));
         let a = format!("abcde{}", "x".repeat(10));
         let matcher = Matcher::new(&b);
-        let direct = matcher.matches(
-            &a.chars().collect::<Vec<_>>(),
-            &mut Scratch::new(matcher.b.len()),
-        );
+        let direct = matcher.matches(&symbols(&a), &mut Scratch::new(matcher.b.len()));
         assert_eq!(direct, 5);
     }
 }

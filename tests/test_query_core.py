@@ -243,3 +243,20 @@ def test_an_item_has_every_field_in_its_dict_as_the_dataclass_has() -> None:
         k: v for k, v in vars(bare).items() if k != 'path'
     }
     assert list(vars(made)) == [f.name for f in dataclasses.fields(Item)]
+
+
+def test_a_lone_surrogate_is_a_lone_surrogate_in_the_hint_and_in_the_ranking() -> None:
+    graph = small_graph()
+    typed = 'x\udcff'
+    with pytest.raises(QueryError) as error:
+        query.resolve_one(graph, typed)
+    assert error.value.hint == '`konstruct search x`'
+    with pytest.raises(QueryError) as error:
+        query.define(graph, typed)
+    assert error.value.hint == '`konstruct search x\udcff`'
+    assert '\ud7ff' not in str(error.value.hint)
+    graph.add_node(Node('model.shop.s\udcff', 'model', 's\udcff', relation='shop.main.s\udcff'))
+    graph.add_node(Node('model.shop.sab', 'model', 'sab', relation='shop.main.sab'))
+    found = query.suggest(graph, 's\udcfe', limit=3)
+    assert found[0] == graph.label(graph.nodes['model.shop.s\udcff'])
+    assert all('\ud7ff' not in label for label in found)
