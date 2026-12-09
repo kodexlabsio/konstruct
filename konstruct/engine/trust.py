@@ -43,10 +43,11 @@ SETTINGS = ('warehouse', 'usage')
 (:data:`konstruct.engine.config.PATH_SETTINGS`) are recorded with where each leads when that is
 outside the project."""
 
-REQUESTS = {'dbt': ('fetch_packages', 'package_hosts', 'vars')}
+REQUESTS = {'dbt': ('fetch_packages', 'package_hosts', 'vars'), 'categories': ('columns',)}
 """The keys in tables of ``konstruct.toml`` that choose what the build requests and from where
 (the dbt packages fetched and the hosts they come from) and what dbt is given (the vars, which
-dbt also renders profiles.yml with, so a var can choose a connection), recorded as written."""
+dbt also renders profiles.yml with, so a var can choose a connection) and which columns of a
+warehouse have their values copied into the graph (``[categories] columns``), recorded as written."""
 
 _UNTRUSTED = 'the project is not trusted'
 _ADVICE = 'run `konstruct trust` after reviewing it'

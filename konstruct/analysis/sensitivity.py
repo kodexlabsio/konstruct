@@ -141,6 +141,58 @@ _NOT_SENSITIVE = frozenset(
 )
 
 
+PERSONAL_WORDS = frozenset(
+    'ssn dob ip mail tel mobile pwd pin cvv otp jwt cookie zip city street hash salt iban '
+    'passport postcode'.split()
+)  # fmt: skip
+"""Whole words of a column's name that say it holds personal data or a secret."""
+
+SPECIAL_WORDS = frozenset(
+    'diagnosis diagnoses hiv gender sex ethnicity ethnic race religion religious salary income '
+    'health medical disability nationality orientation biometric genetic criminal political '
+    'union'.split()
+)  # fmt: skip
+"""Whole words that name the special categories of personal data, and pay."""
+
+PERSONAL_PARTS = (
+    'email phone address birth passw secret token apikey postal firstname lastname fullname surname '
+    'forename middlename maidenname nickname username'.split()
+)
+"""Parts of a column's name that say the same, wherever they fall in it."""
+
+CONTEXT_WORDS = frozenset('name account card key'.split())
+"""Whole words that name personal data or a secret unless the column is about something else."""
+
+BENIGN_WORDS = frozenset(
+    'type kind category class status tier level group method plan segment country product file '
+    'table column schema database brand item currency language model event campaign channel source '
+    'store department project region'.split()
+)  # fmt: skip
+"""Words that say a column holding a context word is about something else (``product_name``,
+``card_type``, ``account_status``)."""
+
+ID_WORDS = frozenset('device session national tax patient driver licence license'.split())
+"""Words that make an ``id`` personal (``device_id``, ``tax_id``)."""
+
+
+def looks_sensitive(name: str) -> bool:
+    """Whether a column's *name* says it holds personal data, a special category of it or a secret
+    (``customer_email``, ``apiKey``, ``password_hash``, ``FullName``, ``diagnosis``). A heuristic,
+    and the last net behind what marks a column sensitive: it guesses from words, so it misses
+    names it does not know and flags some it should not. It leans to flagging."""
+    spaced = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', name)
+    words = [w.removesuffix('s') if len(w) > 3 else w for w in re.split(r'[^a-z0-9]+', spaced.lower()) if w]
+    raw = [w for w in re.split(r'[^a-z0-9]+', spaced.lower()) if w]
+    every = {*words, *raw}
+    if every & (PERSONAL_WORDS | SPECIAL_WORDS):
+        return True
+    if any(part in word for word in raw for part in PERSONAL_PARTS):
+        return True
+    if 'id' in every and every & ID_WORDS:
+        return True
+    return bool(every & CONTEXT_WORDS) and not every & BENIGN_WORDS
+
+
 _CALL = re.compile(r'([A-Za-z_][A-Za-z0-9_$]*)\s*\(')
 
 

@@ -354,6 +354,11 @@ class Description:
     """For a column, its SQL over physical columns (see ``konstruct explain``)."""
     conditions: list[str] = field(default_factory=list)
     """For a relation, the joins, filters and grouping that shape its rows."""
+    categories: dict[str, Any] = field(default_factory=dict)
+    """For a text column with few distinct values, those the warehouse holds, as ``values`` (each
+    a ``value`` and its ``count``, most frequent first), the ``rows`` read and, when there are
+    any, the ``nulls`` and whether the counts are of the table's first rows only (``sampled``).
+    Profiled by the build; empty for any other node."""
 
     terms: list[str] = field(default_factory=list)
     """For a column or relation, the business terms that define it."""
@@ -386,6 +391,8 @@ class Description:
         )
         data['origins'] = self.origins
         data['attrs'] = self.attrs
+        if self.categories:
+            data['categories'] = self.categories
         if self.node.kind in RELATION_KINDS:
             data['columns'] = [c.to_dict() for c in self.columns]
         for key, _ in self.LISTS:
