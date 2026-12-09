@@ -10,7 +10,7 @@
 //! format, the first in name order is read. The file is opened, then checked to be the one that
 //! was looked at, a regular file under no link, so a link put in its place is not followed.
 
-mod csv;
+pub(crate) mod csv;
 mod parquet;
 
 #[cfg(feature = "python")]
@@ -265,6 +265,30 @@ pub fn extensions_named(format: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// The regular file at `relative` under `root`, opened, with its length. Each part of the path is
+/// a real directory and the file a regular file: a link put there since the repository was listed
+/// leads elsewhere, and the file opened is checked to be the one looked at, not a link put in its
+/// place since.
+pub fn open_regular(root: &Path, relative: &Path) -> Option<(fs::File, u64)> {
+    let mut at = root.to_path_buf();
+    let count = relative.components().count();
+    for (index, part) in relative.components().enumerate() {
+        if !matches!(part, Component::Normal(_)) {
+            return None;
+        }
+        at.push(part);
+        let kind = fs::symlink_metadata(&at).ok()?.file_type();
+        if (index + 1 == count && !kind.is_file()) || (index + 1 < count && !kind.is_dir()) {
+            return None;
+        }
+    }
+    let before = fs::symlink_metadata(&at).ok()?;
+    let file = fs::File::open(&at).ok()?;
+    let after = file.metadata().ok()?;
+    (after.is_file() && Identity::of(&after) == Identity::of(&before))
+        .then_some((file, after.len()))
+}
+
 /// The first file `pattern` matches among the `tracked` files that has an extension of `format`,
 /// as a path from `root`, and its columns; `None` when there is none, or it cannot be read as
 /// `format`. A file the repository does not hold (a secret in the workspace, a build's output) is
@@ -277,27 +301,9 @@ pub fn columns(
 ) -> Option<(PathBuf, Vec<Column>)> {
     let first = tracked.first(pattern, extensions(format))?;
     let first = PathBuf::from(first);
-    // Each part of the path is a real directory and the file a regular file: a link put there
-    // since the repository was listed leads elsewhere.
-    let mut at = root.to_path_buf();
-    let count = first.components().count();
-    for (index, part) in first.components().enumerate() {
-        at.push(part);
-        let kind = fs::symlink_metadata(&at).ok()?.file_type();
-        if (index + 1 == count && !kind.is_file()) || (index + 1 < count && !kind.is_dir()) {
-            return None;
-        }
-    }
-    let path = root.join(&first);
-    let before = fs::symlink_metadata(&path).ok()?;
-    let mut file = fs::File::open(&path).ok()?;
-    let after = file.metadata().ok()?;
-    // The file opened is the one looked at, not a link put in its place since.
-    if !after.is_file() || Identity::of(&after) != Identity::of(&before) {
-        return None;
-    }
+    let (mut file, len) = open_regular(root, &first)?;
     let found = match format {
-        Format::Parquet => parquet::columns(&mut file, after.len())?,
+        Format::Parquet => parquet::columns(&mut file, len)?,
         Format::Csv { delimiter, header } => {
             let mut head = Vec::new();
             file.seek(SeekFrom::Start(0)).ok()?;

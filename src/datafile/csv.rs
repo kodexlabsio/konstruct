@@ -71,7 +71,7 @@ fn first_record(head: &[u8]) -> Option<&[u8]> {
 }
 
 /// The candidate delimiter that occurs most often outside quotes in `line`.
-fn sniff(line: &[u8]) -> u8 {
+pub(crate) fn sniff(line: &[u8]) -> u8 {
     let mut counts = [0usize; CANDIDATES.len()];
     let mut quoted = false;
     for &byte in line {
