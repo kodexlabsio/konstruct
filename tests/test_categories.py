@@ -374,7 +374,10 @@ def test_a_postgres_foreign_table_is_never_queried() -> None:
         'user_mail', 'mail', 'tel', 'mobile', 'passport', 'passport_no', 'national_id', 'tax_id',
         'postcode', 'zip', 'city', 'street', 'device_id', 'session_id', 'cookie', 'pwd', 'pin', 'cvv',
         'otp', 'jwt', 'apikey', 'apiKey', 'FirstName', 'username', 'customer_name', 'name',
-        'account_number', 'card_number', 'api_key',
+        'account_number', 'card_number', 'api_key', 'social_security_number', 'store_manager_name',
+        'region_manager_name', 'product_owner_name', 'emergency_contact', 'next_of_kin', 'blood_type',
+        'credit_score_band', 'vat_number', 'license_plate', 'licence_plate', 'mrn', 'user_agent', 'lat',
+        'lon', 'latitude', 'longitude', 'owner', 'ip', 'city', 'zip_code', 'address',
     ],
 )  # fmt: skip
 def test_the_special_categories_and_secrets_are_named_by_whole_words(name: str) -> None:
@@ -386,7 +389,8 @@ def test_the_special_categories_and_secrets_are_named_by_whole_words(name: str) 
 @pytest.mark.parametrize(
     'name',
     ['country_name', 'product_name', 'account_type', 'card_type', 'file_name', 'trace', 'grace', 'essex_region',
-     'status', 'tier', 'segment'],
+     'status', 'tier', 'segment', 'sort_key', 'partition_key', 'idempotency_key', 'team_name',
+     'address_type', 'ip_version', 'city_tier', 'zip_type', 'store_name', 'vat_rate'],
 )  # fmt: skip
 def test_names_about_something_else_are_not_flagged(name: str) -> None:
     from konstruct.analysis.sensitivity import looks_sensitive
@@ -407,6 +411,19 @@ def test_a_list_naming_every_column_of_a_table_of_personal_data_reads_only_the_s
         "case when g % 2 = 0 then 'diabetes' else 'asthma' end, '123-45-6789', 'a@example.com', "
         "'sk_live_abcdef', '$2b$12$abcdefghijkl', 'note' from range(1, 21) t(g)"
     )
+    extras = {
+        'social_security_number': 'ssn-078-05-1120', 'store_manager_name': 'Zelda Zorn',
+        'region_manager_name': 'Rex Ruddock', 'product_owner_name': 'Olga Orsini',
+        'emergency_contact': 'Mum 0700 111', 'next_of_kin': 'Brother Bob', 'blood_type': 'AB negative',
+        'credit_score_band': 'band-742', 'vat_number': 'GB123456789', 'license_plate': 'AB12 CDE',
+        'mrn': 'mrn-5550123', 'user_agent': 'Mozilla/5.0 secret', 'lat': '51.5007', 'lon': '-0.1246',
+        'owner': 'Penelope Pitstop',
+    }  # fmt: skip
+    con.execute(f'create table extras (id int, status varchar, {", ".join(f"{c} varchar" for c in extras)})')
+    con.execute(
+        f"insert into extras select g, 'open', {', '.join(repr(v) for v in extras.values())} "
+        'from range(1, 21) t(g)'
+    )
     con.close()
     (tmp_path / 'report.sql').write_text('create table main.report as select status from main.patients')
 
@@ -425,3 +442,8 @@ def test_a_list_naming_every_column_of_a_table_of_personal_data_reads_only_the_s
         assert 'active' in text, columns
         for secret in ('diabetes', 'asthma', '123-45-6789', 'a@example.com', 'sk_live', '$2b$12$'):
             assert secret not in text, (columns, secret)
+    # Nor any of the columns that once slipped past the name check.
+    text = built('["*"]')
+    assert '"open"' in text
+    for value in extras.values():
+        assert value not in text, value
