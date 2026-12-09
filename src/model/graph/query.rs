@@ -496,12 +496,9 @@ impl<'a, 'py> Ask<'a, 'py> {
         let fields = item
             .getattr(pyo3::intern!(py, "__dict__"))?
             .cast_into::<PyDict>()?;
-        // The four fields every item has are set; a field that is None is left to the class,
-        // whose default it is, as it reads the same and costs nothing to make.
-        for (index, (name, value)) in self.classes.fields.iter().zip(values).enumerate() {
-            if index <= NAME || !value.is_none() {
-                fields.set_item(name, value)?;
-            }
+        // Every field is set, as the dataclass's own `__init__` sets them, so `vars(item)` agrees.
+        for (name, value) in self.classes.fields.iter().zip(values) {
+            fields.set_item(name, value)?;
         }
         Ok(item)
     }
@@ -1580,15 +1577,14 @@ pub(crate) fn describe<'py>(
         }
         kwargs.set_item("conditions", shortened)?;
     }
-    let columns = if RELATION_KINDS.contains(&kind.as_str()) {
+    // Tests are found on the columns of a node of any kind, as the columns are listed for a relation.
+    let columns: Vec<Bound<'py, Node>> = {
         let id_object = node.borrow().id.clone_ref(py);
         ask.graph
             .columns(py, id_object.bind(py))?
             .into_iter()
             .map(|c| c.into_bound(py))
             .collect()
-    } else {
-        Vec::new()
     };
     if RELATION_KINDS.contains(&kind.as_str()) {
         kwargs.set_item("columns", ask.items(&columns)?)?;
