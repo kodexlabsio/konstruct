@@ -92,6 +92,7 @@ PUBLIC_RESULTS = {
         'EdgeItem',
         'QueryResult',
     ],
+    'analysis/question.py': ['Brief', 'BriefTerm', 'BriefTable', 'BriefColumn', 'BriefJoin'],
     'analysis/diff.py': [
         'ColumnChange',
         'RelationChange',

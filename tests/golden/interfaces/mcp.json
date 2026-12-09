@@ -1,4 +1,7 @@
 {
+ "mcp brief": "tool",
+ "mcp brief hide": "array of string|null = None",
+ "mcp brief question": "string, required",
  "mcp check_history": "tool",
  "mcp check_history days": "integer|null = None",
  "mcp check_history limit": "integer = 5000",

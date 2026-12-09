@@ -751,6 +751,26 @@ def split_reading(name: str) -> tuple[str, str]:
     :func:`reading_key`): ``db.main.orders#2`` is reading ``2`` of ``db.main.orders``, and
     ``main.events##2`` is the relation ``main.events#2``."""
 
+def brief_plan(
+    question: str,
+    names: list[list[str]],
+    deps: list[list[int]],
+    found: list[int],
+    hidden: list[int],
+    asked: int,
+    shown: int,
+) -> tuple[list[int], list[int], list[int], list[bool]]:
+    """The terms to show for a question (in lower case), by term number: ``(asked, named, shown,
+    built_from_hidden)``. ``names`` is each term's name and synonyms, ``deps`` what each is built
+    from, ``found`` the terms search found by meaning, best first, and ``hidden`` the terms to hide;
+    at most ``asked`` terms are asked for and ``shown`` shown, and ``built_from_hidden`` says for
+    each term whether it is built from a hidden one."""
+
+def brief_find(name: str, names: list[list[str]]) -> int | None:
+    """The term ``name`` (in lower case) is the name of, by term number: its name or synonym (the
+    first of each ``names`` entry onwards), what a parenthesised group of one gives, or its
+    initials, the best match first; None when no term has that name."""
+
 def shortest_key_path(
     links: list[tuple[int, int]], starts: list[int], ends: list[int]
 ) -> list[tuple[int, bool]] | None:

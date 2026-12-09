@@ -406,6 +406,7 @@ def all_metrics(
     *,
     entity: str | None = None,
     name: str | None = None,
+    names: Sequence[str] | None = None,
     named: bool = False,
     compose: bool = True,
 ) -> list[Metric]:
@@ -415,11 +416,13 @@ def all_metrics(
     metric's formula is composed only once it is kept; ``named`` keeps every metric but composes
     none, for the names alone. With ``compose`` false, the columns that hold a proposal or that a
     semantic-layer or BI metric reads are listed by label and graph id but no formula is
-    composed, for a reader that has every column's formula already, such as graph.html."""
+    composed, for a reader that has every column's formula already, such as graph.html. With
+    ``names``, only the metrics any of them names, in one pass."""
     from konstruct.analysis.explain import Explainer
 
-    wanted = name.strip().lower() if name is not None else ''
-    named_as = matcher(wanted) if name is not None else None
+    asked = [name] if name is not None else list(names) if names is not None else None
+    wanted = [n.strip().lower() for n in asked] if asked is not None else None
+    named_as = [matcher(w) for w in wanted] if wanted is not None else None
 
     def keep(title: str | None, synonyms: list[str], columns: list[str], grain: str | None) -> bool:
         """Whether a metric is asked for; with no title, whether any metric of ``grain`` can be."""
@@ -427,7 +430,8 @@ def all_metrics(
             return False
         if named_as is None or title is None:
             return True
-        return any(named_as(n) for n in (title, *synonyms)) or wanted in (c.lower() for c in columns)
+        held = {c.lower() for c in columns}
+        return any(m(n) for m in named_as for n in (title, *synonyms)) or any(w in held for w in wanted or [])
 
     holders = entity_holders(graph, ontology)
     # The terms of dbt's semantic layer are listed as its metrics (:func:`_semantic_layer`), once.

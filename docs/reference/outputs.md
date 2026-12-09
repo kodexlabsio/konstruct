@@ -88,6 +88,7 @@ misread it; `konstruct status` reports such a graph rather than failing.
 | `path` | 1 |
 | `search` | 1 |
 | `describe` | 1 |
+| `brief` | 1 |
 | `list` | 1 |
 | `query` | 1 |
 | `define` | 1 |

@@ -76,6 +76,22 @@ The wording, names and SQL of each term are the repository's text: the brief cal
 
 On 40 business questions whose answers depend on definitions a schema does not show, two Claude models given the brief beside the schema answered all 80 conversations correctly, against 17 of 80 confidently wrong answers with the schema alone ([method](../development.md#what-the-brief-does-to-agents-answers)).
 
+## A Brief for One Question
+
+`BRIEF.md` is the whole project's terms. `konstruct brief "<question>"` is what one question needs, and the call an agent makes first: the MCP tool `brief` and `Project.brief(question)` give the same.
+
+```bash
+konstruct brief "average SNQI by channel" --hide SNQI
+```
+
+- **Terms.** The business terms the question names, by name, synonym or acronym (`SNQI` finds `Signal-to-Noise Quality Indicator (SNQI)`, and so do its initials, from three letters up), in the order it names them, then those [search by meaning](search.md) finds, then every term they are built from. A term is built from another when a column it holds or reads is computed from a column the other holds, however far upstream. Each term has its status, definition, synonyms, formula composed down to source columns, `built_from`, the columns that hold it, filters, grain and unit, and `matched` says why it is there (`named`, `meaning` or `built from`). At most 8 terms are asked for and 16 shown.
+- **Tables and columns.** The tables that hold the terms' columns, then those the question's words point at (at most 6), each with its primary key and every column with its type, what it means, the values of a [label column](inputs.md#category-values) with their counts (when the project profiles them), and the columns it refers to by a declared foreign key.
+- **Joins.** How each pair of those tables joins, as `konstruct relate` gives it, over relationships or declared foreign keys.
+
+`--hide TERM ...` (`hide` in the tool and the API) takes terms by name, synonym, acronym or initials (matched as a question names them) and leaves them out as if their definitions were unknown. A hidden term is not shown, whatever the question names, and nor is a term reached only through it. The formula of every term built from a hidden term is kept back (`formula_hidden: true`), since it would give the hidden term away, and its `built_from` leaves the hidden term out. A name that is no term is an error, with exit status 3. What a hidden term says does not come out through the tables either: a column that a hidden term holds or reads, or that a term whose formula is kept back holds or reads, shows no meaning and no values, and a table that is in the brief only for such a column is left out. The columns stay in the tables they are in. Hiding goes by the definitions Konstruct holds: a description in the warehouse or in dbt, on a column that no hidden term holds or reads, that restates a hidden definition is still shown.
+
+The names, definitions and values in the result are the repository's and the warehouse's text; the MCP tool marks them as such, as every tool does.
+
 ## The Claude Code Plugin
 
 The repository is a Claude Code plugin marketplace. In Claude Code:

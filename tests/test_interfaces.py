@@ -542,13 +542,20 @@ def keyed(tmp_path_factory: pytest.TempPathFactory) -> Path:
         'create table main.sites (id integer, region_id integer, '
         'foreign key (region_id) references main.regions(id))'
     )
-    con.execute('create table main.tickets (id integer, status varchar)')
+    con.execute('create table main.tickets (id integer primary key, status varchar)')
     con.execute(
         "insert into main.tickets values (1, 'open'), (2, 'open'), (3, 'open'), (4, 'closed'), "
         "(5, null), (6, null), (7, 'closed'), (8, 'open'), (9, 'open'), (10, 'closed')"
     )
     con.close()
-    (root / 'report.sql').write_text('create table main.report as select id from main.sites')
+    (root / 'report.sql').write_text(
+        'create table main.report as select s.id, t.status from main.sites s, main.tickets t'
+    )
+    (root / 'definitions.yml').write_text(
+        'terms:\n'
+        '  - name: Ticket status\n    definition: Where a ticket is.\n    columns: [tickets.status]\n'
+        '  - name: Reported status\n    definition: The status a report shows.\n    columns: [report.status]\n'
+    )
     (root / 'konstruct.toml').write_text('[categories]\ncolumns = ["tickets.status"]\nmax_rows = 8\n')
     with trusting(True):
         Project(root).build()
@@ -944,6 +951,10 @@ QUESTIONS: dict[str, list[list[str]]] = {
         ['query', 'what breaks if I change customer_lifetime_value'],
         ['query', 'where does customer_id come from'],
     ],
+    'brief': [
+        ['brief', 'what is customer lifetime value by customer'],
+        ['brief', 'customer lifetime value', '--hide', 'customer lifetime value'],
+    ],
     'define': [
         ['define', 'lifetime', 'value'],
         ['define', 'customers.customer_lifetime_value'],
@@ -1175,6 +1186,7 @@ def test_json_documents(
     for name, invocations in QUESTIONS.items():
         for args in invocations:
             add(name, '-C', str(jaffle_built_graph), *args, '--json')
+    add('brief', '-C', str(keyed), 'brief', 'reported status by site', '--json')
     add('conflicts', '-C', str(revenue), 'conflicts', '--no-write', '--json')
     add('ontology', '-C', str(misbound), 'ontology', '--json')
     add('sensitivity', '-C', str(sensitive), 'sensitivity', '--json')
