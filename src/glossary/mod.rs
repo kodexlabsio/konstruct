@@ -821,6 +821,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_space_before_a_quote_still_opens_it() {
+        let g = read(
+            &[file(
+                "g.csv",
+                "name, description\nRevenue, \"Money in, net\"\nCost, \"Money out\"\n",
+            )],
+            &[],
+        );
+        assert_eq!(names(&g), ["Revenue", "Cost"]);
+        assert_eq!(g.terms[0].text, "Money in, net");
+        assert_eq!(g.terms[1].text, "Money out");
+        assert!(g.problems.is_empty(), "{:?}", g.problems);
+    }
+
     proptest::proptest! {
         #[test]
         fn no_bytes_make_the_reader_panic(
