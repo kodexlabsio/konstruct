@@ -1362,6 +1362,10 @@ GLOSSARY_EXTENSIONS: list[str]
 GLOSSARY_MAX_BYTES: int
 """The largest glossary file the core reads."""
 
+def glossary_slug(name: str) -> str:
+    """The node id suffix of a term name: runs of anything but a lower-case ASCII letter or digit are one
+    ``_``, none at the ends, and ``term`` for a name with none. A name may not hold a lone surrogate."""
+
 def glossary_read(files: list[tuple[str, bytes]], existing: list[tuple[str, list[str], str]]) -> GlossaryRead:
     """Reads glossary files, given as (path, bytes), against the terms of definitions.yml, given as
     (name, synonyms, where). The format of each is its extension: ``.jsonl``, ``.yml``, ``.yaml``,

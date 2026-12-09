@@ -184,3 +184,47 @@ def test_a_field_that_ends_inside_a_character_is_a_problem_not_a_panic(tmp_path:
     assert [t.name for t in read.terms] == ['B'] and 'longer than' in read.problems[0]
     (tmp_path / 'glossary.csv').write_bytes(data)
     assert 'term.b' in build(tmp_path).nodes
+
+
+def test_a_quote_inside_a_csv_value_is_text_and_an_unclosed_one_is_a_problem(tmp_path: Path) -> None:
+    (tmp_path / 'glossary.csv').write_text(
+        'name,description\nScreen,"Size in inches (5"")"\nPanel,Size in inches (5")\n'
+        'Revenue,Money in.\nCost,The "net" amount\n'
+    )
+    graph = build(tmp_path)
+    assert graph.nodes['term.screen'].description == 'Size in inches (5")'
+    assert graph.nodes['term.panel'].description == 'Size in inches (5")'
+    assert graph.nodes['term.cost'].description == 'The "net" amount'
+    assert 'term.revenue' in graph.nodes and not graph.warnings
+    (tmp_path / 'glossary.csv').write_text('name,description\nA,fine\nB,"open\nC,lost\n')
+    graph = build(tmp_path)
+    assert set(graph.nodes) == {'term.a'}
+    assert graph.warnings == [
+        'glossary: glossary.csv:3: a quote is never closed; the rest of the file is not read'
+    ]
+
+
+def test_the_one_slug_is_the_core_s() -> None:
+    import re
+
+    from konstruct.semantics.definitions import slug
+
+    def old(name: str) -> str:
+        return re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'term'
+
+    samples = [chr(c) for c in range(0x110000) if not 0xD800 <= c < 0xE000]
+    samples += [
+        'Net revenue',
+        '  ',
+        '!!!',
+        'A-B',
+        'a\udc80b',
+        '\udcff',
+        '\u0130stanbul',
+        '\u212aELVIN',
+        '\u01c5 x',
+        '\u0391\u03a3',
+    ]
+    samples += [a + b for a in 'aZ9_ \u0130\u212a' for b in 'b\u00c0\u0307\u212a ']
+    for sample in samples:
+        assert slug(sample) == old(sample.encode('utf-8', 'replace').decode('utf-8')), repr(sample)

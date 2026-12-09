@@ -151,7 +151,11 @@ class DefinitionsFile:
 
 def slug(name: str) -> str:
     """``Customer lifetime value`` -> ``customer_lifetime_value``: the term's node id suffix."""
-    return re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'term'
+    from konstruct import _core
+
+    # A lone surrogate (a file name decoded with surrogateescape) is a separator, as is any
+    # character that is not a letter or digit, so the replacement character stands for it.
+    return _core.glossary_slug(name.encode('utf-8', 'replace').decode('utf-8'))
 
 
 def _text(value: Any) -> str | None:
