@@ -78,6 +78,13 @@ pub(crate) fn glossary_read(
     })
 }
 
+/// The node id suffix of a name (`Customer lifetime value` is `customer_lifetime_value`): the one
+/// implementation, which `konstruct.semantics.definitions.slug` calls.
+#[pyfunction]
+pub(crate) fn glossary_slug(name: &str) -> String {
+    super::slug(name)
+}
+
 /// Adds what the glossary reader knows to the module: the extensions of its files and the
 /// largest file it reads.
 pub(crate) fn add_constants(module: &Bound<'_, pyo3::types::PyModule>) -> PyResult<()> {

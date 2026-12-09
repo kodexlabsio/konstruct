@@ -794,6 +794,33 @@ mod tests {
         assert!(stored < 4000 * 100);
     }
 
+    #[test]
+    fn a_quote_inside_a_csv_field_is_text_and_a_quote_never_closed_is_reported() {
+        let g = read(
+            &[file(
+                "g.csv",
+                "name,description\nScreen,Size in inches (5\")\nRevenue,Money in.\nCost,The \"net\" amount\n",
+            )],
+            &[],
+        );
+        assert_eq!(names(&g), ["Screen", "Revenue", "Cost"]);
+        assert_eq!(g.terms[0].text, "Size in inches (5\")");
+        assert_eq!(g.terms[2].text, "The \"net\" amount");
+        assert!(g.problems.is_empty(), "{:?}", g.problems);
+        let g = read(
+            &[file(
+                "g.csv",
+                "name,description\nA,fine\nB,\"open\nC,lost\n",
+            )],
+            &[],
+        );
+        assert_eq!(names(&g), ["A"]);
+        assert_eq!(
+            g.problems,
+            ["g.csv:3: a quote is never closed; the rest of the file is not read"]
+        );
+    }
+
     proptest::proptest! {
         #[test]
         fn no_bytes_make_the_reader_panic(

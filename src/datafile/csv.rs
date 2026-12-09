@@ -19,7 +19,7 @@ const CANDIDATES: [u8; 4] = *b",\t;|";
 /// record, or that record is not text.
 pub fn columns(head: &[u8], delimiter: Option<u8>, header: bool) -> Option<Vec<Column>> {
     let head = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
-    let line = first_record(head)?;
+    let line = first_record(head, delimiter)?;
     if line.len() > MAX_RECORD {
         return None;
     }
@@ -56,24 +56,54 @@ pub fn columns(head: &[u8], delimiter: Option<u8>, header: bool) -> Option<Vec<C
     Some(found)
 }
 
+/// Whether `byte` ends a field: the `delimiter`, or any candidate when none is known.
+fn ends_field(byte: u8, delimiter: Option<u8>) -> bool {
+    match delimiter {
+        Some(delimiter) => byte == delimiter,
+        None => CANDIDATES.contains(&byte),
+    }
+}
+
 /// The bytes of the first record, without its line end: a line end inside quotes belongs to the
-/// record. `None` when the record does not end within `head` and `head` is a cut-off prefix.
-fn first_record(head: &[u8]) -> Option<&[u8]> {
+/// record. As RFC 4180 has it, a quote opens quoting only at the start of a field; inside an
+/// unquoted field it is an ordinary character. `None` when the record does not end within `head`
+/// and `head` is a cut-off prefix.
+pub(crate) fn first_record(head: &[u8], delimiter: Option<u8>) -> Option<&[u8]> {
     let mut quoted = false;
-    for (at, &byte) in head.iter().enumerate() {
-        match byte {
-            b'"' => quoted = !quoted,
-            b'\n' | b'\r' if !quoted => return Some(&head[..at]),
-            _ => {}
+    let mut start = true;
+    let mut at = 0;
+    while at < head.len() {
+        let byte = head[at];
+        if quoted {
+            if byte == b'"' {
+                if head.get(at + 1) == Some(&b'"') {
+                    at += 1;
+                } else {
+                    quoted = false;
+                }
+            }
+        } else if byte == b'"' && start {
+            quoted = true;
+            start = false;
+        } else if byte == b'\n' || byte == b'\r' {
+            return Some(&head[..at]);
+        } else {
+            start = ends_field(byte, delimiter);
         }
+        at += 1;
     }
     (head.len() < MAX_HEAD && !quoted).then_some(head)
 }
 
-/// The records of `data`, each with the line it starts on (from 1): a line end inside quotes
-/// belongs to the record, `\r\n` is one line end, and a blank line is no record. A quote that is
-/// never closed leaves the rest of `data` as one record.
-pub(crate) fn records(data: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+/// The records of `data` read with `delimiter`, each with the line it starts on (from 1) and,
+/// when its last quote is never closed, the line that quote opened on. A line end inside quotes
+/// belongs to the record, `\r\n` is one line end, and a blank line is no record. A quote is
+/// special only at the start of a field (RFC 4180); an unclosed one leaves the rest of `data` as
+/// the record.
+pub(crate) fn records(
+    data: &[u8],
+    delimiter: u8,
+) -> impl Iterator<Item = (usize, &[u8], Option<usize>)> {
     let mut at = 0;
     let mut line = 1;
     std::iter::from_fn(move || {
@@ -81,39 +111,40 @@ pub(crate) fn records(data: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
             let start = at;
             let first = line;
             let mut quoted = false;
+            let mut opened = 0;
+            let mut field_start = true;
             let mut end = data.len();
-            let mut next = data.len();
             while at < data.len() {
                 let byte = data[at];
                 at += 1;
-                match byte {
-                    b'"' => quoted = !quoted,
-                    b'\n' => {
+                if quoted {
+                    if byte == b'\n' {
                         line += 1;
-                        if !quoted {
-                            end = at - 1;
-                            next = at;
-                            break;
-                        }
-                    }
-                    b'\r' if !quoted => {
-                        end = at - 1;
-                        next = at;
-                        if data.get(at) == Some(&b'\n') {
-                            next += 1;
-                            line += 1;
+                    } else if byte == b'"' {
+                        if data.get(at) == Some(&b'"') {
+                            at += 1;
                         } else {
-                            line += 1;
+                            quoted = false;
                         }
-                        break;
                     }
-                    _ => {}
+                } else if byte == b'"' && field_start {
+                    quoted = true;
+                    opened = line;
+                    field_start = false;
+                } else if byte == b'\n' || byte == b'\r' {
+                    end = at - 1;
+                    if byte == b'\r' && data.get(at) == Some(&b'\n') {
+                        at += 1;
+                    }
+                    line += 1;
+                    break;
+                } else {
+                    field_start = byte == delimiter;
                 }
             }
-            at = next;
             let record = &data[start..end];
             if !record.iter().all(u8::is_ascii_whitespace) {
-                return Some((first, record));
+                return Some((first, record, quoted.then_some(opened)));
             }
         }
         None
@@ -122,15 +153,32 @@ pub(crate) fn records(data: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
 
 /// The candidate delimiter that occurs most often outside quotes in `line`.
 pub(crate) fn sniff(line: &[u8]) -> u8 {
-    let mut counts = [0usize; CANDIDATES.len()];
-    let mut quoted = false;
-    for &byte in line {
-        if byte == b'"' {
-            quoted = !quoted;
-        } else if !quoted && let Some(i) = CANDIDATES.iter().position(|&c| c == byte) {
-            counts[i] += 1;
+    let counts = CANDIDATES.map(|candidate| {
+        let mut count = 0usize;
+        let mut quoted = false;
+        let mut start = true;
+        let mut at = 0;
+        while at < line.len() {
+            let byte = line[at];
+            if quoted {
+                if byte == b'"' {
+                    if line.get(at + 1) == Some(&b'"') {
+                        at += 1;
+                    } else {
+                        quoted = false;
+                    }
+                }
+            } else if byte == b'"' && start {
+                quoted = true;
+                start = false;
+            } else {
+                start = byte == candidate;
+                count += usize::from(start);
+            }
+            at += 1;
         }
-    }
+        count
+    });
     let mut best = 0;
     for i in 1..CANDIDATES.len() {
         if counts[i] > counts[best] {
@@ -145,6 +193,7 @@ pub(crate) fn fields(line: &[u8], delimiter: u8) -> Option<Vec<String>> {
     let mut found = Vec::new();
     let mut field = Vec::new();
     let mut quoted = false;
+    let mut start = true;
     let mut at = 0;
     while at < line.len() {
         let byte = line[at];
@@ -159,12 +208,15 @@ pub(crate) fn fields(line: &[u8], delimiter: u8) -> Option<Vec<String>> {
             } else {
                 field.push(byte);
             }
-        } else if byte == b'"' {
+        } else if byte == b'"' && start {
             quoted = true;
+            start = false;
         } else if byte == delimiter {
             found.push(String::from_utf8(std::mem::take(&mut field)).ok()?);
+            start = true;
         } else {
             field.push(byte);
+            start = false;
         }
         at += 1;
     }
@@ -282,12 +334,51 @@ mod tests {
     #[test]
     fn records_keep_quoted_line_ends_and_count_lines() {
         let data = b"a,b\r\n\"x\ny\",z\n\n  \nlast";
-        let found: Vec<(usize, &[u8])> = records(data).collect();
+        let found: Vec<(usize, &[u8], Option<usize>)> = records(data, b',').collect();
         assert_eq!(
             found,
-            vec![(1, &b"a,b"[..]), (2, &b"\"x\ny\",z"[..]), (6, &b"last"[..]),]
+            vec![
+                (1, &b"a,b"[..], None),
+                (2, &b"\"x\ny\",z"[..], None),
+                (6, &b"last"[..], None),
+            ]
         );
-        assert_eq!(records(b"a,\"never closed\nb").count(), 1);
+    }
+
+    #[test]
+    fn a_quote_is_special_only_at_the_start_of_a_field() {
+        // An inch mark and a quoted word inside unquoted fields are text.
+        let data = b"name,description\nScreen,Size in inches (5\")\nRevenue,The \"net\" amount\n";
+        let found: Vec<_> = records(data, b',').collect();
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|(_, _, open)| open.is_none()));
+        assert_eq!(
+            fields(found[1].1, b',').unwrap(),
+            ["Screen", "Size in inches (5\")"]
+        );
+        assert_eq!(
+            fields(found[2].1, b',').unwrap(),
+            ["Revenue", "The \"net\" amount"]
+        );
+        // A quote at the start of a field still quotes, and a doubled one inside is a quote.
+        assert_eq!(
+            fields(b"\"a,b\",\"say \"\"hi\"\"\",c", b',').unwrap(),
+            ["a,b", "say \"hi\"", "c"]
+        );
+        assert_eq!(sniff(b"a;b;c;\"d,e,f\""), b';');
+        assert_eq!(first_record(b"x,5\"\ny", None), Some(&b"x,5\""[..]));
+        assert_eq!(
+            first_record(b"x,\"a\nb\"\ny", None),
+            Some(&b"x,\"a\nb\""[..])
+        );
+    }
+
+    #[test]
+    fn a_quote_never_closed_is_reported_with_the_line_it_opened_on() {
+        let found: Vec<_> = records(b"a,b\nc,\"open\nmore\nstill", b',').collect();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1].0, 2);
+        assert_eq!(found[1].2, Some(2));
     }
 
     proptest::proptest! {

@@ -247,14 +247,19 @@ fn is_list(name: &str) -> bool {
 
 fn csv_file(path: &str, bytes: &[u8], problems: &mut Problems) -> Vec<Raw> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let mut records = csv::records(bytes);
-    let Some((line, header)) = records.next() else {
+    let bytes = bytes.trim_ascii_start();
+    let Some(head) = csv::first_record(bytes, None) else {
+        problems.add(format!("{path}:1: a quote in the header is never closed"));
         return Vec::new();
     };
     let delimiter = if path.to_ascii_lowercase().ends_with(".tsv") {
         b'\t'
     } else {
-        csv::sniff(header)
+        csv::sniff(head)
+    };
+    let mut records = csv::records(bytes, delimiter);
+    let Some((line, header, _)) = records.next() else {
+        return Vec::new();
     };
     let Some(names) = header
         .len()
@@ -269,7 +274,7 @@ fn csv_file(path: &str, bytes: &[u8], problems: &mut Problems) -> Vec<Raw> {
     };
     let names: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
     let mut out = Vec::new();
-    for (line, record) in records {
+    for (line, record, open) in records {
         if out.len() >= MAX_ENTRIES {
             problems.add(format!(
                 "{path}:{line}: more than {MAX_ENTRIES} entries; the rest are not read"
@@ -278,6 +283,12 @@ fn csv_file(path: &str, bytes: &[u8], problems: &mut Problems) -> Vec<Raw> {
         }
         if problems.spent() {
             exhausted(path, line, problems);
+            break;
+        }
+        if let Some(opened) = open {
+            problems.add(format!(
+                "{path}:{opened}: a quote is never closed; the rest of the file is not read"
+            ));
             break;
         }
         if record.len() > MAX_LINE {

@@ -197,4 +197,16 @@ mod tests {
         assert_eq!(reach(&edges, 0), None);
         assert_eq!(reach(&edges, 1), Some(vec![]));
     }
+
+    #[test]
+    fn nodes_named_by_far_apart_keys_cost_only_what_is_reached() {
+        let found: Result<_, std::convert::Infallible> = reach_by(&0u32, |&v| {
+            Ok(match v {
+                0 => vec![u32::MAX],
+                u32::MAX => vec![7, 0],
+                _ => vec![],
+            })
+        });
+        assert_eq!(found.unwrap(), Some(vec![u32::MAX, 7]));
+    }
 }

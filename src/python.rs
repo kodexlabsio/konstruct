@@ -612,7 +612,7 @@ mod core_module {
         world_of, world_resolved,
     };
     #[pymodule_export]
-    use crate::glossary::python::{GlossaryRead, GlossaryTerm, glossary_read};
+    use crate::glossary::python::{GlossaryRead, GlossaryTerm, glossary_read, glossary_slug};
     #[pymodule_export]
     use crate::hcl::python::{Block, Ref, hcl_parse};
     #[pymodule_export]
