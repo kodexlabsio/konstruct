@@ -30,6 +30,7 @@ pub mod dagster;
 pub mod datafile;
 pub mod dbt;
 pub mod discover;
+pub mod facts;
 pub mod fnv;
 pub mod graph;
 pub mod identity;
