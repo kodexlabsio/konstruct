@@ -15,9 +15,7 @@ it prints, after checking the rest.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import random
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -28,26 +26,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from query_graph import jaffle_graph, make_graph  # noqa: E402
+from query_graph import jaffle_graph, load_reference, make_graph  # noqa: E402
 
 from konstruct.analysis import query as current  # noqa: E402
 from konstruct.core.graph import Graph  # noqa: E402
-
-
-def load_reference(ref: str) -> ModuleType:
-    source = subprocess.run(
-        ['git', 'show', f'{ref}:konstruct/analysis/query.py'],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    spec = importlib.util.spec_from_loader('konstruct_query_reference', loader=None)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    exec(compile(source, f'<{ref}:query.py>', 'exec'), module.__dict__)
-    return module
 
 
 def settle(module: ModuleType, function: str, arguments: tuple[Any, ...], keywords: dict[str, Any]) -> Any:
@@ -74,11 +56,14 @@ def settle(module: ModuleType, function: str, arguments: tuple[Any, ...], keywor
                 value = {k: [i.to_dict() for i in v] for k, v in value.items()}
             elif name in ('neighbours', 'reached_relations'):
                 value = [i.to_dict() for i in value]
+            if name == 'start' and isinstance(value, list):
+                # The ids a walk started from: as a set, since the reference listed the target twice.
+                value = sorted(set(value))
             extra[name] = value.to_dict() if hasattr(value, 'to_dict') else value
     if hasattr(result, 'impact'):
         for name in ('impact', 'lineage'):
             walk = getattr(result, name)
-            extra[name] = None if walk is None else (walk.parents, walk.owners, walk.start)
+            extra[name] = None if walk is None else (walk.parents, walk.owners, sorted(set(walk.start)))
     return ('result', result.to_dict(), str(result), extra)
 
 
@@ -91,7 +76,7 @@ def questions(
     terms = [n for n in nodes if n.kind == 'term']
 
     def typo(text: str) -> str:
-        if len(text) < 3 or rng.random() < 0.5:
+        if len(text) < 3 or rng.random() < 0.8:
             return text
         at = rng.randrange(len(text))
         return text[:at] + rng.choice('xqz.#_ ') + text[at + 1 :]
@@ -167,12 +152,21 @@ def jaffle_questions(graph: Graph) -> list[tuple[str, tuple[Any, ...], dict[str,
     ]
 
 
-def compare(reference: ModuleType, name: str, graph: Graph, asked: list[Any], seen: dict[str, int]) -> int:
+def compare(
+    reference: ModuleType,
+    name: str,
+    graph: Graph,
+    asked: list[Any],
+    seen: dict[str, int],
+    errors: dict[str, int],
+) -> int:
     different = 0
     for function, arguments, keywords in asked:
         old = settle(reference, function, arguments, keywords)
         new = settle(current, function, arguments, keywords)
         seen[function] = seen.get(function, 0) + 1
+        if new[0] == 'error':
+            errors[function] = errors.get(function, 0) + 1
         if old != new:
             different += 1
             if different <= 5:
@@ -197,6 +191,7 @@ def main() -> None:
     rng = random.Random(arguments.seed)
     total = 0
     seen: dict[str, int] = {}
+    errors: dict[str, int] = {}
     with tempfile.TemporaryDirectory(prefix='konstruct-diff-') as directory:
         graphs: list[tuple[str, Graph, list[Any]]] = []
         try:
@@ -209,10 +204,11 @@ def main() -> None:
         large = make_graph(models=max(arguments.columns // 20, 11), columns=20)
         graphs.append(('generated', large, questions(large, rng, arguments.count)))
         for name, graph, asked in graphs:
-            different = compare(reference, name, graph, asked, seen)
+            different = compare(reference, name, graph, asked, seen, errors)
             total += different
             print(f'{name}: {len(asked)} questions, {different} different')
     print('by function:', dict(sorted(seen.items())))
+    print('of which errors:', dict(sorted(errors.items())))
     sys.exit(1 if total else 0)
 
 

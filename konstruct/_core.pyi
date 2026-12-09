@@ -16,6 +16,17 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Self, TypeVar, final
 
+from konstruct.analysis.query import (
+    Definitions,
+    Description,
+    Item,
+    Listing,
+    PathResult,
+    QueryResult,
+    SearchResult,
+    TermDefinition,
+    Walk,
+)
 from konstruct.core.graph import EdgeKind, IndexBasis, NodeKind
 
 _Index = TypeVar('_Index')
@@ -1275,3 +1286,56 @@ def sketch_containment(
     """The share of ``inner``'s distinct values found in ``outer``: the estimate, the ends of its
     95% interval, the distinct values it rests on and whether it is exact; None when none can be
     judged."""
+
+@final
+class NodeSearch:
+    """Every node of a graph, indexed for ranked word search: what ``Graph.indexed`` keeps for the
+    questions of :mod:`konstruct.analysis.query`."""
+
+    def __init__(self, graph: Graph) -> None: ...
+    @property
+    def nodes(self) -> list[Node]:
+        """The graph's nodes, in the order of the index's ordinals."""
+
+    @property
+    def core(self) -> SearchIndex:
+        """The native index."""
+
+def item(graph: Graph, node: Node, step: Step | None = None, **extra: Any) -> Item:
+    """``node`` as a result of a question, with how a walk reached it and the fields in ``extra``."""
+
+def resolve_one(graph: Graph, reference: str) -> Node:
+    """The one node ``reference`` names; raises ``QueryError`` when it names none or several."""
+
+def suggest(graph: Graph, reference: str, limit: int = 3) -> list[str]:
+    """Names ``reference`` may have meant, closest first."""
+
+def walk(graph: Graph, reference: str, downstream: bool, max_depth: int | None = None) -> Walk:
+    """Everything downstream (impact) or upstream (trace) of the node ``reference`` names."""
+
+def walk_of(graph: Graph, start: Node, steps: Iterable[Step], downstream: bool) -> Walk:
+    """The walk of ``start`` that ``steps`` report."""
+
+def path(graph: Graph, start: str, end: str) -> PathResult:
+    """The shortest connection between the nodes two references name."""
+
+def search_nodes(graph: Graph, text: str, limit: int = 20, kinds: list[str] | None = None) -> list[Node]:
+    """The nodes that match the words of ``text``, best first."""
+
+def search(graph: Graph, text: str, limit: int = 20, kinds: list[str] | None = None) -> SearchResult:
+    """The nodes that match the words of ``text``, best first, each with its score."""
+
+def list_nodes(graph: Graph, kinds: list[str] | None = None) -> Listing:
+    """Every node of the given kinds (relations by default), sorted by kind then label."""
+
+def define(graph: Graph, reference: str) -> Definitions:
+    """The business terms ``reference`` names, or the terms that define the node it names."""
+
+def term_definition(graph: Graph, node: Node) -> TermDefinition:
+    """One business term: what it means, who owns it and the columns that hold it."""
+
+def describe(graph: Graph, reference: str) -> Description:
+    """One node in detail: columns, tests, neighbours and, for tasks, what they run."""
+
+def query(graph: Graph, question: str, limit: int = 8, depth: int = 1) -> QueryResult:
+    """The most relevant nodes for a free-text question and their neighbourhood."""

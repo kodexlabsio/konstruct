@@ -6,7 +6,6 @@ and people; ``result.to_dict()`` is the same content as plain data, for JSON and
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -40,41 +39,15 @@ def load_graph(out_dir: Path) -> Graph:
 
 
 def resolve_one(graph: Graph, ref: str) -> Node:
-    found = graph.resolve(ref)
-    if not found:
-        hints = suggest(graph, ref)
-        suffix = f'; did you mean {", ".join(hints)}?' if hints else ''
-        words = ' '.join(_TOKEN.findall(ref.lower())) or ref
-        raise QueryError(
-            f'nothing in the graph matches {ref!r}{suffix}',
-            suggestions=hints,
-            hint=f'`konstruct search {words}`',
-        )
-    if len(found) > 1:
-        options = ', '.join(f'{n.id}' for n in found[:10])
-        raise QueryError(f'{ref!r} is ambiguous; use one of: {options}')
-    return found[0]
+    """The one node ``ref`` names, or a :class:`QueryError` that says what it may have meant."""
+    return _core.resolve_one(graph, ref)
 
 
 def suggest(graph: Graph, ref: str, limit: int = 3) -> list[str]:
     """Names ``ref`` may have meant, closest first: what a search on its words finds, and, for a
     typo the words do not match (``custmers``, ``custmers.amout``), the relations whose names are
     close and the closest columns of those relations."""
-    import difflib
-
-    needle = ref.strip().lower()
-    found = [graph.label(n) for n in search_nodes(graph, ref, limit=10)]
-    relations = {graph.label(n).lower(): n for n in graph.nodes.values() if n.kind in RELATION_KINDS}
-    head, dot, tail = needle.rpartition('.')
-    for match in difflib.get_close_matches(head if dot else needle, list(relations), n=limit, cutoff=0.6):
-        relation = relations[match]
-        if dot:
-            columns = {c.name.lower(): graph.label(c) for c in graph.columns_of(relation.id)}
-            found += [columns[c] for c in difflib.get_close_matches(tail, list(columns), n=limit, cutoff=0.6)]
-        found.append(graph.label(relation))
-    unique = list(dict.fromkeys(found))
-    unique.sort(key=lambda label: -difflib.SequenceMatcher(None, needle, label.lower()).ratio())
-    return unique[:limit]
+    return _core.suggest(graph, ref, limit)
 
 
 def _drop_empty(data: dict[str, Any]) -> dict[str, Any]:
@@ -135,29 +108,8 @@ class Item:
 
 
 def item(graph: Graph, node: Node, step: Step | None = None, **extra: Any) -> Item:
-    data: dict[str, Any] = {'id': node.id, 'kind': node.kind, 'label': graph.label(node), 'name': node.name}
-    if node.kind == 'column':
-        parent = graph.parent_of(node)
-        if parent is not None:
-            data['relation_kind'] = parent.kind
-            data['path'] = parent.path
-    else:
-        data['path'] = node.path
-    data['data_type'] = node.data_type
-    data['description'] = node.description
-    if node.kind == 'term':
-        data['status'] = node.attrs.get('status')
-    if step is not None:
-        data['depth'] = step.depth
-        if step.via is not None:
-            data['via'] = step.via.kind
-            for key in ('transform', 'verified', 'role', 'command'):
-                data[key] = step.via.attrs.get(key)
-            through = step.via.attrs.get('via')
-            if through:
-                data['through'] = graph.label(graph.nodes[through]) if through in graph.nodes else through
-    data.update(extra)
-    return Item(**data)
+    """``node`` as a result, with how a walk reached it (``step``) and any fields in ``extra``."""
+    return _core.item(graph, node, step, **extra)
 
 
 def _plural(count: int, word: str) -> str:
@@ -265,73 +217,17 @@ class Walk:
 
 
 def _walk(graph: Graph, start: Node, steps: list[Step], direction: Literal['downstream', 'upstream']) -> Walk:
-    start_ids = set(graph.expand(start))
-    walk = Walk(direction=direction, target=item(graph, start), start=[start.id, *start_ids])
-    relation_ids: set[str] = set()
-    listed: set[str] = set()
-    for step in sorted(steps, key=lambda s: (s.depth, s.node.id)):
-        node = step.node
-        walk.parents.setdefault(node.id, step.previous)
-        if node.kind == 'column' and node.parent:
-            walk.owners[node.id] = node.parent
-        if node.id in start_ids:
-            continue
-        entry = item(graph, node, step)
-        if node.kind == 'column':
-            walk.columns.append(entry)
-            if node.parent and node.parent not in start_ids:
-                relation_ids.add(node.parent)
-        elif node.kind == 'test':
-            walk.tests.append(entry)
-        elif node.kind == 'exposure':
-            walk.exposures.append(entry)
-        elif node.kind in ('task', 'dag'):
-            walk.tasks.append(entry)
-        elif step.via is not None and step.via.attrs.get('role') == 'reference':
-            walk.joins_and_filters.append(entry)
-            listed.add(node.id)
-        else:
-            walk.relations.append(entry)
-            listed.add(node.id)
-    for relation_id in sorted(relation_ids - listed):
-        walk.relations.append(item(graph, graph.nodes[relation_id]))
-    # Business terms bound to the node itself and, downstream, to anything a change reaches.
-    reached = set(start_ids) | {start.id}
-    if direction == 'downstream':
-        reached |= {s.node.id for s in steps} | relation_ids
-    terms = {e.source for target in reached for e in graph.in_edges(target, 'defines')}
-    walk.terms = [item(graph, graph.nodes[t]) for t in sorted(terms)]
-    # The business entities whose relations the walk reaches, the start's own included.
-    own: str | None = start.parent if start.kind == 'column' else start.id
-    touched = {own or '', *relation_ids, *listed}
-    entities: dict[str, set[str]] = {}
-    for relation_id in touched:
-        relation = graph.nodes.get(relation_id)
-        if relation is None:
-            continue
-        for name in relation.attrs.get('entities') or []:
-            entities.setdefault(str(name), set()).add(graph.label(relation))
-    walk.entities = {name: sorted(entities[name]) for name in sorted(entities)}
-    return walk
+    return _core.walk_of(graph, start, steps, direction == 'downstream')
 
 
 def impact(graph: Graph, ref: str, max_depth: int | None = None) -> Walk:
     """Everything downstream of a relation or column."""
-    node = resolve_one(graph, ref)
-    return _walk(graph, node, graph.impact(node, max_depth), 'downstream')
+    return _core.walk(graph, ref, True, max_depth)
 
 
 def trace(graph: Graph, ref: str, max_depth: int | None = None) -> Walk:
     """Everything upstream of a relation or column."""
-    node = resolve_one(graph, ref)
-    walk = _walk(graph, node, graph.trace(node, max_depth), 'upstream')
-    if node.kind == 'column' and node.parent:
-        walk.filtered_by = [
-            item(graph, graph.nodes[e.source])
-            for e in graph.in_edges(node.parent, 'feeds')
-            if e.attrs.get('role') == 'reference' and e.source in graph.nodes
-        ]
-    return walk
+    return _core.walk(graph, ref, False, max_depth)
 
 
 # Path
@@ -371,64 +267,21 @@ class PathResult:
 
 def path(graph: Graph, start_ref: str, end_ref: str) -> PathResult:
     """The shortest connection between two nodes, following data flow where possible."""
-    start = resolve_one(graph, start_ref)
-    end = resolve_one(graph, end_ref)
-    steps = []
-    for step in graph.path(start, end):
-        direction = None
-        if step.via is not None:
-            direction = 'forward' if step.via.source == step.previous else 'backward'
-        steps.append(item(graph, step.node, step, direction=direction))
-    return PathResult(item(graph, start), item(graph, end), steps)
+    return _core.path(graph, start_ref, end_ref)
 
 
 # Search
 
 
-_TOKEN = re.compile(r'[a-z0-9]+')
+_SearchIndex = _core.NodeSearch
+"""Every node's words for ranked search, made by the native core and kept by the graph."""
 
 
 def search_nodes(graph: Graph, text: str, limit: int = 20, kinds: list[str] | None = None) -> list[Node]:
-    return [node for node, _ in _scored(graph, text, limit, kinds)]
-
-
-class _SearchIndex:
-    """Every node's words for ranked search, in the native core (``konstruct._core``). Text is
-    folded to lower case here, by Python, so matching folds case exactly as ``str.lower`` does."""
-
-    def __init__(self, graph: Graph) -> None:
-        self.nodes = list(graph.nodes.values())
-        labels = [graph.label(n) for n in self.nodes]
-        synonyms = [
-            [s.lower() for s in n.attrs.get('synonyms', [])] if n.kind == 'term' else [] for n in self.nodes
-        ]
-        self.core = _core.SearchIndex(
-            [n.id for n in self.nodes],
-            [n.kind for n in self.nodes],
-            [
-                1 if n.kind == 'term' else 2 if n.kind in RELATION_KINDS else 3 if n.kind == 'test' else 0
-                for n in self.nodes
-            ],
-            [n.name.lower() for n in self.nodes],
-            [label.lower() for label in labels],
-            # A node's names: its label, relation key and, for a business term, its synonyms.
-            [
-                f'{label} {n.relation or ""} {" ".join(words)}'.lower()
-                for n, label, words in zip(self.nodes, labels, synonyms, strict=True)
-            ],
-            [(n.description or '').lower() for n in self.nodes],
-            synonyms,
-        )
-
-
-def _scored(graph: Graph, text: str, limit: int, kinds: list[str] | None) -> list[tuple[Node, float]]:
-    """Nodes ranked by the words of ``text``: a word scores by its rarity across the graph, most
-    in a node's name, less in its label, a little in its description. Exact names, business terms
-    and relations rank higher, and tests lower."""
-    # Made from the nodes alone, so an edge added or removed keeps it.
-    index = graph.indexed('search', _SearchIndex, basis='nodes')
-    found = index.core.search(text.lower(), text.strip().lower(), limit if limit >= 0 else None, kinds or [])
-    return [(index.nodes[ordinal], score) for ordinal, score in found][:limit]
+    """The nodes that match ``text``, best first: a word scores by its rarity across the graph,
+    most in a node's name, less in its label, a little in its description. Exact names, business
+    terms and relations rank higher, and tests lower."""
+    return _core.search_nodes(graph, text, limit, kinds)
 
 
 @dataclass
@@ -471,9 +324,7 @@ def search(
         from konstruct.analysis import semantic
 
         return semantic.search(graph, text, limit, kinds, out_dir)
-    return SearchResult(
-        text, [item(graph, n, score=round(s, 2)) for n, s in _scored(graph, text, limit, kinds)]
-    )
+    return _core.search(graph, text, limit, kinds)
 
 
 # Describe
@@ -582,89 +433,9 @@ def _where(path: str | None, line: int | None, iri: str | None) -> str | None:
     return f'{path} ({iri})' if iri else path
 
 
-def _term_label(graph: Graph, node: Node) -> str:
-    return f'{node.name} ({node.attrs.get("status", "draft")})'
-
-
-def _neighbour(graph: Graph, node_id: str) -> str:
-    node = graph.nodes[node_id]
-    return f'{graph.label(node)} ({node.kind})'
-
-
 def describe(graph: Graph, ref: str) -> Description:
     """One node in detail: columns, tests, neighbours and, for tasks, what they run."""
-    node = resolve_one(graph, ref)
-    result = Description(
-        node=item(graph, node),
-        relation=node.relation,
-        parent=node.parent,
-        origins=sorted(node.origins),
-        # A term's columns and related terms are listed below, with their resolved names.
-        attrs={
-            k: v
-            for k, v in node.attrs.items()
-            if k not in ('expression', 'conditions')
-            and not (node.kind == 'term' and k in ('columns', 'related', 'line'))
-        },
-    )
-    if node.attrs.get('expression') or node.attrs.get('conditions'):
-        from konstruct.analysis.explain import short_sql
-
-        if isinstance(node.attrs.get('expression'), str):
-            result.expression = short_sql(graph, node.attrs['expression'])
-        result.conditions = [short_sql(graph, c, condition=True) for c in node.attrs.get('conditions', [])]
-    if node.kind in RELATION_KINDS:
-        result.columns = [item(graph, c) for c in graph.columns_of(node.id)]
-    checked = [node.id, *(c.id for c in graph.columns_of(node.id))]
-    result.tests = sorted({graph.nodes[e.source].name for t in checked for e in graph.in_edges(t, 'tests')})
-    upstream = {o for _, o in graph.upstream_edges(node.id) if graph.nodes[o].kind != 'dag'}
-    downstream = {o for _, o in graph.downstream_edges(node.id) if graph.nodes[o].kind != 'dag'}
-    terms = {e.source for e in graph.in_edges(node.id, 'defines') if e.attrs.get('role') != 'input'}
-
-    def term(node_id: str) -> str:
-        return _term_label(graph, graph.nodes[node_id])
-
-    def neighbour(node_id: str) -> str:
-        return _neighbour(graph, node_id)
-
-    for key, ids, label in (
-        ('upstream', upstream, neighbour),
-        ('downstream', downstream, neighbour),
-        ('terms', terms, term),
-    ):
-        ordered = sorted(ids, key=label)
-        setattr(result, key, [label(i) for i in ordered])
-        result.neighbours[key] = [item(graph, graph.nodes[i]) for i in ordered]
-    if node.kind == 'term':
-        result.defines = sorted(
-            graph.label(graph.nodes[e.target]) for e in graph.out_edges(node.id, 'defines')
-        )
-        result.related = sorted(
-            {
-                graph.nodes[e.target].name
-                for e in graph.out_edges(node.id, 'relates_to')
-                if not e.attrs.get('role')
-            }
-            | {
-                graph.nodes[e.source].name
-                for e in graph.in_edges(node.id, 'relates_to')
-                if not e.attrs.get('role')
-            }
-        )
-        narrower = sorted(
-            graph.nodes[e.source].name
-            for e in graph.in_edges(node.id, 'relates_to')
-            if e.attrs.get('role') == 'broader'
-        )
-        if narrower:
-            result.attrs['narrower'] = narrower
-    if node.kind == 'dag':
-        result.tasks = [graph.nodes[e.target].name for e in graph.out_edges(node.id, 'runs')]
-    if node.kind == 'task':
-        result.runs = sorted(graph.label(graph.nodes[e.target]) for e in graph.out_edges(node.id, 'runs'))
-        result.after = sorted(graph.nodes[e.source].name for e in graph.in_edges(node.id, 'precedes'))
-        result.before = sorted(graph.nodes[e.target].name for e in graph.out_edges(node.id, 'precedes'))
-    return result
+    return _core.describe(graph, ref)
 
 
 # Define
@@ -771,80 +542,15 @@ class Definitions:
         return self.text()
 
 
-_STATUS_ORDER = {'approved': 0, 'agreed': 1, 'draft': 2, 'retired': 3}
-
-
 def term_definition(graph: Graph, node: Node) -> TermDefinition:
-    attrs = node.attrs
-    columns = [item(graph, graph.nodes[e.target]) for e in graph.out_edges(node.id, 'defines')]
-    return TermDefinition(
-        id=node.id,
-        name=node.name,
-        definition=node.description,
-        status=str(attrs.get('status', 'draft')),
-        owner=attrs.get('owner'),
-        approved=attrs.get('approved'),
-        synonyms=list(attrs.get('synonyms', [])),
-        grain=attrs.get('grain'),
-        columns=sorted(columns, key=lambda c: c.label),
-        filters=list(attrs.get('filters', [])),
-        unit=attrs.get('unit'),
-        currency=attrs.get('currency'),
-        related=list(attrs.get('related', [])),
-        broader=list(attrs.get('broader', [])),
-        narrower=sorted(
-            graph.nodes[e.source].name
-            for e in graph.in_edges(node.id, 'relates_to')
-            if e.attrs.get('role') == 'broader'
-        ),
-        exceptions=attrs.get('exceptions'),
-        path=node.path,
-        line=attrs.get('line'),
-        iri=attrs.get('iri'),
-        source=attrs.get('declared_in'),
-        formula=attrs.get('formula'),
-        metric_type=(attrs.get('dbt_metric') or {}).get('type'),
-        lacking=[str(c) for c in attrs.get('lacking_columns') or []],
-    )
+    """One business term: what it means, who owns it and the columns that hold it."""
+    return _core.term_definition(graph, node)
 
 
 def define(graph: Graph, ref: str) -> Definitions:
     """The business terms ``ref`` names (by name or synonym), or the terms that define the column
     or relation ``ref`` names. Approved terms come first, retired ones last."""
-    needle = ' '.join(ref.split()).lower()
-    terms = [
-        n
-        for n in graph.nodes.values()
-        if n.kind == 'term'
-        and (
-            needle in (n.name.lower(), n.id.lower())
-            or needle in (s.lower() for s in n.attrs.get('synonyms', []))
-        )
-    ]
-    column: Item | None = None
-    if not terms:
-        found = [n for n in graph.resolve(ref) if n.kind != 'term']
-        if len(found) == 1:
-            target = found[0]
-            column = item(graph, target)
-            terms = [
-                graph.nodes[e.source]
-                for e in graph.in_edges(target.id, 'defines')
-                if e.attrs.get('role') != 'input'
-            ]
-        elif len(found) > 1:
-            raise QueryError(f'{ref!r} is ambiguous; use one of: {", ".join(n.id for n in found[:10])}')
-        else:
-            hints = [n.name for n in search_nodes(graph, ref, limit=5, kinds=['term'])]
-            hints = hints or [graph.label(n) for n in search_nodes(graph, ref, limit=5)]
-            suffix = f'; did you mean {", ".join(hints)}?' if hints else ''
-            raise QueryError(
-                f'no term or column matches {ref!r}{suffix}',
-                suggestions=hints,
-                hint=f'`konstruct search {needle}`',
-            )
-    ordered = sorted(terms, key=lambda n: (_STATUS_ORDER.get(str(n.attrs.get('status')), 9), n.name))
-    return Definitions(query=ref, terms=[term_definition(graph, n) for n in ordered], column=column)
+    return _core.define(graph, ref)
 
 
 # List
@@ -873,54 +579,10 @@ class Listing:
 
 def list_nodes(graph: Graph, kinds: list[str] | None = None) -> Listing:
     """Every node of the given kinds (relations by default), sorted by kind then label."""
-    # Files are listed by default only in a graph that has them, so a listing of any other is as
-    # it was before files were relations.
-    chosen = kinds or sorted(
-        k for k in RELATION_KINDS if k != 'file' or any(n.kind == 'file' for n in graph.nodes.values())
-    )
-    nodes = [n for n in graph.nodes.values() if n.kind in chosen]
-    nodes.sort(key=lambda n: (chosen.index(n.kind) if n.kind in chosen else 0, graph.label(n).lower()))
-    return Listing(list(chosen), [item(graph, n) for n in nodes])
+    return _core.list_nodes(graph, kinds)
 
 
 # Free-text query
-
-
-_DOWNSTREAM_WORDS = frozenset(
-    {
-        'impact',
-        'break',
-        'breaks',
-        'affect',
-        'affects',
-        'affected',
-        'downstream',
-        'depend',
-        'depends',
-        'dependants',
-        'dependents',
-        'change',
-        'rename',
-        'drop',
-        'remove',
-    }
-)
-_UPSTREAM_WORDS = frozenset(
-    {
-        'upstream',
-        'source',
-        'sources',
-        'lineage',
-        'derived',
-        'origin',
-        'come',
-        'comes',
-        'trace',
-        'built',
-        'calculated',
-        'computed',
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -1000,56 +662,4 @@ def query(graph: Graph, question: str, limit: int = 8, depth: int = 1) -> QueryR
     There is no language model here: Konstruct ranks nodes by the question's words and returns
     the matching nodes, the edges around them, and impact or lineage when the question asks.
     """
-    words = set(_TOKEN.findall(question.lower()))
-    seeds = _scored(graph, question, limit, None)
-    result = QueryResult(question)
-    if not seeds:
-        return result
-    top_score = seeds[0][1]
-    chosen = [node for node, score in seeds if score >= top_score * 0.35]
-    seen = {n.id for n in chosen}
-    edge_keys: set[tuple[str, str, str]] = set()
-    result.matches = [item(graph, n) for n in chosen]
-    for node in chosen:
-        frontier = [node.id]
-        for _ in range(depth):
-            following = []
-            for node_id in frontier:
-                for edge in [*graph.out_edges(node_id), *graph.in_edges(node_id)]:
-                    if edge.kind == 'contains' or edge.key in edge_keys:
-                        continue
-                    edge_keys.add(edge.key)
-                    result.edges.append(
-                        EdgeItem(
-                            source=edge.source,
-                            target=edge.target,
-                            kind=edge.kind,
-                            source_label=graph.label(graph.nodes[edge.source]),
-                            target_label=graph.label(graph.nodes[edge.target]),
-                            transform=edge.attrs.get('transform'),
-                            role=edge.attrs.get('role'),
-                        )
-                    )
-                    for other in (edge.source, edge.target):
-                        if other not in seen:
-                            seen.add(other)
-                            following.append(other)
-            frontier = following
-    chosen_ids = {n.id for n in chosen}
-    result.neighbours = [item(graph, graph.nodes[i]) for i in sorted(seen - chosen_ids)][:60]
-    # Definitions: terms that match nearly as well as the best match, and the terms that define
-    # the best matching column or relation.
-    terms: dict[str, Node] = {n.id: n for n, score in seeds if n.kind == 'term' and score >= top_score * 0.6}
-    first = next((n for n in chosen if n.kind != 'term'), None)
-    if first is not None:
-        for edge in graph.in_edges(first.id, 'defines'):
-            terms.setdefault(edge.source, graph.nodes[edge.source])
-    ordered = sorted(terms.values(), key=lambda n: (_STATUS_ORDER.get(str(n.attrs.get('status')), 9), n.name))
-    result.definitions = [term_definition(graph, n) for n in ordered]
-    # Impact or lineage follows the first matching column or relation, not a term.
-    top = next((n for n in chosen if n.kind != 'term'), chosen[0])
-    if words & _DOWNSTREAM_WORDS:
-        result.impact = impact(graph, top.id)
-    elif words & _UPSTREAM_WORDS:
-        result.lineage = trace(graph, top.id)
-    return result
+    return _core.query(graph, question, limit, depth)
