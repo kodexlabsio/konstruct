@@ -201,6 +201,17 @@ def main() -> None:
             )
         except SystemExit as stopped:
             print(f'jaffle_shop skipped: {stopped}')
+        # Graphs a release wrote, as the compatibility corpus holds them: an orchestrated project
+        # and the example, read from their files.
+        newest = max(
+            (d for d in (ROOT / 'tests' / 'compat').glob('v*') if d.is_dir()),
+            key=lambda d: [int(part) for part in d.name[1:].split('.')],
+        )
+        for corpus in sorted(newest.glob('*/graph.json')):
+            written = Graph.read(corpus)
+            graphs.append(
+                (f'{newest.name}/{corpus.parent.name}', written, questions(written, rng, arguments.count))
+            )
         large = make_graph(models=max(arguments.columns // 20, 11), columns=20)
         graphs.append(('generated', large, questions(large, rng, arguments.count)))
         for name, graph, asked in graphs:
