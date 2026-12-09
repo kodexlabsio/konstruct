@@ -356,6 +356,7 @@ a lockfile, what each upstream column a project reads means and fails when that 
 what an answer rests on (each column's composed formula, row conditions, sources, bound terms and
 verification state) and later reports the answers whose basis has changed;
 \cmd{konstruct define},
+\cmd{konstruct brief} gathers what one question needs, the terms it names or means with what each is built from, the tables and columns that hold them and how they join, and can hide a term and the formula of every term built from it,
 \cmd{konstruct ontology}, \cmd{konstruct entity}, \cmd{konstruct metric}, \cmd{konstruct relate}
 and \cmd{konstruct conflicts} answer what things mean, \cmd{konstruct compile-metric} writes the
 SQL of a metric asked for by entities and properties, and
@@ -391,7 +392,7 @@ with the question.
 
 \paragraph{Grounding agents} \cmd{konstruct mcp} runs a Model Context Protocol server with
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
-\cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{conflicts}, \cmd{ontology},
+\cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
 \cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
 \cmd{mutation\_test}, \cmd{why}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check} and \cmd{contract\_check}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved

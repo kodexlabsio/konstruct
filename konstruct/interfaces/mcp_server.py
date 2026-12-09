@@ -45,7 +45,7 @@ Konstruct answers questions about this repository's data stack and checks change
 business entities, measures, definitions and relationships of its ontology; dbt models, sources,
 tests and exposures; warehouse and Iceberg tables; Airflow DAGs and tasks; and column-level lineage.
 Refer to tables as `name` or `schema.name` and to columns as `table.column`.
-Use `impact` before changing a model, table or column, `trace` to find where a value comes from,
+For a business question, call `brief` first: the terms it needs, the tables and columns that hold them, the values of label columns and the joins. Use `impact` before changing a model, table or column, `trace` to find where a value comes from,
 `define` for what a business term means and which columns hold it, `ontology` for the business
 objects, measures and how they relate, `entity` for one business object with its properties, `metric` for a metric's formula, grain and status (or every metric, proposals included), `relate` for how two entities join, `compile_metric` for the SQL of a metric by entities and properties, `check_sql` on a query you wrote before you run it, `explain` for how a column is calculated, `describe` for one node's columns and tests, `search` when unsure of a name, `path` to see how
 two nodes connect, `sensitivity` for where personal or other sensitive data flows and what stops it, `erasure` for every relation holding one person's rows, `mutation_test` to learn whether a model's dbt tests would catch a mistake, `why` for the source rows behind one value, `laws` for the totals the lineage says must agree, `lock_check` for whether the upstream columns this project pins in konstruct.lock still mean what was locked, `release_notes` for what changed in the formulas since a release, `timeline` for how the business's meaning changed commit by commit, and `definition_effect` for what those changes do on today's data. After answering a question about the data, call `receipt` with the columns and terms the answer rests on, and put its `citation` under the answer. If a tool says there is no graph, ask the user to run `konstruct build`.
@@ -76,7 +76,7 @@ MAX_CONTRACT_BYTES = 4_000_000
 
 PROMPT_PREFACE = """\
 Konstruct's MCP tools take the names and main arguments of the commands below (`impact`, `trace`,
-`describe`, `explain`, `define`, `ontology`, `entity`, `metric`, `relate`, `conflicts`,
+`describe`, `explain`, `define`, `brief`, `ontology`, `entity`, `metric`, `relate`, `conflicts`,
 `sensitivity`, `erasure`, `history`, `compile_metric` for `konstruct compile-metric`,
 `joins` for `konstruct joins`, `path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
 for `konstruct check-sql --history`, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
@@ -435,6 +435,18 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         aggregate column, a column named as a measure, an entity count): no one has defined or
         approved them, so say so when an answer relies on one, and prefer an approved metric."""
         return run(lambda: project.metric(name, limit=limit))
+
+    @server.tool(annotations=READS)
+    def brief(question: str, hide: list[str] | None = None) -> dict[str, Any]:
+        """What an answer to one business question needs, in one call: the business terms the
+        question names (by name, synonym or acronym) or means, each with what it is built from, its
+        `formula` and its columns; the tables and columns that hold them, each column with what it
+        means, the `values` a label column takes with their counts (spelt as the warehouse spells
+        them) and its declared foreign keys; and the `joins` between the tables. Call it first, then
+        `describe` or `compile_metric` for more. `hide` lists terms to leave out, as if their
+        definitions were unknown: they and the terms only reachable through them are not shown, and
+        the formula of every term built from one is kept back (`formula_hidden`)."""
+        return run(project.brief, question, hide or [])
 
     @server.tool(annotations=READS)
     def relate(start: str, end: str) -> dict[str, Any]:

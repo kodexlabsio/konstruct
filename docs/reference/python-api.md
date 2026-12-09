@@ -140,6 +140,7 @@ print(ontology.measure('customer lifetime value').columns[0].formula)
 .. automethod:: konstruct.Project.english
 .. automethod:: konstruct.Project.history
 .. automethod:: konstruct.Project.define
+.. automethod:: konstruct.Project.brief
 .. automethod:: konstruct.Project.conflicts
 .. automethod:: konstruct.Project.ontology
 .. automethod:: konstruct.Project.entity
@@ -375,6 +376,21 @@ for finding in checked.findings:
    :members:
 
 .. autoclass:: konstruct.semantics.world.Metric
+   :members:
+
+.. autoclass:: konstruct.analysis.question.Brief
+   :members:
+
+.. autoclass:: konstruct.analysis.question.BriefTerm
+   :members:
+
+.. autoclass:: konstruct.analysis.question.BriefTable
+   :members:
+
+.. autoclass:: konstruct.analysis.question.BriefColumn
+   :members:
+
+.. autoclass:: konstruct.analysis.question.BriefJoin
    :members:
 
 .. autoclass:: konstruct.semantics.world.Connection

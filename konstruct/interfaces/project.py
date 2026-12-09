@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.laws import Laws
     from konstruct.analysis.lock import LockCheck, LockResult
     from konstruct.analysis.mutation import MutationTesting
+    from konstruct.analysis.question import Brief
     from konstruct.analysis.receipts import Receipt, ReceiptCheck
     from konstruct.analysis.release_notes import ReleaseNotes
     from konstruct.analysis.review import Review
@@ -1108,6 +1109,33 @@ class Project:
         from konstruct.semantics.world import metrics
 
         return metrics(self.graph, name, self._world(), limit)
+
+    def brief(self, question: str, hide: Sequence[str] = ()) -> Brief:
+        """What an answer to one business question needs: the business terms it names (by name,
+        synonym or acronym) or means, each with what it is built from and its formula, the tables
+        and columns that hold them with what each column means, the values a label column takes
+        and its declared foreign keys, and how the tables join.
+
+        Args:
+            question: The question, in the user's words.
+            hide: Terms to leave out, as if their definitions were unknown: they and every term
+                reachable only through them are not shown, and the formula of every term built from
+                one is kept back (``formula_hidden``).
+
+        Returns:
+            The brief, with ``terms``, ``tables`` and ``joins``.
+
+        Raises:
+            konstruct.QueryError: A name in ``hide`` is no term.
+
+        Example::
+
+            brief = project.brief('average SNQI by channel', hide=['SNQI'])
+            [t.name for t in brief.terms]
+        """
+        from konstruct.analysis.question import brief
+
+        return brief(self.graph, question, hide, self._world(), self.out_dir)
 
     def relate(self, start: str, end: str) -> Connection:
         """How two business entities connect: the relationships between them, the cardinality

@@ -41,6 +41,7 @@ async def _exercise(client: Client) -> None:
         'conflicts',
         'conform',
         'define',
+        'brief',
         'ontology',
         'entity',
         'metric',
@@ -136,6 +137,14 @@ async def _exercise(client: Client) -> None:
     assert len(first['metrics']) == 1 and first['total'] > 1
     every = structured(await client.call_tool('metric', {}))['metrics']
     assert all(m['confidence'] == 'inferred' and 'status' not in m for m in every if m['proposed'])
+    brief = structured(await client.call_tool('brief', {'question': 'customer lifetime value by name'}))
+    assert brief['terms'][0]['name'] == 'Customer lifetime value'
+    assert {t['name'] for t in brief['tables']} >= {'customers'}
+    hidden = structured(
+        await client.call_tool('brief', {'question': 'order amount', 'hide': ['Order amount']})
+    )
+    assert hidden['hidden'] == ['Order amount'] and 'Order amount' not in [t['name'] for t in hidden['terms']]
+    assert (await client.call_tool('brief', {'question': 'order amount', 'hide': ['no such term']})).is_error
     joined = structured(await client.call_tool('relate', {'start': 'customer', 'end': 'payment'}))
     assert (joined['found'], joined['cardinality']) == (True, 'one-to-many')
     assert joined['join'].startswith('FROM jaffle_shop.main.customers AS customers\nJOIN ')
@@ -405,6 +414,7 @@ def test_marks_repository_text_as_untrusted(jaffle_built_graph: Path) -> None:
         ('entity', {'name': 'customer'}),
         ('metric', {}),
         ('metric', {'name': 'lifetime value'}),
+        ('brief', {'question': 'customer lifetime value'}),
         ('relate', {'start': 'customer', 'end': 'payment'}),
         ('joins', {}),
         ('compile_metric', {'metric': 'lifetime value', 'by': ['customer']}),

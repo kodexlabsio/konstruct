@@ -27,7 +27,7 @@ pub const STOPWORDS: &[&str] = &[
 ];
 
 /// A query word and the singular forms it also matches.
-fn forms(token: &str) -> Vec<&str> {
+pub(crate) fn forms(token: &str) -> Vec<&str> {
     let mut forms = vec![token];
     if token.len() > 3 && token.ends_with('s') {
         forms.push(&token[..token.len() - 1]);
@@ -48,7 +48,7 @@ const MINOR: &[&str] = &[
 /// acronym itself and is a word of the label already. An acronym has at least three letters: two
 /// are the initials of too many ordinary phrases ("us" is "Unique sessions"). A label of one word
 /// has none.
-fn initials(words: &mut Words, label: &str) -> Vec<String> {
+pub(crate) fn initials(words: &mut Words, label: &str) -> Vec<String> {
     let label = label.trim_end();
     let label = match label.strip_suffix(')').and_then(|rest| rest.rfind('(')) {
         Some(open) => &label[..open],

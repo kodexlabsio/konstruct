@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         TermDefinition,
         Walk,
     )
+    from konstruct.analysis.question import Brief
     from konstruct.analysis.receipts import Receipt, ReceiptCheck
     from konstruct.analysis.release_notes import ReleaseNotes
     from konstruct.analysis.semantic import SimilarResult
@@ -1744,6 +1745,75 @@ def connection_lines(result: Connection, style: Style) -> Lines:
     lines += [blank(), section('Path', len(result.hops)), *table(style, rows, flex=2)]
     if result.join:
         lines += [blank(), section('Join'), *[Text('  ', sql(line)) for line in result.join.splitlines()]]
+    return lines
+
+
+def brief_lines(result: Brief, style: Style) -> Lines:
+    lines = [header('Brief for', Text((result.question, 'subject')))]
+    if result.hidden:
+        lines += _note(style, f'Hidden: {", ".join(result.hidden)}')
+    if not result.terms:
+        lines += _note(style, 'No business term matches the question.')
+    for term in result.terms:
+        lines += [
+            blank(),
+            Text((term.name, 'subject'), '  ', _status(term.status), '  ', (term.matched, 'dim')),
+        ]
+        lines += _note(style, term.definition, indent=4)
+        facts: list[tuple[str, Cell]] = [
+            ('also called', ', '.join(term.synonyms)),
+            (
+                'formula',
+                sql(term.formula)
+                if term.formula
+                else Text(('kept back: built from a hidden term', 'warn'))
+                if term.formula_hidden
+                else None,
+            ),
+            ('built from', ', '.join(term.built_from)),
+            ('held in', ', '.join(term.columns)),
+            ('filters', sql('; '.join(term.filters)) if term.filters else None),
+            ('grain', term.grain),
+            ('unit', term.unit),
+        ]
+        lines += pairs(style, facts, indent=4, width=11)
+    for found in result.tables:
+        keyed = f'primary key {", ".join(found.primary_key)}' if found.primary_key else None
+        lines += [
+            blank(),
+            section('Table', None),
+            Text('  ', (found.name, 'subject'), '  ', (keyed or '', 'dim')),
+        ]
+        lines += _note(style, found.description, indent=4)
+        rows: list[list[Cell]] = []
+        for column in found.columns:
+            meaning = ' '.join(
+                part
+                for part in (
+                    column.meaning,
+                    '(' + ', '.join(f'{v["value"]} {v["count"]:,}' for v in column.values) + ')'
+                    if column.values
+                    else None,
+                    'refers to ' + ', '.join(column.refers_to) if column.refers_to else None,
+                )
+                if part
+            )
+            rows.append([column.name, (column.type or '', 'dim'), (meaning, 'dim')])
+        lines += table(style, rows, flex=2)
+        if found.omitted:
+            lines += _note(style, f'{found.omitted} more columns, left out', indent=4)
+    if result.joins:
+        lines += [blank(), section('Joins', len(result.joins))]
+        for joined in result.joins:
+            lines += [
+                Text(
+                    '  ',
+                    (joined.start, 'strong'),
+                    (f' {style.glyph("arrow")} ', 'dim'),
+                    (joined.end, 'strong'),
+                )
+            ]
+            lines += [Text('    ', sql(line)) for line in (joined.join or '').splitlines()]
     return lines
 
 

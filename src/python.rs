@@ -586,6 +586,8 @@ mod core_module {
         parse_dbt_commands,
     };
     #[pymodule_export]
+    use crate::brief::python::{brief_find, brief_plan};
+    #[pymodule_export]
     use crate::conform::python::{
         conform_judge, conform_norm, conform_read_ddl, conform_read_yaml, conform_statements,
     };
