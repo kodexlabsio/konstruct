@@ -21,6 +21,8 @@
  "exclude": "key",
  "fivetran": "key",
  "fivetran.lineage": "key",
+ "glossary": "key",
+ "glossary.paths": "key",
  "ingestion": "key",
  "ingestion.paths": "key",
  "looker": "key",

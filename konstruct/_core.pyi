@@ -1336,3 +1336,34 @@ def describe(graph: Graph, reference: str) -> Description:
 
 def query(graph: Graph, question: str, limit: int = 8, depth: int = 1) -> QueryResult:
     """The most relevant nodes for a free-text question and their neighbourhood."""
+
+class GlossaryTerm:
+    """A term of a glossary, ready to become a definition."""
+
+    name: str
+    text: str
+    """Its description, definition and formula, as one text."""
+    path: str
+    line: int
+    synonyms: list[str]
+    uses: list[str]
+    """The terms it is built from, by name: glossary terms and terms of definitions.yml."""
+
+class GlossaryRead:
+    """What reading glossary files gave."""
+
+    terms: list[GlossaryTerm]
+    problems: list[str]
+    counts: list[tuple[int, int]]
+    """For each file, the entries it held and the terms kept."""
+
+GLOSSARY_EXTENSIONS: list[str]
+"""The extensions of the glossary files the core reads: ``jsonl``, ``ndjson``, ``yml``, ``yaml``, ``csv``, ``tsv``."""
+GLOSSARY_MAX_BYTES: int
+"""The largest glossary file the core reads."""
+
+def glossary_read(files: list[tuple[str, bytes]], existing: list[tuple[str, list[str], str]]) -> GlossaryRead:
+    """Reads glossary files, given as (path, bytes), against the terms of definitions.yml, given as
+    (name, synonyms, where). The format of each is its extension: ``.jsonl``, ``.yml``, ``.yaml``,
+    ``.csv`` or ``.tsv``. A term whose name definitions.yml has is left out and reported, and a
+    ``uses`` that names no term, a term that uses itself and a cycle of ``uses`` are problems."""

@@ -234,7 +234,7 @@ Composed formulas are evaluated on the data and must match the final model row f
 | **Warehouses** | DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino, and Iceberg through any PyIceberg catalogue |
 | **Dashboards** | dbt exposures, Looker views field by field from LookML, and Power BI semantic models from TMDL |
 | **Ingestion** | The tables two dozen loaders land (Fivetran, Airbyte, dlt, Singer, Meltano, Stitch, Debezium, Datastream, Openflow, Estuary, Segment, Snowplow and more), and lineage from the source systems they read |
-| **Meaning** | Business terms in `definitions.yml`, dbt's semantic layer (MetricFlow), Apache Ossie models, SKOS and OWL vocabularies, 274 ontology packs for the systems teams land (Stripe, Shopify, Salesforce, HubSpot, Zendesk, Jira, Google Ads and hundreds more), and column usage from Snowflake, BigQuery and Databricks query history |
+| **Meaning** | Business terms in `definitions.yml`, dbt's semantic layer (MetricFlow), Apache Ossie models, business glossaries (JSON Lines, YAML or CSV), SKOS and OWL vocabularies, 274 ontology packs for the systems teams land (Stripe, Shopify, Salesforce, HubSpot, Zendesk, Jira, Google Ads and hundreds more), and column usage from Snowflake, BigQuery and Databricks query history |
 | **Out** | OpenLineage, Apache Ossie, OWL, Snowflake semantic views, Databricks metric views, ODCS 3.2 data contracts, Mermaid, Graphviz DOT and CSV |
 
 [Inputs and how lineage works](https://kodexlabsio.github.io/konstruct/guide/inputs.html) covers each one.

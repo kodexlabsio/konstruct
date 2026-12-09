@@ -464,6 +464,11 @@ class TermDefinition:
     broader: list[str] = field(default_factory=list)
     """The wider concepts this term is a kind of."""
     narrower: list[str] = field(default_factory=list)
+    uses: list[str] = field(default_factory=list)
+    """The terms a glossary says this one is built from."""
+    built_from: list[str] = field(default_factory=list)
+    """Every term it is built from, directly or not, worked out by the core from the ``uses`` edges
+    when asked; empty where that is too much to work out."""
     """The terms that are kinds of this one."""
     source: str | None = None
     """Where a term the project declares outside definitions.yml comes from, such as ``dbt semantic
