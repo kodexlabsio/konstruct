@@ -26,6 +26,8 @@ use crate::graph::{self, EdgeKind, Flow, NodeKind};
 use crate::names;
 use crate::python::{key, string};
 
+pub(crate) mod query;
+
 use super::file::{File, OpenError};
 use super::node::{Edge, Node, Step};
 
@@ -1787,20 +1789,29 @@ impl Graph {
         max_depth: Option<i128>,
         impact: bool,
     ) -> PyResult<Bound<'py, PyList>> {
+        let (traversal, visits) = self.walk_visits(py, node, max_depth, impact)?;
+        self.steps(py, traversal.get(), visits)
+    }
+
+    /// What `walk` reports, as visits of the index the walk ran over.
+    fn walk_visits(
+        &self,
+        py: Python<'_>,
+        node: &Bound<'_, Node>,
+        max_depth: Option<i128>,
+        impact: bool,
+    ) -> PyResult<(Py<Traversal>, Vec<graph::Visit>)> {
         let traversal = self.traversal(py)?;
-        let traversal = traversal.get();
+        let index = traversal.get();
         let starts: Vec<String> = self
             .expand(py, node)?
             .iter()
             .map(|id| Ok(key(id.cast::<PyString>()?)?.into_owned()))
             .collect::<PyResult<_>>()?;
         let column = kind_is(py, &node.borrow(), "column");
-        let ordinals: Vec<u32> = starts
-            .iter()
-            .filter_map(|id| traversal.core.node(id))
-            .collect();
+        let ordinals: Vec<u32> = starts.iter().filter_map(|id| index.core.node(id)).collect();
         let depth = native_depth(max_depth);
-        let core = Arc::clone(&traversal.core);
+        let core = Arc::clone(&index.core);
         let visits = py.detach(|| {
             if impact {
                 core.impact(&ordinals, depth, column)
@@ -1808,7 +1819,7 @@ impl Graph {
                 core.trace(&ordinals, depth, column)
             }
         });
-        self.steps(py, traversal, visits)
+        Ok((traversal, visits))
     }
 
     fn sorted_nodes(&self, py: Python<'_>) -> PyResult<Vec<Py<Node>>> {

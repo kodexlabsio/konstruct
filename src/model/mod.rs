@@ -14,6 +14,7 @@ mod write;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
+pub(crate) use graph::query;
 pub use graph::{Graph, RELATION_KINDS, priority};
 pub use node::{Edge, Node, Step, install_dataclass_metadata};
 pub(crate) use node::{install_dataclass, spec};
