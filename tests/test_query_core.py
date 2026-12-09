@@ -9,6 +9,7 @@ import dataclasses
 import difflib
 import pickle
 import random
+import re
 import string
 
 import pytest
@@ -139,7 +140,7 @@ def test_a_reference_that_matches_nothing_says_what_it_may_have_meant() -> None:
     assert "nothing in the graph matches 'custmers.totl'; did you mean customers.total" in str(error.value)
     graph.add_node(Node('table.shop.orders', 'table', 'orders', relation='shop.main.orders'))
     graph.add_node(Node('seed.shop.orders', 'seed', 'orders_seed', relation='other.main.orders'))
-    with pytest.raises(QueryError, match=r"'main\.orders' is ambiguous; use one of: "):
+    with pytest.raises(QueryError, match=re.escape("'main.orders' is ambiguous; use one of: ")):
         query.resolve_one(graph, 'main.orders')
     with pytest.raises(ValueError, match='n must be > 0'):
         query.suggest(graph, 'orders', limit=0)
@@ -203,7 +204,7 @@ def test_a_term_is_defined_by_name_synonym_or_column() -> None:
     with pytest.raises(QueryError, match='no term or column matches'):
         query.define(graph, 'revnue')
     graph.add_node(Node('table.shop.orders', 'table', 'orders', relation='other.main.orders'))
-    with pytest.raises(QueryError, match=r"'main\.orders' is ambiguous; use one of: "):
+    with pytest.raises(QueryError, match=re.escape("'main.orders' is ambiguous; use one of: ")):
         query.define(graph, 'main.orders')
 
 
