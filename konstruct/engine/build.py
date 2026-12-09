@@ -50,6 +50,7 @@ from konstruct.engine.config import (
     discover_dag_files,
     discover_dagster_files,
     discover_definitions_files,
+    discover_glossary_files,
     discover_input_files,
     discover_ossie_files,
     discover_powerbi_files,
@@ -86,7 +87,7 @@ CACHE_VERSION = 7
 BUILTIN_COUNTS = frozenset(
     {
         'airflow_dags', 'dagster_assets', 'dagster_ops', 'dbt_models', 'dbt_projects', 'definitions',
-        'fivetran_source_tables', 'landed_tables', 'loader_source_tables', 'ontology_pack_terms', 'ossie_metrics',
+        'fivetran_source_tables', 'glossary_terms', 'landed_tables', 'loader_source_tables', 'ontology_pack_terms', 'ossie_metrics',
         'powerbi_tables', 'semantic_layer_terms', 'spark_jobs', 'spark_statements', 'sql_files', 'warehouses',
     }
 )  # fmt: skip
@@ -265,6 +266,8 @@ class Builder:
             self.graph.meta['repository'] = config.repository
         self.cache = cache if cache is not None else Cache(config.out_dir / 'cache.json', enabled=update)
         self.vocabulary_files: set[str] = set()
+        self.glossary_files: set[str] = set()
+        self.glossary_uses: dict[str, list[str]] = {}
         self.workers = _Workers()
         self.index = RelationIndex(self.graph)
         self.dialect: str | None = config.dialect
@@ -2736,6 +2739,69 @@ class Builder:
                 )
         return added
 
+    def glossary_terms(self, terms: list[definitions.Term]) -> list[definitions.Term]:
+        """The terms of the glossary files that definitions.yml does not define (see
+        :mod:`konstruct.semantics.glossary`). What each is built from is kept in
+        ``self.glossary_uses`` for :meth:`use_terms`, once the terms are nodes."""
+        from konstruct.semantics import glossary
+
+        self.glossary_uses = {}
+        paths: list[tuple[Path, str]] = []
+        for path in discover_glossary_files(self.config):
+            self.watch(path, found=how_found(self.config, 'glossary', path))
+            paths.append((path, self.rel_path(path)))
+        if not paths:
+            return []
+        problems: list[str] = []
+        read = glossary.read(paths, terms, problems)
+        for problem in [*problems, *read.problems]:
+            self.graph.warn(f'glossary: {problem}')
+        found: list[definitions.Term] = []
+        for term in read.terms:
+            found.append(
+                definitions.Term(
+                    name=term.name,
+                    definition=term.text,
+                    path=term.path,
+                    line=term.line,
+                    synonyms=list(term.synonyms),
+                )
+            )
+            if term.uses:
+                self.glossary_uses[term.name] = list(term.uses)
+        for (_, relative), (entries, kept) in zip(paths, read.counts, strict=True):
+            if entries:
+                self.sources.append(
+                    {
+                        'input': 'glossary',
+                        'path': relative,
+                        'detail': f'{entries} entr{"y" if entries == 1 else "ies"}, {kept} term{"s" if kept != 1 else ""}',
+                    }
+                )
+        if found:
+            self.inputs['glossary_terms'] = len(found)
+        self.glossary_files = {relative for _, relative in paths}
+        return found
+
+    def use_terms(self, glossary: list[definitions.Term]) -> None:
+        """What each glossary term is built from: a ``relates_to`` edge with the role ``uses`` to
+        each term it names, and the names on the term as ``uses``. What it is built from, directly
+        or not, is worked out when asked (``define``), not stored. A node that another term of the
+        same id took is left alone."""
+        for term in glossary:
+            node = self.graph.nodes.get(f'term.{term.slug}')
+            if node is None or node.name != term.name or node.path != term.path:
+                continue
+            node.attrs['glossary'] = term.path
+            names = self.glossary_uses.get(term.name)
+            if names is None:
+                continue
+            for name in names:
+                target = self.graph.nodes.get(f'term.{definitions.slug(name)}')
+                if target is not None and target is not node and target.name == name:
+                    self.graph.add_edge(node.id, target.id, 'relates_to', role='uses')
+            node.attrs['uses'] = names
+
     def load_definitions(self) -> None:
         """Business terms from definitions.yml, attached to the columns they name."""
         terms: list[definitions.Term] = []
@@ -2754,8 +2820,11 @@ class Builder:
             self.sources.append(
                 {'input': 'definitions', 'path': rel, 'detail': f'{count} term{"s" if count != 1 else ""}'}
             )
+        glossary = self.glossary_terms(terms)
+        terms.extend(glossary)
         terms.extend(self.vocabulary_terms(terms))
         self.add_terms(terms)
+        self.use_terms(glossary)
         self.inputs['definitions'] = len(terms)
 
     def load_semantic_layer(self) -> None:

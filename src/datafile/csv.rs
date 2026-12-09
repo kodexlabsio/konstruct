@@ -70,6 +70,56 @@ fn first_record(head: &[u8]) -> Option<&[u8]> {
     (head.len() < MAX_HEAD && !quoted).then_some(head)
 }
 
+/// The records of `data`, each with the line it starts on (from 1): a line end inside quotes
+/// belongs to the record, `\r\n` is one line end, and a blank line is no record. A quote that is
+/// never closed leaves the rest of `data` as one record.
+pub(crate) fn records(data: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    let mut at = 0;
+    let mut line = 1;
+    std::iter::from_fn(move || {
+        while at < data.len() {
+            let start = at;
+            let first = line;
+            let mut quoted = false;
+            let mut end = data.len();
+            let mut next = data.len();
+            while at < data.len() {
+                let byte = data[at];
+                at += 1;
+                match byte {
+                    b'"' => quoted = !quoted,
+                    b'\n' => {
+                        line += 1;
+                        if !quoted {
+                            end = at - 1;
+                            next = at;
+                            break;
+                        }
+                    }
+                    b'\r' if !quoted => {
+                        end = at - 1;
+                        next = at;
+                        if data.get(at) == Some(&b'\n') {
+                            next += 1;
+                            line += 1;
+                        } else {
+                            line += 1;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            at = next;
+            let record = &data[start..end];
+            if !record.iter().all(u8::is_ascii_whitespace) {
+                return Some((first, record));
+            }
+        }
+        None
+    })
+}
+
 /// The candidate delimiter that occurs most often outside quotes in `line`.
 pub(crate) fn sniff(line: &[u8]) -> u8 {
     let mut counts = [0usize; CANDIDATES.len()];
@@ -91,7 +141,7 @@ pub(crate) fn sniff(line: &[u8]) -> u8 {
 }
 
 /// The fields of one record: a quoted field may hold the delimiter and `""` for a quote.
-fn fields(line: &[u8], delimiter: u8) -> Option<Vec<String>> {
+pub(crate) fn fields(line: &[u8], delimiter: u8) -> Option<Vec<String>> {
     let mut found = Vec::new();
     let mut field = Vec::new();
     let mut quoted = false;
@@ -227,6 +277,17 @@ mod tests {
             ["twolines", "ok"]
         );
         assert_eq!(names(b"a\x1b[31mred,b\n", None, true), ["a[31mred", "b"]);
+    }
+
+    #[test]
+    fn records_keep_quoted_line_ends_and_count_lines() {
+        let data = b"a,b\r\n\"x\ny\",z\n\n  \nlast";
+        let found: Vec<(usize, &[u8])> = records(data).collect();
+        assert_eq!(
+            found,
+            vec![(1, &b"a,b"[..]), (2, &b"\"x\ny\",z"[..]), (6, &b"last"[..]),]
+        );
+        assert_eq!(records(b"a,\"never closed\nb").count(), 1);
     }
 
     proptest::proptest! {

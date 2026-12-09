@@ -380,6 +380,7 @@ def _every_input(root: Path) -> None:
         'from pyspark.sql import SparkSession\n\nspark = SparkSession.builder.getOrCreate()\n'
         "spark.sql('create table shop.copied as select amount from shop.orders')\n"
     )
+    (root / 'glossary.csv').write_text('name,description\nBacklog,Orders waiting to ship.\n')
     (root / 'terms.ttl').write_text(
         '@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n'
         '<urn:revenue> a skos:Concept ; skos:prefLabel "Revenue" .\n'
@@ -959,10 +960,16 @@ QUESTIONS: dict[str, list[list[str]]] = {
 # Lists none of the projects fills, each with why; every other list must show its items' shape.
 _DOWNSTREAM = 'only a downstream walk (impact) reaches tests, exposures and relations that join or filter'
 _UPSTREAM = "only a trace lists the columns that filter or join the traced column's relation"
+_GLOSSARY = 'only a glossary term has them: what it uses, and what it is built from (tests/test_glossary.py)'
+
 EMPTY: dict[str, str] = {
     'json joins .contradicted': 'only a declared relationship the data does not hold fills it (tests/test_joins.py)',
     'json explain .english.verbatim': 'the grammar words every formula in the example; the parts it '
     'quotes are listed as strings (tests/test_english.py)',
+    'json define .terms[].uses': _GLOSSARY,
+    'json define .terms[].built_from': _GLOSSARY,
+    'json query .definitions[].uses': _GLOSSARY,
+    'json query .definitions[].built_from': _GLOSSARY,
     'json trace .tests': _DOWNSTREAM,
     'json trace .exposures': _DOWNSTREAM,
     'json trace .joins_and_filters': _DOWNSTREAM,
