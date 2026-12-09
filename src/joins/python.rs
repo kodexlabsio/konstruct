@@ -52,6 +52,18 @@ impl ColumnSketch {
         self.0.is_truncated()
     }
 
+    /// Whether no value repeats among the rows read, which only a column held whole shows.
+    #[getter]
+    fn strictly_unique(&self) -> bool {
+        self.0.is_strictly_unique()
+    }
+
+    /// Whether the values are of a kind a join is made on (not floats, booleans, dates or times).
+    #[getter]
+    fn joinable(&self) -> bool {
+        self.0.is_joinable()
+    }
+
     #[getter]
     fn integer(&self) -> bool {
         self.0.is_integer()
@@ -114,7 +126,7 @@ fn add_value(builder: &mut Builder, value: &Bound<'_, PyAny>) -> PyResult<()> {
     if value.is_none() {
         builder.add_null();
     } else if value.is_instance_of::<PyBool>() {
-        builder.add(if value.is_truthy()? { "true" } else { "false" });
+        builder.add_flagged(if value.is_truthy()? { "true" } else { "false" });
     } else if value.is_instance_of::<PyInt>() {
         match value.extract::<i64>() {
             Ok(integer) => builder.add_integer(integer),
@@ -127,8 +139,11 @@ fn add_value(builder: &mut Builder, value: &Bound<'_, PyAny>) -> PyResult<()> {
         if float.fract() == 0.0 && float.abs() < 1e15 {
             builder.add_integer(float as i64);
         } else {
-            builder.add(&value.str()?.to_cow()?);
+            builder.add_flagged(&value.str()?.to_cow()?);
         }
+    } else if value.hasattr("isoformat")? {
+        // A date, a time or a timestamp.
+        builder.add_flagged(&value.str()?.to_cow()?);
     } else {
         // Decimal, UUID, bytes and the rest: as text.
         builder.add(&value.str()?.to_cow()?);
@@ -176,7 +191,7 @@ pub struct FoundJoin {
     pub high: f64,
     pub sample: u64,
     pub exact: bool,
-    pub coverage: Option<f64>,
+    pub coverage: f64,
     pub cardinality: &'static str,
     pub affinity: f64,
     pub score: f64,

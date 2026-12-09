@@ -17,7 +17,7 @@ import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from mcp.server import MCPServer
 from mcp.server.apps import Apps, ResourceCsp, ResourcePermissions
@@ -448,8 +448,8 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
     @server.tool(annotations=READS)
     def joins(
         min_containment: float = 0.95,
-        min_confidence: str = 'medium',
-        status: str | None = None,
+        min_confidence: Literal['low', 'medium', 'high'] = 'medium',
+        status: Literal['new', 'known', 'contradicts'] | None = None,
         limit: int = 50,
     ) -> dict[str, Any]:
         """Joins the data supports, found by reading column values read-only from the warehouse the
@@ -463,9 +463,12 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         proposals are often keys whose numbers merely nest. `status` keeps one status; `limit` the best N."""
 
         return run(
-            lambda: project.joins(min_containment=min_containment, min_confidence=min_confidence).only(
-                status, limit
-            )
+            lambda: project.joins(
+                min_containment=min_containment,
+                min_confidence=min_confidence,
+                timeout=30.0,
+                budget=120.0,
+            ).only(status, limit)
         )
 
     @server.tool(annotations=READS)

@@ -531,6 +531,8 @@
  "konstruct install -q": "flag",
  "konstruct install -v": "flag",
  "konstruct joins": "command",
+ "konstruct joins --budget": "option float",
+ "konstruct joins --budget default": "600.0",
  "konstruct joins --graph": "option str",
  "konstruct joins --graph default": "None",
  "konstruct joins --help": "flag",

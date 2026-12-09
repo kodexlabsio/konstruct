@@ -12,22 +12,25 @@ CSV files of dbt seeds the warehouse does not hold, which the core opens itself.
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from konstruct._core import SketchBuilder, find_joins, sketch_containment, sketch_csv
-from konstruct.core.graph import Graph, Node, column_id
+from konstruct.core.graph import Graph, column_id, relation_key
 from konstruct.semantics.ontology import Ontology
 
 __all__ = ['JoinColumn', 'Joins', 'ProposedJoin', 'find']
 
 DEFAULT_ROWS = 1_000_000
 DEFAULT_TIMEOUT = 30.0
+DEFAULT_BUDGET = 600.0
+CONFIDENCES = ('high', 'medium', 'low')
 _BATCH = 64
 """Columns of one table read by one statement."""
 _CHUNK = 50_000
@@ -54,7 +57,9 @@ class JoinColumn:
     rows: int
     """The non-null values read."""
     unique: bool
-    """Whether no value repeats among the rows read."""
+    """Whether no value repeats among the rows read; only a column read whole can say so."""
+    uniqueness: float = 1.0
+    """The share of the rows read that are distinct values, exact or estimated."""
 
 
 @dataclass
@@ -74,10 +79,11 @@ class ProposedJoin:
     """The distinct values of the referring column the estimate is made from."""
     exact: bool
     """Whether every distinct value of both columns was compared."""
-    coverage: float | None
+    coverage: float
     """The share of the key's distinct values the referring column holds."""
     cardinality: str
-    """``many-to-one`` (the key is unique, the referring column repeats it) or ``one-to-one``."""
+    """``many-to-one`` (the key is unique, the referring column repeats it), ``one-to-one`` (both
+    read whole and without a repeat) or ``probably one-to-one`` (both nearly unique, estimated)."""
     confidence: str
     """``high``, ``medium`` or ``low``, from the evidence below and the names."""
     score: float
@@ -189,7 +195,9 @@ def _join_dict(join: ProposedJoin) -> dict[str, Any]:
 
 
 def _percent(value: float) -> str:
-    return f'{value * 100:.1f}%'.replace('.0%', '%')
+    # Floor below 100%, so that a value short of all is never printed as all.
+    shown = math.floor(value * 1000) / 10 if value < 1 else 100.0
+    return f'{shown:.1f}%'.replace('.0%', '%')
 
 
 def _evidence(join: ProposedJoin, truncated: bool) -> list[str]:
@@ -203,15 +211,17 @@ def _evidence(join: ProposedJoin, truncated: bool) -> list[str]:
         f'{_percent(join.containment)} of the {ref.distinct:,} distinct values of {ref.name} are in '
         f'{key.relation}.{key.name} ({how})',
         f'{key.name} has {key.distinct:,} distinct values in {key.rows:,} rows'
-        + (' and is unique' if key.unique else '')
+        + (
+            ' and is unique'
+            if key.unique
+            else f' and is nearly unique (about {_percent(key.uniqueness)} of its rows distinct)'
+        )
         + (f'; {ref.name} has {ref.rows:,} rows' if not ref.unique else '; so does ' + ref.name),
     ]
-    if join.coverage is not None:
-        lines.append(f'{_percent(join.coverage)} of the key values are referred to')
+    lines.append(f'{_percent(join.coverage)} of the key values are referred to')
     if join.alternatives:
-        lines.append(
-            f'{join.alternatives} other key{"" if join.alternatives == 1 else "s"} hold every value too'
-        )
+        many = join.alternatives != 1
+        lines.append(f'{join.alternatives} other key{"s hold" if many else " holds"} every value too')
     if truncated:
         lines.append('the key was read only in part (row limit), so values may be missing from it')
     return lines
@@ -220,49 +230,98 @@ def _evidence(join: ProposedJoin, truncated: bool) -> list[str]:
 # Reading values
 
 
-def _relation_parts(node: Node) -> list[str]:
-    return [p for p in (node.relation or '').split('.') if p]
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
-def _sql_name(node: Node) -> str:
-    """The relation as ``schema.table``, quoted: the database is the connection's own."""
-    parts = _relation_parts(node)[-2:]
-    return '.'.join('"' + p.replace('"', '""') + '"' for p in parts)
+@dataclass(frozen=True)
+class _Table:
+    """A base table of the warehouse and its columns, as the warehouse names them."""
 
-
-def _readable(graph: Graph, relation: Node) -> list[Node]:
-    return [
-        c
-        for c in graph.columns_of(relation.id)
-        if '.' not in c.name and not (c.data_type and _UNJOINABLE.search(c.data_type))
-    ]
+    catalog: str
+    schema: str
+    name: str
+    columns: tuple[tuple[str, str], ...]
 
 
 class _Source:
-    """A read-only database the values are selected from."""
+    """A read-only database the values are selected from. Only base tables are listed and read: a
+    view's SQL is a model's, which only ``konstruct verify`` runs."""
 
     label: str
+    qualified = True
+    """Whether a table is named with its catalog."""
 
-    def read(self, sql: str, rows: int) -> Iterator[list[tuple[Any, ...]]]:
+    def tables(self) -> list[_Table]:
+        raise NotImplementedError
+
+    def read(
+        self, table: _Table, names: list[str], rows: int, timeout: float
+    ) -> Iterator[list[tuple[Any, ...]]]:
+        """The first ``rows`` rows (all when 0) of ``names``, in chunks."""
         raise NotImplementedError
 
     def close(self) -> None:
         pass
 
+    def select(self, table: _Table, names: list[str], rows: int) -> str:
+        # One more row than asked for, to tell a table that ends at the limit from a longer one.
+        parts = [table.catalog, table.schema, table.name] if self.qualified else [table.schema, table.name]
+        return f'select {", ".join(_quote(n) for n in names)} from {".".join(_quote(p) for p in parts)}' + (
+            f' limit {rows + 1}' if rows else ''
+        )
+
 
 class _DuckDB(_Source):
-    def __init__(self, path: str, timeout: float) -> None:
+    """The file attached read-only to an in-memory database that may open that file alone: no other
+    file, URL or extension, and nothing a file's own SQL could change back, as verify holds it."""
+
+    def __init__(self, path: str) -> None:
         import duckdb
 
-        self.label = f'duckdb {Path(path).name}'
-        self.timeout = timeout
-        self.con = duckdb.connect(path, read_only=True)
+        from konstruct.analysis.verify import _literal, _lock, _sandbox
 
-    def read(self, sql: str, rows: int) -> Iterator[list[tuple[Any, ...]]]:
-        timer = threading.Timer(self.timeout, self.con.interrupt)
+        resolved = Path(path).resolve()
+        self.label = f'duckdb {resolved.name}'
+        self.con = duckdb.connect()
+        try:
+            _sandbox(self.con, [resolved])
+            self.con.execute(f'ATTACH {_literal(str(resolved))} (READ_ONLY)')
+            row = self.con.execute(
+                'select database_name from duckdb_databases() where path = ?', [str(resolved)]
+            ).fetchone()
+            self.catalog = row[0] if row else resolved.stem
+            self.con.execute("SET memory_limit = '2GB'")
+            _lock(self.con)
+        except Exception:
+            self.con.close()
+            raise
+
+    def tables(self) -> list[_Table]:
+        found: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for schema, table, column, kind in self.con.execute(
+            """
+            select c.table_schema, c.table_name, c.column_name, c.data_type
+            from information_schema.columns c
+            join information_schema.tables t
+              on t.table_catalog = c.table_catalog and t.table_schema = c.table_schema
+             and t.table_name = c.table_name
+            where t.table_catalog = ? and t.table_type = 'BASE TABLE'
+              and c.table_schema not in ('information_schema', 'pg_catalog')
+            order by c.table_schema, c.table_name, c.ordinal_position
+            """,
+            [self.catalog],
+        ).fetchall():
+            found.setdefault((schema, table), []).append((column, kind))
+        return [_Table(self.catalog, s, t, tuple(c)) for (s, t), c in found.items()]
+
+    def read(
+        self, table: _Table, names: list[str], rows: int, timeout: float
+    ) -> Iterator[list[tuple[Any, ...]]]:
+        timer = threading.Timer(max(timeout, 0.01), self.con.interrupt)
         timer.start()
         try:
-            cursor = self.con.execute(sql)
+            cursor = self.con.execute(self.select(table, names, rows))
             while chunk := cursor.fetchmany(_CHUNK):
                 yield chunk
         finally:
@@ -273,53 +332,99 @@ class _DuckDB(_Source):
 
 
 class _Postgres(_Source):
-    def __init__(self, dsn: str, timeout: float) -> None:
+    """A read-only transaction for each read: its statements cannot write, and a named cursor, which
+    needs a transaction, lives inside it."""
+
+    qualified = False
+
+    def __init__(self, dsn: str) -> None:
         import psycopg
 
         self.label = 'postgres'
         self.con = psycopg.connect(dsn, autocommit=True)
         self.con.execute('set default_transaction_read_only = on')
-        self.con.execute(f'set statement_timeout = {int(timeout * 1000)}')
+        self.con.autocommit = False
+        self.con.read_only = True
 
-    def read(self, sql: str, rows: int) -> Iterator[list[tuple[Any, ...]]]:
-        with self.con.cursor(name='konstruct_joins') as cursor:
-            cursor.itersize = _CHUNK
-            cursor.execute(sql)
-            while chunk := cursor.fetchmany(_CHUNK):
-                yield chunk
+    def tables(self) -> list[_Table]:
+        found: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        catalog = ''
+        try:
+            with self.con.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select current_database()::text, n.nspname::text, c.relname::text, a.attname::text,
+                           format_type(a.atttypid, a.atttypmod)
+                    from pg_class c
+                    join pg_namespace n on n.oid = c.relnamespace
+                    join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                    where c.relkind in ('r', 'p') and not c.relispartition
+                      and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
+                      and n.nspname not like 'pg_temp_%' and n.nspname not like 'pg_toast_temp_%'
+                    order by n.nspname, c.relname, a.attnum
+                    """
+                )
+                for database, schema, table, column, kind in cursor.fetchall():
+                    catalog = database
+                    found.setdefault((schema, table), []).append((column, kind))
+        finally:
+            self.con.rollback()
+        return [_Table(catalog, s, t, tuple(c)) for (s, t), c in found.items()]
+
+    def read(
+        self, table: _Table, names: list[str], rows: int, timeout: float
+    ) -> Iterator[list[tuple[Any, ...]]]:
+        try:
+            self.con.execute(f'set local statement_timeout = {max(int(timeout * 1000), 1)}')
+            with self.con.cursor(name='konstruct_joins') as cursor:
+                cursor.itersize = _CHUNK
+                cursor.execute(self.select(table, names, rows))
+                while chunk := cursor.fetchmany(_CHUNK):
+                    yield chunk
+        finally:
+            self.con.rollback()
 
     def close(self) -> None:
         self.con.close()
 
 
-def _open(target: str, timeout: float) -> _Source:
+def _open(target: str) -> _Source:
     if target.startswith(('postgres://', 'postgresql://')):
-        return _Postgres(target, timeout)
-    return _DuckDB(target, timeout)
+        return _Postgres(target)
+    return _DuckDB(target)
+
+
+def _joinable_type(kind: str) -> bool:
+    return not _UNJOINABLE.search(kind)
 
 
 def _sketch_table(
-    source: _Source, relation: Node, columns: list[Node], rows: int, k: int, notes: list[str]
+    source: _Source, table: _Table, rows: int, k: int, timeout: float, notes: list[str]
 ) -> dict[str, Any]:
-    """The sketch of each column of one table, from at most ``rows`` of its rows."""
+    """The sketch of each joinable column of one table, from at most ``rows`` of its rows."""
+    columns = [name for name, kind in table.columns if '.' not in name and _joinable_type(kind)]
     found: dict[str, Any] = {}
     for start in range(0, len(columns), _BATCH):
         batch = columns[start : start + _BATCH]
-        names = ', '.join('"' + c.name.replace('"', '""') + '"' for c in batch)
-        sql = f'select {names} from {_sql_name(relation)}' + (f' limit {rows}' if rows else '')
         builders = [SketchBuilder(k) for _ in batch]
         seen = 0
         try:
-            for chunk in source.read(sql, rows):
-                seen += len(chunk)
+            for chunk in source.read(table, batch, rows, timeout):
+                if rows and seen + len(chunk) > rows:
+                    chunk = chunk[: rows - seen]
+                    seen = rows + 1
+                else:
+                    seen += len(chunk)
                 for index, builder in enumerate(builders):
                     builder.add_rows(chunk, index)
+                if rows and seen > rows:
+                    break
         except Exception as error:
-            notes.append(f'{relation.name}: not read ({str(error).splitlines()[0][:120]})')
-            return found
-        truncated = bool(rows) and seen >= rows
-        for column, builder in zip(batch, builders, strict=True):
-            found[column.name] = builder.finish(truncated)
+            notes.append(f'{table.name}: not read ({str(error).splitlines()[0][:120]})')
+            return {}
+        truncated = bool(rows) and seen > rows
+        for name, builder in zip(batch, builders, strict=True):
+            found[name] = builder.finish(truncated)
     return found
 
 
@@ -335,6 +440,28 @@ def _ancestors(graph: Graph, node_id: str, limit: int = 5000) -> set[str]:
     return seen
 
 
+def check_options(
+    *, rows: int, timeout: float, budget: float, min_containment: float, sketch_size: int, min_confidence: str
+) -> None:
+    """Refuse an option no run could honour.
+
+    Raises:
+        QueryError: An option is out of range.
+    """
+    from konstruct.analysis.query import QueryError
+
+    if rows < 0:
+        raise QueryError(f'rows must be 0 (all) or more, not {rows}')
+    if not 16 <= sketch_size <= 1 << 20:
+        raise QueryError(f'sketch_size must be from 16 to {1 << 20}, not {sketch_size}')
+    if not 0 < min_containment <= 1:
+        raise QueryError(f'min_containment must be above 0 and at most 1, not {min_containment}')
+    if timeout <= 0 or budget <= 0:
+        raise QueryError('timeout and budget must be above 0 seconds')
+    if min_confidence not in CONFIDENCES:
+        raise QueryError(f'min_confidence must be one of {", ".join(CONFIDENCES)}, not {min_confidence!r}')
+
+
 def find(
     graph: Graph,
     root: Path,
@@ -344,11 +471,11 @@ def find(
     seeds: Mapping[str, Any] | None = None,
     rows: int = DEFAULT_ROWS,
     timeout: float = DEFAULT_TIMEOUT,
+    budget: float = DEFAULT_BUDGET,
     min_containment: float = 0.95,
     sketch_size: int = 2048,
     use_names: bool = True,
     min_confidence: str = 'medium',
-    include: Callable[[Node], bool] | None = None,
 ) -> Joins:
     """The joins the data of ``target`` (a DuckDB file or Postgres URL, or None) and the CSV
     ``seeds`` it lacks supports, each compared with the graph's relationships.
@@ -356,66 +483,84 @@ def find(
     Args:
         rows: The most rows read from a table; 0 reads them all.
         timeout: The longest one statement may run, in seconds.
+        budget: The longest the reading may take in all, in seconds; tables left are named in the
+            notes.
         min_containment: The least share of a column's distinct values found in a key.
         sketch_size: Hashes kept per column; the error of an estimate falls with its root.
         use_names: Whether agreeing names add to a join's score.
         min_confidence: The lowest confidence reported: ``low``, ``medium`` or ``high``.
-        include: Which relations to read; by default all that are tables, sources, seeds or models.
+
+    Raises:
+        QueryError: An option is out of range, or every table that was tried could not be read.
     """
+    from konstruct.analysis.query import QueryError
+
+    check_options(
+        rows=rows,
+        timeout=timeout,
+        budget=budget,
+        min_containment=min_containment,
+        sketch_size=sketch_size,
+        min_confidence=min_confidence,
+    )
     started = time.perf_counter()
+    deadline = time.monotonic() + budget
     notes: list[str] = []
     labels: list[str] = []
     sketches: dict[tuple[str, str], Any] = {}
-    relations = [
-        r
-        for r in graph.relations()
-        if r.kind in ('source', 'table', 'seed', 'snapshot', 'model') and (include is None or include(r))
-    ]
-    source: _Source | None = None
+    labelled: dict[str, str] = {}
+    read: set[str] = set()
+    tried = 0
     if target:
         try:
-            source = _open(target, timeout)
-            labels.append(source.label)
+            source = _open(target)
         except Exception as error:
-            notes.append(f'{target}: not opened ({str(error).splitlines()[0][:120]})')
-    read: set[str] = set()
-    try:
-        if source is not None:
-            for relation in relations:
-                columns = _readable(graph, relation)
-                if not columns:
+            raise QueryError(f'cannot open {target}: {str(error).splitlines()[0][:160]}') from error
+        labels.append(source.label)
+        try:
+            for table in source.tables():
+                node = graph.node_for_relation(relation_key(table.catalog, table.schema, table.name))
+                if node is None:
                     continue
-                for name, sketch in _sketch_table(
-                    source, relation, columns, rows, sketch_size, notes
-                ).items():
-                    sketches[(relation.id, name)] = sketch
-                    read.add(relation.id)
-    finally:
-        if source is not None:
+                remaining = deadline - time.monotonic()
+                tried += 1
+                if remaining <= 0:
+                    notes.append(f'{table.name}: not read (the time limit of {budget:g} s was reached)')
+                    continue
+                found = _sketch_table(source, table, rows, sketch_size, min(timeout, remaining), notes)
+                for name, sketch in found.items():
+                    sketches[node.id, name] = sketch
+                if found:
+                    read.add(node.id)
+                    labelled[node.id] = graph.label(node)
+        finally:
             source.close()
-    from konstruct.analysis.seedfiles import SeedFile
-
     csv_read = 0
-    for relation in relations:
-        seed: SeedFile | None = (seeds or {}).get(relation.relation or '')
-        if seed is None or relation.id in read:
+    for relation in graph.relations():
+        seed = (seeds or {}).get(relation.relation or '')
+        if seed is None or relation.id in read or relation.kind != 'seed':
             continue
-        found = sketch_csv(root, seed.path, k=sketch_size, rows=rows or 2**63 - 1, delimiter=seed.delimiter)
-        if found is None:
+        tried += 1
+        found_csv = sketch_csv(
+            root, seed.path, k=sketch_size, rows=rows or 2**63 - 1, delimiter=seed.delimiter
+        )
+        if found_csv is None:
             notes.append(f'{seed.path}: not read')
             continue
         csv_read += 1
-        for name, sketch in found:
-            sketches[(relation.id, name)] = sketch
+        labelled[relation.id] = graph.label(relation)
+        for name, sketch in found_csv:
+            sketches[relation.id, name] = sketch
     if csv_read:
         labels.append(f'{csv_read} seed file{"" if csv_read == 1 else "s"}')
+    if tried and not sketches:
+        raise QueryError('no table could be read: ' + '; '.join(notes[:3]))
 
     searching = time.perf_counter()
     keys = list(sketches)
     searched_columns = [(relation_id, name, sketches[relation_id, name]) for relation_id, name in keys]
     proposals, stats = find_joins(searched_columns, min_containment=min_containment, use_names=use_names)
     searched = time.perf_counter()
-    labelled = {n.id: graph.label(n) for n in relations}
     known = _known(ontology)
 
     def end(index: int) -> JoinColumn:
@@ -427,7 +572,8 @@ def find(
             name=name,
             distinct=round(sketch.distinct),
             rows=sketch.rows,
-            unique=sketch.unique,
+            unique=sketch.strictly_unique,
+            uniqueness=round(sketch.uniqueness, 4),
         )
 
     result = Joins(source=', '.join(labels) or 'no data', notes=notes)
@@ -489,6 +635,7 @@ def find(
     result.options = {
         'rows': rows,
         'timeout': timeout,
+        'budget': budget,
         'min_containment': min_containment,
         'sketch_size': sketch_size,
         'names': use_names,
