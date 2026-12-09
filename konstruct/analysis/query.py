@@ -216,10 +216,6 @@ class Walk:
         return self.text()
 
 
-def _walk(graph: Graph, start: Node, steps: list[Step], direction: Literal['downstream', 'upstream']) -> Walk:
-    return _core.walk_of(graph, start, steps, direction == 'downstream')
-
-
 def impact(graph: Graph, ref: str, max_depth: int | None = None) -> Walk:
     """Everything downstream of a relation or column."""
     return _core.walk(graph, ref, True, max_depth)
@@ -271,10 +267,6 @@ def path(graph: Graph, start_ref: str, end_ref: str) -> PathResult:
 
 
 # Search
-
-
-_SearchIndex = _core.NodeSearch
-"""Every node's words for ranked search, made by the native core and kept by the graph."""
 
 
 def search_nodes(graph: Graph, text: str, limit: int = 20, kinds: list[str] | None = None) -> list[Node]:

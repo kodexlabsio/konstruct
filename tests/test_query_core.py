@@ -99,13 +99,9 @@ def test_an_item_refuses_a_field_it_does_not_have() -> None:
         query.item(graph, graph.nodes['model.shop.orders'], colour='red')
 
 
-def test_a_walk_of_steps_is_the_walk_of_the_graph() -> None:
+def test_an_impact_walk_names_what_it_reaches() -> None:
     graph = small_graph()
-    start = graph.nodes['model.shop.orders']
-    from_steps = query._walk(graph, start, graph.impact(start), 'downstream')
     direct = query.impact(graph, 'orders')
-    assert from_steps.to_dict() == direct.to_dict()
-    assert (from_steps.parents, from_steps.owners) == (direct.parents, direct.owners)
     assert set(direct.start) == {'model.shop.orders', 'model.shop.orders#id', 'model.shop.orders#amount'}
     assert direct.entities == {'order': ['orders']}
     assert [t.name for t in direct.terms] == ['Revenue']
