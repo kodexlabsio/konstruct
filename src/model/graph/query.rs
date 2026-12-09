@@ -1759,6 +1759,10 @@ pub(crate) fn query<'py>(
     for node in &chosen {
         let mut frontier = vec![ask.id_of(node)?];
         for _ in 0..depth.max(0) {
+            // Nothing left to reach: the steps that remain of a depth that is not small add none.
+            if frontier.is_empty() {
+                break;
+            }
             let mut following = Vec::new();
             for node_id in &frontier {
                 let Some(ordinal) = core.ordinal(node_id) else {

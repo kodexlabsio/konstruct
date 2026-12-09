@@ -11,6 +11,8 @@ import pickle
 import random
 import re
 import string
+import subprocess
+import sys
 
 import pytest
 
@@ -256,3 +258,17 @@ def test_a_lone_surrogate_is_a_lone_surrogate_in_the_hint_and_in_the_ranking() -
     found = query.suggest(graph, 's\udcfe', limit=3)
     assert found[0] == graph.label(graph.nodes['model.shop.s\udcff'])
     assert all('\ud7ff' not in label for label in found)
+
+
+def test_a_query_stops_walking_when_nothing_is_left_to_reach() -> None:
+    # Run apart, with a time limit: a walk that went on for each step of the depth would not end.
+    code = (
+        'from tests.test_query_core import small_graph\n'
+        'from konstruct.analysis import query\n'
+        "found = query.query(small_graph(), 'orders', depth=100_000_000_000)\n"
+        'print(len(found.edges), found.matches[0].label)\n'
+    )
+    done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr[-300:]
+    shallow = query.query(small_graph(), 'orders', depth=50)
+    assert done.stdout.split() == [str(len(shallow.edges)), shallow.matches[0].label]
