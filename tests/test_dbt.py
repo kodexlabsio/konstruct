@@ -10,6 +10,8 @@ import pytest
 from konstruct.core.graph import Graph, Node
 from konstruct.inputs import dbt
 
+from .conftest import cpu_seconds
+
 pytestmark = pytest.mark.dbt
 
 
@@ -1948,17 +1950,15 @@ def test_an_untrusted_build_watches_no_folder_a_link_leads_outside(tmp_path: Pat
 def test_the_macros_konstruct_does_not_know_are_found_in_linear_time() -> None:
     """Each tag's closer is looked for once: a model of many openers with no closer, such as one
     whose comment holds them, is read in one pass rather than one pass for each opener."""
-    import time
-
     template = (
         'select id, {{ fivetran_utils.m(id) }} from {{ source("raw", "orders") }}\n'
         + '{# '
         + '{%' * 60_000
         + ' #}'
     )
-    started = time.perf_counter()
+    started = cpu_seconds()
     found = dbt.unknown_macros(template, 'shop', [])
-    assert time.perf_counter() - started < 1
+    assert cpu_seconds() - started < 1
     assert found == ['fivetran_utils.m']
 
 

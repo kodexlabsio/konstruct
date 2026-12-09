@@ -1003,8 +1003,6 @@ def test_a_build_from_github_says_it_does_not_fetch_macro_paths_above_the_projec
 def test_a_macro_file_of_many_tags_that_never_end_is_read_in_linear_time(tmp_path: Path) -> None:
     """A macro file of ten megabytes of ``{% macro %}`` tags that never end costs a build no more
     than reading it, and the warning names only the first of its macros."""
-    import time
-
     small_shop(tmp_path)
     (tmp_path / 'macros').mkdir()
     tags = ''.join(f'{{% macro m{n}(a) %}}\n' for n in range(600_000))
@@ -1015,9 +1013,9 @@ def test_a_macro_file_of_many_tags_that_never_end_is_read_in_linear_time(tmp_pat
     )
     config = load_config(tmp_path)
     config.run_dbt = False
-    started = time.perf_counter()
+    started = cpu_seconds()
     graph = build(config).graph
-    assert time.perf_counter() - started < 5
+    assert cpu_seconds() - started < 5
     names = ', '.join(f'm{n}' for n in range(10))
     assert (
         f'dbt: shop: macros/hostile.sql: the macros {names} and 599,990 more do not parse; 1 model calls '
