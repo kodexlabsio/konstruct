@@ -6111,8 +6111,9 @@ def test_the_comment_takes_time_in_proportion_to_its_numbers(subqueries: bool) -
     """What a change does to each number's rows is worked out once for it, however many numbers
     there are: ten times the numbers take about ten times as long, not more. CPU time of
     Review.comment() for 120 and 1,200 numbers with 30 filters of their own each, the best of
-    several runs of each, as a collection of garbage or another process can slow any one run; a
-    cost that grows with the square of the numbers takes a hundred times as long."""
+    several runs of each, as a collection of garbage or another process can slow any one run. The
+    bound leaves room for a shared runner's noise (15 times was measured once); a cost that grows
+    with the square of the numbers takes a hundred times as long."""
     import gc
 
     from .conftest import cpu_seconds
@@ -6126,7 +6127,7 @@ def test_the_comment_takes_time_in_proportion_to_its_numbers(subqueries: bool) -
 
     small = min(cpu(120) for _ in range(5))
     large = min(cpu(1200) for _ in range(3))
-    assert large / small < 14, (large, small)
+    assert large / small < 25, (large, small)
 
 
 def test_a_column_compared_with_a_value_is_read_as_its_parse_reads_it() -> None:
