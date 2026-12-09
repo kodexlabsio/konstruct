@@ -1398,3 +1398,37 @@ def glossary_read(files: list[tuple[str, bytes]], existing: list[tuple[str, list
     (name, synonyms, where). The format of each is its extension: ``.jsonl``, ``.ndjson``, ``.yml``,
     ``.yaml``, ``.csv`` or ``.tsv``. A term whose name definitions.yml has is left out and reported, and a
     ``uses`` that names no term, a term that uses itself and a cycle of ``uses`` are problems."""
+
+USAGE_DATABRICKS_REDACTED: str
+"""What Databricks shows in place of the text of a statement it withholds."""
+
+def usage_snowflake_sql(days: int, exclude_users: list[str], base: bool) -> str:
+    """The query that counts the columns read over ``days`` days from Snowflake's access history,
+    of the objects as queried or, with ``base``, of the underlying tables."""
+
+def usage_databricks_sql(days: int, exclude_users: list[str]) -> str:
+    """The query that counts the columns read from Databricks' column lineage."""
+
+def usage_bigquery_sql(
+    project: str, region: str, days: int, exclude_users: list[str], max_queries: int
+) -> str:
+    """The query that lists the distinct query texts of a BigQuery project's jobs."""
+
+def usage_snowflake_history_sql(days: int, exclude_users: list[str], max_queries: int) -> str:
+    """The query that lists the distinct query texts of Snowflake's query history."""
+
+def usage_databricks_history_sql(days: int, exclude_users: list[str], max_queries: int) -> str:
+    """The query that lists the distinct statement texts of Databricks' query history."""
+
+def usage_aggregate(
+    rows: Iterable[tuple[str, str | None, int]], parse: Callable[[str], list[tuple[str, str]]]
+) -> list[tuple[str, str, int, int]]:
+    """Runs and distinct users per column, as ``(relation, column, queries, users)`` in order. ``parse``
+    gives the columns a query text reads and is called once per distinct text; a text it raises an
+    ``Exception`` for is skipped, as is a row with no text."""
+
+def usage_history(
+    rows: Iterable[tuple[Any, Any, Any]], redacted: str | None = None
+) -> tuple[list[tuple[str, str | None, int]], int, list[str]]:
+    """The queries shown, the runs withheld (texts equal to ``redacted`` once stripped) and the notes
+    on them, from ``(text, user, runs)`` rows; rows with no text are dropped."""

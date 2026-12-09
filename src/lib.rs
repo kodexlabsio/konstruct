@@ -55,6 +55,7 @@ pub mod search;
 pub mod serve;
 pub(crate) mod stack;
 pub mod substring;
+pub mod usage;
 pub mod vector;
 pub mod words;
 pub mod write;
