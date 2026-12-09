@@ -1168,8 +1168,15 @@ def test_json_documents(
     add('entity', '-C', str(copy), 'entity', 'customer', '--json')
     add('relate', '-C', str(copy), 'relate', 'customer', 'payment', '--json')
     add('joins', '-C', str(copy), 'joins', '--min-confidence', 'low', '--json')
-    # With no time left to read, the tables it skips are named in the notes.
-    add('joins', '-C', str(copy), 'joins', '--budget', '0.000001', '--json')
+    # A seed file with no header cannot be read, and is named in the notes.
+    lost = tmp_path / 'lost_seed'
+    (lost / 'seeds').mkdir(parents=True)
+    (lost / 'seeds' / 'a.csv').write_text('id\n' + ''.join(f'{i}\n' for i in range(1, 30)))
+    (lost / 'seeds' / 'b.csv').write_text('id\n1\n2\n')
+    (lost / 'dbt_project.yml').write_text("name: p\nversion: '1'\nprofile: p\nseed-paths: ['seeds']\n")
+    assert main(['build', str(lost), '-q', '--no-warehouse', '--no-dbt']) == 0
+    (lost / 'seeds' / 'b.csv').write_text('')
+    add('joins', '-C', str(lost), 'joins', '--json')
     add('verify', '-C', str(copy), 'verify', '-m', 'orders', '--json')  # a run limited to one model
     add('verify --conflicts', '-C', str(copy), 'verify', '--conflicts', '--json')
     from tests.test_conflict_data import SALES

@@ -306,3 +306,63 @@ def test_postgres_tables_are_read_in_a_read_only_transaction(tmp_path: Path) -> 
         os.environ.pop('KJ_TEST_DSN', None)
         with psycopg.connect(dsn, autocommit=True) as con:
             con.execute(f'drop schema {schema} cascade')
+
+
+def test_a_copy_of_the_warehouse_under_another_name_is_read(tmp_path: Path) -> None:
+    import shutil
+
+    root = shop(tmp_path)
+    shutil.copy(root / 'shop.duckdb', root / 'copy.duckdb')
+    found = pairs(Project(root).joins(warehouse=root / 'copy.duckdb'))
+    assert ('orders.customer_id', 'customers.id') in found
+
+
+def test_a_warehouse_with_no_table_the_graph_knows_is_an_error(tmp_path: Path) -> None:
+    root = shop(tmp_path)
+    other = duckdb.connect(str(root / 'other.duckdb'))
+    other.execute('create table unrelated as select 1 as id')
+    other.close()
+    with pytest.raises(QueryError, match='matches a relation'):
+        Project(root).joins(warehouse=root / 'other.duckdb')
+    assert main(['joins', '-C', str(root), '--warehouse', str(root / 'other.duckdb')]) == 3
+
+
+def test_seed_files_count_against_the_budget(tmp_path: Path) -> None:
+    seeds = tmp_path / 'seeds'
+    seeds.mkdir()
+    (seeds / 'raw_customers.csv').write_text('id\n' + ''.join(f'{i}\n' for i in range(1, 51)))
+    (tmp_path / 'dbt_project.yml').write_text("name: p\nversion: '1'\nprofile: p\nseed-paths: ['seeds']\n")
+    assert main(['build', str(tmp_path), '-q', '--no-warehouse', '--no-dbt']) == 0
+    with pytest.raises(QueryError, match='time limit'):
+        Project(tmp_path).joins(budget=1e-9)
+
+
+@pytest.mark.usefixtures('trust_config')
+@pytest.mark.postgres
+def test_a_postgres_table_read_stops_at_the_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import uuid
+
+    import psycopg
+
+    from .test_warehouse import require
+
+    dsn = require('KONSTRUCT_TEST_PG_DSN')
+    schema = f'kt_{uuid.uuid4().hex[:8]}'
+    with psycopg.connect(dsn, autocommit=True) as con:
+        con.execute(f'create schema {schema}')
+        con.execute(f'create table {schema}.big as select i as id from generate_series(1, 400000) i')
+    try:
+        os.environ['KT_TEST_DSN'] = dsn
+        (tmp_path / 'konstruct.toml').write_text(
+            f'[[warehouse]]\ntype = "postgres"\ndsn = "${{KT_TEST_DSN}}"\nschemas = ["{schema}"]\n'
+        )
+        assert main(['build', str(tmp_path), '-q', '--no-dbt']) == 0
+        # Each fetch is quick, so only a clock over the whole read can stop it.
+        monkeypatch.setattr('konstruct.analysis.joins._CHUNK', 500)
+        with pytest.raises(QueryError, match='time limit'):
+            Project(tmp_path).joins(warehouse=dsn, timeout=0.05, rows=0)
+    finally:
+        os.environ.pop('KT_TEST_DSN', None)
+        with psycopg.connect(dsn, autocommit=True) as con:
+            con.execute(f'drop schema {schema} cascade')

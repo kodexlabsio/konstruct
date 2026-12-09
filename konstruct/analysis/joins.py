@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from konstruct._core import SketchBuilder, find_joins, sketch_containment, sketch_csv
-from konstruct.core.graph import Graph, column_id, relation_key
+from konstruct.core.graph import Graph, Node, column_id, relation_key
 from konstruct.semantics.ontology import Ontology
 
 __all__ = ['JoinColumn', 'Joins', 'ProposedJoin', 'find']
@@ -374,6 +374,8 @@ class _Postgres(_Source):
     def read(
         self, table: _Table, names: list[str], rows: int, timeout: float
     ) -> Iterator[list[tuple[Any, ...]]]:
+        # statement_timeout restarts with each FETCH, so the whole read is timed here as well.
+        deadline = time.monotonic() + timeout
         try:
             self.con.execute(f'set local statement_timeout = {max(int(timeout * 1000), 1)}')
             with self.con.cursor(name='konstruct_joins') as cursor:
@@ -381,6 +383,8 @@ class _Postgres(_Source):
                 cursor.execute(self.select(table, names, rows))
                 while chunk := cursor.fetchmany(_CHUNK):
                     yield chunk
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f'stopped at the time limit of {timeout:g} s')
         finally:
             self.con.rollback()
 
@@ -511,6 +515,11 @@ def find(
     labelled: dict[str, str] = {}
     read: set[str] = set()
     tried = 0
+    by_schema: dict[str, Node] = {}
+    for relation in graph.relations():
+        parts = (relation.relation or '').split('.')
+        if len(parts) > 2:
+            by_schema.setdefault(relation_key(*parts[-2:]), relation)
     if target:
         try:
             source = _open(target)
@@ -519,7 +528,10 @@ def find(
         labels.append(source.label)
         try:
             for table in source.tables():
-                node = graph.node_for_relation(relation_key(table.catalog, table.schema, table.name))
+                # A copy of a DuckDB file has another name, and so another catalog.
+                node = graph.node_for_relation(
+                    relation_key(table.catalog, table.schema, table.name)
+                ) or by_schema.get(relation_key(table.schema, table.name))
                 if node is None:
                     continue
                 remaining = deadline - time.monotonic()
@@ -541,6 +553,9 @@ def find(
         if seed is None or relation.id in read or relation.kind != 'seed':
             continue
         tried += 1
+        if time.monotonic() >= deadline:
+            notes.append(f'{seed.path}: not read (the time limit of {budget:g} s was reached)')
+            continue
         found_csv = sketch_csv(
             root, seed.path, k=sketch_size, rows=rows or 2**63 - 1, delimiter=seed.delimiter
         )
@@ -553,6 +568,11 @@ def find(
             sketches[relation.id, name] = sketch
     if csv_read:
         labels.append(f'{csv_read} seed file{"" if csv_read == 1 else "s"}')
+    if target and not tried:
+        raise QueryError(
+            f'no table of {target} matches a relation of the graph; build the project against '
+            'this warehouse, or name the one the build read'
+        )
     if tried and not sketches:
         raise QueryError('no table could be read: ' + '; '.join(notes[:3]))
 
