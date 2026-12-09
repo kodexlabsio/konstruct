@@ -1098,18 +1098,24 @@ def relate(graph: Graph, start: str, end: str, ontology: Ontology | None = None)
     Raises:
         konstruct.QueryError: ``start`` or ``end`` is no entity.
     """
+    from konstruct.semantics.foreign_keys import connect
+
     ontology = ontology or derive(graph)
     names = [e.name for e in ontology.entities]
     first, last = ontology.entity(start), ontology.entity(end)
-    if first is None:
-        raise _unknown('entity', start, names)
-    if last is None:
+    if first is None or last is None:
+        # No entity for a table: its declared foreign keys still join it to another.
+        joined = connect(graph, ontology, start, end)
+        if joined is not None:
+            return joined
+        if first is None:
+            raise _unknown('entity', start, names)
         raise _unknown('entity', end, names)
     if first.name == last.name:
         return Connection(first.name, last.name, True, cardinality='one-to-one', confidence=first.confidence)
     path = shortest(ontology, first.name, last.name, rows(graph, ontology))
     if path is None:
-        return Connection(first.name, last.name, False)
+        return connect(graph, ontology, first.name, last.name) or Connection(first.name, last.name, False)
     hops = [hop(r, forward) for r, forward in path]
     order = {c: i for i, c in enumerate(CONFIDENCES)}
     checks = {h.check for h in hops}

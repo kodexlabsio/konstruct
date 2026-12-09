@@ -625,6 +625,8 @@ mod core_module {
         sketch_csv,
     };
     #[pymodule_export]
+    use crate::keypath::python::shortest_key_path;
+    #[pymodule_export]
     use crate::model::query::{
         NodeSearch, define, describe, item, list_nodes, path, query, resolve_one, search,
         search_nodes, suggest, term_definition, walk,

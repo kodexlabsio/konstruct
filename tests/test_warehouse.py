@@ -46,6 +46,21 @@ def duck(tmp_path: Path) -> Path:
     return path
 
 
+def test_duckdb_foreign_keys(tmp_path: Path) -> None:
+    path = tmp_path / 'shop.duckdb'
+    con = duckdb.connect(str(path))
+    con.execute('create table customers (id int primary key)')
+    con.execute(
+        'create table orders (id int, customer_id int, foreign key (customer_id) references customers(id))'
+    )
+    con.close()
+    relations = by_name(DuckDBConnector(path).fetch())
+    assert relations['orders'].attrs == {
+        'foreign_keys': [{'columns': ['customer_id'], 'table': 'shop.main.customers', 'references': ['id']}]
+    }
+    assert 'foreign_keys' not in relations['customers'].attrs
+
+
 def test_duckdb_tables_columns_comments_and_views(duck: Path) -> None:
     relations = by_name(DuckDBConnector(duck).fetch())
     assert set(relations) == {'orders', 'big_orders', 'tmp'}
@@ -147,6 +162,52 @@ def test_postgres_metadata(postgres_schema: tuple[str, str]) -> None:
     assert view.view_sql.startswith(f'create view "{schema}"."customer_emails" as')
     assert 'lower(email)' in view.view_sql
     assert relations['customer_count'].kind == 'view'
+
+
+@pytest.mark.postgres
+def test_postgres_foreign_keys(postgres_schema: tuple[str, str]) -> None:
+    import psycopg
+
+    dsn, schema = postgres_schema
+    with psycopg.connect(dsn, autocommit=True) as con:
+        con.execute(f'create table {schema}.orders (id int primary key, customer_id bigint, line int, o int)')
+        con.execute(
+            f'alter table {schema}.orders add foreign key (customer_id) references {schema}.customers(id)'
+        )
+        con.execute(
+            f'alter table {schema}.orders add foreign key (o, line) references {schema}.lines(order_id, line)'
+        )
+    relations = by_name(PostgresConnector(dsn, schemas=[schema]).fetch())
+    database = relations['customers'].parts[0]
+    assert relations['orders'].attrs['foreign_keys'] == [
+        {'columns': ['customer_id'], 'table': f'{database}.{schema}.customers', 'references': ['id']},
+        {'columns': ['o', 'line'], 'table': f'{database}.{schema}.lines', 'references': ['order_id', 'line']},
+    ]
+
+
+@pytest.mark.postgres
+def test_postgres_foreign_tables_are_marked(postgres_schema: tuple[str, str]) -> None:
+    import psycopg
+
+    dsn, schema = postgres_schema
+    with psycopg.connect(dsn, autocommit=True) as con:
+        try:
+            con.execute('create extension if not exists file_fdw')
+        except psycopg.Error:
+            pytest.skip('file_fdw is not available')
+        server = f'srv_{schema}'
+        con.execute(f'create server {server} foreign data wrapper file_fdw')
+        try:
+            con.execute(
+                f'create foreign table {schema}.outside (status text) server {server} '
+                "options (filename '/dev/null')"
+            )
+            relations = by_name(PostgresConnector(dsn, schemas=[schema]).fetch())
+        finally:
+            con.execute(f'drop server {server} cascade')
+    assert relations['outside'].kind == 'table'
+    assert relations['outside'].attrs['foreign_table'] is True
+    assert 'foreign_table' not in relations['customers'].attrs
 
 
 @pytest.mark.postgres

@@ -1114,8 +1114,10 @@ class Project:
         and confidence of the path, and the SQL joins that follow it.
 
         Args:
-            start: The entity to start from, named as :meth:`entity` takes it.
-            end: The entity to reach.
+            start: The entity to start from, named as :meth:`entity` takes it, or a table no
+                entity holds.
+            end: The entity or table to reach. A table is joined over the foreign keys the
+                warehouse declares and the project's ``relationships`` tests, the fewest of them.
 
         Returns:
             The shortest path of relationships, the most trusted of the shortest, with whether it
@@ -1123,7 +1125,7 @@ class Project:
             false when no relationship connects them.
 
         Raises:
-            konstruct.QueryError: ``start`` or ``end`` is no entity.
+            konstruct.QueryError: ``start`` or ``end`` is no entity or table.
 
         Example::
 

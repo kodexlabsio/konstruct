@@ -40,6 +40,7 @@ pub mod identity;
 pub mod jinja;
 pub mod joins;
 pub mod json;
+pub mod keypath;
 pub mod keys;
 pub mod load;
 #[cfg(feature = "python")]
