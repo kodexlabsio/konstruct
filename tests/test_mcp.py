@@ -49,6 +49,7 @@ async def _exercise(client: Client) -> None:
         'relate',
         'joins',
         'compile_metric',
+        'redefine_plan',
         'explain',
         'history',
         'path',

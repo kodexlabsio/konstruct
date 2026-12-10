@@ -821,6 +821,37 @@ def cmd_explain(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def cmd_redefine(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.redefine import RedefineError
+
+    if (args.where is None) == (args.formula is None):
+        raise UsageError('give the new meaning as --where or as --formula, one of the two')
+    project = _ready(_project(args), args, console)
+    with console.progress(f'Redefining {args.term} in every tool and proving it'):
+        result = project.redefine(args.term, where=args.where, formula=args.formula)
+    # A patch is a promise that the edits compute the new definition: only a proved one is written.
+    if args.patch and result.proved:
+        Path(args.patch).write_text(result.diff, encoding='utf-8')
+    _emit(console, result, args.json)
+    if args.patch and not args.json:
+        if result.proved:
+            console.print(f'\nWrote the patch to {args.patch}; apply it with `git apply {args.patch}`.')
+        else:
+            console.print(f'\nNo patch written to {args.patch}: the certificate is not proved.')
+    if args.apply:
+        if not result.proved:
+            console.error('not applied: the certificate is not proved')
+            return 1
+        try:
+            written = result.apply()
+        except RedefineError as error:
+            console.error(str(error))
+            return 1
+        if not args.json:
+            console.print(f'\nWrote {len(written)} file(s): ' + ', '.join(written))
+    return 0 if result.proved else 1
+
+
 def cmd_release_notes(args: argparse.Namespace, console: Console) -> int:
     # The notes read each version from git, so changed inputs since the build do not matter.
     project = _ready(_project(args), args, console, warn_stale=False)
@@ -1620,6 +1651,7 @@ GROUPS = (
             'relate',
             'joins',
             'compile-metric',
+            'redefine',
             'conflicts',
             'check-sql',
             'conform',
@@ -1770,6 +1802,17 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     'explain': (
         ('konstruct explain customers.lifetime_value', 'its formula, down to source columns'),
         ('konstruct explain orders.credit_card_amount --english', 'the same formula in plain English'),
+    ),
+    'redefine': (
+        (
+            'konstruct redefine "active customers" --where "order_date >= current_date - 30"',
+            'every implementation, rewritten and proved',
+        ),
+        (
+            'konstruct redefine "order amount" --formula "sum(amount) - sum(refunds)" --patch r.diff',
+            'the same for a formula, as a patch',
+        ),
+        ('konstruct redefine "active customers" --where "..." --apply', 'write the files, on a clean tree'),
     ),
     'history': (
         ('konstruct history customers.lifetime_value', 'formula changes and approvals'),
@@ -2613,6 +2656,24 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(explaining)
     explaining.set_defaults(func=cmd_explain)
+
+    redefining = add(
+        'redefine', 'change what a business term means once, and rewrite every tool that computes it'
+    )
+    redefining.add_argument('term', metavar='TERM', help='a term or synonym of definitions.yml, or a column')
+    redefining.add_argument('--where', metavar='CONDITION', help="the term's new filter, as a SQL condition")
+    redefining.add_argument(
+        '--formula', metavar='EXPRESSION', help="the term's new formula, as a SQL expression"
+    )
+    redefining.add_argument('--patch', metavar='FILE', help='write the unified diff to FILE')
+    redefining.add_argument(
+        '--apply',
+        action='store_true',
+        help='write the edits into the files; refused on a git tree with uncommitted changes, or when the '
+        'certificate is not proved',
+    )
+    _query_options(redefining)
+    redefining.set_defaults(func=cmd_redefine)
 
     historical = add('history', "when a column's formula changed, and who approved the terms bound to it")
     historical.add_argument('ref', metavar='COLUMN', help='e.g. customers.lifetime_value')

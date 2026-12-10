@@ -85,6 +85,7 @@ PROMPT_PREFACE = """\
 Konstruct's MCP tools take the names and main arguments of the commands below (`impact`, `trace`,
 `describe`, `explain`, `define`, `brief`, `ontology`, `entity`, `metric`, `relate`, `conflicts`,
 `sensitivity`, `erasure`, `simulate`, `history`, `compile_metric` for `konstruct compile-metric`,
+`redefine_plan` for `konstruct redefine`,
 `joins` for `konstruct joins`, `benchmark_metric` for `konstruct benchmark`, `path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
 for `konstruct check-sql --history`, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
 --mutate`, `why` for `konstruct verify --why`, `why_moved` for `konstruct whymoved`, `definition_effect` for `konstruct verify
@@ -364,6 +365,26 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         sources, and exactly what differs (source columns, filters, joins, aggregation) with
         the file each lives in, ranked by how much depends on them downstream."""
         return run(project.conflicts, limit)
+
+    @server.tool(annotations=READS)
+    def redefine_plan(term: str, where: str | None = None, formula: str | None = None) -> dict[str, Any]:
+        """What changing a business term's meaning would change, planned and proved, with nothing
+        written to the project: `term` is a term or synonym of definitions.yml or a glossary (or a
+        column), and the new meaning is a filter, `where` (`order_date >= current_date - 30`), or a
+        formula, `formula` (`sum(amount) - sum(refunds)`), one of the two. It finds every
+        implementation of the term's current definition among the columns of SQL, dbt models and
+        Airflow DAGs and the measures of LookML and Power BI (a column bound to the term, and any
+        column or measure whose formula is the same by the identity test, whatever it is called),
+        plans a text edit for each in its own syntax (SQL, Jinja SQL, SQL in an Airflow DAG,
+        LookML `sql:` and `filters:`; a Power BI measure is reported with the filter that would replace its own, never edited) and returns the unified
+        `diff`, and a certificate: for each rewritten implementation whether its new formula is
+        identical to the new definition, the columns and exposures whose numbers move, the columns
+        that must not move and did not, what was found but cannot be rewritten exactly, with file
+        and line, and `searched`: each input searched, each measure found and not read, and what is
+        not searched (notebooks, Spark code, macros, conditions in an earlier model). Nothing is
+        written to the project; the proof builds in a temporary directory. Show a person the
+        `diff` and `verdict` before anyone applies it with `konstruct redefine --apply`."""
+        return run(lambda: project.redefine(term, where=where, formula=formula))
 
     @server.tool(annotations=READS)
     def define(ref: str) -> dict[str, Any]:
