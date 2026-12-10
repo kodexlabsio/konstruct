@@ -1,3 +1,9 @@
+## v0.13.58 (2026-12-10)
+
+### Feat
+
+- **cli**: Explain why a metric moved between two periods
+
 ## v0.13.57 (2026-12-10)
 
 ### Refactor
