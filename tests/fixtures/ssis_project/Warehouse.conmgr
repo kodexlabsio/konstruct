@@ -1,0 +1,2 @@
+<?xml version="1.0"?>
+<DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="Warehouse" DTS:DTSID="{30000000-0000-0000-0000-000000000001}" DTS:CreationName="OLEDB"><DTS:ObjectData><DTS:ConnectionManager DTS:ConnectionString="Data Source=sql01;Initial Catalog=dw;Provider=SQLNCLI11.1;Integrated Security=SSPI;" /></DTS:ObjectData></DTS:ConnectionManager>

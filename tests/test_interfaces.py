@@ -1032,6 +1032,10 @@ EMPTY: dict[str, str] = {
     'json status .trust.macro_paths': 'no dbt project names a macro path above the folder built',
     'json status .ingestion_files': 'the projects have no loader configuration files',
     'json status .repositories[].inputs.ingestion_files': 'the projects have no loader configuration files',
+    'json status .adf_files': 'the projects have no Data Factory resource files',
+    'json status .repositories[].inputs.adf_files': 'the projects have no Data Factory resource files',
+    'json status .ssis_files': 'the projects have no SSIS files',
+    'json status .repositories[].inputs.ssis_files': 'the projects have no SSIS files',
     'json sensitivity .unmasked': 'only a warehouse that reads masking policies (Snowflake, Databricks, BigQuery) fills it',
     'json define .terms[].lacking': 'the example semantic layer reads only columns its models have; each '
     'is a column name (tests/test_metricflow.py)',

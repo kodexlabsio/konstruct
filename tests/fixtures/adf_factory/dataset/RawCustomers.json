@@ -1,0 +1,14 @@
+{
+    "name": "RawCustomers",
+    "properties": {
+        "linkedServiceName": {
+            "referenceName": "WarehouseSql",
+            "type": "LinkedServiceReference"
+        },
+        "type": "AzureSqlTable",
+        "typeProperties": {
+            "schema": "raw",
+            "table": "customers"
+        }
+    }
+}

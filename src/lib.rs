@@ -24,6 +24,7 @@ macro_rules! routine {
     };
 }
 
+pub mod adf;
 pub mod airflow;
 pub mod answers;
 pub mod atlas;
@@ -55,6 +56,7 @@ pub mod memory;
 pub(crate) mod model;
 pub mod names;
 pub mod odcs;
+pub mod plan;
 pub mod proof;
 pub mod pysyntax;
 pub mod redefine;
@@ -65,6 +67,7 @@ pub mod seedfiles;
 pub mod serve;
 pub mod simulate;
 pub mod snapshot;
+pub mod ssis;
 pub(crate) mod stack;
 pub mod substring;
 pub mod twin;
