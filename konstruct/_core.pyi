@@ -200,6 +200,12 @@ def concept(word: str) -> str | None:
     """The concept a word from :func:`terms` belongs to (``sale`` and ``turnover`` to
     ``revenue``), or None."""
 
+def alteryx_read(name: str, text: str, macros: dict[str, str]) -> str:
+    """An Alteryx workflow, macro or app as JSON: the SQL of each table or file it writes, its
+    warnings and the tools it does not read. ``macros`` holds the text of each macro file by its
+    lower-case file name. Raises ``ValueError`` for a file that is refused (not XML, a document
+    type declaration, too large or too deep)."""
+
 def atlas_key(name: str) -> str:
     """The key a metric's name is a concept of the definition atlas by: its words as search by
     meaning reads them, each folded to its concept, without the words that only qualify a measure

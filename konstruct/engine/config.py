@@ -106,7 +106,10 @@ from konstruct.inputs.warehouse import (
 
 FOLD_PATHS = os.path.normcase('A') != 'A'
 """Whether this system's file names do not distinguish case (Windows), so patterns do not either."""
-INPUT_PATH_FIELDS = {'looker': 'looker_paths'}
+INPUT_PATH_FIELDS = {
+    'alteryx': 'alteryx_paths',
+    'looker': 'looker_paths',
+}
 """The registry inputs whose ``[<name>] paths`` the configuration keeps in a field of its own."""
 
 
@@ -316,6 +319,7 @@ class Config:
     """Read the schemas dlt keeps in each dataset's ``_dlt_version`` table, for the resource that
     fills each table."""
     looker_paths: list[Path] | None = None
+    alteryx_paths: list[Path] | None = None
     definitions_paths: list[Path] | None = None
     vocabulary_paths: list[Path] = field(default_factory=list)
     """SKOS or OWL vocabularies to read as business terms."""
@@ -666,6 +670,7 @@ PATH_SETTINGS: tuple[tuple[str | None, str, str], ...] = (
     ('dagster', 'paths', 'dagster_paths'),
     ('spark', 'paths', 'spark_paths'),
     ('looker', 'paths', 'looker_paths'),
+    ('alteryx', 'paths', 'alteryx_paths'),
     ('powerbi', 'paths', 'powerbi_paths'),
     ('adf', 'paths', 'adf_paths'),
     ('ssis', 'paths', 'ssis_paths'),
@@ -861,6 +866,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         spark_paths=_listed(data, root, 'spark', 'paths'),
         spark_dialect=_spark_dialect(data.get('spark', {}).get('dialect')),
         looker_paths=_listed(data, root, 'looker', 'paths'),
+        alteryx_paths=_listed(data, root, 'alteryx', 'paths'),
         powerbi_paths=_listed(data, root, 'powerbi', 'paths'),
         adf_paths=_listed(data, root, 'adf', 'paths'),
         ssis_paths=_listed(data, root, 'ssis', 'paths'),

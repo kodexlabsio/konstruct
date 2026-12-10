@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<AlteryxDocument yxmdVer="2023.2">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.MacroInput.MacroInput"><Position x="54" y="54" /></GuiSettings>
+      <Properties><Configuration><Name>Input</Name><Abbrev /></Configuration></Properties>
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula"><Position x="162" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration>
+          <FormulaFields>
+            <FormulaField expression="Left([email], 2) + &quot;***&quot; + Substring([email], FindString([email], &quot;@&quot;))" field="masked_email" type="V_String" />
+          </FormulaFields>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.MacroOutput.MacroOutput"><Position x="270" y="54" /></GuiSettings>
+      <Properties><Configuration><Name>Output</Name><Abbrev /></Configuration></Properties>
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection><Origin ToolID="1" Connection="Output" /><Destination ToolID="2" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="2" Connection="Output" /><Destination ToolID="3" Connection="Input" /></Connection>
+  </Connections>
+  <Properties><MetaInfo><Name>mask_email</Name></MetaInfo></Properties>
+</AlteryxDocument>
