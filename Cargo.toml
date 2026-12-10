@@ -80,7 +80,7 @@ libc = "0.2.191"
 # The links, identity and attributes of a seed file on Windows (src/seedfiles/windows.rs), where
 # nothing opens a file relative to a directory. Already in the tree through tokio and mio.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem"] }
 
 [features]
 # The Python extension module, built by maturin. abi3 makes one wheel per platform serve every
