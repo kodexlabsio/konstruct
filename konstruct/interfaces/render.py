@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.timeline import Timeline
     from konstruct.analysis.verify import Verification
     from konstruct.analysis.why import Why
+    from konstruct.analysis.whymoved import WhyMoved
     from konstruct.engine.trust import Trust
     from konstruct.interfaces.status import Status
     from konstruct.semantics.ontology import Ontology
@@ -940,6 +941,161 @@ def why_lines(result: Why, style: Style) -> Lines:
         if result.exclusions > len(result.excluded):
             shown = f'  showing {len(result.excluded)} of {result.exclusions}; raise the limit to see more'
             lines.append(Text((shown, 'dim')))
+    lines += [blank(), Text((f'Run read-only against {result.warehouse} in {result.seconds:.2f}s.', 'dim'))]
+    return lines
+
+
+def _amount(value: float) -> str:
+    """A number as the waterfall shows it: grouped digits, two decimals unless a whole number."""
+    if value == int(value) and abs(value) < 1e15:
+        return f'{int(value):,}'
+    return f'{value:,.2f}'
+
+
+def _rate(value: float | None) -> str:
+    return '-' if value is None else _amount(round(value, 4))
+
+
+def _percent(value: float | None) -> str:
+    return '-' if value is None else f'{value * 100:.1f}%'
+
+
+def _signed(value: float) -> str:
+    return ('+' if value > 0 else '-' if value < 0 else ' ') + _amount(abs(value))
+
+
+def _waterfall(result: WhyMoved, width: int = 28) -> list[list[Cell]]:
+    """The rows of the waterfall from the first period to the second: each bar starts where the one
+    before ended, so the steps add up to the second period's bar."""
+    steps = [(c.label(), c.contribution) for c in result.contributors]
+    # What is left is shown as it moved: a residual that nets to little can be a rise and a fall.
+    if result.residual_up and result.residual_down:
+        steps += [('other segments up', result.residual_up), ('other segments down', result.residual_down)]
+    else:
+        steps.append(('other segments', result.residual))
+    running = result.value_a
+    stops = [0.0, result.value_a, result.value_b]
+    levels = []
+    for _, amount in steps:
+        levels.append((running, running + amount))
+        running += amount
+        stops.append(running)
+    low, high = min(stops), max(stops)
+    span = (high - low) or 1.0
+
+    def column(value: float) -> int:
+        return min(width, max(0, round((value - low) / span * width)))
+
+    def draw(start: float, end: float, mark: str) -> str:
+        a, b = sorted((column(start), column(end)))
+        b = max(b, a + 1) if start != end else b
+        return ' ' * a + mark * (b - a) + ' ' * (width - b)
+
+    rows: list[list[Cell]] = [[str(result.period_a), _amount(result.value_a), draw(0.0, result.value_a, '#')]]
+    for (label, amount), (start, end) in zip(steps, levels, strict=True):
+        if label.startswith('other segments') and abs(amount) < 1e-9 * max(1.0, abs(result.change)):
+            continue
+        rows.append([label, _signed(amount), draw(start, end, '+' if amount > 0 else '-')])
+    rows.append([str(result.period_b), _amount(result.value_b), draw(0.0, result.value_b, '#')])
+    return rows
+
+
+def whymoved_lines(result: WhyMoved, style: Style) -> Lines:
+    from konstruct.analysis.whymoved import CHANGED_READS
+
+    relative = result.relative
+    verb = 'rose' if result.change > 0 else 'fell' if result.change < 0 else 'did not move'
+    head = Text((result.label, 'subject'), ' ')
+    if result.change:
+        head.append((f'{verb} {abs(relative) * 100:.1f}%' if relative is not None else verb, 'accent'))
+        head.append(f' ({_amount(result.value_a)} to {_amount(result.value_b)}, {_signed(result.change)})')
+    else:
+        head.append((verb, 'accent'))
+    lines = [head]
+    if result.base:
+        lines.append(
+            Text((f'  the definition at {result.base} against the definition now, on the same data', 'dim'))
+        )
+    else:
+        lines.append(Text((f'  {result.period_a} to {result.period_b}, on {result.time}', 'dim')))
+    if result.expression:
+        lines += formula(style, result.expression)
+    if result.composed and result.composed != result.expression:
+        lines += formula(style, result.composed)
+        lines[-1].append(('  (in terms of sources)', 'dim'))
+    # What changed between two definitions is the cause, so it comes before the segments it splits.
+    changed = [n for n in result.notes if n.startswith(CHANGED_READS)]
+    for note in changed:
+        lines += [blank(), *_summary(style, Text((note, 'warn')))]
+    lines += [blank(), section('Waterfall')]
+    lines += table(style, _waterfall(result), right=[1], cap=None)
+    lines += [blank(), *_summary(style, f'Method: {result.method_text}.')]
+    if result.rate_effect is not None and result.mix_effect is not None:
+        lines += _summary(
+            style,
+            f'Within segments (rate) {_signed(result.rate_effect)}; between segments (mix) {_signed(result.mix_effect)}.',
+        )
+    if len(result.factors) > 1:
+        rows: list[list[Cell]] = [
+            [f.sql, _amount(f.value_a), _amount(f.value_b), _signed(f.effect)] for f in result.factors
+        ]
+        lines += [
+            blank(),
+            section('Factors'),
+            *table(style, rows, right=[1, 2, 3], headers=['sum', 'from', 'to', 'effect'], cap=None),
+        ]
+    share = result.explained_share
+    lines += [blank(), section('Top contributors', len(result.contributors))]
+    for number, contributor in enumerate(result.contributors, start=1):
+        percent = (
+            f', {contributor.percent:+.1f}% of the first value' if contributor.percent is not None else ''
+        )
+        title = Text(f'  {number}. ', (contributor.label(), 'strong'))
+        title.append((f'  {_signed(contributor.contribution)}{percent}', 'accent'))
+        lines.append(title)
+        rows_moved = f'{contributor.rows_a} to {contributor.rows_b} rows'
+        if contributor.rate_a is not None or contributor.weight_a is not None:
+            parts = []
+            if contributor.rate_a is not None or contributor.rate_b is not None:
+                parts.append(f'rate {_rate(contributor.rate_a)} to {_rate(contributor.rate_b)}')
+            parts.append(f'weight {_percent(contributor.weight_a)} to {_percent(contributor.weight_b)}')
+            change = '; '.join([*parts, rows_moved])
+        else:
+            change = f'{_amount(contributor.value_a)} to {_amount(contributor.value_b)}; {rows_moved}'
+        entries: list[tuple[str, Cell]] = [('moved', change)]
+        many = len(contributor.paths) > 1
+        for path, column in zip(contributor.paths, contributor.where, strict=False):
+            entries.append((f'path {column[0]}' if many else 'path', ' > '.join(path)))
+        entries += [
+            ('filters', '; '.join(contributor.filters)),
+            ('data', Text(('; '.join(contributor.facts), 'warn')) if contributor.facts else ''),
+        ]
+        lines += pairs(style, entries, indent=6, width=7)
+    if share is not None:
+        moved = abs(result.residual_up) + abs(result.residual_down)
+        if moved <= 1e-9 * max(1.0, result.gross):
+            left = 'nothing is left over'
+        elif result.residual_up and result.residual_down:
+            left = (
+                f'the rest moved {_signed(result.residual_up)} and {_signed(result.residual_down)} '
+                f'(net {_signed(result.residual)})'
+            )
+        else:
+            left = f'the rest is spread over the other segments ({_signed(result.residual)})'
+        lines += [
+            blank(),
+            *_summary(
+                style,
+                f'These carry {share * 100:.1f}% of the movement of the cells (their absolute changes '
+                f'added up, {_amount(result.gross)}); {left}. Searched '
+                f'{_plural(result.cells, "cell")} over {_plural(len(result.dimensions), "source column")}.',
+            ),
+        ]
+    for fact in result.facts:
+        lines += _note(style, fact)
+    for note in result.notes:
+        if note not in changed:
+            lines += _note(style, note)
     lines += [blank(), Text((f'Run read-only against {result.warehouse} in {result.seconds:.2f}s.', 'dim'))]
     return lines
 

@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.timeline import Timeline
     from konstruct.analysis.verify import Engine, Verification
     from konstruct.analysis.why import Why
+    from konstruct.analysis.whymoved import WhyMoved
     from konstruct.engine.build import BuildResult
     from konstruct.engine.config import Config
     from konstruct.engine.trust import Trust
@@ -1911,6 +1912,84 @@ class Project:
         result.warehouse = self._shown(target, result.warehouse)
         return result
 
+    def whymoved(
+        self,
+        metric: str,
+        period_a: str | None = None,
+        period_b: str | None = None,
+        *,
+        warehouse: str | Path | None = None,
+        time: str | None = None,
+        agg: str = 'sum',
+        base: str | None = None,
+        segments: int = 5,
+        depth: int = 3,
+        budget: float = 10.0,
+        max_rows: int = 10_000_000,
+    ) -> WhyMoved:
+        """Why a metric moved between two periods: the change split exactly over the source rows
+        that moved it, with the path through the code that carries each part.
+
+        The column's SQL is composed down to source tables and run read-only in verify's sandbox.
+        The change of its value is split over the combinations of values of the source columns
+        its filters, joins and group-bys read (additively for a sum or a count; by Shapley values
+        over the sums where the formula multiplies or divides, and by rate and mix for a ratio),
+        and the segments that explain most of it are searched for. Each is given the loader of its
+        source, the models, files and tasks on the way, and facts of the data (rows that stopped
+        arriving, nulls that appeared, a join that fans out).
+
+        Args:
+            metric: A column, such as ``order_revenue.revenue``.
+            period_a: A date (``2026-01-05``) or a range (``2026-01-05..2026-01-11``) on the
+                metric's time column.
+            period_b: The period compared with it.
+            warehouse: As for :meth:`verify`.
+            time: The column of the metric's model the periods are on, when Konstruct cannot tell
+                from its grain and names.
+            agg: ``sum`` (default), ``avg`` or ``count`` of a column that is computed row by row.
+            base: A commit: compare the metric's definition there with the definition now, on
+                today's data (``period_a`` limits the rows to a period, and ``period_b`` is not given).
+            segments: The most segments returned.
+            depth: The most source columns one segment fixes.
+            budget: The seconds the search may take.
+            max_rows: The most rows copied from any source.
+
+        Returns:
+            The values, the waterfall's contributors and the arithmetic that split the change.
+
+        Raises:
+            konstruct.QueryError: The column is not built by SQL verify can rerun, is not a sum of
+                rows, or the periods do not fit the data.
+
+        Example::
+
+            result = project.whymoved('order_revenue.revenue', '2026-01-05..2026-01-11', '2026-01-12..2026-01-18')
+            result.change, [c.label() for c in result.contributors]
+        """
+        from konstruct.analysis.whymoved import whymoved
+
+        target = self._seeded(warehouse)
+        base_sql = self._definition_at(metric, base) if base else None
+        result = whymoved(
+            self.graph,
+            self.root,
+            target,
+            metric,
+            period_a,
+            period_b,
+            time_column=time,
+            agg=agg,
+            base_sql=base_sql,
+            base=base,
+            max_rows=max_rows,
+            segments=segments,
+            depth=depth,
+            budget=budget,
+            settings=self._sensitivity_settings(),
+        )
+        result.warehouse = self._shown(target, result.warehouse)
+        return result
+
     def verify_conflicts(
         self,
         *,
@@ -2334,6 +2413,21 @@ class Project:
         if warehouse:
             return str(warehouse)
         return self._verification_warehouse()
+
+    def _definition_at(self, metric: str, ref: str) -> str:
+        """The SQL of the model that computes ``metric`` as its file is at the commit ``ref``."""
+        from konstruct.analysis.diff import DiffError
+        from konstruct.analysis.effect import definition_at
+        from konstruct.analysis.query import QueryError, resolve_one
+
+        node = resolve_one(self.graph, metric)
+        owner = self.graph.parent_of(node)
+        if owner is None:
+            raise QueryError(f'{self.graph.label(node)} is not a column of a relation')
+        try:
+            return definition_at(self.graph, self.root, owner, ref)
+        except (LookupError, DiffError) as error:
+            raise QueryError(f'cannot read {self.graph.label(owner)} at {ref}: {error}') from error
 
     def _seeded(self, warehouse: str | Path | None) -> str | Engine:
         """:meth:`_target`, with each dbt seed a DuckDB warehouse lacks read from its CSV file, and
