@@ -475,6 +475,49 @@ def test_budgets_stop_a_run_cleanly(crew_shop: Path) -> None:
     assert lead[-1]['role'] == 'user'
 
 
+def test_every_request_is_given_at_most_the_time_the_run_has_left(crew_shop: Path) -> None:
+    ticks = iter(range(0, 10_000, 7))
+    client = Replay(investigation())
+    crew_ask(
+        Project(crew_shop),
+        'What was revenue?',
+        client=client,
+        budget=Budget(seconds=60, rounds=0),
+        clock=lambda: float(next(ticks)),
+    )
+    given = [t for t in client.timeouts if t is not None]
+    assert given and len(given) == len(client.timeouts) and all(0 < t <= 60 for t in given)
+    assert given == sorted(given, reverse=True)
+
+
+def test_the_dollar_budget_keeps_room_for_the_largest_next_request(crew_shop: Path) -> None:
+    # One turn of the model may write 64,000 tokens: at $20 per million, $1.28. A budget of $1
+    # cannot pay for one, so none is sent.
+    client = Replay(investigation())
+    run = crew_ask(
+        Project(crew_shop), 'What was revenue?', client=client, budget=Budget(dollars=1.0), clock=clock()
+    )
+    assert run.status == 'stopped' and '$1' in run.reason and client.requests == []
+
+
+def test_a_model_without_a_known_rate_is_refused(crew_shop: Path) -> None:
+    with pytest.raises(QueryError, match='rate'):
+        crew_ask(
+            Project(crew_shop),
+            'What was revenue?',
+            client=Replay(investigation()),
+            model='claude-unknown-9',
+            clock=clock(),
+        )
+
+
+def test_a_fallback_model_without_a_known_rate_stops_the_run(crew_shop: Path) -> None:
+    script = investigation()
+    script[0] = {**script[0], 'model': 'claude-unknown-9'}
+    run = crew_ask(Project(crew_shop), 'What was revenue?', client=Replay(script), clock=clock())
+    assert run.status == 'stopped' and 'claude-unknown-9' in run.reason
+
+
 def test_the_time_and_delegation_bounds(crew_shop: Path) -> None:
     ticks = iter(range(0, 10_000, 100))
     run = crew_ask(
@@ -937,6 +980,66 @@ def test_watch_wakes_on_a_build_and_the_lead_judges_it(crew_shop: Path) -> None:
     assert 'build' in kinds
     assert watch.runs[0].status == 'not_material' and watch.runs[0].reason == 'a test project.'
     assert not watch.runs[0].briefing
+
+
+def test_watch_records_a_run_that_failed_and_carries_on(crew_shop: Path) -> None:
+    crew_watch(Project(crew_shop), client=Replay([]), once=True, build=False)
+    edit(crew_shop / 'dags' / 'sql' / 'stg_payments.sql', '/ 100 as amount', '/ 1000 as amount')
+    watch = crew_watch(Project(crew_shop), client=Replay([]), max_passes=2, interval=1, sleep=lambda s: None)
+    assert watch.passes == 2 and len(watch.runs) == 1
+    assert watch.runs[0].status == 'failed' and 'no more turns' in watch.runs[0].reason
+    state = json.loads((crew_shop / 'konstruct-out' / 'crew' / 'watch.json').read_text())
+    assert 'columns' in state and watch.to_dict()['runs'][0]['status'] == 'failed'
+
+
+def test_the_engineers_copy_is_removed_when_the_run_is_terminated(
+    crew_shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import signal
+    import tempfile
+
+    scratch = tmp_path / 'scratch'
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, 'tempdir', str(scratch))
+    before = signal.getsignal(signal.SIGTERM)
+
+    def terminate(request: Any) -> dict[str, Any]:
+        assert list(scratch.glob('konstruct-agent-*'))
+        os.kill(os.getpid(), signal.SIGTERM)
+        return said('never read')
+
+    script: list[Any] = [
+        turn(use('l1', 'delegate', {'role': 'engineer', 'task': 'Add the uplift.'})),
+        turn(
+            use(
+                'e1',
+                'edit_file',
+                {'path': 'dags/sql/stg_payments.sql', 'old_text': '/ 100', 'new_text': '/ 100 * 1.2'},
+            )
+        ),
+        terminate,
+    ]
+    with pytest.raises(SystemExit):
+        crew_ask(Project(crew_shop), 'Add an uplift', client=Replay(script), budget=STRICT, clock=clock())
+    assert not list(scratch.glob('konstruct-agent-*'))
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+@pytest.mark.parametrize('linked', ['crew', 'memory'])
+def test_the_crew_never_writes_through_a_link(crew_shop: Path, tmp_path: Path, linked: str) -> None:
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    (crew_shop / 'konstruct-out' / linked).symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises((QueryError, ValueError), match='link'):
+        crew_ask(
+            Project(crew_shop),
+            'What was revenue?',
+            client=Replay(investigation()),
+            budget=STRICT,
+            clock=clock(),
+        )
+    assert list(elsewhere.iterdir()) == []
 
 
 def test_watch_sees_a_metric_outside_its_band(crew_shop: Path) -> None:

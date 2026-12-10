@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from konstruct.interfaces.project import Project
     from konstruct.semantics.world_facts import Formulas
 
-__all__ = ['KINDS', 'Memory', 'MemoryItem', 'MemoryStore', 'memory_digest']
+__all__ = ['KINDS', 'Memory', 'MemoryItem', 'MemoryStore', 'memory_digest', 'no_link']
 
 KINDS = ('finding', 'decision', 'incident', 'answer')
 """What the crew remembers: a finding of an investigation, a decision (a change that passed the
@@ -157,6 +157,7 @@ class Memory:
     def __init__(self, project: Project, directory: Path | None = None) -> None:
         self.project = project
         self.directory = directory or project.out_dir / 'memory'
+        no_link(project.out_dir, self.directory)
         self.store = MemoryStore(self.directory)
         self._formulas: Formulas | None = None
         self._graph: Graph | None = None
@@ -410,6 +411,22 @@ class Memory:
         self.store.observe(metric, value)
         self.store.save()
         return band
+
+
+def no_link(base: Path, path: Path) -> None:
+    """Refuse ``path`` when it, or a directory between ``base`` and it, is a link: what is written
+    under ``konstruct-out`` stays there.
+
+    Raises:
+        ValueError: It is a link, or is reached through one.
+    """
+    try:
+        parts = path.relative_to(base).parts
+    except ValueError:
+        parts = ()
+    for at in [base.joinpath(*parts[: i + 1]) for i in range(len(parts))] or [path]:
+        if at.is_symlink():
+            raise ValueError(f'{at} is a link: Konstruct does not write through one')
 
 
 def _facts_changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:

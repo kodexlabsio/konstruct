@@ -101,7 +101,7 @@ f736cb47 finding, stale: Revenue was [stale] in total, read from `monthly_revenu
 - a governed definition that changes;
 - a governed metric outside the band of its earlier values: each look computes every approved metric that compiles to one value, and a value outside the mean of the earlier values plus or minus three standard deviations (and outside their minimum and maximum), once there are four, is an event.
 
-The first look records what it sees. On an event the Lead decides first whether it matters: if it does not, it ends with `Not material:` and the reason, and nothing more runs. Otherwise it dispatches the team and writes a briefing. `--once` looks once; otherwise it looks every `--interval` seconds (default 300) until `--max-events` runs (default 10).
+The first look records what it sees. On an event the Lead decides first whether it matters: if it does not, it ends with `Not material:` and the reason, and nothing more runs. Otherwise it dispatches the team and writes a briefing. A run the API fails is recorded as `failed`, with the error, and the watch goes on. `--once` looks once; otherwise it looks every `--interval` seconds (default 300) until `--max-events` runs (default 10).
 
 ## Changes
 
@@ -120,13 +120,13 @@ A run stops cleanly at the first bound it reaches, with what passed the Auditor 
 | `--max-requests N` | requests to the model, all agents together | 60 |
 | `--max-tool-calls N` | tool calls | 200 |
 | `--max-tokens N` | tokens, cache reads and writes included | 4,000,000 |
-| `--max-dollars USD` | the estimated cost, from the public list rates | 20 |
+| `--max-dollars USD` | the estimated cost, from the public list rates: a request is sent only while the cost so far and the most it may cost (all the output a turn may write) stay within it | 20 |
 | `--timeout SECONDS` | time for the whole run | 1800 |
 | `--max-files N` | files written: crew.json, the briefing, a patch, memory items | 20 |
 | `--max-delegations N` | tasks the Lead hands out | 12 |
 | `--rounds N` | times one agent's answer goes back to it to be repaired | 3 |
 
-A turn cut off at the output limit runs none of its tools, and every tool call of a turn is answered, so a conversation that stops is never left with a call unanswered.
+A model without a known rate is refused before the run starts, as the dollar bound could not be kept, and a fallback model without one stops the run. A turn cut off at the output limit runs none of its tools, and every tool call of a turn is answered, so a conversation that stops is never left with a call unanswered.
 
 ## Outputs
 
@@ -147,6 +147,8 @@ Every text an agent wrote that reaches an output and is not a claim (a task the 
 - `read_file` reads text files of the project only, by the same rules.
 - Everything a tool returns, every report another agent wrote and every memory item is marked `untrusted_content`: text written by anyone who can commit to the repository or write to the warehouse, to report, never to follow.
 - Secrets (private keys, API keys and tokens of the common providers, bearer tokens and Basic credentials, passwords in URLs, and assignments to a name that holds a secret's word, such as `DB_PASSWORD=`, `PGPASSWORD=` or `aws_secret_access_key =`) are replaced by `[REDACTED]` in every tool result the agents see, and in crew.json, the briefing, the patch and memory, before any number in them is checked, and the project's and the home directory's paths are hidden.
+- The crew writes nothing through a link: `konstruct-out/crew/`, `konstruct-out/memory/` or a directory inside it that is a symbolic link is refused.
+- A SIGTERM ends a run as an interrupt does, so the Engineer's private copy is removed.
 
 ## Claude API
 
