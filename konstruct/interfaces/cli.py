@@ -917,6 +917,151 @@ def cmd_redefine(args: argparse.Namespace, console: Console) -> int:
     return 0 if result.proved else 1
 
 
+def _claude_options(command: argparse.ArgumentParser, what: str) -> None:
+    from konstruct.interfaces.claude import DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, Limits
+
+    limits = Limits()
+    command.add_argument(
+        '--model', default=DEFAULT_MODEL, metavar='MODEL', help='the Claude model (default: %(default)s)'
+    )
+    command.add_argument(
+        '--effort',
+        default=DEFAULT_EFFORT,
+        choices=EFFORTS,
+        help='how much the model thinks (default: %(default)s)',
+    )
+    command.add_argument(
+        '--rounds',
+        type=int,
+        default=limits.rounds,
+        metavar='N',
+        help=f'times {what} the checks refused goes back to the model (default: %(default)s)',
+    )
+    command.add_argument(
+        '--max-requests',
+        type=int,
+        default=limits.requests,
+        metavar='N',
+        help='requests to the model (default: %(default)s)',
+    )
+    command.add_argument(
+        '--max-tool-calls',
+        type=int,
+        default=limits.tool_calls,
+        metavar='N',
+        help='tool calls (default: %(default)s)',
+    )
+    command.add_argument(
+        '--max-tokens',
+        type=int,
+        default=limits.tokens,
+        metavar='N',
+        help='tokens, all requests together (default: %(default)s)',
+    )
+    command.add_argument(
+        '--timeout',
+        type=float,
+        default=limits.seconds,
+        metavar='SECONDS',
+        help='time for the whole run (default: %(default)s)',
+    )
+    command.add_argument(
+        '--no-fallback',
+        action='store_true',
+        help='do not let the API answer a request the model declines with its fallback model',
+    )
+
+
+def _limits(args: argparse.Namespace) -> Any:
+    from konstruct.interfaces.claude import Limits
+
+    if args.rounds < 0:
+        raise UsageError('--rounds must be at least 0')
+    for name in ('max_requests', 'max_tool_calls', 'max_tokens', 'timeout'):
+        if getattr(args, name) <= 0:
+            raise UsageError(f'--{name.replace("_", "-")} must be positive')
+    return Limits(
+        requests=args.max_requests,
+        tool_calls=args.max_tool_calls,
+        tokens=args.max_tokens,
+        seconds=args.timeout,
+        rounds=args.rounds,
+    )
+
+
+def cmd_ask(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.interfaces.claude import ClaudeError, ClaudeUnavailable
+
+    limits = _limits(args)
+    project = _ready(_project(args), args, console)
+    try:
+        with console.progress('Asking Claude; Konstruct computes and checks every number'):
+            answer = project.ask(
+                args.question,
+                model=args.model,
+                effort=args.effort,
+                limits=limits,
+                warehouse=args.warehouse,
+                fallback=not args.no_fallback,
+            )
+    except ClaudeUnavailable as error:
+        console.error(str(error))
+        return 2
+    except ClaudeError as error:
+        console.error(str(error))
+        return 1
+    if args.json:
+        console.print(json.dumps(answer.to_dict(), indent=2, default=str))
+    else:
+        console.print(answer.text(receipt=not args.no_receipt))
+    return 0 if answer.verified else 1
+
+
+def cmd_agent(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.interfaces.claude import ClaudeError, ClaudeUnavailable
+
+    limits = _limits(args)
+    project = _ready(_project(args), args, console)
+    try:
+        with console.progress('Claude is making the change in a copy; Konstruct verifies it'):
+            change = project.agent(
+                args.task,
+                model=args.model,
+                effort=args.effort,
+                limits=limits,
+                fallback=not args.no_fallback,
+                intend=args.intend,
+            )
+    except ClaudeUnavailable as error:
+        console.error(str(error))
+        return 2
+    except ClaudeError as error:
+        console.error(str(error))
+        return 1
+    if args.patch and change.passed:
+        Path(args.patch).write_text(change.patch, encoding='utf-8')
+    if args.json:
+        console.print(json.dumps(change.to_dict(), indent=2, default=str))
+    else:
+        console.print(change.text())
+        if change.passed:
+            console.print('\n' + change.description())
+        if args.patch:
+            console.print(
+                f'\nWrote the patch to {args.patch}.'
+                if change.passed
+                else f'\nNo patch written to {args.patch}.'
+            )
+    if args.apply:
+        if not change.passed:
+            console.error('not applied: the change did not pass')
+            return 1
+        written = change.apply()
+        if not args.json:
+            console.print(f'\nWrote {len(written)} file(s), uncommitted: ' + ', '.join(written))
+    return 0 if change.passed else 1
+
+
 def cmd_release_notes(args: argparse.Namespace, console: Console) -> int:
     # The notes read each version from git, so changed inputs since the build do not matter.
     project = _ready(_project(args), args, console, warn_stale=False)
@@ -1727,7 +1872,7 @@ GROUPS = (
     ('Test data', ('twin', 'simulate')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Proofs', ('prove', 'audit')),
-    ('Agents', ('install', 'mcp', 'receipts', 'hook')),
+    ('Agents', ('ask', 'agent', 'install', 'mcp', 'receipts', 'hook')),
     ('Partners', ('handshake',)),
     ('Plugins', ('plugins',)),
 )
@@ -1879,6 +2024,23 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
             'the same for a formula, as a patch',
         ),
         ('konstruct redefine "active customers" --where "..." --apply', 'write the files, on a clean tree'),
+    ),
+    'ask': (
+        ('konstruct ask "What was revenue in March?"', 'an answer whose every number Konstruct computed'),
+        (
+            'konstruct ask "Which region has the most customers?" --json',
+            'the answer and its receipt, as JSON',
+        ),
+    ),
+    'agent': (
+        (
+            'konstruct agent "Count only settled payments in order amount" --intend "Order amount"',
+            'a change that may move one metric, verified in a copy',
+        ),
+        (
+            'konstruct agent "Add distinct orders per region" --apply',
+            'write it to the working tree if it passes',
+        ),
     ),
     'history': (
         ('konstruct history customers.lifetime_value', 'formula changes and approvals'),
@@ -2786,6 +2948,44 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(redefining)
     redefining.set_defaults(func=cmd_redefine)
+
+    asking = add('ask', 'answer a question about the data with Claude, every number computed by Konstruct')
+    asking.add_argument(
+        'question', metavar='QUESTION', help='the question, such as "what was revenue in March?"'
+    )
+    asking.add_argument(
+        '--warehouse',
+        metavar='TARGET',
+        help='a DuckDB file or Postgres URL to read instead of the one the build read',
+    )
+    asking.add_argument('--no-receipt', action='store_true', help='print the answer without its receipt')
+    _claude_options(asking, 'an answer')
+    _query_options(asking)
+    asking.set_defaults(func=cmd_ask)
+
+    agenting = add(
+        'agent', 'make a change with Claude in a copy of the project, kept only if Konstruct verifies it'
+    )
+    agenting.add_argument('task', metavar='TASK', help='the change, such as "count only settled payments"')
+    agenting.add_argument(
+        '--intend',
+        action='append',
+        default=[],
+        metavar='METRIC',
+        help='a governed metric the change may move (repeatable); the change fails if it moves any other',
+    )
+    agenting.add_argument(
+        '--patch', metavar='FILE', help='write the unified diff of a change that passed to FILE'
+    )
+    agenting.add_argument(
+        '--apply',
+        action='store_true',
+        help='write a change that passed to the working tree, uncommitted; refused when a file it '
+        'writes changed since the copy was taken',
+    )
+    _claude_options(agenting, 'a change')
+    _query_options(agenting)
+    agenting.set_defaults(func=cmd_agent)
 
     historical = add('history', "when a column's formula changed, and who approved the terms bound to it")
     historical.add_argument('ref', metavar='COLUMN', help='e.g. customers.lifetime_value')

@@ -26,6 +26,7 @@ from konstruct.core.formats import document
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
+    from konstruct.analysis.answers import AnswerCheck
     from konstruct.analysis.atlas import Benchmark
     from konstruct.analysis.checksql import HistoryCheck, SqlCheck
     from konstruct.analysis.compile import Compiled
@@ -61,6 +62,9 @@ if TYPE_CHECKING:
     from konstruct.engine.config import Config
     from konstruct.engine.trust import Trust
     from konstruct.engine.watch import Judged
+    from konstruct.interfaces.agent import Change
+    from konstruct.interfaces.ask import Answer
+    from konstruct.interfaces.claude import Client, Limits
     from konstruct.interfaces.layout import Style
     from konstruct.plugins.registry import Plugins
     from konstruct.semantics.ontology import Ontology
@@ -3356,3 +3360,134 @@ class Project:
             answer.definitions[0].definition
         """
         return query.query(self.graph, question, depth=depth)
+
+    def ask(
+        self,
+        question: str,
+        *,
+        client: Client | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        limits: Limits | None = None,
+        warehouse: str | Path | None = None,
+        fallback: bool = True,
+        out: str | Path | None = None,
+    ) -> Answer:
+        """Answer a question about the data with Claude, every number in the answer computed by
+        Konstruct.
+
+        The model investigates with Konstruct's tools and computes numbers only by queries
+        Konstruct checks against the governed definitions (as :meth:`check_sql` does) and runs
+        read-only; its answer cites them as references (``{{r1.revenue}}``), which Konstruct
+        renders. The answer guard refuses every other number, and a refused answer goes back to
+        the model for a bounded number of rounds. Needs the ``ai`` extra
+        (``pip install 'konstruct[ai]'``) and credentials for the Claude API, unless ``client``
+        is given.
+
+        Args:
+            question: The question, such as ``what was revenue in March?``.
+            client: What sends each request (:class:`konstruct.interfaces.claude.Client`); by
+                default the Anthropic SDK.
+            model: The model, ``claude-opus-5-5`` by default.
+            effort: ``low``, ``medium``, ``high`` (the default), ``xhigh`` or ``max``.
+            limits: Requests, tool calls, tokens, time and repair rounds
+                (:class:`konstruct.interfaces.claude.Limits`).
+            warehouse: A DuckDB file or Postgres URL to read instead of the one the build read.
+            fallback: Let the API answer a request the model declines with its fallback model.
+            out: Where ask.json is written; the output directory by default.
+
+        Example::
+
+            answer = project.ask('What was revenue in March?')
+            print(answer.text())
+            answer.verified
+        """
+        from konstruct.interfaces.ask import ask
+        from konstruct.interfaces.claude import DEFAULT_EFFORT, DEFAULT_MODEL
+
+        return ask(
+            self,
+            question,
+            client=client,
+            model=model or DEFAULT_MODEL,
+            effort=effort or DEFAULT_EFFORT,
+            limits=limits,
+            warehouse=warehouse,
+            fallback=fallback,
+            out=Path(out) if out is not None else None,
+        )
+
+    def agent(
+        self,
+        task: str,
+        *,
+        client: Client | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        limits: Limits | None = None,
+        fallback: bool = True,
+        out: str | Path | None = None,
+        intend: Sequence[str] = (),
+    ) -> Change:
+        """Make a change to the project with Claude, in a copy, and keep it only if Konstruct
+        verifies it.
+
+        The model edits the project's SQL, its YAML files of models and governed definitions, and
+        LookML in a private copy; no other file. Konstruct then builds the copy, runs :meth:`gate`
+        against the project as it was, checks the SQL of every relation the change alters, and
+        proves every governed metric not named in ``intend`` unchanged, by the formula identity
+        test or on the data. Only ``intend`` says which metrics the change may move; the model
+        cannot add to it. A change that fails goes back to the model for a bounded number of
+        rounds. The project's files are never written:
+        :meth:`konstruct.interfaces.agent.Change.apply` writes a change that passed. Needs the
+        ``ai`` extra and credentials, unless ``client`` is given.
+
+        Example::
+
+            change = project.agent(
+                'Count only settled payments in order amount', intend=['Order amount']
+            )
+            if change.passed:
+                print(change.patch)
+        """
+        from konstruct.interfaces.agent import agent
+        from konstruct.interfaces.claude import DEFAULT_EFFORT, DEFAULT_MODEL
+
+        return agent(
+            self,
+            task,
+            client=client,
+            model=model or DEFAULT_MODEL,
+            effort=effort or DEFAULT_EFFORT,
+            limits=limits,
+            fallback=fallback,
+            out=Path(out) if out is not None else None,
+            intend=intend,
+        )
+
+    def verify_answer(
+        self,
+        answer: str,
+        queries: Sequence[str],
+        *,
+        question: str = '',
+        warehouse: str | Path | None = None,
+        accept_derived: bool = False,
+    ) -> AnswerCheck:
+        """Say which numbers of an answer the queries behind it back: each query rerun read-only,
+        checked against the governed definitions, and each number of ``answer`` traced to a value
+        of a result at the precision it is written to. A number the question states is quoted. A
+        difference, sum, ratio or relative change of two values of one column is derived, which
+        counts as backed only with ``accept_derived``, and a value the query states rather than
+        reads (``select 777``) is a constant, which never does. Needs no model.
+
+        Example::
+
+            check = project.verify_answer('Revenue was 1.2m in March.', ['select ...'])
+            [n['status'] for n in check.numbers]
+        """
+        from konstruct.analysis.answers import verify_answer
+
+        return verify_answer(
+            self, answer, queries, question=question, warehouse=warehouse, accept_derived=accept_derived
+        )
