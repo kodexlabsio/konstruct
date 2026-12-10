@@ -1287,14 +1287,15 @@ def sampled_engine(connector: Any, graph: Graph | None = None) -> SampledEngine:
     return SampledEngine(source, f'{source.dialect} (sampled)', graph)
 
 
-def engine_for(warehouse: str | Path | Engine) -> Engine:
-    """A Postgres connection string or URL, a DuckDB file, or an engine already made."""
+def engine_for(warehouse: str | Path | Engine, *, memory_limit: str | None = None) -> Engine:
+    """A Postgres connection string or URL, a DuckDB file, or an engine already made.
+    ``memory_limit`` caps the memory of a DuckDB file's engine."""
     if isinstance(warehouse, Engine):
         return warehouse
     text = str(warehouse)
     if text.startswith(('postgres://', 'postgresql://')) or 'host=' in text or 'dbname=' in text:
         return PostgresEngine(text)
-    return DuckDBEngine(Path(text))
+    return DuckDBEngine(Path(text), memory_limit=memory_limit)
 
 
 def verify(

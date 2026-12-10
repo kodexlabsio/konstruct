@@ -661,6 +661,8 @@ mod core_module {
     #[pymodule_export]
     use crate::snapshot::python::{SnapshotListing, snapshot_attributes};
     #[pymodule_export]
+    use crate::twin::python::{TwinData, TwinPlan, twin_noise, twin_solve};
+    #[pymodule_export]
     use crate::usage::python::{
         usage_aggregate, usage_bigquery_sql, usage_databricks_history_sql, usage_databricks_sql,
         usage_history, usage_snowflake_history_sql, usage_snowflake_sql,

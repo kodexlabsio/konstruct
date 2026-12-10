@@ -15,7 +15,7 @@ Example::
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.review import Review
     from konstruct.analysis.sensitivity import Sensitivity, Settings
     from konstruct.analysis.timeline import Timeline
+    from konstruct.analysis.twin import Twin
     from konstruct.analysis.verify import Engine, Verification
     from konstruct.analysis.why import Why
     from konstruct.analysis.whymoved import WhyMoved
@@ -2583,6 +2584,108 @@ class Project:
     def _laws_dir(self) -> Path:
         """The output directory whose laws.json the gate judges a change against."""
         return self.out_dir
+
+    def twin(
+        self,
+        *,
+        targets: Sequence[str] = (),
+        out: str | Path | None = None,
+        fmt: str = 'duckdb',
+        rows: int = 1000,
+        row_counts: Mapping[str, int] | None = None,
+        seed: int = 1,
+        run: bool = False,
+        tolerance: float = 0.005,
+        like_warehouse: bool | str | Path = False,
+        epsilon: float | None = None,
+        clips: Mapping[str, float] | None = None,
+        start: str = '2024-01-01',
+        days: int = 366,
+        overwrite: bool = False,
+        progress: Callable[[str], None] | None = None,
+    ) -> Twin:
+        """Make a synthetic twin of the raw data the project reads.
+
+        Every source table the graph shows (dbt seeds and sources, tables a SQL file, a DAG or a
+        job reads) is drawn with its keys, foreign keys, categories, numbers and dates, and written
+        to a new DuckDB file or to Parquet files. With ``targets``, the numbers the project's own
+        SQL makes of the twin are solved to come out at the values asked for. No row of any
+        source is copied, and a column marked sensitive is never read, even for its categories.
+        With ``like_warehouse`` only aggregates are read: exact ones, where an aggregate over a
+        group of one is that row, unless ``epsilon`` adds noise.
+
+        Args:
+            targets: ``relation.column=value`` (summed, or counted when the column is not a
+                number), ``relation=value`` (rows), or ``avg(...)``, ``count(...)``, ``distinct(...)``.
+                With ``like_warehouse``, a target without a value is read from the warehouse.
+            out: The DuckDB file, or the directory of Parquet files; by default under the output
+                directory (``twin/twin.duckdb``).
+            fmt: ``duckdb`` or ``parquet``.
+            rows: Rows of a table that refers to no other; a table that does has twice the rows
+                of the largest it refers to, unless ``row_counts`` names it.
+            row_counts: Rows of the tables named, by table name.
+            seed: The same seed gives the same twin.
+            run: Also build the project's models over the twin, run its dbt tests and check its
+                data laws on them.
+            tolerance: How near a target counts as reached, as a share of it.
+            like_warehouse: Read the aggregates (counts, sums, category shares; no row is selected) of the
+                DuckDB or Postgres warehouse the build read, or the one given.
+            epsilon: With ``like_warehouse``, the differential privacy budget this run spends on the
+                aggregates, where a neighbouring table has one row more or fewer.
+            clips: The largest value a row may hold in a column, by ``table.column``, for the sums
+                read under ``epsilon``.
+            start: The first day of the period dates fall in.
+            days: Its length.
+            overwrite: Replace an earlier twin at ``out``.
+            progress: Called with a line on each step.
+
+        Returns:
+            The twin: each target against what the models made, each check, the row counts.
+
+        Raises:
+            konstruct.QueryError: A target names nothing, no source table is read, or ``out`` exists.
+
+        Example::
+
+            twin = project.twin(targets=['orders.amount=125000'], run=True)
+            [(t.label, t.requested, t.achieved) for t in twin.targets]
+        """
+        from konstruct.analysis.sensitivity import sensitive_columns
+        from konstruct.analysis.twin import PILOT_MEMORY, make_twin
+        from konstruct.analysis.verify import engine_for
+
+        engine = None
+        if like_warehouse:
+            target = self._target(None if like_warehouse is True else like_warehouse)
+            engine = engine_for(target, memory_limit=PILOT_MEMORY)
+        destination = (
+            Path(out) if out else self.out_dir / 'twin' / ('twin.duckdb' if fmt == 'duckdb' else 'parquet')
+        )
+        try:
+            return make_twin(
+                self.graph,
+                self.root,
+                self.ontology(),
+                destination,
+                sensitive=sensitive_columns(self.graph, self._sensitivity_settings()),
+                targets=targets,
+                rows=rows,
+                row_overrides=row_counts,
+                seed=seed,
+                start=start,
+                days=days,
+                fmt=fmt,
+                tolerance=tolerance,
+                run=run,
+                overwrite=overwrite,
+                progress=progress,
+                warehouse=engine,
+                epsilon=epsilon,
+                clips=clips,
+            )
+        finally:
+            if engine is not None:
+                engine.close()
 
     def _target(self, warehouse: str | Path | None) -> str | Engine:
         """The warehouse verify's modes run in: a named remote one sampled, a DuckDB file or
