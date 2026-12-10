@@ -1,3 +1,19 @@
+## v0.13.60 (2026-12-10)
+
+### Feat
+
+- **cli**: Add redefine and the redefine_plan MCP tool
+- **query**: Redefine a term in every tool and prove it
+- **query**: Add the core of term redefinition
+- **cli**: Simulate a business decision through the project's own pipelines
+- **cli**: Add konstruct twin, a synthetic twin of the data a project reads
+- **cli**: Benchmark a metric's definition against public data projects
+
+### Fix
+
+- **query**: Say a rewritten column is rewritten, not that it depends on itself
+- **lineage**: Read a relation named without a catalog from the database it is in
+
 ## v0.13.59 (2026-12-10)
 
 ### Feat
