@@ -75,6 +75,7 @@ guide/usage
 guide/exporting
 guide/agents
 guide/receipts
+guide/handshake
 guide/plugins
 ```
 

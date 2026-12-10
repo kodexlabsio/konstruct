@@ -1,0 +1,124 @@
+customer_id,email,revenue,status
+1000, USER080@EXAMPLE.COM ,272.87,churned
+1001,user081@example.com,822.97,active
+1002,user082@example.com,633.45,churned
+1003,USER083@EXAMPLE.COM,847.96,active
+1004,user084@example.com,870.84,active
+1005, user085@example.com ,514.26,active
+1006,USER086@EXAMPLE.COM,631.56,active
+1007,user087@example.com,573.75,churned
+1008,user088@example.com,118.70,churned
+1009,USER089@EXAMPLE.COM,612.07,churned
+1010, user090@example.com ,116.30,active
+1011,user091@example.com,227.82,active
+1012,USER092@EXAMPLE.COM,41.10,active
+1013,user093@example.com,779.38,churned
+1014,user094@example.com,864.64,active
+1015, USER095@EXAMPLE.COM ,806.60,churned
+1016,user096@example.com,866.49,churned
+1017,user097@example.com,209.35,active
+1018,USER098@EXAMPLE.COM,33.04,active
+1019,user099@example.com,856.54,active
+1020, user100@example.com ,695.20,active
+1021,USER101@EXAMPLE.COM,573.60,active
+1022,user102@example.com,281.61,active
+1023,user103@example.com,335.08,active
+1024,USER104@EXAMPLE.COM,388.99,active
+1025, user105@example.com ,773.65,churned
+1026,user106@example.com,344.95,churned
+1027,USER107@EXAMPLE.COM,176.80,active
+1028,user108@example.com,468.71,churned
+1029,user109@example.com,873.31,churned
+1030, USER110@EXAMPLE.COM ,662.52,active
+1031,user111@example.com,702.07,active
+1032,user112@example.com,691.17,active
+1033,USER113@EXAMPLE.COM,581.88,active
+1034,user114@example.com,802.64,active
+1035, user115@example.com ,201.34,active
+1036,USER116@EXAMPLE.COM,190.54,churned
+1037,user117@example.com,816.46,active
+1038,user118@example.com,734.38,active
+1039,USER119@EXAMPLE.COM,432.27,churned
+1040, user120@example.com ,144.07,active
+1041,user121@example.com,330.70,active
+1042,USER122@EXAMPLE.COM,367.96,active
+1043,user123@example.com,133.11,churned
+1044,user124@example.com,741.26,active
+1045, USER125@EXAMPLE.COM ,88.05,churned
+1046,user126@example.com,431.78,active
+1047,user127@example.com,368.31,churned
+1048,USER128@EXAMPLE.COM,671.05,churned
+1049,user129@example.com,670.52,active
+1050, user130@example.com ,690.78,churned
+1051,USER131@EXAMPLE.COM,738.36,active
+1052,user132@example.com,591.58,active
+1053,user133@example.com,551.09,active
+1054,USER134@EXAMPLE.COM,519.27,churned
+1055, user135@example.com ,419.16,active
+1056,user136@example.com,884.69,active
+1057,USER137@EXAMPLE.COM,566.43,active
+1058,user138@example.com,283.77,churned
+1059,user139@example.com,165.36,active
+1060, USER140@EXAMPLE.COM ,848.39,churned
+1061,user141@example.com,192.40,churned
+1062,user142@example.com,184.90,churned
+1063,USER143@EXAMPLE.COM,292.81,active
+1064,user144@example.com,527.00,churned
+1065, user145@example.com ,218.37,active
+1066,USER146@EXAMPLE.COM,216.63,churned
+1067,user147@example.com,680.81,churned
+1068,user148@example.com,449.48,churned
+1069,USER149@EXAMPLE.COM,261.56,churned
+1070, user150@example.com ,422.49,active
+1071,user151@example.com,484.66,active
+1072,USER152@EXAMPLE.COM,447.99,churned
+1073,user153@example.com,582.31,active
+1074,user154@example.com,508.76,churned
+1075, USER155@EXAMPLE.COM ,683.21,churned
+1076,user156@example.com,676.43,active
+1077,user157@example.com,152.91,active
+1078,USER158@EXAMPLE.COM,142.33,active
+1079,user159@example.com,353.08,churned
+1080, user160@example.com ,56.88,active
+1081,USER161@EXAMPLE.COM,359.47,active
+1082,user162@example.com,558.45,churned
+1083,user163@example.com,537.08,active
+1084,USER164@EXAMPLE.COM,708.33,churned
+1085, user165@example.com ,433.66,active
+1086,user166@example.com,370.77,active
+1087,USER167@EXAMPLE.COM,245.31,churned
+1088,user168@example.com,99.91,churned
+1089,user169@example.com,27.06,active
+1090, USER170@EXAMPLE.COM ,346.51,active
+1091,user171@example.com,802.15,active
+1092,user172@example.com,92.32,churned
+1093,USER173@EXAMPLE.COM,164.48,churned
+1094,user174@example.com,20.13,churned
+1095, user175@example.com ,729.91,churned
+1096,USER176@EXAMPLE.COM,356.08,active
+1097,user177@example.com,61.63,active
+1098,user178@example.com,148.46,active
+1099,USER179@EXAMPLE.COM,348.27,active
+1100, user180@example.com ,242.43,active
+1101,user181@example.com,413.93,churned
+1102,USER182@EXAMPLE.COM,701.10,active
+1103,user183@example.com,385.05,churned
+1104,user184@example.com,660.47,active
+1105, USER185@EXAMPLE.COM ,359.57,churned
+1106,user186@example.com,28.80,churned
+1107,user187@example.com,53.43,active
+1108,USER188@EXAMPLE.COM,29.16,active
+1109,user189@example.com,679.01,churned
+1110, user190@example.com ,327.01,churned
+1111,USER191@EXAMPLE.COM,144.30,churned
+1112,user192@example.com,865.50,churned
+1113,user193@example.com,720.53,churned
+1114,USER194@EXAMPLE.COM,669.12,churned
+1115, user195@example.com ,287.04,active
+1116,user196@example.com,454.18,active
+1117,USER197@EXAMPLE.COM,838.58,active
+1118,user198@example.com,535.44,churned
+1119,user199@example.com,76.28,active
+2000,not an email,10.00,active
+2001,,5.00,active
+2002,user100@example.com,12.34,active

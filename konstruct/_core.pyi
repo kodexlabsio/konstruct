@@ -1743,3 +1743,72 @@ def proof_sample_size(leaves: int, bad: int, confidence: float) -> int | None:
 
 def proof_seed(text: str) -> bytes:
     """A signing key's 32 bytes from its 64 hexadecimal digits."""
+
+HANDSHAKE_MAX_SET: int
+"""The most identifiers, padding included, a handshake file may hold."""
+HANDSHAKE_MAX_VALIDITY: int
+"""The most seconds an offer may be valid for."""
+HANDSHAKE_MAX_FILE_BYTES: int
+"""The largest handshake file read, in bytes."""
+HANDSHAKE_MAX_SUM: int
+"""The largest total a handshake sum can carry, in the values' unit."""
+HANDSHAKE_FORMAT_VERSION: int
+"""The version of the handshake files this reads and writes."""
+
+class HandshakeFailure(Exception):
+    """A handshake step that was refused. ``args`` is ``(kind, message)``; ``konstruct.analysis.handshake``
+    raises ``HandshakeError`` from it."""
+
+    args: tuple[str, str]
+
+def handshake_definitions(facts: list[tuple[str, list[str]]]) -> dict[str, str]:
+    """The definitions a side states, each as a SHA-256 of its normalised wording, by name."""
+
+def handshake_normalise(spec: str, value: str) -> str | None:
+    """``value`` as the normaliser ``spec`` writes it, or None when it is not an identifier of that kind."""
+
+def handshake_start(
+    keys: list[str],
+    *,
+    entity: str,
+    key: str,
+    normaliser: str,
+    state_path: str,
+    sum_metric: str | None = None,
+    definitions: dict[str, str] | None = None,
+    pad: int = 1000,
+    min_overlap: int = 10,
+    valid_for: int = 604_800,
+    deadline: int = 3600,
+) -> dict[str, Any]:
+    """The offer's text and the facts of it; the state file is created new with mode 0600."""
+
+def handshake_answer(
+    offer_path: str,
+    keys: list[str],
+    *,
+    state_path: str,
+    values: list[int] | None = None,
+    normaliser: str | None = None,
+    sum_metric: str | None = None,
+    scale: int = 0,
+    definitions: dict[str, str] | None = None,
+    pad: int = 1000,
+    min_overlap: int = 10,
+    deadline: int = 3600,
+) -> dict[str, Any]:
+    """The answer's text and the facts of it; the state file is created new with mode 0600."""
+
+def handshake_peek(path: str) -> dict[str, Any]:
+    """What an offer file says, read before it is answered."""
+
+def handshake_kind(path: str) -> str:
+    """``offer``, ``answer`` or ``receipt``."""
+
+def handshake_finish(
+    path: str, state_path: str, *, share: bool = False, deadline: int = 3600
+) -> dict[str, Any]:
+    """Finishes with an answer or a receipt; the state file stays until it is discarded."""
+
+def handshake_discard(state_path: str) -> None:
+    """Overwrites a state file with zeros and removes it."""
