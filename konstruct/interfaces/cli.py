@@ -864,6 +864,74 @@ def cmd_simulate(args: argparse.Namespace, console: Console) -> int:
     return 1 if result.findings else 0
 
 
+def _write_patch(target: str, diff: str, root: Path) -> str | None:
+    """Writes ``diff`` to ``target`` as a file only its owner reads, in place of whatever a link or an
+    earlier heal left there (a link is removed, never followed), or removes that file when there is
+    no patch. Gives why it cannot, or None."""
+    path = Path(target).expanduser()
+    try:
+        parent = path.parent.resolve(strict=True)
+        parent.relative_to(root.resolve())
+        return f'{target} is inside the project; give a path outside it, so the next heal does not read it'
+    except FileNotFoundError:
+        return f'the directory of {target} does not exist'
+    except ValueError:
+        pass
+    path = parent / path.name
+    try:
+        if path.is_symlink() or path.exists():
+            path.unlink()
+        if diff:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+            with os.fdopen(os.open(path, flags, 0o600), 'w', encoding='utf-8') as handle:
+                handle.write(diff)
+    except OSError as error:
+        return f'{target} cannot be written: {error.strerror or error}'
+    return None
+
+
+def cmd_heal(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.query import QueryError
+
+    project = _ready(_project(args), args, console)
+    if args.patch:
+        # Before the work: a path that cannot be written is told at once.
+        refusal = _write_patch(args.patch, '', project.root)
+        if refusal is not None:
+            console.error(refusal)
+            return 2
+    try:
+        with console.progress('Healing'):
+            result = project.heal(
+                args.change,
+                runs=args.runs,
+                seed=args.seed,
+                rows=args.rows,
+                out=args.out,
+                progress=logging.getLogger('konstruct.heal').info,
+            )
+    except QueryError as error:
+        console.error(str(error))
+        return 2
+    except Exception as error:  # a failure of the twin's database is a message, not a traceback
+        console.error(
+            f'the heal could not run: {type(error).__name__}: {str(error).strip().splitlines()[0] if str(error).strip() else ""}'
+        )
+        return 2
+    if args.patch:
+        failure = _write_patch(args.patch, result.diff, project.root)
+        if failure is not None:
+            console.error(failure)
+            return 2
+    _emit(console, result, args.json)
+    if args.patch and not args.json:
+        if result.diff:
+            console.print(f'\nWrote the patch to {args.patch}; apply it with `git apply {args.patch}`.')
+        else:
+            console.print(f'\nNo patch written to {args.patch}: nothing was proved.')
+    return 0 if result.proved else 1
+
+
 def cmd_history(args: argparse.Namespace, console: Console) -> int:
     project = _ready(_project(args), args, console)
     _emit(console, project.history(args.ref, limit=args.limit), args.json)
@@ -1975,7 +2043,7 @@ GROUPS = (
         ),
     ),
     ('Sensitive data', ('sensitivity', 'erasure')),
-    ('Test data', ('twin', 'simulate')),
+    ('Test data', ('twin', 'simulate', 'heal')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Proofs', ('prove', 'audit')),
     ('Agents', ('ask', 'agent', 'crew', 'install', 'mcp', 'receipts', 'hook')),
@@ -2284,6 +2352,24 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         (
             'konstruct simulate "raw.orders.amount *= 0.9" --twin konstruct-out/twin/twin.duckdb',
             'on a twin made earlier',
+        ),
+    ),
+    'heal': (
+        (
+            'konstruct heal "rename raw.orders.amount to total"',
+            'every model that reads the column rewritten, and proved to give the same numbers',
+        ),
+        (
+            'konstruct heal "raw.orders.amount = amount_cents / 100" --runs 5',
+            'the column replaced by another, proved on five twins',
+        ),
+        (
+            "konstruct heal \"recode raw.orders.status 'completed' -> 'done'\" --patch heal.patch",
+            'a value recoded, with the patch written where git apply can read it',
+        ),
+        (
+            'konstruct heal "move raw.orders.email to raw.customers.email via customer_id" --json',
+            'a column moved to the table the rows join, as JSON',
         ),
     ),
     'lock': (
@@ -3876,6 +3962,55 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(simulating)
     simulating.set_defaults(func=cmd_simulate)
+
+    healing = add(
+        'heal',
+        'rewrite the SQL that reads a source table whose shape changed, and prove no number moved',
+    )
+    healing.description = (
+        (healing.description or '')
+        + ' Exits 0 when every relation that reads the change is healed and proved, 1 when some could not '
+        'be (the patch holds the rest), and 2 when the change is refused.'
+    )
+    healing.add_argument(
+        'change',
+        metavar='CHANGE',
+        help='the change to the source table: rename raw.orders.amount to total, raw.orders.amount = '
+        'amount_cents / 100, move raw.orders.email to raw.customers.email via customer_id, or '
+        "recode raw.orders.status 'completed' -> 'done'; join several with ;",
+    )
+    healing.add_argument(
+        '--runs',
+        type=int,
+        default=3,
+        metavar='N',
+        help='independent twins to prove it on, 1 to 20 (default 3)',
+    )
+    healing.add_argument(
+        '--rows',
+        type=int,
+        default=300,
+        metavar='N',
+        help='rows of each table that refers to no other (default 300)',
+    )
+    healing.add_argument(
+        '--seed',
+        type=int,
+        default=1,
+        metavar='N',
+        help='the seed of the first twin; run n uses seed + n (default 1)',
+    )
+    healing.add_argument(
+        '-o',
+        '--out',
+        metavar='DIR',
+        help="the heal's own directory: heal.patch and heal.json (default konstruct-out/heal)",
+    )
+    healing.add_argument(
+        '--patch', metavar='FILE', help='also write the patch to FILE, only when a rewrite was proved'
+    )
+    _query_options(healing)
+    healing.set_defaults(func=cmd_heal)
 
     locking = add('lock', 'pin what each upstream column this project reads means, in konstruct.lock')
     locking.add_argument(

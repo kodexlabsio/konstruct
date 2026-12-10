@@ -1888,6 +1888,7 @@ def test_tool_listings_a_plugin_gets_wrong_leave_the_rest_served(
         'check_history',
         'benchmark_metric',
         'compile_metric',
+        'heal_plan',
         'release_notes',
         'mutation_test',
         'why_moved',

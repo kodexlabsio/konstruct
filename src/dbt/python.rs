@@ -528,12 +528,25 @@ fn add_columns<'py>(
     }
     let unique_id = text(doc, item, "unique_id").unwrap_or_default();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // What the catalog lists, in its order, with the types it gives: the node's `listing`.
+    let listing = PyList::empty(py);
     for (name, data_type, comment) in catalog_columns(catalog, &unique_id) {
         let lower = name.to_lowercase();
         let doc_column = place.get(&lower).map(|at| documented[*at].1);
         // The type is a value of the catalog; the documentation's is the manifest's.
         let from_catalog =
             catalog.and_then(|c| data_type.filter(|t| truthy(c.doc, *t)).map(|t| (c.doc, t)));
+        let entry = PyDict::new(py);
+        entry.set_item("name", PyString::new(py, &name))?;
+        entry.set_item(
+            "type",
+            match from_catalog {
+                Some((c, found)) => Some(to_py(py, c, found)?),
+                None => None,
+            },
+        )?;
+        entry.set_item("source", "catalog")?;
+        listing.append(entry)?;
         let data_type = match from_catalog {
             Some((c, found)) => Some(to_py(py, c, found)?),
             None => match doc_column.and_then(|c| get(doc, c, "data_type")) {
@@ -554,6 +567,13 @@ fn add_columns<'py>(
             None,
         )?;
         seen.insert(lower);
+    }
+    if !seen.is_empty() {
+        parent
+            .borrow()
+            .attrs
+            .bind(py)
+            .set_item("listing", listing)?;
     }
     for (lower, column) in &documented {
         if seen.contains(lower) {
@@ -652,6 +672,12 @@ fn relation_attrs<'py>(
             if let Some(value) = setting(key).filter(|v| truthy(doc, *v)) {
                 attrs.set_item(key, to_py(py, doc, value)?)?;
             }
+        }
+        // Whether dbt quotes the names of its columns when it loads it; false is a value.
+        if let Some(value) =
+            setting("quote_columns").filter(|v| matches!(doc.kind(*v), Kind::True | Kind::False))
+        {
+            attrs.set_item("quote_columns", to_py(py, doc, value)?)?;
         }
     }
     if setting("materialized").is_some_and(|m| doc.is(m, "incremental")) {

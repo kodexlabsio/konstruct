@@ -1298,7 +1298,8 @@ def headed_seeds(
     its CSV header that its YAML does not list: the header names every column dbt loads, so
     ``select *`` over the seed, and over the models that read it, expands to known columns. Only a
     regular CSV file inside the project and outside ``.git``, reached through no link, is read, and
-    only its first line."""
+    only its first line, split at the seed's ``delimiter``. The header is also the node's
+    ``listing``, in the file's order."""
     import csv
     import io
 
@@ -1323,9 +1324,31 @@ def headed_seeds(
                 first = file.readline(1_000_000).decode('utf-8', errors='replace')
         except OSError:
             continue
-        header = [c.strip() for c in next(csv.reader(io.StringIO(first.removeprefix('\ufeff'))), [])]
+        delimiter = node.attrs.get('delimiter')
+        if not (isinstance(delimiter, str) and len(delimiter) == 1 and delimiter not in '\r\n"'):
+            delimiter = ','
+        reader = csv.reader(io.StringIO(first.removeprefix('\ufeff')), delimiter=delimiter)
+        header = [c.strip() for c in next(reader, [])]
         if not header or not all(header):
             continue
+        known = node.attrs.get('listing')
+        if known is None:
+            # What the file says, in its order: the names only, since a header has no types.
+            # `quoted` is whether dbt quotes the names when it loads the seed: its `quote_columns`, or
+            # None for the adapter's own default.
+            quote = node.attrs.get('quote_columns')
+            node.attrs['listing'] = [
+                {
+                    'name': name,
+                    'type': None,
+                    'source': 'header',
+                    'quoted': quote if isinstance(quote, bool) else None,
+                }
+                for name in header
+            ]
+        elif [str(e.get('name')) for e in known] != header:
+            # A catalog written before the file changed: the two disagree, so neither is trusted.
+            node.attrs['listing'] = []
         names = {c.name.lower() for c in graph.columns_of(node.id)}
         for name in header:
             if name.lower() not in names:

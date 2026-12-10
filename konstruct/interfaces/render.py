@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.explain import Explanation
     from konstruct.analysis.findings import TopFindings
     from konstruct.analysis.gate import Gate
+    from konstruct.analysis.heal import Heal
     from konstruct.analysis.history import History
     from konstruct.analysis.integrity import KeyCheck, LinkCheck
     from konstruct.analysis.laws import Laws
@@ -1391,6 +1392,50 @@ def simulate_lines(result: Simulation, style: Style) -> Lines:
         for finding in result.findings:
             lines.append(Text(('  ', ''), (finding.label, 'subject'), ' ', (finding.message, 'dim')))
     for note in result.notes:
+        lines.append(Text(('note:', 'dim'), ' ', note))
+    taken = result.seconds.get('total')
+    if taken is not None:
+        lines.append(Text((f'{taken:.1f}s', 'dim'), ('  written to ', 'dim'), (result.out, 'dim')))
+    return lines
+
+
+def heal_lines(result: Heal, style: Style) -> Lines:
+    """A heal: what was rewritten and proved, what could not be and why, and where the patch is."""
+    lines = [header('Heal', result.change, _plural(result.runs, 'twin'))]
+    healed, unhealed = result.healed, result.unhealed
+    lines += _summary(
+        style,
+        f'{_plural(len(healed), "relation")} rewritten and proved identical'
+        + (f', {len(unhealed)} not healed' if unhealed else '')
+        + f'; {result.identical} of {_plural(result.checked, "relation")} compared came out the same on every twin.',
+    )
+    if healed:
+        lines += [blank(), section('Healed', len(healed))]
+        lines += table(
+            style,
+            [[r.relation, r.path or '', str(r.edits)] for r in healed],
+            right=(2,),
+            headers=['relation', 'file', 'edits'],
+        )
+    if unhealed:
+        lines += [blank(), section('Not healed', len(unhealed))]
+        lines += table(
+            style,
+            [[r.relation, r.status, r.reason or ''] for r in unhealed],
+            headers=['relation', 'why not', 'detail'],
+        )
+        lines += _note(
+            style, 'Nothing is patched for these: a rewrite is written only when the proof clears it.'
+        )
+    if result.patch:
+        lines += [blank(), Text(('  patch  ', 'dim'), (f'{result.out}/{result.patch}', 'subject'))]
+    else:
+        lines += [blank(), Text(('  no patch: nothing was proved', 'dim'))]
+    if result.assumptions:
+        lines += [blank(), section('Proved under', len(result.assumptions))]
+        for assumption in result.assumptions[:10]:
+            lines.append(Text(('  ', 'dim'), str(assumption['text'])))
+    for note in result.notes[:10]:
         lines.append(Text(('note:', 'dim'), ' ', note))
     taken = result.seconds.get('total')
     if taken is not None:

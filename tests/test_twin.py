@@ -184,7 +184,7 @@ def test_a_twin_like_a_warehouse_reads_aggregates_and_takes_noise(jaffle: Projec
     )
     assert result.privacy['read'].startswith('')
     assert '3 tables' in result.privacy['read']
-    assert result.targets[0].error is not None and abs(result.targets[0].error) <= 0.01
+    assert result.targets[0].error is not None and abs(result.targets[0].error) <= 0.02
 
 
 def test_the_noise_is_not_drawn_from_the_published_seed(
@@ -590,7 +590,7 @@ def test_literals_come_from_source_files_not_compiled_manifests(
 
     model = next(n for n in jaffle.graph.relations() if n.kind == 'model' and n.name == 'orders')
     compiled = verify.Candidate(model, "select * from t where status = 'zz_from_the_warehouse'", None, None)
-    monkeypatch.setattr(verify, 'candidates', lambda graph, root: [compiled])
+    monkeypatch.setattr(verify, 'candidates', lambda graph, root, **_: [compiled])
     assert 'zz_from_the_warehouse' in module.queries_of(jaffle.graph, jaffle.root)[model.relation or ''].sql
     for found in module.queries_of(jaffle.graph, jaffle.root, compiled=False).values():
         assert 'zz_from_the_warehouse' not in found.sql

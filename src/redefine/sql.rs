@@ -11,7 +11,7 @@
 use super::{Site, SiteKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Word,
     Quoted,
     Str,
@@ -20,10 +20,10 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Tok {
-    kind: Kind,
-    start: usize,
-    end: usize,
+pub(crate) struct Tok {
+    pub(crate) kind: Kind,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 fn is_word_byte(b: u8) -> bool {
@@ -190,7 +190,7 @@ pub(super) fn line_at(starts: &[usize], offset: usize) -> usize {
 }
 
 /// The words that end the list of tables of a `FROM`.
-const CLAUSE: [&str; 11] = [
+pub(crate) const CLAUSE: [&str; 11] = [
     "where",
     "group",
     "order",
@@ -215,28 +215,47 @@ struct Shape {
     binders: Vec<super::Binder>,
 }
 
-struct Scan<'a> {
-    text: &'a str,
+/// The most brackets open at once in `text`, as its tokens see them: a bracket inside a string, a
+/// quoted name or a comment is not one. It costs one pass, and the reader of scopes does not.
+pub(crate) fn nesting(text: &str) -> usize {
+    let (toks, _) = tokens(text);
+    let bytes = text.as_bytes();
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for t in toks.iter().filter(|t| t.kind == Kind::Punct) {
+        match bytes[t.start] {
+            b'(' | b'[' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b')' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+pub(crate) struct Scan<'a> {
+    pub(crate) text: &'a str,
     starts: Vec<usize>,
-    toks: Vec<Tok>,
+    pub(crate) toks: Vec<Tok>,
     /// The depth of parentheses before each token.
-    depth: Vec<usize>,
+    pub(crate) depth: Vec<usize>,
     /// The `SELECT` each token is in, numbered from 0 in the order they open.
-    select: Vec<usize>,
+    pub(crate) select: Vec<usize>,
     /// Whether each select, by its number, reads from anything but one named relation, and
     /// whether its `FROM` holds a Jinja statement.
     joined: Vec<Shape>,
     /// The token that closes each opening bracket, or the end of the tokens if it is not closed.
-    close: Vec<usize>,
+    pub(crate) close: Vec<usize>,
     /// The bytes of text the sites hold so far, and the most they may: nested text is repeated in
     /// each site that holds it, so what is nested deeply would otherwise cost the square of it.
     spent: &'a std::cell::Cell<usize>,
     limit: usize,
-    unsure: Option<(usize, usize, &'static str)>,
+    pub(crate) unsure: Option<(usize, usize, &'static str)>,
 }
 
 impl<'a> Scan<'a> {
-    fn new(text: &'a str, spent: &'a std::cell::Cell<usize>, limit: usize) -> Self {
+    pub(crate) fn new(text: &'a str, spent: &'a std::cell::Cell<usize>, limit: usize) -> Self {
         let (toks, unsure) = tokens(text);
         let mut depth = Vec::with_capacity(toks.len());
         let mut select = Vec::with_capacity(toks.len());
@@ -323,7 +342,7 @@ impl<'a> Scan<'a> {
     /// The tokens of `from..to` that are at the depth of `from`: a bracket is one token, and what
     /// it holds is not visited, so that a text nested deeply is walked once, not once for each
     /// level.
-    fn own(&self, from: usize, to: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn own(&self, from: usize, to: usize) -> impl Iterator<Item = usize> + '_ {
         let mut i = from;
         let to = to.min(self.toks.len());
         std::iter::from_fn(move || {
@@ -343,7 +362,7 @@ impl<'a> Scan<'a> {
     /// Whether token `i` is a name: a word, or a quoted name. A Jinja expression is one only when
     /// it names a table the way dbt does (`source(...)`, `ref(...)`, `this`): any other macro may
     /// write a whole list of tables, aliases and joins.
-    fn is_name(&self, i: usize) -> bool {
+    pub(crate) fn is_name(&self, i: usize) -> bool {
         const NOT: [&str; 12] = [
             "join", "inner", "left", "right", "full", "cross", "natural", "outer", "on", "using",
             "lateral", "where",
@@ -356,7 +375,7 @@ impl<'a> Scan<'a> {
     }
 
     /// Whether token `i` is a Jinja expression that is only the name of one relation.
-    fn is_relation_call(&self, i: usize) -> bool {
+    pub(crate) fn is_relation_call(&self, i: usize) -> bool {
         let Some(t) = self.toks.get(i).filter(|t| t.kind == Kind::Jinja) else {
             return false;
         };
@@ -398,7 +417,7 @@ impl<'a> Scan<'a> {
         false
     }
 
-    fn is_alias(&self, i: usize) -> bool {
+    pub(crate) fn is_alias(&self, i: usize) -> bool {
         const NOT: [&str; 12] = [
             "tablesample",
             "pivot",
@@ -419,13 +438,13 @@ impl<'a> Scan<'a> {
     }
 
     /// The text of tokens `from..=to`, as the file writes it.
-    fn written(&self, from: usize, to: usize) -> String {
+    pub(crate) fn written(&self, from: usize, to: usize) -> String {
         self.text[self.toks[from].start..self.toks[to].end].to_string()
     }
 
     /// The relation that starts at token `k`: where it ends, and its name as written when it is
     /// one (`raw.orders`, quotes and all). A table function is not one.
-    fn relation(&self, k: usize) -> Option<(usize, Option<String>)> {
+    pub(crate) fn relation(&self, k: usize) -> Option<(usize, Option<String>)> {
         if self.punct(k, b'(') {
             return (self.word(k + 1, "select") || self.word(k + 1, "with"))
                 .then(|| (self.close[k] + 1, None));
@@ -445,7 +464,7 @@ impl<'a> Scan<'a> {
     }
 
     /// The alias at token `k`, with `AS` or without it, as written, and where it ends.
-    fn alias(&self, k: usize) -> (usize, Option<String>) {
+    pub(crate) fn alias(&self, k: usize) -> (usize, Option<String>) {
         if self.word(k, "as") {
             return if self.is_alias(k + 1) {
                 (k + 2, Some(self.written(k + 1, k + 1)))
@@ -575,13 +594,13 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn word(&self, i: usize, keyword: &str) -> bool {
+    pub(crate) fn word(&self, i: usize, keyword: &str) -> bool {
         self.toks.get(i).is_some_and(|t| {
             t.kind == Kind::Word && self.text[t.start..t.end].eq_ignore_ascii_case(keyword)
         })
     }
 
-    fn punct(&self, i: usize, c: u8) -> bool {
+    pub(crate) fn punct(&self, i: usize, c: u8) -> bool {
         self.toks
             .get(i)
             .is_some_and(|t| t.kind == Kind::Punct && self.text.as_bytes()[t.start] == c)
