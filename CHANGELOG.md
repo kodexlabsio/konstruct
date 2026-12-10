@@ -1,3 +1,9 @@
+## v0.13.61 (2026-12-10)
+
+### Feat
+
+- **cli**: Add a private data handshake between two organisations
+
 ## v0.13.60 (2026-12-10)
 
 ### Feat

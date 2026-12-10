@@ -9,7 +9,7 @@ The main entry point is `Project`::
     print(project.impact("orders.amount"))
 """
 
-__version__ = '0.13.60'
+__version__ = '0.13.61'
 
 from typing import TYPE_CHECKING, Any
 
