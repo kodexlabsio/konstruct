@@ -1,0 +1,14 @@
+version: 1
+terms:
+  - name: Customer
+    kind: entity
+    definition: A person or organisation that has bought from us at least once.
+    grain: one row per customer
+    columns: [customers.email]
+  - name: Revenue
+    kind: measure
+    definition: Total value of what a customer paid, in euros, after refunds.
+    unit: currency
+    currency: EUR
+    grain: one row per customer
+    columns: [customers.revenue]

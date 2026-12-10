@@ -17,7 +17,7 @@ import os
 import re
 import sys
 import textwrap
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -541,6 +541,71 @@ def cmd_contract(args: argparse.Namespace, console: Console) -> int:
     result = project.check_contract(text)
     _emit(console, result, args.json)
     return 0 if result.ok and not (args.strict and result.findings) else 1
+
+
+def cmd_handshake(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis import handshake
+    from konstruct.analysis.handshake import HandshakeError, Source
+    from konstruct.analysis.query import QueryError
+
+    def project_for(source: Source) -> Project | None:
+        """The project, with its graph built, only when the ontology has to name the data or
+        the warehouse is the project's own."""
+        if source.file or (source.table and source.column and source.warehouse):
+            return None
+        return _ready(_project(args), args, console, warn_stale=False)
+
+    try:
+        if args.action == 'finish':
+            result: Any = handshake.finish(
+                args.file,
+                state=args.state,
+                receipt=args.output,
+                deadline=args.deadline,
+            )
+        else:
+            source = Source(args.table, args.column, args.sum_column, args.file, args.warehouse)
+            project = project_for(source)
+            if args.action == 'start':
+                result = handshake.start(
+                    source,
+                    entity=args.entity,
+                    key=args.key,
+                    output=args.output,
+                    state=args.state,
+                    sum=args.sum,
+                    normaliser=args.normalise,
+                    pad=args.pad,
+                    min_overlap=args.min_overlap,
+                    valid_for=handshake.duration(args.valid_for),
+                    deadline=args.deadline,
+                    project=project,
+                )
+            else:
+                result = handshake.answer(
+                    args.offer,
+                    source,
+                    output=args.output,
+                    key=args.key,
+                    state=args.state,
+                    no_sum=args.no_sum,
+                    sum_metric=args.sum,
+                    scale=args.scale,
+                    normaliser=args.normalise,
+                    pad=args.pad,
+                    min_overlap=args.min_overlap,
+                    deadline=args.deadline,
+                    project=project,
+                )
+    except HandshakeError as error:
+        console.error(str(error))
+        # A usage or input error is 2; anything that fails while the step runs is 1.
+        return 2 if error.code == 'input' else 1
+    except QueryError as error:
+        console.error(str(error))
+        return 1
+    _emit(console, result, args.json)
+    return 0
 
 
 def _found(console: Console, question: Any) -> Any:
@@ -1663,6 +1728,7 @@ GROUPS = (
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Proofs', ('prove', 'audit')),
     ('Agents', ('install', 'mcp', 'receipts', 'hook')),
+    ('Partners', ('handshake',)),
     ('Plugins', ('plugins',)),
 )
 """The commands in ``konstruct --help``, grouped by what they are for."""
@@ -1982,6 +2048,34 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct receipts check', 'every receipt; exit 1 when one does not hold'),
         ('konstruct receipts check r-7f3a --json', 'one receipt, as JSON'),
     ),
+    'handshake': (
+        ('konstruct handshake start --entity customer --key email -o offer.kh', 'make an offer to send'),
+        ('konstruct handshake answer offer.kh -o answer.kh', 'answer an offer you received'),
+        ('konstruct handshake finish answer.kh', 'learn how many customers are shared'),
+    ),
+    'handshake start': (
+        ('konstruct handshake start --entity customer --key email -o offer.kh', 'by the ontology'),
+        (
+            'konstruct handshake start --entity customer --table customers --column email --warehouse wh.duckdb',
+            'any table, no dbt',
+        ),
+        (
+            'konstruct handshake start --entity customer --file crm.csv --column email --sum revenue',
+            'ask for a sum',
+        ),
+    ),
+    'handshake answer': (
+        ('konstruct handshake answer offer.kh -o answer.kh', 'by the ontology'),
+        ('konstruct handshake answer offer.kh --file crm.parquet --column email --no-sum', 'a file, no sum'),
+    ),
+    'handshake finish': (
+        ('konstruct handshake finish answer.kh', 'the starter learns the count'),
+        (
+            'konstruct handshake finish answer.kh -o receipt.kh',
+            'and tells the answerer, with the encrypted sum',
+        ),
+        ('konstruct handshake finish receipt.kh', 'the answerer learns the sum of its own values'),
+    ),
     'contract': (
         ('konstruct contract check contracts/orders.yml', "test a contract's claims against the graph"),
     ),
@@ -2076,6 +2170,24 @@ class _Help(argparse.RawDescriptionHelpFormatter):
             else:
                 out += textwrap.wrap(line, width, initial_indent=indent, subsequent_indent=indent) or ['']
         return '\n'.join(out) + '\n'
+
+
+def _whole(low: int) -> Callable[[str], int]:
+    """An argparse type for a whole number of at least ``low``, so a sign or a size the engine cannot
+    hold is a usage error and not a traceback."""
+
+    def parse(text: str) -> int:
+        try:
+            number = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f'{text!r} is not a whole number') from None
+        if number < low:
+            raise argparse.ArgumentTypeError(f'{text!r} is below {low}')
+        return number
+
+    # argparse names the type in its messages, and a whole number is an int to a reader.
+    parse.__name__ = 'int'
+    return parse
 
 
 class _Parser(argparse.ArgumentParser):
@@ -3596,6 +3708,128 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(contract_checking)
     contracting.set_defaults(func=cmd_contract)
+
+    handshaking = add(
+        'handshake',
+        'learn how many customers two organisations share, without either showing a list',
+    )
+    steps = handshaking.add_subparsers(
+        dest='action', metavar='<step>', title='steps', parser_class=_Parser, required=True
+    )
+
+    def step(name: str, help_text: str) -> argparse.ArgumentParser:
+        key = f'handshake {name}'
+        return steps.add_parser(
+            name,
+            help=help_text,
+            description=help_text[:1].upper() + help_text[1:] + '.',
+            epilog=_examples(key) if key in EXAMPLES else None,
+            formatter_class=_Help,
+            parents=[common],
+        )
+
+    def data(command: argparse.ArgumentParser) -> None:
+        command.add_argument('--table', metavar='TABLE', help='the relation that holds the identifiers')
+        command.add_argument('--column', metavar='COLUMN', help='the column that identifies one instance')
+        command.add_argument('--sum-column', metavar='COLUMN', help='the column to total over the overlap')
+        command.add_argument('--file', metavar='FILE', help='read a .csv, .tsv or .parquet file instead')
+        command.add_argument(
+            '--warehouse',
+            metavar='PATH|URL',
+            help="a DuckDB file or a postgresql:// URL (default: the project's warehouse)",
+        )
+        command.add_argument(
+            '--state',
+            metavar='FILE',
+            default='konstruct-handshake.state',
+            help='where this side keeps its secret until it finishes (default: konstruct-handshake.state)',
+        )
+        command.add_argument(
+            '--deadline', type=_whole(1), metavar='SECONDS', default=3600, help='most a step may take'
+        )
+        command.add_argument('--json', action='store_true', help='print JSON instead of text')
+        command.add_argument(
+            '--graph', metavar='FILE', help='use this graph.json instead of finding konstruct-out'
+        )
+        command.add_argument(
+            '--refresh', action='store_true', help='update the graph first if its inputs changed'
+        )
+        command.add_argument('--no-build', action='store_true', help='fail rather than build a missing graph')
+
+    def sizes(command: argparse.ArgumentParser, pad: int | None = 1000) -> None:
+        command.add_argument(
+            '--pad',
+            type=_whole(1),
+            metavar='N',
+            default=pad,
+            help='round the list up to a multiple of N (default: ' + ('1000' if pad else "the offer's") + ')',
+        )
+        command.add_argument(
+            '--min-overlap',
+            type=_whole(1),
+            metavar='N',
+            default=10,
+            help='withhold an overlap smaller than N (default: 10)',
+        )
+        command.add_argument(
+            '--normalise',
+            metavar='SPEC',
+            help='how identifiers are written: exact, text, email, email+plus, email+dots, '
+            'email+plus+dots, phone or phone:44 (default: from the key name)',
+        )
+
+    starting = step('start', 'make an offer: your identifiers blinded by a secret, in a file to send')
+    starting.add_argument(
+        '--entity', required=True, metavar='NAME', help='what the identifiers identify, e.g. customer'
+    )
+    starting.add_argument(
+        '--key', metavar='COLUMN', help='the entity column that identifies one instance, e.g. email'
+    )
+    starting.add_argument(
+        '--sum', metavar='METRIC', help='ask the other side to total this metric over the overlap'
+    )
+    starting.add_argument(
+        '-o', '--output', metavar='FILE', default='offer.kh', help='the offer file (default: offer.kh)'
+    )
+    starting.add_argument(
+        '--valid-for',
+        metavar='DURATION',
+        default='7d',
+        help='how long it can be answered: 7d, 12h, 30m (default: 7d)',
+    )
+    data(starting)
+    sizes(starting)
+    answering = step('answer', 'answer an offer: your identifiers blinded, and theirs blinded again')
+    answering.add_argument('offer', metavar='FILE', help='the offer file')
+    answering.add_argument('--key', metavar='COLUMN', help="your entity's column (default: the offer's key)")
+    answering.add_argument('--sum', metavar='METRIC', help="your metric to total (default: the offer's)")
+    answering.add_argument('--no-sum', action='store_true', help='answer without sending values')
+    answering.add_argument(
+        '--scale',
+        type=_whole(0),
+        metavar='N',
+        default=2,
+        help='decimal places kept of each value (default: 2)',
+    )
+    answering.add_argument(
+        '-o', '--output', metavar='FILE', default='answer.kh', help='the answer file (default: answer.kh)'
+    )
+    data(answering)
+    sizes(answering, None)
+    finishing = step('finish', 'read an answer or a receipt, learn the result and delete the secret')
+    finishing.add_argument('file', metavar='FILE', help='an answer, or a receipt')
+    finishing.add_argument(
+        '-o',
+        '--output',
+        metavar='FILE',
+        help='with an answer: write a receipt that tells them the count and the sum',
+    )
+    finishing.add_argument('--state', metavar='FILE', default='konstruct-handshake.state', help='your secret')
+    finishing.add_argument(
+        '--deadline', type=_whole(1), metavar='SECONDS', default=3600, help='most a step may take'
+    )
+    finishing.add_argument('--json', action='store_true', help='print JSON instead of text')
+    handshaking.set_defaults(func=cmd_handshake)
 
     mcp = add('mcp', 'run the MCP server on stdio (for agent configuration, not interactive use)')
     mcp.add_argument(
