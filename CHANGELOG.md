@@ -1,3 +1,27 @@
+## v0.13.55 (2026-12-10)
+
+### Feat
+
+- **warehouse**: Warn when the columns of categories name every column
+- **cli**: Add brief, what one question needs from the semantic layer
+- **warehouse**: Show the values of low-cardinality text columns in describe
+- **query**: Relate tables over declared foreign keys when no entity holds them
+- **query**: Find business terms by their acronym and their initials
+- **build**: Read a business glossary as definitions
+
+### Fix
+
+- **query**: Say two entities that only share a table are not joined by a foreign key
+- **plugins**: Reserve the attributes that relate and describe read
+- **warehouse**: Catch more personal data in the name check of category values
+- **query**: Document the narrower field of a term definition where it was
+- **build**: Open a CSV quote after spaces that follow the delimiter
+- **build**: Read a quote inside a CSV value as text
+
+### Perf
+
+- **warehouse**: Move query history usage counts and SQL into the Rust core
+
 ## v0.13.54 (2026-12-10)
 
 ### Fix
