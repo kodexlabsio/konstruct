@@ -3901,7 +3901,8 @@ def parser() -> argparse.ArgumentParser:
     simulating.add_argument(
         'intervention',
         metavar='INTERVENTION',
-        help="the change to the raw data: raw.orders.amount *= 1.05 where status = 'completed', drop 10%% of "
+        # No space before *=: the reference renders this as reStructuredText, where one opens emphasis.
+        help="the change to the raw data: raw.orders.amount*=1.05 where status = 'completed', drop 10%% of "
         "raw.customers where segment = 'smb', raw.payments.payment_method: 'coupon' -> 'credit_card' for 30%%, "
         "shift raw.orders.order_date +7 days, or add 20%% rows to raw.orders like status = 'completed'; join "
         'several with ;',
