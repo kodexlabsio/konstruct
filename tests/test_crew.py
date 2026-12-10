@@ -4,6 +4,7 @@ the replay, offline and deterministic, on a project of plain SQL, CSV files and 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -147,6 +148,106 @@ def test_the_auditor_strikes_a_hand_written_number(crew_shop: Path) -> None:
     # Struck, never softened: it is not in the briefing, and not remembered.
     assert all('2,400' not in c.text for c in run.briefing)
     assert all('2,400' not in i.summary for i in Memory(Project(crew_shop)).items())
+
+
+HANDWRITTEN = '987,654'
+_MARKED = re.compile(r'\\?\[not verified: [^\]\\]*\\?\]')
+
+
+def unmarked(text: str) -> str:
+    """``text`` without the numbers marked as not verified."""
+    return _MARKED.sub('', text)
+
+
+@pytest.mark.parametrize(
+    ('kind', 'script'),
+    [
+        # The Lead's task, in the report the briefing shows.
+        (
+            'ask',
+            [
+                turn(
+                    use('l1', 'delegate', {'role': 'analyst', 'task': f'Confirm revenue was {HANDWRITTEN}.'})
+                ),
+                said('Revenue must be computed again.'),
+                turn(use('v1', 'verdict', {'claim': 'c1', 'verdict': 'pass', 'reason': 'ok'})),
+                said('Checked.'),
+                said('Done.'),
+                turn(use('v2', 'verdict', {'claim': 'c2', 'verdict': 'pass', 'reason': 'ok'})),
+                said('Checked.'),
+            ],
+        ),
+        # The reason an event is not material.
+        ('event', [said(f'Not material: revenue is {HANDWRITTEN}, well within its range.')]),
+        # The Auditor's reason for striking a claim.
+        (
+            'ask',
+            [
+                said('Revenue must be computed again.'),
+                turn(
+                    use(
+                        'v1',
+                        'verdict',
+                        {'claim': 'c1', 'verdict': 'strike', 'reason': f'it is {HANDWRITTEN}'},
+                    )
+                ),
+                said('Checked.'),
+            ],
+        ),
+        # A claim beyond the most one text may hold.
+        (
+            'ask',
+            [
+                turn(use('l1', 'delegate', {'role': 'analyst', 'task': 'Investigate.'})),
+                said('\n'.join(f'- Claim {i}.' for i in range(60)) + f'\n- Revenue was {HANDWRITTEN}.'),
+                turn(
+                    *[
+                        use(f'v{i}', 'verdict', {'claim': f'c{i + 1}', 'verdict': 'pass', 'reason': 'ok'})
+                        for i in range(60)
+                    ]
+                ),
+                said('Checked.'),
+                said('Done.'),
+                turn(use('vz', 'verdict', {'claim': 'c62', 'verdict': 'pass', 'reason': 'ok'})),
+                said('Checked.'),
+            ],
+        ),
+    ],
+)
+def test_no_number_an_agent_wrote_reaches_an_output_unaudited(
+    crew_shop: Path, kind: str, script: list[dict[str, Any]]
+) -> None:
+    from konstruct.interfaces.crew import _run
+
+    run = _run(
+        Project(crew_shop),
+        'What was revenue?' if kind == 'ask' else '- commit: a new commit',
+        kind=kind,
+        client=Replay(script),
+        model=MODEL,
+        effort='high',
+        budget=Budget(rounds=0, tool_calls=500),
+        fallback=True,
+        warehouse=None,
+        out=None,
+        clock=clock(),
+        remember=True,
+    )
+    files = outputs(crew_shop)
+    for name in ('briefing.md', 'briefing.html'):
+        assert HANDWRITTEN not in unmarked(files[name]), name
+    # crew.json holds the transcript as the model sent it, for --replay; the rest is audited.
+    whole = json.loads(files['crew.json'])
+    for key in ('turns', 'tool_calls'):
+        whole.pop(key)
+    assert HANDWRITTEN not in unmarked(json.dumps(whole))
+    shared = run.to_dict(transcript=False)
+    assert 'turns' not in shared and 'tool_calls' not in shared
+    assert HANDWRITTEN not in unmarked(json.dumps(shared))
+    assert all('template' not in c for r in shared['reports'] for c in r['claims'])
+    memory = crew_shop / 'konstruct-out' / 'memory'
+    for path in memory.rglob('*.json') if memory.is_dir() else []:
+        assert HANDWRITTEN not in unmarked(path.read_text()), path
 
 
 def test_a_claim_with_no_verdict_is_struck(crew_shop: Path) -> None:
@@ -774,6 +875,50 @@ def test_the_engineers_patch_passes_when_the_request_names_what_it_moves(crew_sh
     assert '+    cast(amount_cents as decimal(14, 2)) / 100 * 1.2 as amount' in files['change.patch']
     assert '## Change' in files['pr.md'] and 'Verified by Konstruct' in files['pr.md']
     assert any(i.kind == 'decision' for i in Memory(Project(crew_shop)).items())
+
+
+def test_the_change_description_holds_no_number_written_by_hand(crew_shop: Path) -> None:
+    script = [
+        turn(use('l1', 'delegate', {'role': 'engineer', 'task': 'Add the uplift.'})),
+        turn(
+            use(
+                'e1',
+                'edit_file',
+                {
+                    'path': 'dags/sql/stg_payments.sql',
+                    'old_text': '/ 100 as amount',
+                    'new_text': '/ 100 * 1.2 as amount',
+                },
+            )
+        ),
+        turn(use('e2', 'run_gate', {})),
+        said(f'The payment amount now carries the uplift, so revenue is {HANDWRITTEN}.'),
+        said('[Engineer] A change adds the uplift to order amount and revenue.'),
+        turn(use('v2', 'verdict', {'claim': 'c2', 'verdict': 'pass', 'reason': 'the gate passed it'})),
+        said('Checked.'),
+    ]
+    run = crew_ask(
+        Project(crew_shop),
+        'Add a 20% uplift to order amount and revenue',
+        client=Replay(script),
+        budget=STRICT,
+        clock=clock(),
+        intend=['Order amount', 'Revenue'],
+    )
+    assert run.change is not None and run.change['status'] == 'passed', run.change
+    files = outputs(crew_shop)
+    assert '## Change' in files['pr.md'] and '[not verified: 987,654]' in files['pr.md']
+    for name, data in files.items():
+        if name != 'crew.json':
+            assert HANDWRITTEN not in unmarked(data), name
+    decision = next(i for i in Memory(Project(crew_shop)).items() if i.kind == 'decision')
+    body = Memory(Project(crew_shop)).get(decision.id)
+    assert HANDWRITTEN not in unmarked(json.dumps(body.body)) and HANDWRITTEN not in unmarked(
+        decision.summary
+    )
+    # A decision rests on the files it changes and the metrics it was allowed to move.
+    keys = {p[0] for p in body.pins}
+    assert 'file:dags/sql/stg_payments.sql' in keys and 'metric:Revenue' in keys
 
 
 # Watch

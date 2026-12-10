@@ -26,8 +26,8 @@ Status: briefed.
 ## Struck by the Auditor
 
 - ~~February was up \[not verified: 88%\] on January.~~
-  _Analyst (c2): "88%" is not a number Konstruct computed: 88% is written by hand and no result
-  Konstruct computed gives it: compute it with a tool and cite the result, or leave it out_
+  _Analyst (c2): [not verified: 88%] is not a number Konstruct computed: it is written by hand and
+  no result Konstruct computed gives it: compute it with a tool and cite the result, or leave it out_
 
 ## Receipts
 
@@ -135,6 +135,8 @@ A turn cut off at the output limit runs none of its tools, and every tool call o
 - `briefing.md` and `briefing.html`: the briefing, each number a link to its receipt (the SQL as asked and as run, the rows, the `check_sql` verdict, the definitions and the source columns), each claim with the agent that made it and the Auditor's verdict, the stale memory and the struck claims. The HTML page is one file in the style of Konstruct's views, with its fonts inside, and reaches nothing on the network.
 - `crew.json` (`format_version` 1): the request, every claim with its verdict and reasons, every result, the change, the memory caught stale, the messages, the tool calls, the budget and what was spent, and every turn the model returned.
 - `change.patch` and `pr.md`, for a change that passed.
+
+Every text an agent wrote that reaches an output and is not a claim (a task the Lead handed out, the reason an event is not material, the Auditor's and the Lead's reasons, a change's summary in `pr.md`) has its numbers checked the same way, each one the guard refuses marked `[not verified: ...]`. A claim beyond the first 60 of one text is struck unread and not shown. `crew.json` keeps every turn the model returned and its tool calls as sent, for `--replay`; the MCP tool `crew_ask` returns it without them, and without each claim's template.
 
 `--replay FILE` sends back the turns a `crew.json` recorded instead of calling the API: on the same project and memory, the run, its transcript and its outputs are the same. `--json` prints `crew.json`. The exit status is 0 when the Lead briefed and every claim of the briefing passed, 1 otherwise, and 2 when the SDK or credentials are missing.
 
