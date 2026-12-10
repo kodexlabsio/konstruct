@@ -63,6 +63,9 @@ zeroize = "1.9.2"
 # the Jinja renderer and the HCL reader), so none overflows the thread's stack, however small. The
 # parser above already needs it.
 stacker = "0.1.25"
+# NFKC, so the answer guard (src/guard/) reads fullwidth, superscript and other compatibility
+# digits as the digits they are. Already in the tree through the ruff parser.
+unicode-normalization = "0.1.26"
 
 # openat, fstatat and the O_NOFOLLOW flags of each platform, for the seed files a project names
 # (src/seedfiles/), which are opened one directory at a time without following a link. Already in

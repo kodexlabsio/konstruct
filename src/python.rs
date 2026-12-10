@@ -609,6 +609,8 @@ mod core_module {
     const WORLD_MAX_CONDITION: usize = crate::facts::text::MAX_CONDITION;
 
     #[pymodule_export]
+    use crate::answers::python::{answers_origins, answers_refusal, answers_yaml_refusal};
+    #[pymodule_export]
     use crate::atlas::python::{atlas_benchmark, atlas_key};
     #[pymodule_export]
     use crate::facts::python::{
@@ -617,6 +619,8 @@ mod core_module {
     };
     #[pymodule_export]
     use crate::glossary::python::{GlossaryRead, GlossaryTerm, glossary_read, glossary_slug};
+    #[pymodule_export]
+    use crate::guard::python::{guard_check, guard_scan, guard_trace};
     #[pymodule_export]
     use crate::handshake::python::{
         handshake_answer, handshake_definitions, handshake_discard, handshake_finish,
