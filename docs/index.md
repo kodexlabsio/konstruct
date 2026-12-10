@@ -62,6 +62,7 @@ guide/glossary
 guide/ontology
 guide/joins
 guide/metric-queries
+guide/redefine
 guide/ontology-packs
 guide/ossie
 guide/conflicts
