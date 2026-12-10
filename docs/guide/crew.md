@@ -74,10 +74,13 @@ What passes the Auditor is kept in `konstruct-out/memory/`, a content-addressed 
 |-----|-------------------|
 | `column:<node>` | the column's formula composed down to source columns, so a change anywhere upstream changes it |
 | `metric:<name>` | the metric's definition, status, required filters, formula and the conditions on its rows (the joins, filters and grouping composed down to source), so a filter changed in a model on the way changes it |
+| `relation:<node>` | the rows and columns of a relation: each column's formula and the joins, filters and grouping on its rows, composed down to source, and the relation's own conditions, so a `count(*)` or a `select *` that names no column goes stale when a filter on the way changes, and when the model is deleted |
 | `term:<node>` | the governed definition's wording, status, owner, filters, unit and columns |
-| `file:<path>` | the bytes of a data file the result read |
+| `file:<path>` | the bytes of a data file the result read, or of a file a decision changes |
 
-Before each run the store compares every pinned key with the graph as it is now, and marks stale every item one of whose facts changed, with the exact change: the formula before and after, the conditions added and removed, or the definition that is gone. The comparison visits each key once and each pin once. A stale item is never shown to an agent as fact: it is listed with what changed and without its numbers, and the Lead settles it with `settle_memory`, as re-verified by a result of the run (the new item replaces it) or dropped.
+A claim is pinned to what each result it cites reads (its relations, columns, metrics, definitions and data files) and to each relation, column or definition it names in backticks; a decision, to the files it changes, the metrics it was allowed to move and what its summary names. An item that would rest on no fact could never go stale, so it is not kept: `crew.json` lists such claims under `memory.unpinned`. The same content verified again is the same item, fresh again. Two runs on one memory at once (two `crew ask`, or `crew watch` and the MCP server) save one at a time under a lock, each keeping what the other saved: an item marked stale by one stays stale.
+
+Before each run the store compares every pinned key with the graph as it is now, and marks stale every item one of whose facts changed, with the exact change: the formula before and after, the conditions added and removed, or the definition that is gone. The comparison visits each key once and each pin once. A stale item is never shown to an agent as fact: it is listed with what changed and without its numbers, and the Lead settles it with `settle_memory`, as re-verified by a result of the run (the item that holds that result replaces it; with none, it stays stale) or dropped.
 
 ```text
 $ konstruct crew memory revenue
@@ -91,7 +94,7 @@ f736cb47 finding, stale: Revenue was [stale] in total, read from `monthly_revenu
 
 ## Watching
 
-`konstruct crew watch` wakes the crew on what Konstruct can detect. Each look brings the graph up to date with the files (no dbt, no warehouse) and compares with the last look, recorded in `konstruct-out/crew/watch.json`:
+`konstruct crew watch` wakes the crew on what Konstruct can detect. Each look builds the graph again from the files (no dbt, no warehouse), so a deleted model is gone from it, and compares with the last look, recorded in `konstruct-out/crew/watch.json`:
 
 - a new commit;
 - a build that changes a column's composed formula, or the formula or rows of a metric;

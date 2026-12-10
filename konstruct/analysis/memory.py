@@ -14,8 +14,16 @@ key and each pin once. This module says what the facts are and computes their di
   governed or proposed from the code: its definition, status, required filters, formula and the
   conditions on its rows (the joins, filters and grouping composed down to source), so a filter
   changed in a model on the way changes it even where no formula did;
-- ``file:<path>``: the digest of a data file's bytes, so a number computed from a file goes stale
-  when the file does.
+- ``relation:<node id>``: the digest of a relation's rows and columns: each column's pin
+  fingerprint (:class:`~konstruct.analysis.lock.Pinner`: its composed formula, sources and the
+  joins, filters and grouping composed down to source) and the relation's own conditions, so a
+  count or a ``select *`` that reads no column by name goes stale when a filter on the way changes,
+  and a relation deleted is gone;
+- ``file:<path>``: the digest of a file's bytes, so a number computed from a data file goes stale
+  when the file does, and a decision when a file it changes is changed.
+
+An item rests on at least one fact: one that would rest on none could never go stale, so it is
+refused.
 
 An item keeps the composed formula of each column and the facts of each metric it is pinned to, so
 a stale item says what the formula or the conditions were and what they are now. A stale item is
@@ -35,6 +43,7 @@ from konstruct.core import jsonio
 
 if TYPE_CHECKING:
     from konstruct.analysis.answers import Result
+    from konstruct.analysis.lock import Pinner
     from konstruct.core.graph import Graph, Node
     from konstruct.interfaces.project import Project
     from konstruct.semantics.world_facts import Formulas
@@ -46,6 +55,8 @@ KINDS = ('finding', 'decision', 'incident', 'answer')
 gate), an incident (an event the Lead judged material) and an answered question with its receipt."""
 FILE_BYTES = 256 << 20
 """The largest data file whose bytes are digested; a larger one is pinned by its absence."""
+_NOT_RELATIONS = frozenset({'column', 'term', 'dag', 'task', 'exposure'})
+"""The kinds of node that are not a relation a ``relation:`` pin covers."""
 METRIC_FACTS = ('definition', 'status', 'filters', 'formula', 'rows', 'unit', 'currency', 'grain', 'columns')
 """What a metric pin covers: what it means and how its rows are chosen, not where it is written."""
 
@@ -83,6 +94,7 @@ class MemoryItem:
                 'term': 'the definition',
                 'file': 'the data file',
                 'metric': 'the metric',
+                'relation': 'the rows or columns of relation',
             }
             subject = f'{what.get(kind, kind)} {name}'
             if change.get('after') is None:
@@ -148,6 +160,7 @@ class Memory:
         self.store = MemoryStore(self.directory)
         self._formulas: Formulas | None = None
         self._graph: Graph | None = None
+        self._pinner: tuple[Graph, Pinner] | None = None
         self._world: tuple[Graph, dict[str, dict[str, Any]]] | None = None
 
     # Facts now
@@ -159,6 +172,31 @@ class Memory:
         if self._formulas is None or self._graph is not graph:
             self._formulas, self._graph = Formulas(graph), graph
         return self._formulas
+
+    def _pinner_now(self) -> Pinner:
+        from konstruct.analysis.lock import Pinner
+
+        graph = self.project.graph
+        if self._pinner is None or self._pinner[0] is not graph:
+            self._pinner = (graph, Pinner(graph, self.project.root, None))
+        return self._pinner[1]
+
+    def relation(self, node: Node) -> str:
+        """The digest of a relation's rows and columns: each column's pin fingerprint, which
+        composes its formula and the conditions on its rows down to source, and the relation's own
+        conditions."""
+        graph = self.project.graph
+        pinner = self._pinner_now()
+        columns: dict[str, str] = {}
+        for column in graph.columns_of(node.id):
+            try:
+                columns[column.name] = pinner.pin(column).fingerprint
+            except Exception:  # a column that cannot be pinned is compared by its composed formula
+                columns[column.name] = self._formulas_now().digest(column)
+        conditions = sorted(str(c) for c in (node.attrs or {}).get('conditions') or [])
+        return memory_digest(
+            jsonio.dumps({'kind': node.kind, 'columns': columns, 'conditions': conditions}, sort_keys=True)
+        )
 
     def metrics(self) -> dict[str, dict[str, Any]]:
         """Each metric of the world as a pin covers it, by name."""
@@ -185,6 +223,9 @@ class Memory:
         if kind == 'term':
             term = graph.nodes.get(name)
             return _term_digest(term) if term is not None and term.kind == 'term' else None
+        if kind == 'relation':
+            node = graph.nodes.get(name)
+            return self.relation(node) if node is not None and node.kind not in _NOT_RELATIONS else None
         if kind == 'metric':
             facts = self.metrics().get(name)
             return None if facts is None else memory_digest(jsonio.dumps(facts, sort_keys=True))
@@ -219,13 +260,39 @@ class Memory:
                 found.append((key, digest))
         return found
 
+    def named_keys(self, names: Iterable[str]) -> list[str]:
+        """The facts a text rests on by the nodes it names: a column and the relation that holds it,
+        a relation, and a governed definition with its metric. A name the graph does not hold
+        gives none."""
+        graph = self.project.graph
+        keys: list[str] = []
+        for name in names:
+            try:
+                found = self.project.describe(name).node
+            except Exception:  # a name the graph does not hold rests on nothing
+                continue
+            node = graph.nodes.get(found.id) if found is not None else None
+            if node is None:
+                continue
+            if node.kind == 'column':
+                keys.append(f'column:{node.id}')
+                parent = graph.parent_of(node)
+                if parent is not None:
+                    keys.append(f'relation:{parent.id}')
+            elif node.kind == 'term':
+                keys += [f'term:{node.id}', f'metric:{node.name}']
+            elif node.kind not in _NOT_RELATIONS:
+                keys.append(f'relation:{node.id}')
+        return list(dict.fromkeys(keys))
+
     def result_keys(self, result: Result) -> list[str]:
-        """The facts a computed result rests on: every column its query reads, with its whole way to
-        source in the digest, the governed definitions it follows, and the data files it reads."""
+        """The facts a computed result rests on: every relation its query reads, with its rows and
+        columns in the digest, every column it reads, with its whole way to source, the governed
+        definitions it follows, and the data files it reads."""
         from konstruct.core.sql import file_relation
 
         graph = self.project.graph
-        keys: list[str] = []
+        keys: list[str] = [f'relation:{r.id}' for r in _relations_read(self.project, result.sql)]
         read = _columns_read(self.project, result.sql)
         labels: set[str] = set()
         for column in read:
@@ -268,6 +335,8 @@ class Memory:
         if kind not in KINDS:
             raise ValueError(f'a memory item is one of {", ".join(KINDS)}')
         pins = self.pins(keys)
+        if not pins:
+            raise ValueError('the item rests on no fact the graph holds, so it could never go stale')
         formulas = {
             key: text
             for key, _ in pins
@@ -385,18 +454,29 @@ def _paths(node: Node) -> list[str]:
     return [str(p) for p in paths if isinstance(p, str)]
 
 
-def _columns_read(project: Project, sql: str) -> list[Node]:
-    """The column nodes a query reads, as Konstruct's lineage resolves them."""
-    from sqlglot import exp
-
-    from konstruct.analysis.answers import Runner
+def _query(project: Project, sql: str) -> Any:
     from konstruct.analysis.verify import read_only_query
 
-    graph = project.graph
-    dialect = str(graph.meta.get('dialect') or 'duckdb')
+    dialect = str(project.graph.meta.get('dialect') or 'duckdb')
     try:
-        tree: exp.Expr = read_only_query(sql, dialect)
+        return read_only_query(sql, dialect)
     except Exception:  # not one query that reads: it was never run, so it pins nothing
-        return []
-    columns: list[Node] = Runner(project)._columns(tree)
+        return None
+
+
+def _columns_read(project: Project, sql: str) -> list[Node]:
+    """The column nodes a query reads, as Konstruct's lineage resolves them."""
+    from konstruct.analysis.answers import Runner
+
+    tree = _query(project, sql)
+    columns: list[Node] = [] if tree is None else Runner(project)._columns(tree)
     return columns
+
+
+def _relations_read(project: Project, sql: str) -> list[Node]:
+    """The relations a query reads, its tables and data files, as Konstruct resolves them."""
+    from konstruct.analysis.answers import Runner
+
+    tree = _query(project, sql)
+    relations: list[Node] = [] if tree is None else Runner(project)._relations(tree)
+    return relations
