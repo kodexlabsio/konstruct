@@ -537,6 +537,27 @@ def parse_dagster_file(path: str | PathLike[str]) -> DagsterFile:
 def parse_dagster_source(path: str | PathLike[str], source: str) -> DagsterFile:
     """The definitions of Python ``source``, read as if it were the file at ``path``."""
 
+def redefine_sites(kind: str, text: str) -> str:
+    """The sites in ``text``, read as ``kind`` (``sql``, ``python`` for the SQL in its string
+    literals, or ``lookml`` for the ``sql:`` of its fields), as JSON: each condition of a ``WHERE``
+    or ``CASE WHEN`` and each ``SELECT`` item with an ``AS`` name, with byte offsets."""
+
+def redefine_apply(files: str, edits: str) -> str:
+    """Applies edits (JSON: ``path``, ``start``, ``end``, ``old``, ``new``) to files (JSON: path to
+    text), as JSON with the new text of each changed file and a unified diff. Raises ``ValueError``
+    for an edit that is not exactly the bytes it says, overlaps another, or touches anything else."""
+
+def redefine_classify(reference: str, candidates: str) -> str:
+    """What each candidate (JSON) is to the reference (JSON): an implementation of the term, found by
+    binding, by meaning or both, a column bound to it whose formula is not its own, similar, or
+    unrelated."""
+
+def redefine_certificate(facts: str) -> str:
+    """The certificate (JSON) for the facts of a redefinition (JSON): its verdict, counts and problems."""
+
+def redefine_render(certificate: str) -> str:
+    """A certificate (as ``redefine_certificate`` gives it) as text."""
+
 def scan_python_files(paths: Sequence[str | PathLike[str]]) -> list[tuple[bool, bool]]:
     """For each path, whether the file looks like an Airflow DAG file and whether it looks like a
     Dagster file (``looks_like_dag_file`` and ``looks_like_dagster_file`` of its bytes), with the

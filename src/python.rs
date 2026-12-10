@@ -655,6 +655,10 @@ mod core_module {
         proof_request, proof_sample_size, proof_seed,
     };
     #[pymodule_export]
+    use crate::redefine::python::{
+        redefine_apply, redefine_certificate, redefine_classify, redefine_render, redefine_sites,
+    };
+    #[pymodule_export]
     use crate::scan::python::scan_python_files;
     #[pymodule_export]
     use crate::seedfiles::python::{seedfiles_find, seedfiles_load, seedfiles_read};

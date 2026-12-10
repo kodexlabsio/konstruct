@@ -52,6 +52,7 @@ pub mod names;
 pub mod odcs;
 pub mod proof;
 pub mod pysyntax;
+pub mod redefine;
 pub mod route;
 pub mod scan;
 pub mod search;
