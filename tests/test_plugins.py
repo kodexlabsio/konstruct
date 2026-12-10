@@ -1888,6 +1888,8 @@ def test_tool_listings_a_plugin_gets_wrong_leave_the_rest_served(
         'why_moved',
         'definition_effect',
         'lock_check',
+        'prove_metric',
+        'audit_proof',
         'contract_check',
         'a_b_c',
         'list_terms',

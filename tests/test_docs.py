@@ -116,6 +116,7 @@ PUBLIC_RESULTS = {
     'analysis/why.py': ['SourceRow', 'Contribution', 'Exclusion', 'Aggregate', 'Why'],
     'analysis/receipts.py': ['Build', 'Receipt', 'CheckedReceipt', 'ReceiptCheck'],
     'analysis/laws.py': ['Step', 'Failure', 'Term', 'Law', 'Blocked', 'Laws', 'Violation'],
+    'analysis/proofs.py': ['Proved', 'CodeCheck', 'Audited', 'Opened'],
     'analysis/lock.py': [
         'PinnedTerm',
         'Rows',

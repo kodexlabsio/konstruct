@@ -648,6 +648,11 @@ mod core_module {
     #[pymodule_export]
     use crate::odcs::python::{odcs_check, odcs_export};
     #[pymodule_export]
+    use crate::proof::python::{
+        proof_audit, proof_check_openings, proof_commit, proof_miss_probability, proof_open,
+        proof_request, proof_sample_size, proof_seed,
+    };
+    #[pymodule_export]
     use crate::scan::python::scan_python_files;
     #[pymodule_export]
     use crate::seedfiles::python::{seedfiles_find, seedfiles_load, seedfiles_read};

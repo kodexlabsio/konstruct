@@ -415,3 +415,19 @@ uv run .kodex/scripts/benchmark.py --yaml 2000 --old-yamlio /tmp/old_yamlio.py
 | PyYAML, `CSafeLoader` (libyaml) | 3.8 s | 3.5 | 18x |
 
 `CSafeLoader` is the fastest reader of YAML for Python besides the core.
+
+## Verifiable Metrics
+
+`uv run .kodex/scripts/proof_benchmark.py 1000000 100` builds a plain SQL project with an Airflow DAG over a DuckDB file of 1,000,000 payments and 500,000 orders, proves `revenue.total_revenue` (555,557 contributing input rows, each with the payment and order rows behind it), checks the proof, asks for a sample of 100 leaves and 100 points of the total amount, opens it and checks the openings. One run on 4 shared cores of a 2.3 GHz Xeon:
+
+| Step | Time |
+|---|---:|
+| `konstruct prove`, in all | 41.8 s |
+| of which the read-only query for the rows | 13.6 s |
+| of which encoding the rows in the canonical form | 12.3 s |
+| of which checking each row against its share and filters, salting it and building the Merkle sum tree | 13.7 s |
+| `konstruct audit PROOF` (structure, id, derivation, sum tree) | under 0.01 s |
+| `konstruct prove --open` for 100 leaves and 100 points | 3.8 s |
+| `konstruct audit --data` for those openings | 0.02 s |
+
+The proof file is 3.0 kB at any size. The data file the holder keeps, with every committed row and its salt, is 213 MB at this size. An audit reads only the proof, so it takes the same time at any size; opening a sample reads the data file once, and checking it reads the opened rows and their paths, about 20 hashes each.
