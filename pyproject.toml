@@ -43,6 +43,9 @@ databricks = ["databricks-sql-connector>=3.4"]
 trino = ["trino>=0.330"]
 rdf = ["rdflib>=7.1"]
 all = ["konstruct[snowflake,bigquery,databricks,trino,rdf]"]
+ai = [
+    "anthropic>=2.19,<3",
+]
 
 [project.urls]
 Homepage = "https://github.com/kodexlabsio/konstruct"
@@ -75,6 +78,7 @@ dev = [
     "types-jsonschema>=4.26.0.20261006",
     "rdflib>=7.1",
     "pytest-xdist>=3.8.0",
+    "anthropic>=2.19,<3",
 ]
 docs = [
     "myst-parser>=5.1.0",

@@ -1,0 +1,30 @@
+# Business definitions for the ask fixture: a plain SQL project over CSV files, no dbt.
+version: 1
+terms:
+  - name: Revenue
+    synonyms: [sales, net revenue]
+    definition: Settled payments on orders that were not cancelled, in pounds, by month.
+    owner: {name: Finance, role: Finance team}
+    status: approved
+    approved: 2026-11-02
+    grain: one row per month
+    columns: [monthly_revenue.revenue]
+    unit: currency
+    currency: GBP
+
+  - name: Order amount
+    synonyms: [order value]
+    definition: Settled payments against an order, in pounds. Cancelled orders are not counted.
+    owner: {name: Finance, role: Finance team}
+    status: approved
+    approved: 2026-11-02
+    grain: one row per order
+    columns: [orders.amount]
+    filters: ["orders.status <> 'cancelled'"]
+    unit: currency
+    currency: GBP
+
+  - name: Customers
+    definition: People with an account, whether or not they have ordered.
+    status: agreed
+    columns: [region_customers.customers]

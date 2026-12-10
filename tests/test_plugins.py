@@ -1882,6 +1882,7 @@ def test_tool_listings_a_plugin_gets_wrong_leave_the_rest_served(
     assert [t for t in tools if '_' in t] == [
         'redefine_plan',
         'check_sql',
+        'verify_answer',
         'check_history',
         'benchmark_metric',
         'compile_metric',
