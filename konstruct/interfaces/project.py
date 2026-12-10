@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.proofs import Audited, Opened, Proved
     from konstruct.analysis.question import Brief
     from konstruct.analysis.receipts import Receipt, ReceiptCheck
+    from konstruct.analysis.redefine import Redefinition
     from konstruct.analysis.release_notes import ReleaseNotes
     from konstruct.analysis.review import Review
     from konstruct.analysis.sensitivity import Sensitivity, Settings
@@ -1434,6 +1435,59 @@ class Project:
             term.status, term.owner, [c.label for c in term.columns]
         """
         return query.define(self.graph, ref)
+
+    def redefine(
+        self,
+        term: str,
+        *,
+        where: str | None = None,
+        formula: str | None = None,
+        dialect: str | None = None,
+    ) -> Redefinition:
+        """What changing a business term's meaning would change in every tool, and its proof.
+
+        Finds every implementation of the term among the columns of SQL, dbt models and Airflow
+        DAGs and the measures of LookML and Power BI: the columns bound to it, and every column or
+        measure whose formula is the term's by the identity test, whatever it is called. Each one
+        that can be rewritten exactly gets a text edit at the span of its condition or expression,
+        in its own syntax (SQL, Jinja SQL, SQL in an Airflow DAG, LookML); the rest, Power BI measures
+        included (DAX is not SQL, so a rewrite of it could not be proved), are
+        reported with their file and line, and the certificate's ``searched`` names each input
+        searched, each measure found and not read, and what is not searched. The project is built before and after the edits in
+        a temporary copy, which proves that each rewritten implementation now computes the new
+        definition and that no column that does not depend on one has changed. Nothing in the
+        project is written: ``result.apply()`` writes the files and ``result.diff`` is the patch.
+
+        Args:
+            term: A term of ``definitions.yml`` or a glossary (its name or a synonym), or a column.
+            where: The term's new filter, as a SQL condition (``order_date >= current_date - 30``).
+            formula: The term's new formula, as a SQL expression (``sum(amount) - sum(refunds)``).
+                Give exactly one of ``where`` and ``formula``.
+            dialect: The SQL dialect, when the graph does not say.
+
+        Returns:
+            The certificate (``result.to_dict()``, and ``str(result)`` for text), the unified diff
+            and the new text of each file.
+
+        Raises:
+            konstruct.QueryError: The term is unknown or bound to no formula, or the change is
+                not exactly one of ``where`` and ``formula``.
+
+        Example::
+
+            result = project.redefine('active customers', where='order_date >= current_date - 30')
+            print(result)
+            if result.proved:
+                result.apply()
+        """
+        from konstruct.analysis.redefine import redefine
+
+        def build(root: Path) -> Graph:
+            return Project(root, plugins=self.use_plugins).build(run_dbt=False, warehouses=False).graph
+
+        return redefine(
+            self.root, self.graph, term, where=where, formula=formula, dialect=dialect, build=build
+        )
 
     def history(self, ref: str, *, limit: int = 50) -> History:
         """When a column's formula changed, and who changed the business terms bound to it.

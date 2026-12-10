@@ -1,0 +1,9 @@
+version: 1
+terms:
+  - name: Active customers
+    synonyms: [active users]
+    kind: measure
+    definition: Distinct customers who placed an order in the last 90 days.
+    status: draft
+    columns: [active_customers.active_customers]
+    filters: ["orders.order_date >= current_date - 90"]
