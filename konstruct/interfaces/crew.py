@@ -1108,28 +1108,54 @@ def _settle(crew: Crew, run: CrewRun, remember: bool) -> dict[str, Any]:
     """Keep what passed the Auditor, and settle the stale items the Lead settled."""
     memory = crew.memory
     remembered: list[str] = []
+    unpinned: list[str] = []
+    # The item each result of the run was remembered in, for the stale items it re-verified.
+    by_result: dict[str, str] = {}
     if remember and run.status == 'briefed':
         for claim in run.claims:
             if claim.status != 'passed' or crew.spend.files >= crew.spend.budget.files:
                 continue
-            keys: list[str] = []
+            # A claim rests on the results its numbers cite and on the nodes it names.
+            keys = memory.named_keys(_NAME.findall(claim.template))
             for result_id in claim.results:
                 keys += memory.result_keys(crew.runner.ledger.results[result_id])
             body = {'text': crew.scrub(claim.text), 'results': claim.results, 'role': claim.role}
             kind = 'answer' if claim in run.briefing else 'finding'
-            item = memory.remember(kind, body, keys, crew.scrub(claim.text)[:400])
+            try:
+                item = memory.remember(kind, body, keys, crew.scrub(claim.text)[:400])
+            except ValueError:  # it rests on no fact, so it could never go stale: not kept
+                unpinned.append(claim.id)
+                continue
             crew.spend.file()
             remembered.append(item.id)
-        if crew.change and crew.change.get('status') == 'passed':
-            body = {'text': crew.change.get('summary', ''), 'files': crew.change['files']}
-            item = memory.remember('decision', body, [], crew.scrub(crew.change.get('summary', ''))[:400])
-            remembered.append(item.id)
+            for result_id in claim.results:
+                by_result.setdefault(result_id, item.id)
+        change = crew.change
+        if change and change.get('status') == 'passed':
+            # A decision rests on the files it changes, as they are, the metrics it was allowed to
+            # move and the nodes its summary names.
+            summary = crew.scrub(str(change.get('summary', '')))
+            keys = [f'file:{f}' for f in change['files']]
+            keys += [f'metric:{name}' for name in crew.intend]
+            keys += memory.named_keys(_NAME.findall(summary))
+            body = {'text': summary, 'files': change['files'], 'intended': crew.intend}
+            try:
+                item = memory.remember('decision', body, keys, summary[:400])
+                remembered.append(item.id)
+            except ValueError:
+                unpinned.append('change')
     settled: list[dict[str, Any]] = []
     for item_id, how in sorted(crew.settled.items()):
         if how['action'] == 'dropped':
             memory.drop(item_id, crew.scrub(how['reason']))
-        elif remembered:
-            memory.supersede(item_id, remembered[-1])
+        else:
+            # Replaced by the item that holds a result re-verifying it; with none, it stays stale.
+            again = next((by_result[r] for r in how.get('results') or [] if r in by_result), None)
+            if again is not None and again != item_id:
+                memory.supersede(item_id, again)
+            elif again is None:
+                how = {**how, 'action': 'left stale', 'reason': 'no item of this run holds its results'}
+                crew.settled[item_id] = how
         settled.append({'item': item_id[:8], **how})
     return {
         'stale': [
@@ -1145,6 +1171,7 @@ def _settle(crew: Crew, run: CrewRun, remember: bool) -> dict[str, Any]:
         ],
         'settled': settled,
         'remembered': [i[:8] for i in remembered],
+        'unpinned': unpinned,
     }
 
 
@@ -1441,7 +1468,8 @@ def crew_watch(
     started = (clock or now)()
     while True:
         if build:
-            project.build(update=True, run_dbt=False, warehouses=False)
+            # A whole build, not an update: an update keeps what a deleted file defined.
+            project.build(run_dbt=False, warehouses=False)
         runner = CrewRunner(project, warehouse=warehouse)
         state, events = observe(project, runner)
         watch.passes += 1

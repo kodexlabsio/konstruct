@@ -792,8 +792,8 @@ class Runner:
                 )
         return found
 
-    def _columns(self, tree: exp.Expr) -> list[Any]:
-        """The graph's columns the query names, of the relations it reads."""
+    def _relations(self, tree: exp.Expr) -> list[Any]:
+        """The graph's relations the query reads: its tables and data files, not its CTEs."""
         from sqlglot import exp
 
         from konstruct.analysis.verify import defaults
@@ -813,6 +813,14 @@ class Runner:
                 node = None
             if node is not None:
                 relations.append(node)
+        return relations
+
+    def _columns(self, tree: exp.Expr) -> list[Any]:
+        """The graph's columns the query names, of the relations it reads."""
+        from sqlglot import exp
+
+        graph = self.project.graph
+        relations = self._relations(tree)
         names = {c.name.lower() for c in tree.find_all(exp.Column)}
         found = []
         for relation in relations:
