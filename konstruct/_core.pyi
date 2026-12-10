@@ -205,6 +205,20 @@ def atlas_key(name: str) -> str:
     meaning reads them, each folded to its concept, without the words that only qualify a measure
     (``total``, ``rate``), and a count last; empty for a name that is only generic (``amount``)."""
 
+def answers_refusal(path: str, purpose: str) -> str | None:
+    """Why a path of the project may not be read or written for ``purpose`` (``data``, a file a
+    query loads; ``source``, a file ``read_file`` shows; ``edit``, a file the agent writes), or
+    None: outside the project, hidden, in an output directory, named as a credential, or not a
+    kind of file the purpose reads."""
+
+def answers_yaml_refusal(path: str, keys: list[str]) -> str | None:
+    """Why a YAML file with these top-level keys may not be written by the agent, or None: only
+    files of models and their properties, and of governed definitions, are."""
+
+def answers_origins(trees: str) -> list[str]:
+    """The origin of each column of a result (``data``, ``chosen`` or ``constant``), from the JSON
+    list of their expression trees. ``ValueError`` for a tree that is not one."""
+
 def atlas_benchmark(atlas: bytes, request: str) -> str:
     """The benchmark, in JSON, of the metrics in ``request`` (JSON: each with its name, other
     names and the features of its definitions) against ``atlas`` (JSON, gzipped or not); raises
@@ -1195,6 +1209,24 @@ class Block:
     def __copy__(self) -> Self: ...
     def __deepcopy__(self, memo: dict[int, Any]) -> Self: ...
     def __reduce__(self) -> tuple[Any, ...]: ...
+
+def guard_check(
+    template: str, question: str, values: list[tuple[str, float]], constants: list[str] = ...
+) -> dict[str, Any]:
+    """An answer written with references to computed values: rendered, with each number written by
+    hand that the question does not hold refused, and each reference to one of ``constants`` (keys
+    of values a query states) refused unless the question states its value (``rendered``,
+    ``references``, ``refused``, ``excluded``, ``quoted``). ``ValueError`` past the guard's limits."""
+
+def guard_trace(
+    text: str, question: str, values: list[tuple[str, float]], constants: list[str] = ...
+) -> list[dict[str, Any]]:
+    """Each number of a text with what backs it: a computed value, two values of one column
+    combined, a constant of a query, the question, or nothing. ``ValueError`` past the guard's
+    limits."""
+
+def guard_scan(text: str) -> list[dict[str, Any]]:
+    """Every token of a text that looks like a number: what it states, or why it states none."""
 
 def hcl_parse(text: str, max_digits: int = 4300) -> list[Block]:
     """The top-level blocks of an HCL file, as Terraform resource arguments use it: values for

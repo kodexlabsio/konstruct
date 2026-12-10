@@ -663,6 +663,7 @@ dependencies = [
  "sha2",
  "stacker",
  "tokio",
+ "unicode-normalization",
  "windows-sys",
  "zeroize",
 ]

@@ -25,6 +25,7 @@ macro_rules! routine {
 }
 
 pub mod airflow;
+pub mod answers;
 pub mod atlas;
 pub mod brief;
 pub mod conform;
@@ -37,6 +38,7 @@ pub mod facts;
 pub mod fnv;
 pub mod glossary;
 pub mod graph;
+pub mod guard;
 pub mod handshake;
 pub mod hcl;
 pub mod identity;
