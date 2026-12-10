@@ -659,6 +659,8 @@ mod core_module {
     #[pymodule_export]
     use crate::seedfiles::python::{seedfiles_find, seedfiles_load, seedfiles_read};
     #[pymodule_export]
+    use crate::simulate::python::{simulate_apply, simulate_compare, simulate_parse};
+    #[pymodule_export]
     use crate::snapshot::python::{SnapshotListing, snapshot_attributes};
     #[pymodule_export]
     use crate::twin::python::{TwinData, TwinPlan, twin_noise, twin_solve};

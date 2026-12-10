@@ -68,6 +68,7 @@ async def _exercise(client: Client) -> None:
         'lock_check',
         'sensitivity',
         'erasure',
+        'simulate',
         'contract_check',
         'prove_metric',
         'audit_proof',
@@ -86,6 +87,7 @@ async def _exercise(client: Client) -> None:
         'gate',
         'receipt',
         'prove_metric',
+        'simulate',
     }
     assert {n for n, a in annotated.items() if not a.idempotent_hint} == {'receipt', 'prove_metric'}
     assert not any(a.destructive_hint for a in annotated.values())
@@ -443,6 +445,7 @@ def test_marks_repository_text_as_untrusted(jaffle_built_graph: Path) -> None:
         ('sensitivity', {}),
         ('sensitivity', {'ref': 'customers.first_name'}),
         ('erasure', {'ref': 'customer', 'levels': 1}),
+        ('simulate', {'intervention': 'raw_payments.amount *= 1.1', 'runs': 1, 'rows': 200}),
     ]
 
     async def main() -> None:
@@ -792,3 +795,26 @@ def test_receipt_refuses_text_that_is_not_valid_unicode(tmp_path: Path) -> None:
 
     assert 'the answer is not valid text: it holds U+D800' in anyio.run(call)
     assert project.receipts() == []
+
+
+def test_simulate_runs_a_decision_and_bounds_what_an_agent_may_ask(jaffle_built_graph: Path) -> None:
+    async def main() -> None:
+        async with Client(build_server(jaffle_built_graph)) as client:
+            result = structured(
+                await client.call_tool(
+                    'simulate',
+                    {'intervention': 'raw_payments.amount *= 1.1', 'runs': 2, 'rows': 200},
+                )
+            )
+            assert result['format_version'] == 1 and result['runs'] == 2
+            assert any(m['moved'] for m in result['metrics'])
+            assert result['untrusted_content'] == UNTRUSTED_CONTENT
+            for arguments in (
+                {'intervention': 'raw_payments.amount *= 1.1', 'rows': 10_000_000},
+                {'intervention': 'raw_payments.amount *= 1.1', 'runs': 500},
+                {'intervention': 'drop everything'},
+            ):
+                refused = await client.call_tool('simulate', arguments)
+                assert refused.is_error, arguments
+
+    anyio.run(main)

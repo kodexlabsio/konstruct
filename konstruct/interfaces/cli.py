@@ -742,6 +742,63 @@ def cmd_twin(args: argparse.Namespace, console: Console) -> int:
     return 1 if result.failed or not all(t.met for t in result.targets) else 0
 
 
+def cmd_simulate(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.query import QueryError
+
+    project = _ready(_project(args), args, console)
+    counts: dict[str, int] = {}
+    for item in args.table_rows:
+        name, _, value = item.partition('=')
+        if not value.isdigit() or int(value) < 1:
+            console.error(f'--table-rows is TABLE=N with N at least 1, as in orders=5000; got {item!r}')
+            return 2
+        counts[name.strip()] = int(value)
+    clips: dict[str, float] = {}
+    for item in args.clip:
+        name, _, value = item.partition('=')
+        try:
+            clips[name.strip()] = float(value)
+        except ValueError:
+            console.error(f'--clip is TABLE.COLUMN=MAX, as in orders.amount=500; got {item!r}')
+            return 2
+    if args.epsilon is not None and not args.like_warehouse:
+        console.error('--epsilon adds noise to what --like-warehouse reads; add --like-warehouse')
+        return 2
+    if args.clip and args.epsilon is None:
+        console.error('--clip bounds the sums read under --epsilon; add --epsilon')
+        return 2
+    if args.twin and (args.like_warehouse or args.target or args.rows != 1000 or counts):
+        console.error(
+            '--twin is a twin already made; --target, --rows, --table-rows and --like-warehouse shape a new one'
+        )
+        return 2
+    try:
+        with console.progress('Simulating'):
+            result = project.simulate(
+                args.intervention,
+                twin=args.twin,
+                metrics=args.metric,
+                runs=args.runs,
+                targets=args.target,
+                out=args.out,
+                seed=args.seed,
+                rows=args.rows,
+                row_counts=counts,
+                like_warehouse=args.like_warehouse or False,
+                epsilon=args.epsilon,
+                clips=clips,
+                tolerance=args.tolerance,
+                start=args.start,
+                days=args.days,
+                progress=logging.getLogger('konstruct.simulate').info,
+            )
+    except QueryError as error:
+        console.error(str(error))
+        return 2
+    _emit(console, result, args.json)
+    return 1 if result.findings else 0
+
+
 def cmd_history(args: argparse.Namespace, console: Console) -> int:
     project = _ready(_project(args), args, console)
     _emit(console, project.history(args.ref, limit=args.limit), args.json)
@@ -1570,7 +1627,7 @@ GROUPS = (
         ),
     ),
     ('Sensitive data', ('sensitivity', 'erasure')),
-    ('Test data', ('twin',)),
+    ('Test data', ('twin', 'simulate')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Proofs', ('prove', 'audit')),
     ('Agents', ('install', 'mcp', 'receipts', 'hook')),
@@ -1809,6 +1866,24 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
             'shaped by noisy aggregates',
         ),
         ('konstruct twin --rows 1000000 --seed 7 --format parquet', 'a larger twin as Parquet files'),
+    ),
+    'simulate': (
+        (
+            'konstruct simulate "raw.orders.amount *= 1.05 where status = \'completed\'"',
+            'a price rise, run through the models on five twins, each metric before and after',
+        ),
+        (
+            'konstruct simulate "drop 10% of raw.customers where segment = \'smb\'" --runs 10',
+            'churn: the customers and the rows that refer to them, with an interval over ten twins',
+        ),
+        (
+            'konstruct simulate "shift raw.orders.order_date +7 days" --metric orders.amount --json',
+            'a delay, for one metric, as JSON',
+        ),
+        (
+            'konstruct simulate "raw.orders.amount *= 0.9" --twin konstruct-out/twin/twin.duckdb',
+            'on a twin made earlier',
+        ),
     ),
     'lock': (
         ('konstruct lock', 'pin what each upstream column this project reads means'),
@@ -3091,6 +3166,102 @@ def parser() -> argparse.ArgumentParser:
     twinning.add_argument('--force', action='store_true', help='replace an earlier twin at --out')
     _query_options(twinning)
     twinning.set_defaults(func=cmd_twin)
+
+    simulating = add(
+        'simulate',
+        "run a business decision through the project's own models, on synthetic twins of its raw data",
+    )
+    simulating.add_argument(
+        'intervention',
+        metavar='INTERVENTION',
+        help="the change to the raw data: raw.orders.amount *= 1.05 where status = 'completed', drop 10%% of "
+        "raw.customers where segment = 'smb', raw.payments.payment_method: 'coupon' -> 'credit_card' for 30%%, "
+        "shift raw.orders.order_date +7 days, or add 20%% rows to raw.orders like status = 'completed'; join "
+        'several with ;',
+    )
+    simulating.add_argument(
+        '--twin',
+        metavar='PATH',
+        help='a twin made earlier (a DuckDB file or Parquet directory from konstruct twin or an earlier simulation), '
+        'instead of making one',
+    )
+    simulating.add_argument(
+        '-m',
+        '--metric',
+        action='append',
+        default=[],
+        metavar='METRIC',
+        help='a number to report: orders.amount, avg(orders.amount) or customers (rows); by default every number '
+        'the project makes that is not a key. Repeat it',
+    )
+    simulating.add_argument(
+        '--runs', type=int, default=5, metavar='N', help='independent twins to run on, 1 to 50 (default 5)'
+    )
+    simulating.add_argument(
+        '-o',
+        '--out',
+        metavar='DIR',
+        help="the simulation's own directory: the twin, the changed twin and simulation.json "
+        '(default konstruct-out/simulate)',
+    )
+    simulating.add_argument(
+        '-t',
+        '--target',
+        action='append',
+        default=[],
+        metavar='COLUMN=VALUE',
+        help='calibrate the new twin, as in konstruct twin',
+    )
+    simulating.add_argument(
+        '--rows',
+        type=int,
+        default=1000,
+        metavar='N',
+        help='rows of each table that refers to no other (default 1000)',
+    )
+    simulating.add_argument(
+        '--table-rows',
+        action='append',
+        default=[],
+        metavar='TABLE=N',
+        help='the rows of one table. Repeat it',
+    )
+    simulating.add_argument(
+        '--seed',
+        type=int,
+        default=1,
+        metavar='N',
+        help='the seed of the first twin; run n uses seed + n (default 1)',
+    )
+    simulating.add_argument(
+        '--start', default='2024-01-01', metavar='DATE', help='the first day dates fall in'
+    )
+    simulating.add_argument(
+        '--days', type=int, default=366, metavar='N', help='the length of that period in days'
+    )
+    simulating.add_argument(
+        '--tolerance', type=float, default=0.005, metavar='SHARE', help='how near a target counts as reached'
+    )
+    simulating.add_argument(
+        '--like-warehouse',
+        nargs='?',
+        const=True,
+        default=False,
+        metavar='W',
+        help='shape the new twin by aggregates of the warehouse, as in konstruct twin',
+    )
+    simulating.add_argument(
+        '--epsilon', type=float, metavar='E', help='with --like-warehouse, the privacy budget'
+    )
+    simulating.add_argument(
+        '--clip',
+        action='append',
+        default=[],
+        metavar='TABLE.COLUMN=MAX',
+        help='with --epsilon, the largest value a row holds',
+    )
+    _query_options(simulating)
+    simulating.set_defaults(func=cmd_simulate)
 
     locking = add('lock', 'pin what each upstream column this project reads means, in konstruct.lock')
     locking.add_argument(

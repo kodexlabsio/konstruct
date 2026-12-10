@@ -466,3 +466,14 @@ The proof file is 3.0 kB at any size. The data file the holder keeps, with every
 | Python loop over rows with `random` | 1,110,000 |
 
 Konstruct is faster than a loop over rows, and slower than numpy drawing bare columns: it writes the twin through CSV into DuckDB and checks every key, foreign key and range, which numpy does not. The solver draws pilots of at most 40,000 rows, whatever the size of the twin or the parameters it tries, and scales what it measures (a twin of at most 2,000,000 rows that is still short of a target is measured once more on the whole twin); the two targets, 30,000,000 asked and 29,894,476 achieved (0.35% under) and 1,000,000 customers (999,942 achieved), were reached within the default tolerance of 0.5%. The times vary between runs on a shared machine.
+
+## Simulating a Decision
+
+`uv run .kodex/scripts/simulate_benchmark.py 1000000` runs `konstruct simulate "raw.orders.amount *= 1.05 where status = 'completed'" --runs 5` on the plain SQL and Airflow example with 1,000,000 rows in each table that refers to no other (2,000,000 orders), and then makes the same change to one twin with the Rust core and with an `UPDATE` in DuckDB over the same decimal column. It is a release build on four shared cores.
+
+| Rows in each table that refers to no other | Whole command, 5 runs, 31 metrics | Making the twin | Ten model runs and the metrics |
+|---|---:|---:|---:|
+| 100,000 | 5.1 s | 0.5 s | 4.6 s |
+| 1,000,000 | 25.6 s | 2.0 s | 23.6 s |
+
+The time is the project's own models: each run loads two twins into DuckDB, builds every model over each and measures every metric, which is DuckDB's work on the project's SQL. The change to the data is 0.12 s on 2,000,000 orders, which includes copying the whole twin so that the baseline is kept; an `UPDATE` in DuckDB on the one table takes 0.03 s, and keeps no baseline and takes no rows out of the tables that refer to them. The times vary between runs on a shared machine.

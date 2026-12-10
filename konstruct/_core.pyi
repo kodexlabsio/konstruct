@@ -864,6 +864,28 @@ def why_moved(
     threads, whether the rows' own history is stated)``. A limit out of range, a formula with no
     sum or that is undefined in a period, or columns of different lengths, raise ``ValueError``."""
 
+def simulate_parse(text: str) -> str:
+    """The statements of an intervention (``konstruct simulate``) as a JSON list: ``kind`` (``scale``,
+    ``drop``, ``recode``, ``shift`` or ``grow``), ``subject``, ``share``, ``conditions`` and ``detail``.
+    Raises ``ValueError``, saying what is not the grammar and where, for text that is not it or
+    that is too long, too deep or too wide."""
+
+def simulate_apply(
+    data: TwinData, text: str, targets: str, seed: int, max_rows: int, max_cells: int
+) -> tuple[TwinData, str]:
+    """Apply the intervention ``text`` to a copy of ``data``. ``targets`` is a JSON list with the
+    ``table`` and ``column`` each statement names, resolved against the twin's plan; ``seed`` orders
+    the rows a share is taken from. No statement may leave the twin with more than ``max_rows`` rows or
+    ``max_cells`` values in all. Returns the changed twin and a JSON report (the rows each statement
+    selected, changed and took out of each table). Raises ``ValueError`` for a change that cannot be
+    made exactly."""
+
+def simulate_compare(baseline: list[list[float | None]], simulated: list[list[float | None]]) -> str:
+    """For each metric, its value on each run's baseline twin and on the same twin after the
+    intervention, compared as JSON: the means with 95% intervals, the within-run change and its
+    share of the baseline, whether it moved and whether the interval leaves out zero; null where
+    no run has both values."""
+
 def relation_key(*parts: str | None) -> str:
     """Canonical, case-insensitive key for a warehouse relation, e.g. ``jaffle.main.orders``."""
 

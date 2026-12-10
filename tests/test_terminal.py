@@ -346,7 +346,7 @@ def test_a_mistyped_command_is_corrected(capsys: pytest.CaptureFixture[str]) -> 
     err = capsys.readouterr().err.splitlines()
     assert err == [
         "konstruct: error: unknown command 'imapct'",
-        '  did you mean impact?',
+        '  did you mean impact or simulate?',
         '  run konstruct --help for its options and examples',
     ]
 

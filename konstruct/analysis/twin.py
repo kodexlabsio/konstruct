@@ -177,6 +177,18 @@ class CheckResult:
 
 
 @dataclass
+class Basis:
+    """What a twin was drawn from: the schema and the plan document (whose seed is the twin's) and
+    the parameters the calibration found. The same plan with the same parameters and another seed
+    is another independent twin of the same data."""
+
+    schema: Schema
+    plan: str
+    theta: list[float]
+    found: dict[str, Any]
+
+
+@dataclass
 class Twin:
     """The result of making a twin."""
 
@@ -197,6 +209,8 @@ class Twin:
     seconds: dict[str, float] = field(default_factory=dict)
     columns: dict[str, list[tuple[str, str, str | None]]] = field(default_factory=dict)
     """Each table's columns: name, type and why it is drawn so."""
+    basis: Basis | None = field(default=None, repr=False, compare=False)
+    """What the twin was drawn from, for :mod:`konstruct.analysis.simulate`; not in the document."""
 
     @property
     def total_rows(self) -> int:
@@ -773,11 +787,14 @@ def _guard_directory(folder: Path, overwrite: bool) -> None:
         raise QueryError(f'{folder} holds a twin; give --force to replace it')
 
 
-def _mark(folder: Path, files: Mapping[str, str]) -> None:
+def _mark(folder: Path, files: Mapping[str, str], basis: tuple[str, Sequence[float]] | None = None) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     from konstruct import __version__
 
-    text = json.dumps({'konstruct': __version__, 'files': files}, indent=2) + '\n'
+    document: dict[str, Any] = {'konstruct': __version__, 'files': files}
+    if basis is not None:
+        document['plan'], document['theta'] = basis[0], list(basis[1])
+    text = json.dumps(document, indent=2) + '\n'
     # The old mark is removed (a link itself, not what it names) and the new one created, never
     # opened over: O_EXCL and O_NOFOLLOW make a name put there meanwhile an error.
     marker = folder / MARKER
@@ -800,7 +817,14 @@ def _file_name(index: int, table: SourceTable) -> str:
     return f'{index:03}_{re.sub(r"[^A-Za-z0-9_]+", "_", table.name).strip("_") or "table"}.parquet'
 
 
-def _write_duckdb(data: Any, schema: Schema, path: Path, seed: int, scratch: Path) -> None:
+def _write_duckdb(
+    data: Any,
+    schema: Schema,
+    path: Path,
+    seed: int,
+    scratch: Path,
+    basis: tuple[str, Sequence[float]] | None = None,
+) -> None:
     import duckdb
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -818,6 +842,11 @@ def _write_duckdb(data: Any, schema: Schema, path: Path, seed: int, scratch: Pat
         con.execute(
             f'INSERT INTO {MARK}.info VALUES (?, ?), (?, ?)', ['seed', str(seed), 'konstruct', __version__]
         )
+        if basis is not None:
+            con.execute(
+                f'INSERT INTO {MARK}.info VALUES (?, ?), (?, ?)',
+                ['plan', basis[0], 'theta', json.dumps(list(basis[1]))],
+            )
     finally:
         shutil.rmtree(directory, ignore_errors=True)
         con.close()
@@ -825,7 +854,13 @@ def _write_duckdb(data: Any, schema: Schema, path: Path, seed: int, scratch: Pat
     built.replace(path)
 
 
-def _write_parquet(data: Any, schema: Schema, folder: Path, scratch: Path) -> None:
+def _write_parquet(
+    data: Any,
+    schema: Schema,
+    folder: Path,
+    scratch: Path,
+    basis: tuple[str, Sequence[float]] | None = None,
+) -> None:
     import duckdb
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -844,7 +879,7 @@ def _write_parquet(data: Any, schema: Schema, folder: Path, scratch: Path) -> No
                 old.unlink()
         for name in files.values():
             (directory / name).replace(folder / name)
-        _mark(folder, files)
+        _mark(folder, files, basis)
     finally:
         shutil.rmtree(directory, ignore_errors=True)
         con.close()
@@ -1236,7 +1271,8 @@ def make_twin(
     total = sum(t.rows for t in schema.tables)
     if total > MAX_ROWS:
         raise QueryError(f'the plan has {total:,} rows, more than the {MAX_ROWS:,} a twin may have')
-    plan = _core.TwinPlan(_json(schema.plan(seed=seed, start=start, days=days)))
+    plan_json = _json(schema.plan(seed=seed, start=start, days=days))
+    plan = _core.TwinPlan(plan_json)
     theta = [1.0] * len(plan.params())
     calibration: dict[str, Any] = {}
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1274,10 +1310,10 @@ def make_twin(
         step = time.perf_counter()
         say('writing the twin')
         if fmt == 'duckdb':
-            _write_duckdb(data, schema, out, seed, scratch)
+            _write_duckdb(data, schema, out, seed, scratch, (plan_json, theta))
             twin_path = out
         else:
-            _write_parquet(data, schema, out, scratch)
+            _write_parquet(data, schema, out, scratch, (plan_json, theta))
             twin_path = out
         seconds['write'] = time.perf_counter() - step
         result = Twin(
@@ -1317,9 +1353,9 @@ def make_twin(
                     for k, t, c, d, b in data.check()
                 ]
                 if fmt == 'duckdb':
-                    _write_duckdb(data, schema, out, seed, scratch)
+                    _write_duckdb(data, schema, out, seed, scratch, (plan_json, theta))
                 else:
-                    _write_parquet(data, schema, out, scratch)
+                    _write_parquet(data, schema, out, scratch, (plan_json, theta))
                 achieved = _measure_twin(
                     data, schema, measures, scratch, twin_path if fmt == 'duckdb' else None
                 )
@@ -1328,6 +1364,7 @@ def make_twin(
                 for t, a in zip(resolved, achieved, strict=True)
             ]
         seconds['measure'] = time.perf_counter() - step
+        result.basis = Basis(schema, plan_json, list(theta), found)
 
         if run:
             if fmt != 'duckdb':
