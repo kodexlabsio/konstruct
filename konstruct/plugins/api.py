@@ -607,7 +607,10 @@ class InputPlugin(Protocol):
     patterns: Sequence[str]
     """File-name patterns to discover, such as ``*.pipeline.yml``; ``[<name>] paths`` in
     ``konstruct.toml`` replaces discovery. With no patterns, :meth:`read` is called once with no
-    files (an input that reads from elsewhere)."""
+    files (an input that reads from elsewhere). An input may also define ``sniff(head: bytes) ->
+    bool``, given the first 4 KiB of each file its patterns found: a file it returns false for is
+    neither read nor watched, which an input with a common pattern (``*.xml``) uses to leave the
+    other files of a repository alone."""
 
     def read(self, files: Sequence[InputFile], context: InputContext) -> Fragment:
         """What the files hold, as a fragment of the graph."""

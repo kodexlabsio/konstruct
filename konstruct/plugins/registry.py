@@ -40,6 +40,7 @@ SINGULAR = {'inputs': 'input', 'exports': 'export', 'checks': 'check', 'packs': 
 BUILTINS: dict[str, tuple[tuple[str, str], ...]] = {
     'inputs': (
         ('alteryx', 'konstruct.inputs.alteryx:INPUT'),
+        ('informatica', 'konstruct.inputs.informatica:INPUT'),
         ('looker', 'konstruct.inputs.looker:INPUT'),
     ),
     'exports': (
@@ -74,9 +75,10 @@ directory) that provides it."""
 RESERVED = frozenset(
     {
         'adf', 'airbyte', 'airflow', 'alteryx', 'analysis', 'column', 'dag', 'dagster', 'dbt', 'definitions',
-        'exposure', 'fivetran', 'looker', 'metric', 'model', 'ontologies', 'operation', 'ossie', 'plugins',
-        'powerbi', 'query', 'repositories', 'saved_query', 'seed', 'semantic_model', 'sensitivity', 'snapshot',
-        'source', 'spark', 'sql', 'ssis', 'table', 'task', 'term', 'test', 'usage', 'vocabularies', 'vocabulary',
+        'exposure', 'fivetran', 'informatica', 'looker', 'metric', 'model', 'ontologies', 'operation', 'ossie',
+        'plugins', 'powerbi', 'query', 'repositories', 'saved_query', 'seed', 'semantic_model', 'sensitivity',
+        'snapshot', 'source', 'spark', 'sql', 'ssis', 'table', 'task', 'term', 'test', 'usage', 'vocabularies',
+        'vocabulary',
         'warehouse',
     }
 )  # fmt: skip

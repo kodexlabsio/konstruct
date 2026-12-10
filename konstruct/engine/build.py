@@ -86,6 +86,8 @@ progress = logging.getLogger('konstruct.progress')
 """Counts within a stage (``12 of 40 models``), for the CLI's spinner; quieter than ``log``."""
 
 CACHE_VERSION = 7
+SNIFF_BYTES = 4096
+"""How much of a file an input's ``sniff`` is given."""
 
 MAX_PIPELINE_BYTES = 64 << 20
 """The largest Data Factory or SSIS file read."""
@@ -2472,8 +2474,20 @@ class Builder:
         if patterns and not paths:
             return
         files: list[InputFile] = []
+        sniff = getattr(reader, 'sniff', None)
         for path in paths:
             rel = self.rel_path(path)
+            # An input whose patterns are common (``*.xml``) says which of those files are its own
+            # from their first bytes, so the others are neither read nor watched.
+            if callable(sniff):
+                try:
+                    with path.open('rb') as handle:
+                        head = handle.read(SNIFF_BYTES)
+                except OSError as error:
+                    self.graph.warn(f'{name}: cannot read {rel}: {error}')
+                    continue
+                if not sniff(head):
+                    continue
             self.watch(path, found=how_found(self.config, name, path, patterns))
             try:
                 files.append(InputFile(rel, path.read_bytes()))

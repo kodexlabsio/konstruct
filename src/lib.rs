@@ -46,6 +46,7 @@ pub mod guard;
 pub mod handshake;
 pub mod hcl;
 pub mod identity;
+pub mod informatica;
 pub mod jinja;
 pub mod joins;
 pub mod json;
