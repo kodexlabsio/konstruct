@@ -407,7 +407,8 @@ lists the installed plugins, which add inputs, export formats, gate checks, onto
 MCP tools, and whether each runs; \cmd{konstruct ask} answers a question about the data with a
 language model, every number of the answer computed by Konstruct, and \cmd{konstruct agent} has a
 model make a change in a copy of the project and keeps it only when Konstruct has verified it
-(Section~\ref{sec:model-answers}); and \cmd{konstruct install}, \cmd{konstruct mcp} and
+(Section~\ref{sec:model-answers}), \cmd{konstruct crew} runs a team of model agents whose every
+claim is audited and whose memory marks itself stale when a fact it rests on changes; and \cmd{konstruct install}, \cmd{konstruct mcp} and
 \cmd{konstruct hook} connect coding agents. The Python API, \cmd{konstruct.Project}, returns
 typed results for each question, and \cmd{graph.html} is one offline file with the lineage,
 formulas, terms, verification results and usage. \cmd{konstruct serve} sends the same viewer from
@@ -421,7 +422,7 @@ with the question.
 \paragraph{Grounding agents} \cmd{konstruct mcp} runs a Model Context Protocol server with
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
 \cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
-\cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{verify\_answer}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
+\cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{verify\_answer}, \cmd{crew\_ask}, \cmd{crew\_memory}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
 \cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric} and \cmd{audit\_proof}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved
 definition of the business term it holds, its owner and the entities it touches, before it writes
@@ -495,3 +496,22 @@ each relation composed from the project's own SQL. A change that fails returns t
 the findings; only a change that passes is emitted, as a patch with a receipt that gives each
 named metric's values before and after and says first how many approved metrics the change moves. Equal values show the metric unchanged on the data the
 project has, not on every database.
+
+\cmd{konstruct crew} composes these into a team: a Lead that plans and delegates, an Analyst that
+computes and follows lineage, an Engineer that proposes a change under the checks of
+\cmd{konstruct agent}, a Steward that compares definitions, and an Auditor. Each role is a prompt
+and a restricted set of tools, and every message passes through one bus, so a run's transcript,
+and the run itself when its recorded turns are sent back, is reproduced exactly. Each paragraph or
+list item an agent writes is a claim, and the Auditor strikes any claim with a number the guard
+refuses, a cited result \cmd{check\_sql} did not pass, a value its query wrote as a constant, or a
+name the graph does not hold, before the model judges what is left; a claim without a verdict is
+struck. The Engineer may move only the governed metrics the person names when asking, as with
+\cmd{konstruct agent}, so a change that moves any other is refused by the checks above. What passes is kept
+as memory, each item pinned to the composed-formula digests of the columns it read, the facts of
+the metrics over them (definition, filters, formula and the conditions on their rows), the
+definitions it followed and the bytes of the data files it read. Before each run the pinned keys
+are compared with the graph as built, visiting each key and each pin once, and every item one of
+whose facts changed is marked stale with the change; a stale item is shown to the agents without
+its numbers, never as a fact. \cmd{konstruct crew watch} compares the same facts between looks and
+wakes the Lead on a commit, a changed formula or definition, or a governed metric outside the
+band of its earlier values. The MCP tools \cmd{crew\_ask} and \cmd{crew\_memory} offer the same.

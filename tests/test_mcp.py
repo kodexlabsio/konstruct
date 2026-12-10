@@ -58,6 +58,8 @@ async def _exercise(client: Client) -> None:
         'gate',
         'check_sql',
         'verify_answer',
+        'crew_ask',
+        'crew_memory',
         'check_history',
         'mutation_test',
         'why',
@@ -82,16 +84,23 @@ async def _exercise(client: Client) -> None:
         assert tool.annotations is not None, tool.name
         assert all(type(getattr(tool.annotations, hint)) is bool for hint in hints), tool.name
     annotated = {t.name: t.annotations for t in tools.tools if t.annotations is not None}
-    # search saves its index, gate brings its copy of the graph up to date and receipt records a
-    # receipt; everything else writes nothing.
+    # search saves its index, gate brings its copy of the graph up to date, receipt records a
+    # receipt, crew_ask writes its briefing and crew_memory compares the memory with the graph;
+    # everything else writes nothing.
     assert {n for n, a in annotated.items() if not a.read_only_hint} == {
         'search',
         'gate',
         'receipt',
         'prove_metric',
         'simulate',
+        'crew_ask',
+        'crew_memory',
     }
-    assert {n for n, a in annotated.items() if not a.idempotent_hint} == {'receipt', 'prove_metric'}
+    assert {n for n, a in annotated.items() if not a.idempotent_hint} == {
+        'receipt',
+        'prove_metric',
+        'crew_ask',
+    }
     assert not any(a.destructive_hint for a in annotated.values())
     # These reach the warehouse: running the models' SQL, reading its query history or the
     # semantic layers it serves.
@@ -105,6 +114,7 @@ async def _exercise(client: Client) -> None:
         'definition_effect',
         'laws',
         'prove_metric',
+        'crew_ask',
     }
     exposed = structured(await client.call_tool('sensitivity', {}))
     assert 'customers.first_name' in exposed['unheld']

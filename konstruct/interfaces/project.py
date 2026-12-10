@@ -65,6 +65,8 @@ if TYPE_CHECKING:
     from konstruct.interfaces.agent import Change
     from konstruct.interfaces.ask import Answer
     from konstruct.interfaces.claude import Client, Limits
+    from konstruct.interfaces.crew import CrewRun, Watch
+    from konstruct.interfaces.crew_bus import Budget
     from konstruct.interfaces.layout import Style
     from konstruct.plugins.registry import Plugins
     from konstruct.semantics.ontology import Ontology
@@ -3464,6 +3466,128 @@ class Project:
             out=Path(out) if out is not None else None,
             intend=intend,
         )
+
+    def crew_ask(
+        self,
+        question: str,
+        *,
+        client: Client | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        budget: Budget | None = None,
+        warehouse: str | Path | None = None,
+        fallback: bool = True,
+        out: str | Path | None = None,
+        intend: Sequence[str] = (),
+    ) -> CrewRun:
+        """Run the crew, a team of Claude agents, on a question about the data, and write its
+        briefing.
+
+        The Lead plans and hands tasks to the Analyst (who investigates and follows lineage to the
+        cause), the Engineer (who proposes a change in a private copy, which must pass the gate) and
+        the Steward (who checks the governed definitions for drift). Every number is computed by
+        Konstruct, as :meth:`ask` computes it, and every claim is checked by the Auditor: its
+        numbers with the answer guard, the results it cites with check_sql, the names it gives with
+        the graph, then on its merits by the model; a claim it cannot verify is struck. The crew's
+        memory is compared with the graph first, and an item whose pinned facts changed is shown as
+        stale, with the change, never as a fact. Writes ``briefing.md``, ``briefing.html`` and
+        ``crew.json`` (and a proposed change as ``change.patch`` and ``pr.md``) to
+        ``konstruct-out/crew/``. Needs the ``ai`` extra and credentials, unless ``client`` is given.
+
+        Args:
+            question: The question, such as ``why did revenue fall in March?``.
+            client: What sends each request; by default the Anthropic SDK.
+            model: The model, ``claude-opus-5-5`` by default.
+            effort: ``low``, ``medium``, ``high`` (the default), ``xhigh`` or ``max``.
+            budget: Requests, tool calls, tokens, dollars, time, files written, delegations and
+                repair rounds for the whole run (:class:`konstruct.interfaces.crew_bus.Budget`).
+            warehouse: A DuckDB file or Postgres URL to read instead of the one the build read.
+            fallback: Let the API answer a request the model declines with its fallback model.
+            out: Where the briefing and crew.json are written; ``konstruct-out/crew/`` by default.
+            intend: The governed metrics a change the Engineer proposes may move, as for
+                :meth:`agent`; the gate refuses a change that moves any other.
+
+        Example::
+
+            run = project.crew_ask('Why did revenue fall in March?')
+            print(run.text())
+            [c.text for c in run.struck]
+        """
+        from konstruct.interfaces.claude import DEFAULT_EFFORT, DEFAULT_MODEL
+        from konstruct.interfaces.crew import crew_ask
+
+        return crew_ask(
+            self,
+            question,
+            client=client,
+            model=model or DEFAULT_MODEL,
+            effort=effort or DEFAULT_EFFORT,
+            budget=budget,
+            warehouse=warehouse,
+            fallback=fallback,
+            out=Path(out) if out is not None else None,
+            intend=intend,
+        )
+
+    def crew_watch(
+        self,
+        *,
+        client: Client | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        budget: Budget | None = None,
+        warehouse: str | Path | None = None,
+        fallback: bool = True,
+        once: bool = False,
+        interval: float = 300.0,
+        max_events: int = 10,
+        progress: Callable[[str], None] | None = None,
+    ) -> Watch:
+        """Watch the project and wake the crew on what Konstruct detects: a new commit, a build that
+        changes a column's composed formula or the rows a metric is computed over, a governed
+        definition that changes, or a governed metric outside the band of its earlier values. The
+        Lead judges each event, and when it matters dispatches the team and writes a briefing. The
+        first look records what it sees; later looks compare with it. Bounded by ``max_events``
+        runs, by one look with ``once``, and by ``budget`` for each run.
+
+        Example::
+
+            watch = project.crew_watch(once=True)
+            [run.status for run in watch.runs]
+        """
+        from konstruct.interfaces.claude import DEFAULT_EFFORT, DEFAULT_MODEL
+        from konstruct.interfaces.crew import crew_watch
+
+        return crew_watch(
+            self,
+            client=client,
+            model=model or DEFAULT_MODEL,
+            effort=effort or DEFAULT_EFFORT,
+            budget=budget,
+            warehouse=warehouse,
+            fallback=fallback,
+            once=once,
+            interval=interval,
+            max_events=max_events,
+            progress=progress,
+        )
+
+    def crew_memory(
+        self, text: str = '', *, statuses: Sequence[str] | None = None, limit: int = 50
+    ) -> dict[str, Any]:
+        """The crew's memory in ``konstruct-out/memory/``, compared with the graph first: each item
+        with its status (``fresh``, ``stale``, ``superseded`` or ``dropped``), and for a stale one
+        the exact change to the facts it was pinned to. With ``text``, the items that best match it.
+        A stale item is shown without its numbers. Needs no model.
+
+        Example::
+
+            memory = project.crew_memory('revenue')
+            [(i['id'][:8], i['status'], i['why_stale']) for i in memory['items']]
+        """
+        from konstruct.interfaces.crew import crew_memory
+
+        return crew_memory(self, text, statuses=statuses, limit=limit)
 
     def verify_answer(
         self,

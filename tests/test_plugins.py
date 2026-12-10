@@ -1883,6 +1883,8 @@ def test_tool_listings_a_plugin_gets_wrong_leave_the_rest_served(
         'redefine_plan',
         'check_sql',
         'verify_answer',
+        'crew_ask',
+        'crew_memory',
         'check_history',
         'benchmark_metric',
         'compile_metric',
