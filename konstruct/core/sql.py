@@ -33,13 +33,14 @@ from sqlglot.schema import MappingSchema
 from konstruct.core.graph import file_key, key_part, reading_key, relation_key, split_reading
 
 # What parsing SQL can raise: sqlglot's parse functions can fail with TypeError, ValueError,
-# AttributeError or RecursionError rather than a SqlglotError, for example on `->` in DuckDB, `#>`
-# in Postgres or `{:}` in BigQuery.
+# AttributeError, IndexError or RecursionError rather than a SqlglotError, for example on `->` in
+# DuckDB, `#>` in Postgres, `{:}` in BigQuery or `map(1)` in Spark.
 PARSE_ERRORS: tuple[type[Exception], ...] = (
     SqlglotError,
     TypeError,
     ValueError,
     AttributeError,
+    IndexError,
     RecursionError,
 )
 
