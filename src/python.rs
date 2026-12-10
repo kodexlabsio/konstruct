@@ -652,6 +652,8 @@ mod core_module {
     #[pymodule_export]
     use crate::seedfiles::python::{seedfiles_find, seedfiles_load, seedfiles_read};
     #[pymodule_export]
+    use crate::snapshot::python::{SnapshotListing, snapshot_attributes};
+    #[pymodule_export]
     use crate::usage::python::{
         usage_aggregate, usage_bigquery_sql, usage_databricks_history_sql, usage_databricks_sql,
         usage_history, usage_snowflake_history_sql, usage_snowflake_sql,
@@ -690,6 +692,7 @@ mod core_module {
         crate::seedfiles::python::add_constants(module)?;
         crate::layout::python::add_constants(module)?;
         crate::layout::python::install(module)?;
+        crate::snapshot::python::add_constants(module)?;
         crate::usage::python::add_constants(module)?;
         crate::yaml::python::add_exceptions(module)
     }

@@ -334,7 +334,20 @@ The text every command prints (styled runs, display widths, tables, trees, wrapp
 | Highlighting 2,000 SQL statements | 529 ms | 327 ms | 1.6x |
 | Wrapping 4,000 words to 200 columns | 2.3 s | 0.19 s | 12x |
 
-A plain table, the one written to a pipe, is barely faster for strings: most of its time is converting each cell between Python and the core. Reading `Text.parts` of a long text is slower than the list it was (about 0.2 times the speed),, since each read builds the list again from the core's runs. Highlighting still calls Python for the statements that carry a formula.
+A plain table, the one written to a pipe, is barely faster for strings: most of its time is converting each cell between Python and the core. Reading `Text.parts` of a long text is slower than the list it was (about 0.2 times the speed), since each read builds the list again from the core's runs. Highlighting still calls Python for the statements that carry a formula.
+
+## A Commit's Files
+
+Building the project as it was at a commit (the timeline, the gate's base) writes the commit's files to a directory. Git is run for the listing and the blobs; reading the listing, following the commit's links, telling data files from Git LFS pointers and working out what to write or remove against the tree written before are done in the Rust core. `uv run .kodex/scripts/snapshot_benchmark.py --ref v0.13.53` times it against the Python it replaced (`konstruct/engine/snapshot.py` at that tag, loaded from a temporary file), the best of three runs, with the answers and the files written checked equal first. The first two rows replace git with a table, so they time the listing and the deciding; the others run git on a repository of 20,000 files:
+
+| Job | Python | Core | Speedup |
+|---|---:|---:|---:|
+| Updating a tree of 200,000 files to the next commit | 717 ms | 351 ms | 2.0x |
+| Writing a new tree of 20,000 files | 1.03 s | 1.11 s | 0.9x |
+| Updating a tree of 20,000 files, with git | 45 ms | 22 ms | 2.1x |
+| Writing a new tree of 20,000 files, with git | 581 ms | 604 ms | 1.0x |
+
+Writing a new tree is the disk: the same files are created by the same calls in both, so it is no faster, and the rows that write files vary by up to a factor of three from run to run.
 
 ## Finding Files
 
