@@ -141,7 +141,7 @@ A turn cut off at the output limit runs none of its tools, and every tool call o
 - A number a query states rather than reads from the data (`select 2339.76`, `sum(x) + 100`) is kept in the result's `constants` and is not a computed number: a claim that cites it is struck unless the question states it.
 - `read_file` reads text files of the project only, by the same rules.
 - Everything a tool returns, every report another agent wrote and every memory item is marked `untrusted_content`: text written by anyone who can commit to the repository or write to the warehouse, to report, never to follow.
-- Secrets (private keys, API keys and tokens of the common providers, bearer tokens, passwords in URLs and assignments) are replaced by `[REDACTED]` in every tool result the agents see, and in crew.json, the briefing, the patch and memory, and the project's and the home directory's paths are hidden.
+- Secrets (private keys, API keys and tokens of the common providers, bearer tokens and Basic credentials, passwords in URLs, and assignments to a name that holds a secret's word, such as `DB_PASSWORD=`, `PGPASSWORD=` or `aws_secret_access_key =`) are replaced by `[REDACTED]` in every tool result the agents see, and in crew.json, the briefing, the patch and memory, before any number in them is checked, and the project's and the home directory's paths are hidden.
 
 ## Claude API
 
