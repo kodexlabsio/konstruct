@@ -553,21 +553,22 @@ The guard matches each number by a binary search over the values, each value onc
 
 | Memory invalidation | Items | Pins | Stale | Keys visited | Pins visited | Time |
 |---|---:|---:|---:|---:|---:|---:|
-| | 2,000 | 16,000 | 1,600 | 2,000 | 16,000 | 12.3 ms |
-| | 20,000 | 160,000 | 16,000 | 20,000 | 160,000 | 186.2 ms |
-| ten times the items | | | | 10.00 | 10.00 | 15.19 |
+| | 2,000 | 16,000 | 1,600 | 2,000 | 16,000 | 10.7 ms |
+| | 20,000 | 160,000 | 16,000 | 20,000 | 160,000 | 137.3 ms |
+| ten times the items | | | | 10.00 | 10.00 | 12.77 |
 
 | Redaction of hostile text | Bytes | Secrets redacted | Time |
 |---|---:|---:|---:|
-| | 356,000 | 3,999 | 6.2 ms |
-| | 3,560,000 | 39,999 | 57.6 ms |
-| ten times the text | | 10.00 | 9.35 |
+| | 356,000 | 3,999 | 5.2 ms |
+| | 3,560,000 | 39,999 | 47.8 ms |
+| ten times the text | | 10.00 | 9.12 |
 
 | One crew run | Time |
 |---|---:|
-| Lead, Analyst and Auditor: 8 turns, 1 query checked and run read-only, 3 claims audited, the memory refreshed and written, the briefing and `crew.json` | 0.24 s |
+| Lead, Analyst and Auditor: 8 turns, 1 query checked and run read-only, 3 claims audited, the memory refreshed and written, the briefing and `crew.json` | 0.13 s |
 
 The store counts its own work: an invalidation visits each pinned key once and each pin once, so ten times the items is exactly ten times the work, however many items share a key. Its time grows a little faster than its work at the larger size, where most of it is spent handing the 16,000 stale items back to Python. The hostile text repeats a unit made to make a regular expression engine backtrack (an unclosed private key block, long runs of key-like characters, `password =` and `token:` with no value, a URL with an empty password); the redaction runs in one pass of a linear-time engine.
+
 ## Healing After a Source Changes Shape
 
 `uv run .kodex/scripts/heal_benchmark.py 500` heals `rename raw.orders.amount to total` with 3 twins of 300 rows, first on the plain SQL fixture `tests/fixtures/heal_shop` (nine models, an Airflow SQL task and a raw schema), then on a generated project of 500 models in chains of 10, of which the first of each chain reads `raw.orders.amount`. The time is the whole of `Project.heal`, which rewrites the files, draws the twins, runs both projects over each and compares every output column of every relation, on a release build on four shared cores.

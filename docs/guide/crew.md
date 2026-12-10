@@ -61,7 +61,7 @@ The agents talk through a typed message bus: a request, an event, a task, a repo
 
 Every paragraph or list item an agent writes is a claim. Before the Lead reads a report, and before the briefing is written, the Auditor checks each claim:
 
-1. Konstruct's own checks. A number written by hand is refused by the [answer guard](ask.md); a reference to a value a query wrote as a constant (`select 2339.76 as revenue`, or a computed value with a number added to it, multiplied by zero or put in place of a missing one) is refused; a cited result that did not pass `check_sql` against an approved definition is refused; a relation or column named in backticks that the graph does not hold is refused; a claim that rests on a stale memory item is refused.
+1. Konstruct's own checks. A number written by hand is refused by the [answer guard](ask.md); a reference to a value a query wrote as a constant (`select 2339.76 as revenue`, or a computed value with a number added to it, multiplied by zero or put in place of a missing one) is refused; a cited result that did not pass `check_sql` against an approved definition is refused; a relation or column named in backticks that the graph does not hold is refused; a claim that names a stale memory item by its id is refused (a stale item is shown to the agents without its numbers, so no number of one can be cited).
 2. The model's verdict. What passes those checks goes to the Auditor, which reads each result's receipt, the lineage and the definitions, and calls `verdict` for each claim: pass or strike, with the reason.
 
 A claim that fails a check, that the Auditor strikes, or that the Auditor gives no verdict is struck: it is left out of the report the Lead reads and out of the briefing, and listed under **Struck by the Auditor** with the reason and its numbers marked `[not verified: ...]`. A claim is passed as written or struck; it is never softened. A claim that passed names the agent that made it; in the briefing, the Lead may write `[Analyst]` before a claim to credit the member whose result it states.
@@ -109,7 +109,9 @@ The Engineer works as [`konstruct agent`](agent.md) does, in a private copy, wit
 
 ```text
 $ konstruct crew ask "Count only settled payments in order amount" --intend "Order amount"
-``` A change that passes is written as `konstruct-out/crew/change.patch`, with its pull request description in `pr.md`; the project's files are never written.
+```
+
+A change that passes is written as `konstruct-out/crew/change.patch`, with its pull request description in `pr.md`; the project's files are never written.
 
 ## Bounds
 
