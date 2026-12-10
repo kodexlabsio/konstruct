@@ -173,12 +173,14 @@ fn lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
-/// The line, from 0, that holds byte `at`.
-fn line_index(text: &str, at: usize) -> usize {
-    text.as_bytes()[..at]
-        .iter()
-        .filter(|&&b| b == b'\n')
-        .count()
+/// The line, from 0, that holds byte `at`, given where each line of `text` starts: a search over
+/// them, so that an edit on every line costs the lines, not their square.
+fn line_index(text: &str, starts: &[usize], at: usize) -> usize {
+    if at >= text.len() {
+        // After the last line end, which is one past the last line when the text ends with one.
+        return starts.len() - usize::from(!text.ends_with('\n') && !starts.is_empty());
+    }
+    starts.partition_point(|&s| s <= at).saturating_sub(1)
 }
 
 /// A changed run of lines: `old[o0..o1]` became `new[n0..n1]`.
@@ -206,8 +208,8 @@ fn unified(path: &str, old: &str, new: &str, list: &[&Edit]) -> String {
     // The runs of old lines the edits touch, merged where they meet, each with its edits.
     let mut runs: Vec<(usize, usize, Vec<&Edit>)> = Vec::new();
     for edit in list {
-        let first = line_index(old, edit.start);
-        let last = line_index(old, edit.end.saturating_sub(1).max(edit.start)) + 1;
+        let first = line_index(old, &starts, edit.start);
+        let last = line_index(old, &starts, edit.end.saturating_sub(1).max(edit.start)) + 1;
         match runs.last_mut() {
             Some(run) if first <= run.1 => {
                 run.1 = run.1.max(last);
@@ -221,10 +223,17 @@ fn unified(path: &str, old: &str, new: &str, list: &[&Edit]) -> String {
     for (o0, o1, edits) in runs {
         let o1 = o1.min(old_lines.len());
         let base = starts.get(o0).copied().unwrap_or(old.len());
-        let mut run: String = old_lines[o0..o1].concat();
-        for edit in edits.iter().rev() {
-            run.replace_range(edit.start - base..edit.end - base, &edit.new);
+        // Built forward, edit by edit (they are sorted and apart), so that an edit on every line
+        // costs the text once, not once for each edit.
+        let stop = starts.get(o1).copied().unwrap_or(old.len());
+        let mut run = String::with_capacity(stop - base);
+        let mut at = base;
+        for edit in &edits {
+            run.push_str(&old[at..edit.start]);
+            run.push_str(&edit.new);
+            at = edit.end;
         }
+        run.push_str(&old[at..stop]);
         let n0 = (o0 as isize + grown) as usize;
         let n1 = n0 + lines(&run).len();
         grown += lines(&run).len() as isize - (o1 - o0) as isize;

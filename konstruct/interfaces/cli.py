@@ -864,29 +864,51 @@ def cmd_simulate(args: argparse.Namespace, console: Console) -> int:
     return 1 if result.findings else 0
 
 
-def _write_patch(target: str, diff: str, root: Path) -> str | None:
-    """Writes ``diff`` to ``target`` as a file only its owner reads, in place of whatever a link or an
-    earlier heal left there (a link is removed, never followed), or removes that file when there is
-    no patch. Gives why it cannot, or None."""
+def _patch_target(target: str, root: Path) -> tuple[Path | None, str | None]:
+    """Where ``--patch`` writes, or why it cannot: the directory must exist, be one the owner may
+    write to and be outside the project, so that the next heal does not read the patch. Nothing is
+    created or removed."""
     path = Path(target).expanduser()
     try:
         parent = path.parent.resolve(strict=True)
         parent.relative_to(root.resolve())
-        return f'{target} is inside the project; give a path outside it, so the next heal does not read it'
+        return (
+            None,
+            f'{target} is inside the project; give a path outside it, so the next heal does not read it',
+        )
     except FileNotFoundError:
-        return f'the directory of {target} does not exist'
+        return None, f'the directory of {target} does not exist'
     except ValueError:
         pass
-    path = parent / path.name
+    if not os.access(parent, os.W_OK | os.X_OK):
+        return None, f'{target} cannot be written: the directory is not writable'
+    if (parent / path.name).is_dir():
+        return None, f'{target} is a directory'
+    return parent / path.name, None
+
+
+def _write_patch(path: Path, diff: str) -> str | None:
+    """Puts ``diff`` at ``path`` as a file only its owner reads, in place of whatever a link or an
+    earlier heal left there (a link is replaced, never followed), or removes that file when there is
+    no patch. It is written beside the target and renamed over it, so that a failure leaves what was
+    there. Gives why it cannot, or None."""
+    temporary: Path | None = None
     try:
-        if path.is_symlink() or path.exists():
-            path.unlink()
-        if diff:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
-            with os.fdopen(os.open(path, flags, 0o600), 'w', encoding='utf-8') as handle:
-                handle.write(diff)
+        if not diff:
+            if path.is_symlink() or path.exists():
+                path.unlink()
+            return None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+        temporary = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+        with os.fdopen(os.open(temporary, flags, 0o600), 'w', encoding='utf-8') as handle:
+            handle.write(diff)
+        temporary.replace(path)
+        temporary = None
     except OSError as error:
-        return f'{target} cannot be written: {error.strerror or error}'
+        return f'{path} cannot be written: {error.strerror or error}'
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return None
 
 
@@ -894,9 +916,10 @@ def cmd_heal(args: argparse.Namespace, console: Console) -> int:
     from konstruct.analysis.query import QueryError
 
     project = _ready(_project(args), args, console)
+    patch_path: Path | None = None
     if args.patch:
-        # Before the work: a path that cannot be written is told at once.
-        refusal = _write_patch(args.patch, '', project.root)
+        # Before the work: a path that cannot be written is told at once, and nothing is touched.
+        patch_path, refusal = _patch_target(args.patch, project.root)
         if refusal is not None:
             console.error(refusal)
             return 2
@@ -918,8 +941,8 @@ def cmd_heal(args: argparse.Namespace, console: Console) -> int:
             f'the heal could not run: {type(error).__name__}: {str(error).strip().splitlines()[0] if str(error).strip() else ""}'
         )
         return 2
-    if args.patch:
-        failure = _write_patch(args.patch, result.diff, project.root)
+    if patch_path is not None:
+        failure = _write_patch(patch_path, result.diff)
         if failure is not None:
             console.error(failure)
             return 2
