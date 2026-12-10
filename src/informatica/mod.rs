@@ -115,12 +115,12 @@ fn transformation(node: Node) -> Trans {
         "@template".to_string(),
         attr(node, "TEMPLATENAME").to_ascii_lowercase(),
     );
-    Trans {
-        name: attr(node, "NAME").to_string(),
-        ttype: attr(node, "TYPE").to_ascii_lowercase(),
-        ports: children(node, "TRANSFORMFIELD").map(port).collect(),
+    Trans::new(
+        attr(node, "NAME").to_string(),
+        attr(node, "TYPE").to_ascii_lowercase(),
+        children(node, "TRANSFORMFIELD").map(port).collect(),
         attrs,
-        groups: children(node, "GROUP")
+        children(node, "GROUP")
             .map(|g| {
                 (
                     attr(g, "NAME").to_string(),
@@ -129,7 +129,7 @@ fn transformation(node: Node) -> Trans {
                 )
             })
             .collect(),
-    }
+    )
 }
 
 fn mapping(node: Node) -> Mapping {
@@ -239,6 +239,17 @@ fn definitions(folder: Node, tag: &str, fields: &str) -> HashMap<String, mapping
         .collect()
 }
 
+/// What a session may set on a transformation that changes the rows a mapping reads or the table
+/// it writes.
+const OVERRIDES: [&str; 6] = [
+    "sql query",
+    "source filter",
+    "user defined join",
+    "target table name",
+    "table name prefix",
+    "owner name",
+];
+
 /// Reads the export in `text`.
 ///
 /// # Errors
@@ -324,6 +335,31 @@ pub fn read(name: &str, text: &str) -> Result<Export, String> {
                 mapping: attr(s, "MAPPINGNAME").to_string(),
             };
             session_of.insert(session.name.clone(), session.mapping.clone());
+            // What a session sets on a transformation takes the place of what the mapping holds,
+            // and Konstruct reads the mapping's, so each is said.
+            for inst in s
+                .descendants()
+                .filter(|n| n.has_tag_name("SESSTRANSFORMATIONINST"))
+            {
+                for a in inst
+                    .descendants()
+                    .filter(|n| n.has_tag_name("ATTRIBUTE") || n.has_tag_name("TABLEATTRIBUTE"))
+                {
+                    let key = attr(a, "NAME").to_ascii_lowercase();
+                    if OVERRIDES.contains(&key.as_str()) && !attr(a, "VALUE").trim().is_empty() {
+                        let message = format!(
+                            "the session `{}` sets `{}` on `{}`, which takes the place of what the mapping holds; Konstruct reads the mapping's",
+                            session.name,
+                            attr(a, "NAME"),
+                            attr(inst, "SINSTANCENAME")
+                        );
+                        if let Some(m) = out.mappings.iter_mut().find(|m| m.name == session.mapping)
+                        {
+                            m.warnings.push(message);
+                        }
+                    }
+                }
+            }
             out.sessions.push(session);
         }
         for w in children(folder_node, "WORKFLOW") {

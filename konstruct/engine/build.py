@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import inspect
 import logging
 import os
 import re
@@ -87,6 +88,19 @@ progress = logging.getLogger('konstruct.progress')
 
 CACHE_VERSION = 7
 SNIFF_BYTES = 4096
+
+
+def accepts_head(sniff: object) -> bool:
+    """Whether ``sniff`` can be called with the first bytes of a file and nothing else."""
+    if not callable(sniff):
+        return False
+    try:
+        inspect.signature(sniff).bind(b'')
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 """How much of a file an input's ``sniff`` is given."""
 
 MAX_PIPELINE_BYTES = 64 << 20
@@ -2501,6 +2515,12 @@ class Builder:
             return
         files: list[InputFile] = []
         sniff = getattr(reader, 'sniff', None)
+        if sniff is not None and not accepts_head(sniff):
+            self.graph.warn(
+                f'{name}: `sniff` is not a function of the first bytes of a file, so it is not used'
+            )
+            sniff = None
+        limit = getattr(reader, 'max_bytes', None)
         for path in paths:
             rel = self.rel_path(path)
             # An input whose patterns are common (``*.xml``) says which of those files are its own
@@ -2516,6 +2536,11 @@ class Builder:
                     continue
             self.watch(path, found=how_found(self.config, name, path, patterns))
             try:
+                # The size is asked of the file system first: a file the input would refuse is not
+                # read into memory to be refused.
+                if isinstance(limit, int) and limit > 0 and path.stat().st_size > limit:
+                    self.graph.warn(f'{name}: {rel} is larger than {limit >> 20} MiB and is not read')
+                    continue
                 files.append(InputFile(rel, path.read_bytes()))
             except OSError as error:
                 self.graph.warn(f'{name}: cannot read {rel}: {error}')

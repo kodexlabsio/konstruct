@@ -101,6 +101,8 @@ pub(crate) struct Conn {
     pub from_anchor: String,
     pub to: String,
     pub to_anchor: String,
+    /// The number in the connection's name (`#2`), which is the order a Union reads its inputs in.
+    pub order: Option<u32>,
 }
 
 /// The streams entering a tool by the anchor's lower-case name, in file order.
@@ -213,6 +215,16 @@ pub(crate) fn file_name(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// The name this reader gives an output anchor. Alteryx's own help names the Unique tool's outputs
+/// `U` and `D`, and a workflow file may spell them out.
+fn anchor_name(anchor: &str) -> String {
+    match anchor.to_ascii_lowercase().as_str() {
+        "u" => "unique".to_string(),
+        "d" | "dupes" | "duplicates" => "duplicate".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Reads the workflow in `text`. `macros` holds the text of each macro file of the repository by
 /// its lower-case file name.
 ///
@@ -232,8 +244,7 @@ pub fn read(name: &str, text: &str, macros: &HashMap<String, String>) -> Result<
     let mut dialect = None;
     for node in document.descendants().filter(|n| n.has_tag_name("File")) {
         let text = node.text().unwrap_or("");
-        if let Some((connection, _)) = text.split_once("|||")
-            && tools::is_connection(connection)
+        if let tools::Place::Connection(connection, _) = tools::place(text)
             && let Some(found) = sql::dialect_of(connection)
         {
             dialect = Some(found.to_string());
@@ -398,9 +409,13 @@ impl Gen<'_> {
             };
             conns.push(Conn {
                 from: format!("{prefix}{}", xmlin::attr(origin, "ToolID")),
-                from_anchor: xmlin::attr(origin, "Connection").to_ascii_lowercase(),
+                from_anchor: anchor_name(xmlin::attr(origin, "Connection")),
                 to: format!("{prefix}{}", xmlin::attr(dest, "ToolID")),
                 to_anchor: xmlin::attr(dest, "Connection").to_ascii_lowercase(),
+                order: xmlin::attr(c, "name")
+                    .trim_start_matches('#')
+                    .parse::<u32>()
+                    .ok(),
             });
         }
         // Kahn's algorithm, so no recursion follows a chain of tools however long.
@@ -435,7 +450,14 @@ impl Gen<'_> {
             done += 1;
             let tool = &tool_nodes[at];
             let mut inputs: Inputs = HashMap::new();
-            for c in into.get(tool.id.as_str()).into_iter().flatten() {
+            let mut incoming: Vec<&Conn> = into
+                .get(tool.id.as_str())
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            incoming.sort_by_key(|c| c.order.unwrap_or(u32::MAX));
+            for c in incoming {
                 let found = outs
                     .get(&(c.from.clone(), c.from_anchor.clone()))
                     .or_else(|| {
@@ -451,6 +473,15 @@ impl Gen<'_> {
                         .entry(c.to_anchor.clone())
                         .or_default()
                         .push(stream.clone());
+                } else if let Some(names) = made.get(&c.from).filter(|n| !n.is_empty()) {
+                    // The tool was read and makes no output of that name: the rows are lost, not
+                    // passed on, and that is said.
+                    self.warn(format!(
+                        "the connection from tool {} leaves by an anchor named `{}`, which it has no output of (it makes {}), so it is not followed",
+                        c.from,
+                        c.from_anchor,
+                        names.join(", ")
+                    ));
                 }
             }
             let wanted: Vec<String> = {

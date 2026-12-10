@@ -36,6 +36,75 @@ pub(crate) fn is_connection(text: &str) -> bool {
         || lower.contains("server=")
 }
 
+/// Whether text holds a credential: a `key=value;` connection string, a `password=` or `pwd=`, or
+/// `user:password@host`. Such text is never kept, quoted or made a name.
+pub(crate) fn is_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let keyed = |word: &str| {
+        lower.match_indices(word).any(|(at, _)| {
+            let before = lower[..at].chars().next_back();
+            let after = lower[at + word.len()..].trim_start();
+            before.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_') && after.starts_with('=')
+        })
+    };
+    let user_at_host = lower.find('@').is_some_and(|at| {
+        lower[..at]
+            .rfind(':')
+            .is_some_and(|colon| !lower[colon..at].contains(['\\', '/']))
+    });
+    keyed("pwd")
+        || keyed("password")
+        || keyed("passwd")
+        || keyed("secret")
+        || keyed("token")
+        || user_at_host
+        || (lower.contains('=') && lower.contains(';'))
+}
+
+/// What the text of an Input or Output Data tool's file names.
+pub(crate) enum Place<'a> {
+    /// A database, by a connection that is never kept, and the table or query in it.
+    Connection(&'a str, &'a str),
+    /// A file, by its path.
+    Path(&'a str),
+    /// Text that is a connection or holds a credential, with nothing that can be kept.
+    Refused,
+}
+
+/// Anything before `|||` is a connection unless it is a data file (an Excel file and its sheet).
+pub(crate) fn place(text: &str) -> Place<'_> {
+    const FILES: [&str; 14] = [
+        "csv", "txt", "tsv", "xlsx", "xls", "xlsm", "xlsb", "yxdb", "json", "parquet", "avro",
+        "xml", "sas7bdat", "dat",
+    ];
+    let is_file = |p: &str| {
+        let p = p.trim();
+        !is_secret(p)
+            && !is_connection(p)
+            && p.rsplit_once('.')
+                .is_some_and(|(_, e)| FILES.contains(&e.to_ascii_lowercase().as_str()))
+    };
+    match text.split_once("|||") {
+        Some((connection, _)) if is_file(connection) => Place::Path(connection.trim()),
+        Some((connection, rest)) if connection.trim().is_empty() => {
+            if is_secret(rest) || is_connection(rest) {
+                Place::Refused
+            } else {
+                Place::Path(rest.trim())
+            }
+        }
+        Some((connection, rest)) => {
+            if is_secret(rest) {
+                Place::Refused
+            } else {
+                Place::Connection(connection, rest)
+            }
+        }
+        None if is_secret(text) || is_connection(text) => Place::Refused,
+        None => Place::Path(text.trim()),
+    }
+}
+
 /// `*` when the columns are not known, else the columns by name.
 pub(crate) fn select_list(g: &Gen, cols: &Option<Vec<Col>>) -> String {
     match cols {
@@ -166,7 +235,27 @@ pub(crate) fn read_tool(
             Vec::new()
         }
         "alteryxselect.alteryxselect" => one("output", select(g, tool, &inputs)),
-        "formula.formula" => one("output", formula(g, tool, &inputs)),
+        "action.action" | "updatevalue.updatevalue" => {
+            g.warn(format!(
+                "tool {} (an app's Action tool) replaces settings of other tools when the app runs, so what is read is the workflow as it is saved",
+                tool.id
+            ));
+            Vec::new()
+        }
+        "formula.formula" => {
+            let count = config(tool.node)
+                .and_then(|c| child(c, "FormulaFields"))
+                .map_or(0, |f| children(f, "FormulaField").count());
+            if count > MAX_FORMULA_FIELDS {
+                g.warn(format!(
+                    "tool {}: a Formula tool of more than {MAX_FORMULA_FIELDS} fields is not read",
+                    tool.id
+                ));
+                opaque(g, tool, &inputs, wanted)
+            } else {
+                one("output", formula(g, tool, &inputs))
+            }
+        }
         "filter.filter" => filter(g, tool, &inputs, false),
         "join.join" => join(g, tool, &inputs),
         "union.union" => one("output", union(g, tool, &inputs)),
@@ -242,9 +331,10 @@ fn opaque(g: &mut Gen, tool: &Tool, inputs: &Inputs, wanted: &[String]) -> Vec<(
     for anchor in wanted {
         let cols = meta_cols(tool.node, Some(anchor)).or_else(|| {
             let mut all: Vec<Col> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
             for i in &ins {
                 for c in i.cols.iter().flatten() {
-                    if find(&all, &c.name).is_none() {
+                    if seen.insert(c.name.to_ascii_lowercase()) {
                         all.push(c.clone());
                     }
                 }
@@ -357,46 +447,47 @@ fn input_data(g: &mut Gen, tool: &Tool) -> Option<Stream> {
     let cfg = config(tool.node)?;
     let text = child_text(cfg, "File").unwrap_or("");
     let cols = meta_cols(tool.node, None);
-    let (connection, rest) = text.split_once("|||").unwrap_or(("", text));
-    if is_connection(connection) {
-        let body = if sql::is_query(rest) {
-            match sql::single_query(rest) {
-                Some(query) => query,
-                None => {
-                    g.warn(format!(
-                        "tool {}: the query holds more than one statement and is not read",
-                        tool.id
-                    ));
-                    return None;
-                }
-            }
-        } else if let Some(table) = sql::table_name(rest, g.quote) {
-            format!("SELECT {} FROM {table}", select_list(g, &cols))
-        } else {
+    let (_connection, rest) = match place(text) {
+        Place::Connection(c, r) => (c, r),
+        Place::Path(path) => return file_input(g, tool, path, cols),
+        Place::Refused => {
             g.warn(format!(
-                "tool {}: the table `{}` is not a name Konstruct reads",
-                tool.id,
-                rest.trim()
+                "tool {}: an Input Data tool names a connection and no table or query Konstruct reads",
+                tool.id
             ));
             return None;
-        };
-        let cte = g.add(&format!("t{}_output", tool.id), body, Vec::new());
-        return Some(Stream {
-            cte,
-            cols,
-            marks: BTreeSet::new(),
-        });
-    }
-    if connection.is_empty() && is_connection(rest) {
-        // A connection string holds a password at times: it is never read as a file, kept or quoted.
+        }
+    };
+    let body = if sql::is_query(rest) {
+        match sql::single_query(rest) {
+            Some(query) => query,
+            None => {
+                g.warn(format!(
+                    "tool {}: the query holds more than one statement and is not read",
+                    tool.id
+                ));
+                return None;
+            }
+        }
+    } else if let Some(table) = sql::table_name(rest, g.quote) {
+        format!("SELECT {} FROM {table}", select_list(g, &cols))
+    } else {
         g.warn(format!(
-            "tool {}: an Input Data tool names a connection and no table or query",
-            tool.id
+            "tool {}: the table `{}` is not a name Konstruct reads",
+            tool.id,
+            rest.trim()
         ));
         return None;
-    }
-    let path = connection.trim();
-    let path = if path.is_empty() { rest.trim() } else { path };
+    };
+    let cte = g.add(&format!("t{}_output", tool.id), body, Vec::new());
+    Some(Stream {
+        cte,
+        cols,
+        marks: BTreeSet::new(),
+    })
+}
+
+fn file_input(g: &mut Gen, tool: &Tool, path: &str, cols: Option<Vec<Col>>) -> Option<Stream> {
     if path.is_empty() {
         g.warn(format!(
             "tool {}: an Input Data tool names no file or table",
@@ -460,18 +551,13 @@ fn output_data(g: &mut Gen, tool: &Tool, inputs: &Inputs) {
     };
     let Some(cfg) = config(tool.node) else { return };
     let text = child_text(cfg, "File").unwrap_or("");
-    let (connection, rest) = text.split_once("|||").unwrap_or(("", text));
-    let target = if is_connection(connection) {
-        sql::table_name(rest, g.quote).map(|t| (t, rest.trim().to_string()))
-    } else if connection.is_empty() && is_connection(rest) {
-        None
-    } else {
-        // The in-database tools keep the table in elements of their own.
-        let path = connection.trim();
-        let path = if path.is_empty() { rest.trim() } else { path };
-        if path.is_empty() {
-            None
-        } else {
+    let target = match place(text) {
+        Place::Connection(_, rest) => {
+            sql::table_name(rest, g.quote).map(|t| (t, rest.trim().to_string()))
+        }
+        Place::Refused => None,
+        Place::Path("") => None,
+        Place::Path(path) => {
             let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
             let format = match extension.as_str() {
                 "csv" | "txt" | "tsv" => "csv",
@@ -490,6 +576,7 @@ fn output_data(g: &mut Gen, tool: &Tool, inputs: &Inputs) {
                     .find(|d| d.has_tag_name(*n))
                     .and_then(|d| d.text())
             })
+            .filter(|t| !is_secret(t))
             .and_then(|t| sql::table_name(t, g.quote).map(|s| (s, t.trim().to_string())))
     });
     match target {
@@ -520,6 +607,7 @@ fn select(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
     let mut out_cols: Vec<Col> = Vec::new();
     let mut marks = BTreeSet::new();
     let mut open = false;
+    let known_index = index_of(&known);
     for f in &fields {
         let name = attr(*f, "field");
         let selected = attr(*f, "selected").eq_ignore_ascii_case("true");
@@ -551,7 +639,11 @@ fn select(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
         }
         let rename = attr(*f, "rename");
         let out = if rename.is_empty() { name } else { rename };
-        let source_col = known.as_deref().and_then(|c| find(c, name));
+        let source_col = known.as_deref().and_then(|c| {
+            known_index
+                .get(&name.to_ascii_lowercase())
+                .and_then(|&at| c.get(at))
+        });
         if known.is_some() && source_col.is_none() {
             g.warn(format!(
                 "tool {}: Select keeps `{name}`, which is not among the fields it receives",
@@ -616,6 +708,20 @@ fn select(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
     Some(stream)
 }
 
+/// The most fields one Formula tool is read for, and the most stages a chain of fields that read
+/// each other is split into. A stage writes every column again, so the stages bound the size of
+/// the SQL; a chain deeper than that is read as opaque, with lineage to the fields it starts from.
+const MAX_FORMULA_FIELDS: usize = 10_000;
+const MAX_STAGES: usize = 64;
+
+fn index_of(cols: &Option<Vec<Col>>) -> HashMap<String, usize> {
+    let mut index = HashMap::new();
+    for (i, c) in cols.iter().flatten().enumerate() {
+        index.entry(c.name.to_ascii_lowercase()).or_insert(i);
+    }
+    index
+}
+
 /// One stage of a Formula tool: the fields computed so far, written beside what the input has.
 fn formula_stage(
     g: &mut Gen,
@@ -625,25 +731,29 @@ fn formula_stage(
     types: &HashMap<String, String>,
     marks: &BTreeSet<String>,
 ) -> Stream {
-    let known: Vec<Col> = input.cols.clone().unwrap_or_default();
+    let known: &[Col] = input.cols.as_deref().unwrap_or_default();
     let open = input.cols.is_none();
     let mut items = Vec::new();
     let mut out_cols: Vec<Col> = Vec::new();
     if open {
         items.push("*".to_string());
     }
-    for c in &known {
-        match pending
-            .iter()
-            .find(|(s, _)| s.eq_ignore_ascii_case(&c.name))
-        {
-            Some((_, value)) => items.push(format!("{value} AS {}", g.id(&c.name))),
+    let values: HashMap<String, &String> = pending
+        .iter()
+        .map(|(n, v)| (n.to_ascii_lowercase(), v))
+        .collect();
+    let mut have: HashSet<String> = HashSet::new();
+    for c in known {
+        let lower = c.name.to_ascii_lowercase();
+        match values.get(&lower) {
+            Some(value) => items.push(format!("{value} AS {}", g.id(&c.name))),
             None => items.push(g.id(&c.name)),
         }
+        have.insert(lower);
         out_cols.push(c.clone());
     }
     for (name, value) in pending {
-        if find(&known, name).is_none() {
+        if !have.contains(&name.to_ascii_lowercase()) {
             items.push(format!("{value} AS {}", g.id(name)));
             out_cols.push(Col {
                 name: name.clone(),
@@ -689,7 +799,13 @@ fn formula(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
         .collect();
     let quote = g.quote;
     let mut current = input;
-    let mut pending: Vec<(String, String)> = Vec::new();
+    let mut index = index_of(&current.cols);
+    let mut pending: Vec<Option<(String, String)>> = Vec::new();
+    let mut slot: HashMap<String, usize> = HashMap::new();
+    // What each pending field starts from, for a chain too deep to stage.
+    let mut starts: HashMap<String, Vec<String>> = HashMap::new();
+    let mut stages = 1;
+    let mut deep_warned = false;
     let mut marks = current.marks.clone();
     if current.cols.is_none() {
         g.warn(format!(
@@ -702,20 +818,49 @@ fn formula(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
             break;
         }
         let name = attr(*f, "field").to_string();
+        let lower = name.to_lowercase();
         let text = attr(*f, "expression");
         let names = bracketed(text);
-        if pending
-            .iter()
-            .any(|(p, _)| names.iter().any(|n| n.eq_ignore_ascii_case(p)))
-        {
-            current = formula_stage(g, tool, &current, &pending, &types, &marks);
-            pending.clear();
+        let mut deep = false;
+        if names.iter().any(|n| slot.contains_key(&n.to_lowercase())) {
+            if stages < MAX_STAGES {
+                let compact: Vec<(String, String)> = pending.drain(..).flatten().collect();
+                current = formula_stage(g, tool, &current, &compact, &types, &marks);
+                index = index_of(&current.cols);
+                slot.clear();
+                starts.clear();
+                stages += 1;
+            } else {
+                deep = true;
+                if !deep_warned {
+                    deep_warned = true;
+                    g.warn(format!(
+                        "tool {}: from `{name}` the fields read each other more than {MAX_STAGES} steps deep, so each is opaque with lineage to the fields the chain starts from",
+                        tool.id
+                    ));
+                }
+            }
         }
-        let known: Vec<Col> = current.cols.clone().unwrap_or_default();
         let mut touches = false;
-        let (value, row) = {
+        let mut base: Vec<String> = Vec::new();
+        let (value, row) = if deep {
+            let mut seen: HashSet<String> = HashSet::new();
+            for n in &names {
+                match starts.get(&n.to_lowercase()) {
+                    Some(from) => base.extend(from.iter().cloned()),
+                    None => base.push(n.clone()),
+                }
+            }
+            base.retain(|n| seen.insert(n.to_lowercase()));
+            base.truncate(256);
+            let args: Vec<String> = base.iter().map(|n| sql::ident(n, quote)).collect();
+            (format!("ALTERYX_UNPARSED({})", args.join(", ")), false)
+        } else {
+            base = names.clone();
             let field = |n: &str| -> Option<(String, Ty)> {
-                find(&known, n).map(|c| (sql::ident(n, quote), ty_of(c)))
+                let at = *index.get(&n.to_ascii_lowercase())?;
+                let col = current.cols.as_ref()?.get(at)?;
+                Some((sql::ident(n, quote), ty_of(col)))
             };
             let row = |offset: i32, n: &str| {
                 format!(
@@ -745,14 +890,19 @@ fn formula(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
         }
         let reads_marked = names.iter().any(|n| marks.contains(&n.to_lowercase()));
         if row || reads_marked {
-            marks.insert(name.to_lowercase());
+            marks.insert(lower.clone());
         } else {
-            marks.remove(&name.to_lowercase());
+            marks.remove(&lower);
         }
-        pending.retain(|(s, _)| !s.eq_ignore_ascii_case(&name));
-        pending.push((name, value));
+        if let Some(at) = slot.get(&lower) {
+            pending[*at] = None;
+        }
+        slot.insert(lower.clone(), pending.len());
+        starts.insert(lower, base);
+        pending.push(Some((name, value)));
     }
-    Some(formula_stage(g, tool, &current, &pending, &types, &marks))
+    let compact: Vec<(String, String)> = pending.into_iter().flatten().collect();
+    Some(formula_stage(g, tool, &current, &compact, &types, &marks))
 }
 
 fn formula_indb(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
@@ -845,7 +995,7 @@ fn filter(g: &mut Gen, tool: &Tool, inputs: &Inputs, raw_sql: bool) -> Vec<(Stri
     let quote = g.quote;
     let expression = child_text(cfg, "Expression").unwrap_or("").to_string();
     let condition = if raw_sql {
-        Some(format!("({expression})"))
+        Some(format!("({})", sql::embed(&expression)))
     } else {
         let source = if expression.is_empty() {
             simple_filter(cfg)
@@ -1213,9 +1363,10 @@ fn union(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
     if by_position {
         names = all[0].cols.clone().unwrap_or_default();
     } else {
+        let mut seen: HashSet<String> = HashSet::new();
         for s in &all {
             for c in s.cols.iter().flatten() {
-                if find(&names, &c.name).is_none() {
+                if seen.insert(c.name.to_ascii_lowercase()) {
                     names.push(c.clone());
                 }
             }
@@ -1226,14 +1377,16 @@ fn union(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
         .and_then(|c| child_text(c, "ByName_OutputMode"))
         .is_some_and(|m| matches!(m.to_ascii_lowercase().as_str(), "subset" | "common"));
     if common && !by_position {
+        let indexes: Vec<HashMap<String, usize>> = all.iter().map(|s| index_of(&s.cols)).collect();
         names.retain(|n| {
-            all.iter()
-                .all(|s| find(s.cols.as_deref().unwrap_or(&[]), &n.name).is_some())
+            let key = n.name.to_ascii_lowercase();
+            indexes.iter().all(|ix| ix.contains_key(&key))
         });
     }
     let mut branches = Vec::new();
     for s in &all {
         let have = s.cols.clone().unwrap_or_default();
+        let have_index = index_of(&s.cols);
         let items: Vec<String> = names
             .iter()
             .enumerate()
@@ -1241,7 +1394,9 @@ fn union(g: &mut Gen, tool: &Tool, inputs: &Inputs) -> Option<Stream> {
                 let source = if by_position {
                     have.get(i)
                 } else {
-                    find(&have, &out.name)
+                    have_index
+                        .get(&out.name.to_ascii_lowercase())
+                        .and_then(|&at| have.get(at))
                 };
                 match source {
                     Some(c) => {
@@ -1819,12 +1974,15 @@ fn macro_tool(
         }
     };
     let file = key.clone();
+    let file_exists = text.is_some();
     if !g.macros.contains(&file) {
         g.macros.push(file.clone());
     }
     let Some(text) = text.filter(|_| depth < MAX_MACRO_DEPTH && g.expanded < MAX_MACROS) else {
         let reason = if depth >= MAX_MACRO_DEPTH {
             "macros nest too deeply"
+        } else if g.expanded >= MAX_MACROS && file_exists {
+            "the workflow expands more macros than Konstruct reads"
         } else {
             "its file is not in the repository"
         };

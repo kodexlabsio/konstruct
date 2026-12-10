@@ -118,7 +118,7 @@ def test_the_summary_names_the_file_and_what_was_found(project: Project) -> None
     assert {
         'input': 'informatica',
         'path': 'sales_dw.xml',
-        'detail': '2 mappings, 1 workflows, 3 targets loaded',
+        'detail': '2 mappings, 1 workflow, 3 targets loaded',
     } in graph.meta['sources']
     assert graph.warnings == []
 
@@ -169,3 +169,34 @@ def test_the_same_export_twice_does_not_stop_the_build(tmp_path: Path) -> None:
     graph = Project(tmp_path).build(warehouses=False, run_dbt=False).graph
     assert 'informatica.dag.SALES_DW.wf_daily_sales' in graph.nodes
     assert any('is defined twice' in w for w in graph.warnings)
+
+
+def test_a_file_over_the_limit_is_refused_by_its_size_not_read(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from konstruct.inputs.informatica import InformaticaInput
+
+    monkeypatch.setattr(InformaticaInput, 'max_bytes', 1 << 20)
+    export = next(tmp_path.glob('*.xml'))
+    export.write_text(export.read_text() + '<!--' + 'x' * (2 << 20) + '-->')
+    reads: list[Path] = []
+    original = Path.read_bytes
+
+    def spy(self: Path) -> bytes:
+        reads.append(self)
+        return original(self)
+
+    monkeypatch.setattr(Path, 'read_bytes', spy)
+    graph = project.build(warehouses=False, run_dbt=False).graph
+    assert export not in reads
+    assert any('is larger than 1 MiB and is not read' in w for w in graph.warnings)
+    assert not any(n.startswith('informatica.task.') for n in graph.nodes)
+
+
+def test_a_sniff_that_is_not_a_function_of_the_first_bytes_is_not_used() -> None:
+    from konstruct.engine.build import accepts_head
+
+    assert accepts_head(lambda head: True)
+    assert not accepts_head(lambda: True)
+    assert not accepts_head(lambda a, b: True)
+    assert not accepts_head('not callable')

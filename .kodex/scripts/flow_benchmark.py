@@ -2,13 +2,15 @@
 
 It generates a repository of workflows (the two fixtures of tests/fixtures/alteryx_workflows,
 each copied with its own table and file names, and the macro they use) and of mappings (a source
-qualifier with a SQL override, an expression, a filter, a router, an aggregator, a lookup and a
-target, in exports of fifty mappings and their workflows), then reports the median over several
+qualifier with a SQL override, an expression, a lookup, a filter, an aggregator and a target, in
+exports of fifty mappings and their workflows), then reports the median over several
 runs of:
 
 * the Rust core's read of every workflow, and of every export, to SQL (no build);
 * the whole build of the repository, which also analyses that SQL for columns, lineage and
-  formulas.
+  formulas;
+* the bounds: the size of the SQL a file of fields or transformations that read each other makes,
+  and the time to read a very long tool chain or Formula tool.
 
 Usage:
     uv run .kodex/scripts/flow_benchmark.py            # 500 workflows, 500 mappings
@@ -144,6 +146,130 @@ def build_time(root: Path) -> tuple[float, Any]:
     return statistics.median(times), result.graph
 
 
+def alteryx_document(tools: str, connections: str) -> str:
+    return (
+        f'<AlteryxDocument><Nodes>{tools}</Nodes><Connections>{connections}</Connections></AlteryxDocument>'
+    )
+
+
+def alteryx_tool(number: int, plugin: str, config: str, meta: str = '') -> str:
+    return (
+        f'<Node ToolID="{number}"><GuiSettings Plugin="AlteryxBasePluginsGui.{plugin}"/><Properties>'
+        f'<Configuration>{config}</Configuration>{meta}</Properties></Node>'
+    )
+
+
+def alteryx_link(a: int, b: int) -> str:
+    return (
+        f'<Connection><Origin ToolID="{a}" Connection="Output"/>'
+        f'<Destination ToolID="{b}" Connection="Input"/></Connection>'
+    )
+
+
+def alteryx_input(fields: int = 1) -> str:
+    columns = (
+        ''.join(f'<Field name="c{i}" type="Int32"/>' for i in range(fields))
+        if fields > 1
+        else ('<Field name="a" type="Int32"/>')
+    )
+    return alteryx_tool(
+        1,
+        'DbFileInput.DbFileInput',
+        '<File>odbc:DSN=x|||s.t</File>',
+        f'<MetaInfo connection="Output"><RecordInfo>{columns}</RecordInfo></MetaInfo>',
+    )
+
+
+def formula_chain(fields: int, reads: int) -> str:
+    """One Formula tool whose every field reads the one before it `reads` times."""
+    first = '<FormulaField expression="[a]" field="f0"/>'
+    rest = ''.join(
+        f'<FormulaField expression="{" + ".join([f"[f{i - 1}]"] * reads)}" field="f{i}"/>'
+        for i in range(1, fields)
+    )
+    return alteryx_document(
+        alteryx_input()
+        + alteryx_tool(2, 'Formula.Formula', f'<FormulaFields>{first}{rest}</FormulaFields>')
+        + alteryx_tool(3, 'DbFileOutput.DbFileOutput', '<File>odbc:DSN=x|||s.o</File>'),
+        alteryx_link(1, 2) + alteryx_link(2, 3),
+    )
+
+
+def tool_chain(length: int) -> str:
+    tools = alteryx_input() + ''.join(alteryx_tool(i, 'Sort.Sort', '') for i in range(2, length + 1))
+    tools += alteryx_tool(length + 1, 'DbFileOutput.DbFileOutput', '<File>odbc:DSN=x|||s.o</File>')
+    return alteryx_document(tools, ''.join(alteryx_link(i, i + 1) for i in range(1, length + 1)))
+
+
+def expression_chain(length: int) -> str:
+    """A mapping of `length` Expression transformations, each reading the one before twice."""
+    transformations = [
+        '<TRANSFORMATION NAME="SQ" TYPE="Source Qualifier"><TRANSFORMFIELD NAME="A" PORTTYPE="INPUT/OUTPUT"/></TRANSFORMATION>'
+    ]
+    instances = [
+        '<INSTANCE NAME="S" TRANSFORMATION_NAME="S" TRANSFORMATION_TYPE="Source Definition" TYPE="SOURCE"/>',
+        '<INSTANCE NAME="SQ" TRANSFORMATION_NAME="SQ" TRANSFORMATION_TYPE="Source Qualifier" TYPE="TRANSFORMATION"><ASSOCIATED_SOURCE_INSTANCE NAME="S"/></INSTANCE>',
+        '<INSTANCE NAME="T" TRANSFORMATION_NAME="T" TRANSFORMATION_TYPE="Target Definition" TYPE="TARGET"/>',
+    ]
+    connectors = ['<CONNECTOR FROMFIELD="A" FROMINSTANCE="S" TOFIELD="A" TOINSTANCE="SQ"/>']
+    previous = 'SQ'
+    for i in range(length):
+        name = f'E{i}'
+        transformations.append(
+            f'<TRANSFORMATION NAME="{name}" TYPE="Expression"><TRANSFORMFIELD NAME="A" PORTTYPE="INPUT"/>'
+            '<TRANSFORMFIELD NAME="O" PORTTYPE="OUTPUT" EXPRESSION="A + A + A + A + A + A + A + A"/></TRANSFORMATION>'
+        )
+        instances.append(
+            f'<INSTANCE NAME="{name}" TRANSFORMATION_NAME="{name}" TRANSFORMATION_TYPE="Expression" TYPE="TRANSFORMATION"/>'
+        )
+        connectors.append(
+            f'<CONNECTOR FROMFIELD="{"A" if previous == "SQ" else "O"}" FROMINSTANCE="{previous}" TOFIELD="A" TOINSTANCE="{name}"/>'
+        )
+        previous = name
+    connectors.append(f'<CONNECTOR FROMFIELD="O" FROMINSTANCE="{previous}" TOFIELD="X" TOINSTANCE="T"/>')
+    return (
+        '<POWERMART><REPOSITORY NAME="R"><FOLDER NAME="F">'
+        '<SOURCE NAME="S" DATABASETYPE="Oracle" OWNERNAME="DB"><SOURCEFIELD NAME="A" DATATYPE="number"/></SOURCE>'
+        '<TARGET NAME="T" DATABASETYPE="Oracle"><TARGETFIELD NAME="X" DATATYPE="number"/></TARGET>'
+        f'<MAPPING NAME="m">{"".join(transformations)}{"".join(instances)}{"".join(connectors)}</MAPPING>'
+        '</FOLDER></REPOSITORY></POWERMART>'
+    )
+
+
+def sql_bytes(result: str) -> int:
+    import json
+
+    flow = json.loads(result)
+    if 'statements' in flow:
+        return sum(len(s['sql']) for s in flow['statements'])
+    return sum(len(s['sql']) for f in flow['folders'] for m in f['mappings'] for s in m['statements'])
+
+
+def bounds() -> None:
+    print('Bounds')
+    for fields, reads in ((20, 2), (1000, 1), (10000, 1)):
+        started = time.perf_counter()
+        made = sql_bytes(alteryx_read('w.yxmd', formula_chain(fields, reads), {}))
+        print(
+            f'  Formula tool of {fields:,} fields, each reading the one before {reads}x: '
+            f'{made:,} bytes of SQL, read in {time.perf_counter() - started:.3f} s'
+        )
+    started = time.perf_counter()
+    made = sql_bytes(informatica_read('x.xml', expression_chain(8000)))
+    print(
+        f'  8,000 chained Expression transformations: {made:,} bytes of SQL, '
+        f'read in {time.perf_counter() - started:.3f} s'
+    )
+    started = time.perf_counter()
+    made = sql_bytes(alteryx_read('w.yxmd', tool_chain(8000), {}))
+    print(f'  8,000 tools in a chain: {made:,} bytes of SQL, read in {time.perf_counter() - started:.3f} s')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / 'w.yxmd').write_text(formula_chain(1000, 1), encoding='utf-8')
+        elapsed, _ = build_time(root)
+        print(f'  whole build of the 1,000-field Formula tool: {elapsed:.2f} s')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -178,6 +304,7 @@ def main() -> None:
         print(
             f'  {len(export_graph.nodes)} nodes, {len(export_graph.edges)} edges, {len(export_graph.warnings)} warnings'
         )
+    bounds()
 
 
 if __name__ == '__main__':

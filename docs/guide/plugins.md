@@ -144,7 +144,7 @@ match, as it does its own inputs (skipping `exclude` patterns, `konstruct-out` a
 SQL dialect, the input's own `konstruct.toml` table and a cache. An input with no patterns is
 called once with no files, for one that reads from elsewhere. An input with a common pattern such as
 `*.xml` may define `sniff(head: bytes) -> bool`, given the first 4 KiB of each file found: a file it
-returns false for is neither read nor watched. The names `alteryx`, `informatica` and `looker` belong to
+returns false for is neither read nor watched. An input may set `max_bytes`: a file larger than that is watched but its bytes are not read, with a warning. The names `alteryx`, `informatica` and `looker` belong to
 Konstruct's own inputs, and a plugin cannot use them.
 
 `read` returns a {class}`~konstruct.plugins.Fragment`:

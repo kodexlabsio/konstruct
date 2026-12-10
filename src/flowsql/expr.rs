@@ -315,7 +315,7 @@ impl Parser {
     }
 
     fn comparison(&mut self) -> Result<Expr, String> {
-        let mut left = self.additive()?;
+        let mut left = self.concatenation()?;
         loop {
             if self.word("in")
                 || (self.word("not")
@@ -342,31 +342,30 @@ impl Parser {
                 _ => return Ok(left),
             };
             self.at += 1;
-            let right = self.additive()?;
+            let right = self.concatenation()?;
             left = bin(op, left, right)?;
         }
     }
 
+    /// Informatica's `||` ranks below `+` and `-` and above the comparisons.
+    fn concatenation(&mut self) -> Result<Expr, String> {
+        let mut left = self.additive()?;
+        while self.lang == Lang::Informatica && self.sym("||") {
+            self.at += 1;
+            let right = self.additive()?;
+            left = bin(Op::Concat, left, right)?;
+        }
+        Ok(left)
+    }
+
     fn additive(&mut self) -> Result<Expr, String> {
         let mut left = self.multiplicative()?;
-        let (mut joins, mut sums) = (false, false);
         loop {
             let op = match self.peek() {
                 Some(Tok::Sym("+")) => Op::Add,
                 Some(Tok::Sym("-")) => Op::Sub,
-                Some(Tok::Sym("||")) if self.lang == Lang::Informatica => Op::Concat,
                 _ => return Ok(left),
             };
-            if op == Op::Concat {
-                joins = true;
-            } else {
-                sums = true;
-            }
-            // How `||` ranks against `+` and `-` is read one way here and another there, so a
-            // chain that mixes them without parentheses is not read.
-            if joins && sums {
-                return Err("`||` is mixed with `+` or `-` without parentheses".into());
-            }
             self.at += 1;
             let right = self.multiplicative()?;
             left = bin(op, left, right)?;

@@ -426,12 +426,12 @@ Alteryx workflows and Informatica PowerCenter exports are read by the Rust core 
 
 | | Rust read alone | Whole cold build |
 |---|---:|---:|
-| 500 Alteryx workflows | 0.102 s (4,900 workflows/s) | 16.6 s (30 workflows/s) |
-| 500 Informatica mappings | 0.079 s (6,300 mappings/s) | 3.8 s (132 mappings/s) |
+| 500 Alteryx workflows | 0.095 s (5,200 workflows/s) | 17.8 s (28 workflows/s) |
+| 500 Informatica mappings | 0.089 s (5,600 mappings/s) | 4.7 s (107 mappings/s) |
 
 The read is a small part of a build: most of the time is the analysis of the SQL it produces, which has one query for each tool or transformation.
 
-The SQL a file makes is bounded, whatever the file holds: fields of one Formula tool that read each other are steps of their own, so a chain of 20 fields that each read the one before twice is 2.4 KB; an Informatica transformation whose expressions pass 4 KiB is a step of its own, so a chain of 8,000 expression transformations is 49 KB; a port that would be over 8 KiB of SQL is not read; and a file that would make more than 32 MiB of SQL (an Alteryx workflow whose every output carries a chain of a thousand tools, for one) is refused. Reading a workflow, and the connections of its tools, costs in proportion to the tools: 8,000 tools in a chain are read in 0.04 s.
+The SQL a file makes is bounded, whatever the file holds, and the same command reports it. Fields of one Formula tool that read each other are steps of their own, up to 64 steps, and a chain deeper than that is read as opaque with lineage to the fields it starts from: a Formula tool of 20 fields that each read the one before twice makes 2,242 bytes of SQL, of 1,000 fields that each read the one before 48,122 bytes, and of 10,000 fields 399,122 bytes (read in 0.029 s), and the whole build of the 1,000-field tool takes 1.31 s. A Formula tool of more than 10,000 fields is opaque. An Informatica transformation whose expressions pass 4 KiB is a step of its own, so a chain of 8,000 Expression transformations that each read the one before eight times makes 6,767,506 bytes, read in 0.203 s; a port that would be over 8 KiB of SQL is cut, with a warning; and a file that would make more than 32 MiB of SQL is refused. Reading a workflow costs in proportion to its tools: 8,000 tools in a chain are read in 0.039 s.
 
 ## Reading Terraform
 
