@@ -3550,6 +3550,11 @@ class Builder:
             except OSError as error:
                 self.graph.warn(f'sql: cannot read {self.rel_path(path)}: {error}')
                 continue
+            except UnicodeDecodeError:
+                self.graph.warn(
+                    f'sql: cannot read {self.rel_path(path)}: it is not valid UTF-8, so it is skipped'
+                )
+                continue
             rel = self.rel_path(path)
             statements = self.analyse_cached(strip_templating(text), kind='file')
             writes = sorted({s.target for s in statements if s.target})
