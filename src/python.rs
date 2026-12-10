@@ -682,6 +682,10 @@ mod core_module {
     #[pymodule_export]
     use crate::snapshot::python::{SnapshotListing, snapshot_attributes};
     #[pymodule_export]
+    use crate::spark::python::{
+        BundleFiles, bundle_looks_like, bundle_match, bundle_read, spark_looks_like, spark_read,
+    };
+    #[pymodule_export]
     use crate::ssis::python::{ssis_is_ssis_file, ssis_read};
     #[pymodule_export]
     use crate::twin::python::{TwinData, TwinPlan, twin_noise, twin_solve};

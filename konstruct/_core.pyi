@@ -588,6 +588,45 @@ def redefine_certificate(facts: str) -> str:
 def redefine_render(certificate: str) -> str:
     """A certificate (as ``redefine_certificate`` gives it) as text."""
 
+def spark_read(
+    path: str, text: str
+) -> tuple[
+    list[tuple[int, str, bool]],
+    list[str],
+    list[tuple[int, str, str, str, str]],
+    list[tuple[int, str, str, list[str], str | None, int]],
+]:
+    """The statements (line, SQL, whether only its tables are known), problems, expectations (line, table, name, constraint, action) and
+    change feeds (line, target, source, keys, sequence, kind of history) of a Spark job: a PySpark
+    file, a notebook (source or ``.ipynb``) or a pipeline's SQL."""
+
+def bundle_read(
+    data: bytes,
+) -> tuple[
+    list[tuple[str, list[tuple[str, str, str | None, str | None, list[str]]]]],
+    list[tuple[str, list[str]]],
+]:
+    """The jobs (name, tasks of key, kind, path, pipeline and dependencies) and pipelines (name,
+    paths) of a Databricks bundle file. Raises ``ValueError`` for text that is not YAML."""
+
+@final
+class BundleFiles:
+    """The files a bundle's references can name, indexed once."""
+
+    def __init__(self, files: list[str]) -> None: ...
+    def matches(self, reference: str, declared_in: str) -> list[str]:
+        """The files that ``reference``, declared in ``declared_in``, names. Raises ``ValueError``
+        where there are more distinct patterns than one index matches."""
+
+def bundle_match(reference: str, declared_in: str, candidates: list[str]) -> list[str]:
+    """The candidate files a bundle task or library names; a path leaving the project names none."""
+
+def bundle_looks_like(text: str, name: str) -> bool:
+    """Whether a YAML file declares bundle resources."""
+
+def spark_looks_like(path: str, text: str) -> bool:
+    """Whether the file at ``path`` with this text is worth reading as a Spark job."""
+
 def scan_python_files(paths: Sequence[str | PathLike[str]]) -> list[tuple[bool, bool]]:
     """For each path, whether the file looks like an Airflow DAG file and whether it looks like a
     Dagster file (``looks_like_dag_file`` and ``looks_like_dagster_file`` of its bytes), with the

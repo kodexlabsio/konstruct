@@ -13,7 +13,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -48,6 +48,7 @@ from konstruct.engine.config import (
     UntrustedConfig,
     dbt_projects,
     discover_adf_files,
+    discover_bundle_files,
     discover_dag_files,
     discover_dagster_files,
     discover_definitions_files,
@@ -93,8 +94,8 @@ BUILTIN_COUNTS = frozenset(
     {
         'adf_activities', 'adf_pipelines', 'airflow_dags', 'dagster_assets', 'dagster_ops', 'dbt_models', 'dbt_projects', 'definitions',
         'fivetran_source_tables', 'glossary_terms', 'landed_tables', 'loader_source_tables', 'ontology_pack_terms', 'ossie_metrics',
-        'powerbi_tables', 'semantic_layer_terms', 'spark_jobs', 'spark_statements', 'sql_files', 'ssis_packages', 'ssis_tasks',
-        'warehouses',
+        'powerbi_tables', 'semantic_layer_terms', 'spark_bundles', 'spark_jobs', 'spark_statements', 'sql_files',
+        'ssis_packages', 'ssis_tasks', 'warehouses',
     }
 )  # fmt: skip
 """The counts the build itself gives in :attr:`BuildResult.inputs`, which an input's counts
@@ -299,6 +300,9 @@ class Builder:
         self.inputs: dict[str, int] = {}
         # One entry per input, for the build summary and `konstruct status`.
         self.sources: list[dict[str, str]] = []
+        # The tables each Spark file writes, by its path, so a bundle's tasks can be tied to them.
+        self.spark_writes: dict[str, list[str]] = {}
+        self.spark_found: list[Path] | None = None
         # The inputs the build reads, files or directories, relative to the root; and each file in
         # them as the build found it just before reading it (konstruct._core.file_identity).
         self.watched: set[str] = set()
@@ -916,8 +920,10 @@ class Builder:
         self.load_dagster()
         self.load_data_factory()
         self.load_ssis()
-        self.load_spark()
         self.load_sql_files(projects, used_sql)
+        # After the SQL files, so a table a job reads is known with its columns.
+        self.load_spark()
+        self.load_bundles()
         log.info('reading BI models, definitions and usage')
         self.load_inputs()
         self.load_powerbi()
@@ -3279,19 +3285,42 @@ class Builder:
         dialect (``[spark] dialect``), gives the tables it writes column lineage."""
         from konstruct.inputs import spark
 
-        files = discover_spark_files(self.config)
+        files = self.spark_found if self.spark_found is not None else discover_spark_files(self.config)
         statements_read = 0
+        views: dict[str, str] = {}
         for path in files:
             rel = self.rel_path(path)
             self.watch(path, found=how_found(self.config, 'spark', path))
             try:
                 job = spark.parse(path.read_text(encoding='utf-8'), rel)
-            except OSError as error:
+            except (OSError, UnicodeDecodeError) as error:
                 self.graph.warn(f'spark: cannot read {rel}: {error}')
                 continue
             for problem in job.problems:
                 self.graph.warn(f'spark: {problem}')
             writes: set[str] = set()
+            rules: dict[str, list[dict[str, Any]]] = {}
+            for expectation in job.expectations:
+                rules.setdefault(expectation.target, []).append(
+                    {
+                        'name': expectation.name,
+                        'constraint': expectation.constraint,
+                        'action': expectation.action,
+                        'path': rel,
+                        'line': expectation.line,
+                    }
+                )
+            for table, found in rules.items():
+                self.relation(table, 'spark').attrs['expectations'] = found
+            for feed in job.feeds:
+                self.relation(feed.target, 'spark').attrs['change_feed'] = {
+                    'source': feed.source,
+                    'keys': feed.keys,
+                    'sequence': feed.sequence,
+                    'scd_type': feed.scd_type,
+                    'path': rel,
+                    'line': feed.line,
+                }
             for item in job.statements:
                 sql = spark.without_session_catalog(item.sql, self.config.spark_dialect)
                 for statement in self.analyse_cached(sql, kind='spark', dialect=self.config.spark_dialect):
@@ -3302,10 +3331,39 @@ class Builder:
                     writes.add(statement.target)
                     target = self.relation(statement.target, 'spark')
                     target.path = target.path or rel
+                    if item.sql.startswith('CREATE OR REPLACE VIEW'):
+                        # A pipeline's view is one of the pipeline's, found by name from any file.
+                        earlier = views.setdefault(statement.target, rel)
+                        if earlier != rel:
+                            self.graph.warn(
+                                f'spark: the view {statement.target} is defined in {earlier} and in '
+                                f'{rel}: what reads it may be read from either'
+                            )
+                    if item.table_only:
+                        # Written by position or merged: the tables are known, the columns' sources
+                        # are not, and a column named for its position is not a column's source.
+                        statement = replace(
+                            statement,
+                            columns={},
+                            expressions={},
+                            references=[],
+                            conditions=[],
+                            row_conditions={},
+                            shaped_by={},
+                            aggregated=[],
+                            readings={},
+                            keyed_joins=[],
+                        )
+                        target.attrs['partial_lineage'] = 'by_position'
+                        target.attrs['lineage_warning'] = (
+                            f'{rel}:{item.line} writes it by position or merges into it, so its columns '
+                            'are not followed to their sources'
+                        )
                     self.apply(
                         statement, target=target, origin='spark', label=f'spark {rel}:{item.line}', via=rel
                     )
             statements_read += len(job.statements)
+            self.spark_writes[rel] = sorted(writes)
             self.sources.append(
                 {
                     'input': 'spark',
@@ -3317,8 +3375,134 @@ class Builder:
             self.inputs['spark_jobs'] = len(files)
             self.inputs['spark_statements'] = statements_read
 
+    def free_id(self, ident: str, rel: str) -> str:
+        """``ident`` unless another input or another file has a node with it: a job named like a
+        DAG of Airflow or Dagster, or a job of two bundles, must not become one node."""
+        for candidate in (ident, f'{ident}:databricks', f'{ident}:databricks:{rel}'):
+            existing = self.graph.nodes.get(candidate)
+            if existing is None or (existing.origins == ['spark'] and existing.path == rel):
+                return candidate
+        return f'{ident}:databricks:{rel}'
+
+    def bundle_files(self, known: Any, reference: str, declared_in: str) -> list[str]:
+        """The files of the Spark jobs that a task or library of a bundle names."""
+        try:
+            return list(known.matches(reference, declared_in))
+        except ValueError as error:
+            self.graph.warn(f'spark: {declared_in}: {reference} is not matched: {error}')
+            return []
+
+    def load_bundles(self) -> None:
+        """Databricks asset bundles: each job and pipeline, its tasks, and the tables the notebooks
+        and files they run write."""
+        from konstruct.inputs import bundle
+
+        files = discover_bundle_files(self.config)
+        known = bundle.index(sorted(self.spark_writes))
+        read = 0
+        declared: dict[str, str] = {}
+        runs: list[tuple[str, str, str]] = []
+        for path in files:
+            rel = self.rel_path(path)
+            self.watch(path, found=how_found(self.config, 'bundle', path))
+            try:
+                found = bundle.parse(path, rel)
+            except (OSError, ValueError) as error:
+                self.graph.warn(f'spark: cannot read {rel}: {error}')
+                continue
+            if not found.jobs and not found.pipelines:
+                continue
+            read += 1
+            # The ids a job's tasks have, so that an id another job, pipeline, DAG or file has gives way.
+            dag_ids = {job.name: self.free_id(f'dag.{job.name}', rel) for job in found.jobs}
+            job_tasks = {
+                (job.name, task.key): self.free_id(f'task.{dag_ids[job.name][4:]}.{task.key}', rel)
+                for job in found.jobs
+                for task in job.tasks
+            }
+
+            for pipeline in found.pipelines:
+                # A task of a job named ``pipeline`` has the id a pipeline would: the pipeline gives way.
+                ident = self.free_id(f'task.pipeline.{pipeline.name}', rel)
+                ident = f'{ident}:pipeline' if ident in job_tasks.values() else ident
+                declared[pipeline.name] = ident
+                node = self.graph.add_node(
+                    Node(
+                        id=ident,
+                        kind='task',
+                        name=pipeline.name,
+                        path=rel,
+                        origins=['spark'],
+                        attrs={'orchestrator': 'databricks', 'operator': 'pipeline'},
+                    )
+                )
+                for reference in pipeline.paths:
+                    for match in self.bundle_files(known, reference, rel):
+                        for table in self.spark_writes[match]:
+                            self.graph.add_edge(
+                                node.id, self.relation(table, 'spark').id, 'feeds', origin='spark'
+                            )
+            for job in found.jobs:
+                dag = self.graph.add_node(
+                    Node(
+                        id=dag_ids[job.name],
+                        kind='dag',
+                        name=job.name,
+                        path=rel,
+                        origins=['spark'],
+                        attrs={'orchestrator': 'databricks'},
+                    )
+                )
+                for task in job.tasks:
+                    node = self.graph.add_node(
+                        Node(
+                            id=job_tasks[job.name, task.key],
+                            kind='task',
+                            name=task.key,
+                            path=rel,
+                            origins=['spark'],
+                            attrs={
+                                k: v
+                                for k, v in {
+                                    'dag': job.name,
+                                    'orchestrator': 'databricks',
+                                    'operator': f'{task.kind}_task',
+                                }.items()
+                                if v
+                            },
+                        )
+                    )
+                    self.graph.add_edge(dag.id, node.id, 'runs')
+                    for upstream in task.depends_on:
+                        if (job.name, upstream) in job_tasks:
+                            self.graph.add_edge(job_tasks[job.name, upstream], node.id, 'precedes')
+                        else:
+                            self.graph.warn(
+                                f'spark: {rel}: task {task.key} of {job.name} depends on {upstream}, '
+                                'which the job does not declare'
+                            )
+                    if task.pipeline:
+                        runs.append((node.id, task.pipeline, f'{rel}: task {task.key} of {job.name}'))
+                    if task.path:
+                        for match in self.bundle_files(known, task.path, rel):
+                            for table in self.spark_writes[match]:
+                                self.graph.add_edge(
+                                    node.id, self.relation(table, 'spark').id, 'feeds', origin='spark'
+                                )
+            self.sources.append({'input': 'spark', 'path': rel, 'detail': 'bundle'})
+        # A job may run a pipeline another file of the bundle declares.
+        for task_id, name, where in runs:
+            if name in declared:
+                self.graph.add_edge(task_id, declared[name], 'precedes')
+            else:
+                self.graph.warn(f'spark: {where} runs the pipeline {name}, which the bundle does not declare')
+        if read:
+            self.inputs['spark_bundles'] = read
+
     def load_sql_files(self, projects: list[dbt.DbtProject], used: set[Path]) -> None:
-        files = discover_sql_files(self.config, projects, used)
+        # Spark's files are found once: the SQL reader leaves the pipelines' alone.
+        self.spark_found = discover_spark_files(self.config, projects)
+        files = discover_sql_files(self.config, projects, used, self.spark_found)
         for path in files:
             self.watch(path, found=how_found(self.config, 'sql', path))
             try:

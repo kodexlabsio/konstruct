@@ -67,6 +67,7 @@ pub mod seedfiles;
 pub mod serve;
 pub mod simulate;
 pub mod snapshot;
+pub mod spark;
 pub mod ssis;
 pub(crate) mod stack;
 pub mod substring;
