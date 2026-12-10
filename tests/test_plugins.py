@@ -586,6 +586,8 @@ def test_names_that_clash_are_refused(misbehaving: Path, tmp_path: Path) -> None
         tmp_path,
         {
             'konstruct.inputs': {
+                'alteryx': 'misbehaving:EVERYWHERE',
+                'informatica': 'misbehaving:EVERYWHERE',
                 'looker': 'misbehaving:EVERYWHERE',
                 'table': 'misbehaving:EVERYWHERE',
                 'things': 'misbehaving:EVERYWHERE',
@@ -601,6 +603,16 @@ def test_names_that_clash_are_refused(misbehaving: Path, tmp_path: Path) -> None
             'Bad',
             'konstruct-misbehaving',
         ): "refused: the name 'Bad' must be lower case letters, digits, - and _",
+        (
+            'inputs',
+            'alteryx',
+            'konstruct-misbehaving',
+        ): "refused: Konstruct has its own input named 'alteryx'",
+        (
+            'inputs',
+            'informatica',
+            'konstruct-misbehaving',
+        ): "refused: Konstruct has its own input named 'informatica'",
         ('inputs', 'looker', 'konstruct-misbehaving'): "refused: Konstruct has its own input named 'looker'",
         ('inputs', 'table', 'konstruct-misbehaving'): "refused: Konstruct reserves the input name 'table'",
         (
@@ -616,7 +628,7 @@ def test_names_that_clash_are_refused(misbehaving: Path, tmp_path: Path) -> None
         ('exports', 'csv', 'konstruct-misbehaving'): "refused: Konstruct has its own export named 'csv'",
     }
     graph = build(root)
-    assert len(graph.warnings) == 5 and not [n for n in graph.nodes if n.startswith('things.')]
+    assert len(graph.warnings) == 7 and not [n for n in graph.nodes if n.startswith('things.')]
 
 
 def test_an_input_with_no_patterns_reads_its_own_settings(misbehaving: Path, tmp_path: Path) -> None:

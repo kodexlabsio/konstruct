@@ -194,3 +194,46 @@ def test_two_files_with_one_id_do_not_stop_the_build(tmp_path: Path) -> None:
     tasks = {n for n in graph.nodes if n.startswith('alteryx.task.')}
     assert {'alteryx.task.a.yxwz', 'alteryx.task.a.yxmd', 'alteryx.task.a_b.yxmd'} <= tasks
     assert sum('same id' in w for w in graph.warnings) == 2
+
+
+def formula_chain(n: int) -> str:
+    fields = ''.join(
+        f'<FormulaField expression="[{"a" if i == 0 else f"f{i - 1}"}] + 1" field="f{i}" type="Int32"/>'
+        for i in range(n)
+    )
+    return (
+        '<AlteryxDocument><Nodes>'
+        '<Node ToolID="1"><GuiSettings Plugin="AlteryxBasePluginsGui.DbFileInput.DbFileInput"/><Properties>'
+        '<Configuration><File>odbc:DSN=x|||s.t</File></Configuration><MetaInfo connection="Output"><RecordInfo>'
+        '<Field name="a" type="Int32"/></RecordInfo></MetaInfo></Properties></Node>'
+        '<Node ToolID="2"><GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula"/><Properties><Configuration>'
+        f'<FormulaFields>{fields}</FormulaFields></Configuration></Properties></Node>'
+        '<Node ToolID="3"><GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput"/><Properties>'
+        '<Configuration><File>odbc:DSN=x|||s.o</File></Configuration></Properties></Node>'
+        '</Nodes><Connections>'
+        '<Connection><Origin ToolID="1" Connection="Output"/><Destination ToolID="2" Connection="Input"/></Connection>'
+        '<Connection><Origin ToolID="2" Connection="Output"/><Destination ToolID="3" Connection="Input"/></Connection>'
+        '</Connections></AlteryxDocument>'
+    )
+
+
+def test_a_long_chain_of_formula_fields_builds_in_proportion_to_its_length(tmp_path: Path) -> None:
+    import time
+
+    def build(n: int) -> tuple[float, int, list[str]]:
+        root = tmp_path / f'chain{n}'
+        root.mkdir()
+        (root / 'w.yxmd').write_text(formula_chain(n))
+        started = time.perf_counter()
+        graph = Project(root).build(warehouses=False, run_dbt=False).graph
+        return (
+            time.perf_counter() - started,
+            len(graph.nodes),
+            [w for w in graph.warnings if 'recursion' in w],
+        )
+
+    small_time, small_nodes, _ = build(500)
+    large_time, large_nodes, recursion = build(1000)
+    assert not recursion
+    assert large_nodes < small_nodes * 2.5
+    assert large_time < max(small_time, 0.5) * 6

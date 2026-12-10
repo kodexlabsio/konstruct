@@ -45,7 +45,10 @@ fn nulls_and_concatenation() {
         "((COALESCE(src.IN_A, '') || ' ') || COALESCE(B, ''))"
     );
     assert_eq!(sql("CONCAT(A, B)"), "(COALESCE(A, '') || COALESCE(B, ''))");
-    assert!(sql("A || B + 1").starts_with('!'), "{}", sql("A || B + 1"));
+    assert_eq!(
+        sql("A || B + 1"),
+        "(COALESCE(A, '') || COALESCE((B + 1), ''))"
+    );
     assert_eq!(
         sql("(A || B) + 1"),
         "((COALESCE(A, '') || COALESCE(B, '')) + 1)"
@@ -113,4 +116,20 @@ fn unknown_functions_keep_their_arguments() {
 fn errors_are_reported() {
     assert!(sql("IIF(A").starts_with('!'));
     assert!(sql("").starts_with('!'));
+}
+
+#[test]
+fn concatenation_ranks_below_addition_and_above_comparison() {
+    assert_eq!(
+        sql("IN_A + 1 || IN_B - 2"),
+        "(COALESCE((src.IN_A + 1), '') || COALESCE((src.IN_B - 2), ''))"
+    );
+    assert_eq!(
+        sql("IN_A || IN_B = 'xy'"),
+        "((COALESCE(src.IN_A, '') || COALESCE(src.IN_B, '')) = 'xy')"
+    );
+    assert_eq!(
+        sql("NOT IN_A || 'x' = 'y'"),
+        "(NOT ((COALESCE(src.IN_A, '') || 'x') = 'y'))"
+    );
 }

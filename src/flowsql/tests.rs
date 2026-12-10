@@ -192,7 +192,7 @@ fn a_connection_names_its_dialect_and_nothing_else() {
         sql::dialect_of("odbc:DRIVER={SQL Server};SERVER=x"),
         Some("tsql")
     );
-    assert_eq!(sql::dialect_of("aka:Snowflake Prod"), Some("snowflake"));
+    assert_eq!(sql::dialect_of("aka:Snowflake Prod"), None);
     assert_eq!(sql::dialect_of("odbc:DSN=warehouse"), None);
 }
 
@@ -202,4 +202,12 @@ fn a_file_is_a_relation_named_as_konstruct_names_files() {
         sql::file_relation("CSV", "C:\\Data\\In.csv", sql::Quote::Double),
         "\"file\".\"csv\".\"c:/data/in%2ecsv\""
     );
+}
+
+#[test]
+fn words_that_end_a_statement_early_are_quoted_as_names() {
+    for word in ["qualify", "fetch", "QUALIFY", "top", "lateral"] {
+        assert_eq!(sql::ident(word, sql::Quote::Double), format!("\"{word}\""));
+    }
+    assert_eq!(sql::ident("amount", sql::Quote::Double), "amount");
 }

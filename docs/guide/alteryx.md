@@ -45,7 +45,7 @@ Konstruct turns each workflow into SQL, one statement for each table or file the
 | Macros | A macro whose file (`*.yxmc`) is in the repository is expanded where the workflow uses it, with its inputs and outputs connected by name, or by place where the names differ and as many are connected as the macro has; an input with no stream has none. Macros that use macros are expanded to six levels |
 | Browse, Comment, Text Box, Tool Container | Ignored: they hold no data |
 
-A workflow is read with the dialect of its connections (Snowflake, SQL Server, Postgres, Oracle and others are named by the connection's driver or string) and the credentials in a connection are never kept.
+A workflow is read with the dialect of its connections (Snowflake, SQL Server, Postgres, Oracle and others are named by the connection's driver or string) and the credentials in a connection are never kept: text before `|||`, and any text that holds a `key=value;` string, a `password=` or `pwd=`, or `user:password@host`, is never written to a table name, a file name, a warning or the graph.
 
 ## What Is a Warning
 
@@ -53,6 +53,8 @@ A workflow is read with the dialect of its connections (Snowflake, SQL Server, P
 - A macro whose `.yxmc` file is not in the repository is opaque, with a warning that names the file. So is one whose name two files of the repository share, when the path the tool gives does not say which.
 - A tool with several inputs that is not read is computed from all of them.
 - A connection string with no table or query (it may hold a password) is never read as a file, and is not quoted.
+- A connection that leaves a tool by an anchor the tool has no output of is not followed, with a warning. A Union by position reads its inputs in the order of their connection numbers (`#1`, `#2`).
+- An app's Action tool replaces settings of other tools when the app runs, which is not read: it is a warning.
 - A workflow that makes more than 32 MiB of SQL, or that with its macros is more than 64 MiB of XML, is refused with a warning.
 - A formula that cannot be translated keeps lineage to the fields it names and is a warning.
 - A Cross Tab whose output columns are named by data values, a Join that pairs records by position (read as a cross join) and a Union that maps fields by hand (read by name) are read as stated, with a warning.

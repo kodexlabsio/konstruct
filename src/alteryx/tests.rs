@@ -95,11 +95,15 @@ fn strings() {
     );
     assert_eq!(
         translated("StartsWith([name], 'ab')"),
-        "(name LIKE 'ab%' ESCAPE '\\')"
+        "(LOWER(name) LIKE 'ab%' ESCAPE '\\')"
     );
     assert_eq!(
         translated("EndsWith([name], 'ab')"),
-        "(name LIKE '%ab' ESCAPE '\\')"
+        "(LOWER(name) LIKE '%ab' ESCAPE '\\')"
+    );
+    assert_eq!(
+        translated("StartsWith([name], 'AB')"),
+        "(LOWER(name) LIKE 'ab%' ESCAPE '\\')"
     );
     assert_eq!(translated("Trim([name])"), "TRIM(name)");
     assert_eq!(translated("TrimLeft([name])"), "LTRIM(name)");
@@ -1036,7 +1040,7 @@ fn fields_that_double_each_other_do_not_double_the_sql() {
 }
 
 #[test]
-fn a_chain_that_makes_too_much_sql_is_refused_not_built() {
+fn a_formula_of_too_many_fields_is_not_read_and_says_so() {
     let fields: String = (1..=12_000)
         .map(|i| {
             let from = if i == 1 {
@@ -1060,8 +1064,14 @@ fn a_chain_that_makes_too_much_sql_is_refused_not_built() {
         ],
         &[link(1, "Output", 2, "Input"), link(2, "Output", 3, "Input")],
     );
-    let error = read("w.yxmd", &text, &macros()).err().unwrap();
-    assert!(error.contains("MiB of SQL"), "{error}");
+    let f = read("w.yxmd", &text, &macros()).unwrap();
+    assert!(
+        f.warnings.iter().any(|w| w.contains("is not read")),
+        "{:?}",
+        f.warnings
+    );
+    assert!(f.statements.iter().all(|s| s.sql.len() < 1_000_000));
+    assert!(!f.opaque.is_empty());
 }
 
 #[test]
@@ -1389,5 +1399,307 @@ fn a_union_set_to_the_common_fields_keeps_only_those() {
         sql(&f).contains("SELECT a FROM t1_output_0 UNION ALL SELECT a FROM t2_output_1"),
         "{}",
         sql(&f)
+    );
+}
+
+fn with_files(input: &str, output: &str) -> Flow {
+    let file = |id: u32, plugin: &str, text: &str, meta: &str| {
+        tool(
+            id,
+            plugin,
+            &format!("<File>{}</File>", escape_xml(text)),
+            meta,
+        )
+    };
+    flow(
+        &[
+            file(
+                1,
+                "AlteryxBasePluginsGui.DbFileInput.DbFileInput",
+                input,
+                "<MetaInfo connection=\"Output\"><RecordInfo><Field name=\"a\" type=\"Int32\"/></RecordInfo></MetaInfo>",
+            ),
+            file(
+                2,
+                "AlteryxBasePluginsGui.DbFileOutput.DbFileOutput",
+                output,
+                "",
+            ),
+        ],
+        &[link(1, "Output", 2, "Input")],
+    )
+}
+
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+fn everything(flow: &Flow) -> String {
+    format!(
+        "{} {:?} {:?}",
+        flow.statements
+            .iter()
+            .map(|s| format!("{} {}", s.sql, s.target))
+            .collect::<String>(),
+        flow.warnings,
+        flow.macros
+    )
+}
+
+#[test]
+fn a_credential_in_a_connection_is_never_kept() {
+    for text in [
+        "Provider=SQLOLEDB.1;Password=hunter2;User ID=sa;Data Source=srv|||dbo.t",
+        "Data Source=srv;Password=hunter2|||t",
+        "ssvb:Data Source=srv;Password=hunter2|||t",
+        "pgx:host=srv;password=hunter2|||t",
+        "sde:sa:hunter2@srv|||t",
+        "Provider=SQLOLEDB.1;Password=hunter2;Data Source=srv",
+        "\\\\sa:hunter2@srv\\share\\x.csv",
+        "C:\\data\\x.csv|||Password=hunter2",
+        "password = hunter2|||t",
+    ] {
+        for (input, output) in [(text, "odbc:DSN=wh|||s.o"), ("odbc:DSN=wh|||s.t", text)] {
+            let f = with_files(input, output);
+            let seen = everything(&f);
+            assert!(!seen.contains("hunter2"), "{text}: {seen}");
+        }
+    }
+}
+
+#[test]
+fn a_file_with_a_sheet_and_a_plain_path_are_still_files() {
+    let f = with_files("C:\\data\\x.xlsx|||Sheet1$", "odbc:DSN=wh|||s.o");
+    assert!(everything(&f).contains("x%2exlsx"), "{}", everything(&f));
+    let f = with_files("data/in.csv", "odbc:DSN=wh|||s.o");
+    assert!(everything(&f).contains("in%2ecsv"), "{}", everything(&f));
+}
+
+fn formula_chain(n: usize) -> Flow {
+    let mut fields = String::from("<FormulaField expression=\"[a]\" field=\"f0\"/>");
+    for i in 1..n {
+        fields.push_str(&format!(
+            "<FormulaField expression=\"[f{}] + 1\" field=\"f{i}\"/>",
+            i - 1
+        ));
+    }
+    through(
+        "AlteryxBasePluginsGui.Formula.Formula",
+        &format!("<FormulaFields>{fields}</FormulaFields>"),
+    )
+}
+
+#[test]
+fn a_chain_of_formula_fields_that_read_each_other_is_linear_in_size() {
+    let small = sql(&formula_chain(1000)).len();
+    let large = sql(&formula_chain(2000)).len();
+    assert!(large < small * 5 / 2, "{small} then {large}");
+}
+
+#[test]
+fn a_formula_chain_too_deep_to_stage_is_opaque_with_lineage_to_where_it_starts() {
+    let f = formula_chain(200);
+    assert!(
+        f.warnings.iter().any(|w| w.contains("steps deep")),
+        "{:?}",
+        f.warnings
+    );
+    assert!(
+        sql(&f).contains("ALTERYX_UNPARSED(f62)"),
+        "{}",
+        &sql(&f)[sql(&f).len() - 300..]
+    );
+}
+
+#[test]
+fn a_short_formula_chain_is_still_read_exactly() {
+    let f = formula_chain(5);
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+    assert!(sql(&f).contains("(f3 + 1) AS f4"), "{}", sql(&f));
+}
+
+#[test]
+fn a_line_comment_at_the_end_of_embedded_sql_does_not_take_the_closing_parenthesis() {
+    let f = with_files(
+        "odbc:DSN=wh|||SELECT a FROM s.t -- the source",
+        "odbc:DSN=wh|||s.o",
+    );
+    assert!(sql(&f).contains("-- the source\n)"), "{}", sql(&f));
+}
+
+#[test]
+fn a_connection_from_an_anchor_the_tool_does_not_have_is_reported() {
+    let f = flow(
+        &[
+            table(1, "s.t", &[("a", "Int32")]),
+            tool(
+                2,
+                "AlteryxBasePluginsGui.Unique.Unique",
+                "<UniqueFields><Field field=\"a\"/></UniqueFields>",
+                "",
+            ),
+            write(3, "s.out"),
+        ],
+        &[
+            link(1, "Output", 2, "Input"),
+            link(2, "Nonsense", 3, "Input"),
+        ],
+    );
+    assert!(
+        f.warnings
+            .iter()
+            .any(|w| w.contains("`nonsense`") && w.contains("not followed")),
+        "{:?}",
+        f.warnings
+    );
+}
+
+#[test]
+fn the_unique_tools_own_anchor_names_are_read() {
+    for anchor in ["U", "Unique"] {
+        let f = flow(
+            &[
+                table(1, "s.t", &[("a", "Int32")]),
+                tool(
+                    2,
+                    "AlteryxBasePluginsGui.Unique.Unique",
+                    "<UniqueFields><Field field=\"a\"/></UniqueFields>",
+                    "",
+                ),
+                write(3, "s.out"),
+            ],
+            &[link(1, "Output", 2, "Input"), link(2, anchor, 3, "Input")],
+        );
+        assert!(f.warnings.is_empty(), "{anchor}: {:?}", f.warnings);
+        assert!(sql(&f).contains("= 1"), "{}", sql(&f));
+    }
+    let f = flow(
+        &[
+            table(1, "s.t", &[("a", "Int32")]),
+            tool(
+                2,
+                "AlteryxBasePluginsGui.Unique.Unique",
+                "<UniqueFields><Field field=\"a\"/></UniqueFields>",
+                "",
+            ),
+            write(3, "s.out"),
+        ],
+        &[link(1, "Output", 2, "Input"), link(2, "D", 3, "Input")],
+    );
+    assert!(sql(&f).contains("> 1"), "{}", sql(&f));
+}
+
+#[test]
+fn a_union_by_position_follows_the_numbers_of_its_connections_not_the_file() {
+    let c = |n: u32, from: u32| {
+        format!(
+            "<Connection name=\"#{n}\"><Origin ToolID=\"{from}\" Connection=\"Output\"/><Destination ToolID=\"3\" Connection=\"Input\"/></Connection>"
+        )
+    };
+    let f = flow(
+        &[
+            table(
+                1,
+                "s.first",
+                &[("amount", "Double"), ("region", "V_String")],
+            ),
+            table(
+                2,
+                "s.second",
+                &[("region", "V_String"), ("amount", "Double")],
+            ),
+            tool(
+                3,
+                "AlteryxBasePluginsGui.Union.Union",
+                "<Mode>ByPos</Mode>",
+                "",
+            ),
+            write(4, "s.o"),
+        ],
+        &[c(2, 2), c(1, 1), link(3, "Output", 4, "Input")],
+    );
+    // The first input by number is s.first: its names are the output's, and s.second is read
+    // by position under them.
+    assert!(
+        sql(&f).contains("SELECT region AS amount, amount AS region"),
+        "{}",
+        sql(&f)
+    );
+}
+
+#[test]
+fn a_dialect_comes_from_the_driver_and_the_scheme_not_from_names_a_user_chose() {
+    use crate::flowsql::sql::dialect_of;
+    assert_eq!(dialect_of("odbc:DSN=SalesArchive"), None);
+    assert_eq!(dialect_of("odbc:DSN=x;Server=sparkle01"), None);
+    assert_eq!(
+        dialect_of("odbc:Driver={Simba Spark ODBC Driver};Host=h"),
+        Some("databricks")
+    );
+    assert_eq!(
+        dialect_of("Provider=SQLOLEDB.1;Data Source=srv"),
+        Some("tsql")
+    );
+    assert_eq!(dialect_of("snowflake:account=a"), Some("snowflake"));
+    assert_eq!(
+        dialect_of("odbc:DRIVER={PostgreSQL Unicode};Server=h"),
+        Some("postgres")
+    );
+}
+
+#[test]
+fn a_tool_with_many_fields_costs_in_proportion_to_them() {
+    let time = |n: usize| {
+        let cols: Vec<(String, &str)> = (0..n).map(|i| (format!("c{i}"), "Int32")).collect();
+        let cols: Vec<(&str, &str)> = cols.iter().map(|(a, b)| (a.as_str(), *b)).collect();
+        let renames: String = (0..n)
+            .map(|i| format!("<SelectField field=\"c{i}\" selected=\"True\" rename=\"d{i}\"/>"))
+            .collect();
+        let text = doc(
+            &[
+                table(1, "s.t", &cols),
+                tool(
+                    2,
+                    "AlteryxBasePluginsGui.AlteryxSelect.AlteryxSelect",
+                    &format!("<SelectFields>{renames}</SelectFields>"),
+                    "",
+                ),
+                write(3, "s.o"),
+            ],
+            &[link(1, "Output", 2, "Input"), link(2, "Output", 3, "Input")],
+        );
+        let start = std::time::Instant::now();
+        read("w.yxmd", &text, &macros()).unwrap();
+        start.elapsed().as_secs_f64()
+    };
+    let small = time(10_000).max(0.002);
+    let large = time(40_000);
+    assert!(
+        large < small * 9.0,
+        "{small} s then {large} s for four times the fields"
+    );
+}
+
+#[test]
+fn an_apps_action_tool_is_reported_as_a_replacement_made_at_run_time() {
+    let f = flow(
+        &[
+            table(1, "s.t", &[("a", "Int32")]),
+            tool(5, "AlteryxGuiToolkit.Action.Action", "", ""),
+            write(3, "s.o"),
+        ],
+        &[link(1, "Output", 3, "Input")],
+    );
+    assert!(
+        f.warnings
+            .iter()
+            .any(|w| w.contains("Action tool") && w.contains("when the app runs")),
+        "{:?}",
+        f.warnings
+    );
+    assert!(
+        !f.warnings.iter().any(|w| w.contains("is not read")),
+        "{:?}",
+        f.warnings
     );
 }

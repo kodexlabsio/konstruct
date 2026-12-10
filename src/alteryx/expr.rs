@@ -167,7 +167,7 @@ fn call(name: &str, args: &[Expr], cx: &mut Cx) -> Result<(String, Ty), String> 
         }
         ("contains" | "startswith" | "endswith", 2) => {
             let a = sqls(cx)?;
-            // `%` and `_` in the text searched for are themselves, and Contains ignores case.
+            // `%` and `_` in the text searched for are themselves, and all three ignore case, as Alteryx's do.
             let escape = |text: &str| {
                 text.replace('\\', "\\\\")
                     .replace('%', "\\%")
@@ -180,20 +180,22 @@ fn call(name: &str, args: &[Expr], cx: &mut Cx) -> Result<(String, Ty), String> 
                     sql::string(&format!("%{}%", escape(&text.to_lowercase())))
                 ),
                 ("startswith", Some(text)) => format!(
-                    "({} LIKE {} ESCAPE '\\')",
+                    "(LOWER({}) LIKE {} ESCAPE '\\')",
                     a[0],
-                    sql::string(&format!("{}%", escape(text)))
+                    sql::string(&format!("{}%", escape(&text.to_lowercase())))
                 ),
                 ("endswith", Some(text)) => format!(
-                    "({} LIKE {} ESCAPE '\\')",
+                    "(LOWER({}) LIKE {} ESCAPE '\\')",
                     a[0],
-                    sql::string(&format!("%{}", escape(text)))
+                    sql::string(&format!("%{}", escape(&text.to_lowercase())))
                 ),
                 ("contains", None) => {
                     format!("(POSITION(LOWER({}) IN LOWER({})) > 0)", a[1], a[0])
                 }
-                ("startswith", None) => format!("(LEFT({0}, LENGTH({1})) = {1})", a[0], a[1]),
-                _ => format!("(RIGHT({0}, LENGTH({1})) = {1})", a[0], a[1]),
+                ("startswith", None) => {
+                    format!("(LOWER(LEFT({0}, LENGTH({1}))) = LOWER({1}))", a[0], a[1])
+                }
+                _ => format!("(LOWER(RIGHT({0}, LENGTH({1}))) = LOWER({1}))", a[0], a[1]),
             };
             Some((sql, Ty::Bool))
         }

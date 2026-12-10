@@ -684,3 +684,179 @@ fn a_shortcut_to_a_source_and_a_target_is_the_table_of_the_object() {
         statement.sql
     );
 }
+
+fn normalizer_mapping(output: &str) -> String {
+    one_mapping(
+        &format!(
+            "<TRANSFORMATION NAME=\"N\" TYPE=\"Normalizer\"><TRANSFORMFIELD NAME=\"A_in1\" PORTTYPE=\"INPUT\"/><TRANSFORMFIELD NAME=\"A_in2\" PORTTYPE=\"INPUT\"/><TRANSFORMFIELD NAME=\"{output}\" PORTTYPE=\"OUTPUT\"/></TRANSFORMATION>"
+        ),
+        "<INSTANCE NAME=\"N\" TRANSFORMATION_NAME=\"N\" TRANSFORMATION_TYPE=\"Normalizer\" TYPE=\"TRANSFORMATION\"/>",
+        &format!(
+            "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"A_in1\" TOINSTANCE=\"N\"/>\
+             <CONNECTOR FROMFIELD=\"B\" FROMINSTANCE=\"SQ\" TOFIELD=\"A_in2\" TOINSTANCE=\"N\"/>\
+             <CONNECTOR FROMFIELD=\"{output}\" FROMINSTANCE=\"N\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>"
+        ),
+    )
+}
+
+#[test]
+fn a_normalizer_output_reads_the_occurrences_the_designer_numbers() {
+    let sql = only_sql(&normalizer_mapping("A"));
+    assert!(sql.contains("NORMALIZE("), "{sql}");
+    assert!(!sql.contains("NORMALIZER_GENERATED"), "{sql}");
+}
+
+#[test]
+fn a_normalizer_output_with_no_input_is_reported() {
+    let export = read("x.xml", &normalizer_mapping("Z")).unwrap();
+    let warnings = &export.folders[0].mappings[0].warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("`Z`") && w.contains("no input")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn an_input_port_nothing_feeds_is_null_not_a_column_of_its_name() {
+    let text = one_mapping(
+        "<TRANSFORMATION NAME=\"E\" TYPE=\"Expression\"><TRANSFORMFIELD NAME=\"A\" PORTTYPE=\"INPUT\"/><TRANSFORMFIELD NAME=\"DISCOUNT\" PORTTYPE=\"INPUT\"/>\
+         <TRANSFORMFIELD NAME=\"O\" PORTTYPE=\"OUTPUT\" EXPRESSION=\"A - DISCOUNT\"/></TRANSFORMATION>",
+        "<INSTANCE NAME=\"E\" TRANSFORMATION_NAME=\"E\" TRANSFORMATION_TYPE=\"Expression\" TYPE=\"TRANSFORMATION\"/>",
+        "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"A\" TOINSTANCE=\"E\"/>\
+         <CONNECTOR FROMFIELD=\"O\" FROMINSTANCE=\"E\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>",
+    );
+    let export = read("x.xml", &text).unwrap();
+    let mapping = &export.folders[0].mappings[0];
+    let sql = &mapping.statements[0].sql;
+    assert!(sql.contains("- NULL)"), "{sql}");
+    assert!(
+        mapping
+            .warnings
+            .iter()
+            .any(|w| w.contains("`DISCOUNT`") && w.contains("not connected")),
+        "{:?}",
+        mapping.warnings
+    );
+}
+
+#[test]
+fn a_session_override_of_the_query_or_the_target_is_reported() {
+    let text = one_mapping("", "", "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>")
+        .replace(
+            "</MAPPING>",
+            "</MAPPING><SESSION NAME=\"s_m\" MAPPINGNAME=\"m\"><SESSTRANSFORMATIONINST SINSTANCENAME=\"SQ\" TRANSFORMATIONNAME=\"SQ\" TRANSFORMATIONTYPE=\"Source Qualifier\">\
+             <ATTRIBUTE NAME=\"Sql Query\" VALUE=\"SELECT 1\"/><ATTRIBUTE NAME=\"Tracing Level\" VALUE=\"Normal\"/></SESSTRANSFORMATIONINST>\
+             <SESSTRANSFORMATIONINST SINSTANCENAME=\"T\" TRANSFORMATIONNAME=\"T\" TRANSFORMATIONTYPE=\"Target Definition\">\
+             <ATTRIBUTE NAME=\"Target Table Name\" VALUE=\"OTHER\"/></SESSTRANSFORMATIONINST></SESSION>",
+        );
+    let export = read("x.xml", &text).unwrap();
+    let warnings = &export.folders[0].mappings[0].warnings;
+    assert!(
+        warnings.iter().any(|w| w.contains("`Sql Query` on `SQ`")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("`Target Table Name` on `T`")),
+        "{warnings:?}"
+    );
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+}
+
+#[test]
+fn a_comment_at_the_end_of_a_source_filter_does_not_take_the_closing_parenthesis() {
+    let text = one_mapping("", "", "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>")
+        .replace(
+            "<TRANSFORMATION NAME=\"SQ\" TYPE=\"Source Qualifier\">",
+            "<TRANSFORMATION NAME=\"SQ\" TYPE=\"Source Qualifier\"><TABLEATTRIBUTE NAME=\"Source Filter\" VALUE=\"S.B = 1 -- only one\"/>",
+        );
+    let sql = only_sql(&text);
+    assert!(sql.contains("-- only one\n)"), "{sql}");
+}
+
+#[test]
+fn a_router_condition_that_is_not_read_is_opaque_and_reported_not_dropped() {
+    let text = one_mapping(
+        "<TRANSFORMATION NAME=\"R\" TYPE=\"Router\"><GROUP NAME=\"INPUT\" TYPE=\"INPUT\"/><GROUP NAME=\"G1\" TYPE=\"OUTPUT\" EXPRESSION=\"A &gt; (\"/><GROUP NAME=\"DEFAULT1\" TYPE=\"OUTPUT/DEFAULT\"/>\
+         <TRANSFORMFIELD NAME=\"A\" GROUP=\"INPUT\" PORTTYPE=\"INPUT\"/><TRANSFORMFIELD NAME=\"A1\" GROUP=\"G1\" PORTTYPE=\"OUTPUT\"/>\
+         <TRANSFORMFIELD NAME=\"A2\" GROUP=\"DEFAULT1\" PORTTYPE=\"OUTPUT\"/></TRANSFORMATION>",
+        "<INSTANCE NAME=\"R\" TRANSFORMATION_NAME=\"R\" TRANSFORMATION_TYPE=\"Router\" TYPE=\"TRANSFORMATION\"/>",
+        "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"A\" TOINSTANCE=\"R\"/>\
+         <CONNECTOR FROMFIELD=\"A1\" FROMINSTANCE=\"R\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>\
+         <CONNECTOR FROMFIELD=\"A2\" FROMINSTANCE=\"R\" TOFIELD=\"Y\" TOINSTANCE=\"T\"/>",
+    );
+    let export = read("x.xml", &text).unwrap();
+    let mapping = &export.folders[0].mappings[0];
+    let sql = &mapping.statements[0].sql;
+    assert!(sql.contains("INFA_UNPARSED("), "{sql}");
+    assert!(
+        mapping
+            .warnings
+            .iter()
+            .any(|w| w.contains("group `G1`") && w.contains("not read")),
+        "{:?}",
+        mapping.warnings
+    );
+}
+
+#[test]
+fn a_lookup_condition_that_is_not_read_is_not_a_join_on_true() {
+    let text = one_mapping(
+        "<TRANSFORMATION NAME=\"L\" TYPE=\"Lookup Procedure\"><TRANSFORMFIELD NAME=\"A\" PORTTYPE=\"INPUT\"/><TRANSFORMFIELD NAME=\"K\" PORTTYPE=\"LOOKUP/OUTPUT\"/>\
+         <TABLEATTRIBUTE NAME=\"Lookup condition\" VALUE=\"K = (\"/><TABLEATTRIBUTE NAME=\"Lookup table name\" VALUE=\"DB.S\"/></TRANSFORMATION>",
+        "<INSTANCE NAME=\"L\" TRANSFORMATION_NAME=\"L\" TRANSFORMATION_TYPE=\"Lookup Procedure\" TYPE=\"TRANSFORMATION\"/>",
+        "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"A\" TOINSTANCE=\"L\"/>\
+         <CONNECTOR FROMFIELD=\"K\" FROMINSTANCE=\"L\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>",
+    );
+    let export = read("x.xml", &text).unwrap();
+    let mapping = &export.folders[0].mappings[0];
+    let all: String = mapping.statements.iter().map(|s| s.sql.as_str()).collect();
+    assert!(!all.contains("ON TRUE"), "{all}");
+    assert!(
+        mapping
+            .warnings
+            .iter()
+            .any(|w| w.contains("lookup condition")),
+        "{:?}",
+        mapping.warnings
+    );
+}
+
+#[test]
+fn an_aggregator_port_that_is_not_grouped_on_holds_the_last_row_under_a_group() {
+    let text = one_mapping(
+        "<TRANSFORMATION NAME=\"AG\" TYPE=\"Aggregator\"><TRANSFORMFIELD NAME=\"A\" PORTTYPE=\"INPUT/OUTPUT\" EXPRESSIONTYPE=\"GROUPBY\"/>\
+         <TRANSFORMFIELD NAME=\"B\" PORTTYPE=\"INPUT/OUTPUT\"/></TRANSFORMATION>",
+        "<INSTANCE NAME=\"AG\" TRANSFORMATION_NAME=\"AG\" TRANSFORMATION_TYPE=\"Aggregator\" TYPE=\"TRANSFORMATION\"/>",
+        "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"A\" TOINSTANCE=\"AG\"/>\
+         <CONNECTOR FROMFIELD=\"B\" FROMINSTANCE=\"SQ\" TOFIELD=\"B\" TOINSTANCE=\"AG\"/>\
+         <CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"AG\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>\
+         <CONNECTOR FROMFIELD=\"B\" FROMINSTANCE=\"AG\" TOFIELD=\"Y\" TOINSTANCE=\"T\"/>",
+    );
+    let sql = only_sql(&text);
+    assert!(sql.contains("INFA_LAST_ROW(i_sq_0.B) AS B"), "{sql}");
+    assert!(sql.contains("GROUP BY i_sq_0.A"), "{sql}");
+    assert!(!sql.contains("INFA_LAST_ROW(i_sq_0.A)"), "{sql}");
+}
+
+#[test]
+fn a_joiner_that_joins_an_upstream_to_itself_says_its_sides_are_not_told_apart() {
+    let text = one_mapping(
+        "<TRANSFORMATION NAME=\"J\" TYPE=\"Joiner\"><TRANSFORMFIELD NAME=\"A\" PORTTYPE=\"INPUT/OUTPUT\" EXPRESSIONTYPE=\"GENERAL\"/>\
+         <TRANSFORMFIELD NAME=\"M_A\" PORTTYPE=\"INPUT/OUTPUT/MASTER\"/>\
+         <TABLEATTRIBUTE NAME=\"Join Condition\" VALUE=\"A = M_A\"/><TABLEATTRIBUTE NAME=\"Join Type\" VALUE=\"Normal Join\"/></TRANSFORMATION>",
+        "<INSTANCE NAME=\"J\" TRANSFORMATION_NAME=\"J\" TRANSFORMATION_TYPE=\"Joiner\" TYPE=\"TRANSFORMATION\"/>",
+        "<CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"SQ\" TOFIELD=\"A\" TOINSTANCE=\"J\"/>\
+         <CONNECTOR FROMFIELD=\"B\" FROMINSTANCE=\"SQ\" TOFIELD=\"M_A\" TOINSTANCE=\"J\"/>\
+         <CONNECTOR FROMFIELD=\"A\" FROMINSTANCE=\"J\" TOFIELD=\"X\" TOINSTANCE=\"T\"/>",
+    );
+    let export = read("x.xml", &text).unwrap();
+    let warnings = &export.folders[0].mappings[0].warnings;
+    assert!(
+        warnings.iter().any(|w| w.contains("same upstream")),
+        "{warnings:?}"
+    );
+}
