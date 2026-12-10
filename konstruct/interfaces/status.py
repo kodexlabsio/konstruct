@@ -406,7 +406,7 @@ def inspect(
     ]
     dags = discover_dag_files(config)
     status.dag_files = [_relative(p, root) for p in dags]
-    status.spark_files = [_relative(p, root) for p in discover_spark_files(config)]
+    status.spark_files = [_relative(p, root) for p in discover_spark_files(config, projects)]
     status.sql_files = [_relative(p, root) for p in discover_sql_files(config, projects, _sql_used_by(dags))]
     status.definitions_files = [_relative(p, root) for p in discover_definitions_files(config)]
     status.looker_files = [_relative(p, root) for p in discover_looker_files(config)]

@@ -1,35 +1,54 @@
-"""PySpark jobs, read for the SQL they run, without importing them.
+"""Spark jobs, read for the SQL they run, without importing them.
 
-A PySpark job often builds its tables with SQL: ``spark.sql("INSERT INTO ... SELECT ...")``. This
-module parses a job file with :mod:`ast` and returns each SQL string passed to a ``.sql(...)``
-call on a Spark session (an object named ``spark``, or a name ending in ``spark`` or ``session``),
-with its line, so the build can give the tables it writes column lineage in the Spark dialect.
-A string is read when it is a literal, an f-string with no placeholders, a concatenation of
-literals, or a module-level name bound to one exactly once in the file. SQL built at run time,
-a name bound more than once or inside a function, and a call that formats its SQL with keyword
-arguments (``spark.sql("... {t}", t=df)``) are reported and skipped. In a file that uses
-Snowpark, only a name ending in ``spark`` is a Spark session.
+The reading is done by the Rust core (``src/spark/``): a PySpark file's ``spark.sql`` calls and its
+DataFrame code (reads, ``select``, ``filter``, ``withColumn``, joins, aggregations, windows, writes),
+Databricks notebooks (source files and ``.ipynb``) and Delta Live Tables pipelines (Python and
+SQL). Each DataFrame is followed as the query that makes it, and each write becomes one SQL
+statement, so the build gives the tables it writes column lineage in the Spark dialect. What cannot
+be followed (a name built at run time, a UDF's body) is reported and skipped.
 """
 
 from __future__ import annotations
 
-import ast
 from dataclasses import dataclass, field
 
-import sqlglot
-from sqlglot import exp
-
-from konstruct.core.sql import PARSE_ERRORS
-
-_SESSION_HINTS = ('spark', 'session')
+from konstruct import _core
 
 
 @dataclass
 class SparkStatement:
     line: int
-    """The line of the ``.sql(...)`` call."""
+    """The line of the statement, or of the write that makes it."""
     sql: str
     """The SQL text."""
+    table_only: bool = False
+    """Whether only the tables the statement reads and writes are known, not how the columns of one
+    map to the columns of the other (a write by position, a Delta merge)."""
+
+
+@dataclass
+class Expectation:
+    """A data-quality rule a pipeline puts on a table."""
+
+    line: int
+    target: str
+    name: str
+    constraint: str
+    action: str
+    """``warn``, ``drop`` or ``fail``."""
+
+
+@dataclass
+class ChangeFeed:
+    """How a change feed (``APPLY CHANGES INTO``, ``apply_changes``) keys and orders its rows."""
+
+    line: int
+    target: str
+    source: str
+    keys: list[str]
+    sequence: str | None
+    scd_type: int
+    """``1`` keeps the latest row of each key, ``2`` keeps its history."""
 
 
 @dataclass
@@ -37,132 +56,32 @@ class SparkFile:
     path: str
     statements: list[SparkStatement] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
-    """``path:line: message`` for calls whose SQL could not be read."""
+    """``path:line: message`` for what could not be read."""
+    expectations: list[Expectation] = field(default_factory=list)
+    feeds: list[ChangeFeed] = field(default_factory=list)
 
 
-def looks_like_spark_file(text: str) -> bool:
-    """Whether a Python file is worth parsing as a PySpark job: one that imports PySpark, a
-    Databricks notebook exported as source, or one that calls ``spark.sql``."""
-    if '.sql(' not in text:
-        return False
-    return (
-        'pyspark' in text
-        or 'SparkSession' in text
-        or '# Databricks notebook source' in text
-        or 'spark.sql(' in text
-    )
+def _shown(path: str) -> str:
+    """``path`` as text the core can take: a name that is not UTF-8 has its bad bytes replaced."""
+    return path.encode('utf-8', 'replace').decode('utf-8')
 
 
-def _is_session(node: ast.expr, hints: tuple[str, ...]) -> bool:
-    name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
-    return name is not None and name.lower().endswith(hints)
-
-
-def _bound_names(tree: ast.Module) -> dict[str, int]:
-    """How many times each name is bound anywhere in the file."""
-    counts: dict[str, int] = {}
-
-    def bind(name: str) -> None:
-        counts[name] = counts.get(name, 0) + 1
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bind(node.id)
-        elif isinstance(node, ast.arg):
-            bind(node.arg)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            for name in node.names:
-                bind(name)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bind(node.name)
-        elif isinstance(node, ast.alias):
-            bind((node.asname or node.name).split('.')[0])
-        elif (isinstance(node, ast.ExceptHandler) and node.name) or (
-            isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name
-        ):
-            bind(node.name)
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            bind(node.rest)
-    return counts
-
-
-def _text(node: ast.expr, constants: dict[str, str]) -> str | None:
-    """The string ``node`` is, when it can be known without running anything."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.JoinedStr) and all(isinstance(v, ast.Constant) for v in node.values):
-        return ''.join(str(v.value) for v in node.values if isinstance(v, ast.Constant))
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _text(node.left, constants), _text(node.right, constants)
-        return left + right if left is not None and right is not None else None
-    if isinstance(node, ast.Name):
-        return constants.get(node.id)
-    return None
+def looks_like_spark_file(text: str, path: str = 'job.py') -> bool:
+    """Whether a file is worth reading as a Spark job: a Python file that uses PySpark, a notebook
+    exported as source, a ``.ipynb``, or the SQL of a Delta Live Tables pipeline."""
+    return _core.spark_looks_like(_shown(path), text)
 
 
 def parse(text: str, path: str) -> SparkFile:
-    """The SQL statements a PySpark job passes to ``spark.sql``."""
-    try:
-        return _parse(text, path)
-    except RecursionError:
-        # Python's parser, or the walk over its tree, gives up on expressions nested thousands
-        # deep (a sum of thousands of terms); such a file is reported as one that cannot be read.
-        return SparkFile(
-            path=path, problems=[f'{path}:1: not valid Python: expressions are nested too deeply']
-        )
-
-
-def _parse(text: str, path: str) -> SparkFile:
-    result = SparkFile(path=path)
-    try:
-        tree = ast.parse(text, filename=path)
-    except ValueError as error:
-        # Python 3.11 rejects a NUL byte with a ValueError; 3.12 and later with a SyntaxError.
-        result.problems.append(f'{path}:1: not valid Python: {error}')
-        return result
-    except MemoryError:
-        # The parser's own stack overflows on thousands of nested operators (``x = ----1``).
-        result.problems.append(f'{path}:1: not valid Python: too complex for Python to parse')
-        return result
-    except SyntaxError as error:
-        result.problems.append(f'{path}:{error.lineno or 0}: not valid Python: {error.msg}')
-        return result
-    # Only a name bound once in the whole file, at module level, is known without running it.
-    counts = _bound_names(tree)
-    constants: dict[str, str] = {}
-    for statement in tree.body:
-        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
-            target = statement.targets[0]
-            value = _text(statement.value, constants)
-            if isinstance(target, ast.Name) and value is not None and counts.get(target.id) == 1:
-                constants[target.id] = value
-    hints = ('spark',) if 'snowpark' in text.lower() else _SESSION_HINTS
-    for node in ast.walk(tree):
-        if not (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == 'sql'
-            and _is_session(node.func.value, hints)
-        ):
-            continue
-        extra = [k.arg for k in node.keywords if k.arg not in ('sqlQuery', 'args')]
-        if extra:
-            result.problems.append(
-                f'{path}:{node.lineno}: spark.sql formats its SQL with keyword arguments '
-                f'({", ".join(str(k) for k in extra)}), so it is skipped'
-            )
-            continue
-        argument = (
-            node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == 'sqlQuery'), None)
-        )
-        sql = _text(argument, constants) if argument is not None else None
-        if sql is None:
-            result.problems.append(f'{path}:{node.lineno}: spark.sql with SQL built at run time is skipped')
-            continue
-        result.statements.append(SparkStatement(node.lineno, sql))
-    result.statements.sort(key=lambda s: s.line)
-    result.problems.sort(key=lambda p: int(p.split(':')[1]) if p.split(':')[1].isdigit() else 0)
-    return result
+    """The SQL a Spark job runs."""
+    statements, problems, expectations, feeds = _core.spark_read(_shown(path), text)
+    return SparkFile(
+        path=path,
+        statements=[SparkStatement(line, sql, table_only) for line, sql, table_only in statements],
+        problems=problems,
+        expectations=[Expectation(*e) for e in expectations],
+        feeds=[ChangeFeed(*f) for f in feeds],
+    )
 
 
 def without_session_catalog(sql: str, dialect: str) -> str:
@@ -170,6 +89,12 @@ def without_session_catalog(sql: str, dialect: str) -> str:
     so ``spark_catalog.raw.orders`` and ``raw.orders`` are the same table."""
     if 'spark_catalog' not in sql.lower():
         return sql
+    # Imported here: finding the files that are jobs needs none of it.
+    import sqlglot
+    from sqlglot import exp
+
+    from konstruct.core.sql import PARSE_ERRORS
+
     try:
         trees = sqlglot.parse(sql, read=dialect)
     except PARSE_ERRORS:

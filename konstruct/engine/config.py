@@ -76,7 +76,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePath
@@ -1043,7 +1043,13 @@ def _is_dagster(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
 def _is_spark(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
     from konstruct.inputs.spark import looks_like_spark_file
 
-    return _reads_as(path, looks_like_spark_file)
+    return _reads_as(path, lambda text: looks_like_spark_file(text, path.name))
+
+
+def _is_bundle(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
+    from konstruct.inputs.bundle import looks_like_bundle
+
+    return _reads_as(path, lambda text: looks_like_bundle(text, path.name))
 
 
 def _is_definitions(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
@@ -1140,6 +1146,7 @@ FINDS: dict[str, Callable[[Path, str, tuple[str, ...]], bool]] = {
     'ssis': _is_ssis,
     'dagster': _is_dagster,
     'spark': _is_spark,
+    'bundle': _is_bundle,
     'definitions': _is_definitions,
     'glossary': _is_glossary,
     'ossie': _is_ossie,
@@ -1184,6 +1191,7 @@ def how_found(config: Config, kind: str, path: Path, patterns: Iterable[str] = (
         'airflow': ('airflow', 'any'),
         'dagster': ('dagster', 'any'),
         'spark': ('spark', 'any'),
+        'bundle': ('bundle', 'any'),
         'powerbi': ('any', 'any'),
         'adf': ('adf', 'any'),
         'ssis': ('ssis', 'any'),
@@ -1310,17 +1318,61 @@ def discover_dagster_files(config: Config) -> list[Path]:
     ]
 
 
-def discover_spark_files(config: Config) -> list[Path]:
-    """PySpark jobs: the configured paths, or every Python file that uses Spark SQL."""
+SPARK_SUFFIXES = ('.py', '.ipynb', '.sql')
+"""What a Spark job's file may be: PySpark, a notebook, or a pipeline's SQL."""
+
+
+def _dbt_owned(projects: Sequence[DbtProject]) -> tuple[list[Path], tuple[str, ...]]:
+    """The paths a dbt project owns (its models, macros, seeds, analyses and target), and the
+    prefix that holds what is under one of them."""
+    owned = [p.resolve() for project in projects for p in [*project.source_paths, project.target_path]]
+    owned += [(project.root / name).resolve() for project in projects for name in ('analyses', 'analysis')]
+    # A path is under a base when it is the base or starts with it and a separator.
+    return owned, tuple(f'{base}{os.sep}' for base in owned)
+
+
+def discover_spark_files(config: Config, projects: Sequence[DbtProject] = ()) -> list[Path]:
+    """PySpark jobs: the configured paths, or every Python file that uses Spark SQL. A ``.sql`` file
+    in a dbt project's own paths (its models, macros and analyses) is dbt's, not a pipeline's."""
     if config.spark_paths is not None:
         files: list[Path] = []
         for path in config.spark_paths:
             if path.is_dir():
-                files.extend(_under(path, suffixes=['.py'], fold=FOLD_PATHS))
+                files.extend(
+                    f
+                    for f in _under(path, suffixes=list(SPARK_SUFFIXES), fold=FOLD_PATHS)
+                    if f.suffix == '.py' or _is_spark(f, '', ())
+                )
             elif path.is_file():
                 files.append(path)
         return config.inside(files)
-    return [path for path in iter_files(config, '.py') if _is_spark(path, '', ())]
+    walked = _walk(config, suffixes=list(SPARK_SUFFIXES))
+    found = config.inside_walked(walked)
+    owned, inside = _dbt_owned(projects)
+    # A file the walk found that is not a link has no link in its path, so it is its own resolved
+    # path when the root is.
+    real = config.root.resolve() == config.root
+    links = {name for name, link in walked if link}
+
+    def in_dbt_project(path: Path) -> bool:
+        if not owned:
+            return False
+        resolved = path.resolve() if not real or str(path) in links else path
+        return resolved in owned or str(resolved).startswith(inside)
+
+    return [
+        path
+        for path in found
+        if not (path.suffix == '.sql' and in_dbt_project(path)) and _is_spark(path, '', ())
+    ]
+
+
+def discover_bundle_files(config: Config) -> list[Path]:
+    """Databricks asset bundle files: ``databricks.yml`` and the YAML files that declare jobs or
+    pipelines as bundle resources."""
+
+    found = config.inside_walked(_walk(config, suffixes=['.yml', '.yaml']))
+    return [path for path in found if _is_bundle(path, '', ())]
 
 
 def discover_looker_files(config: Config) -> list[Path]:
@@ -1454,7 +1506,12 @@ def discover_ingestion_files(config: Config) -> list[tuple[Path, str]]:
     return found
 
 
-def discover_sql_files(config: Config, projects: list[DbtProject], used: set[Path]) -> list[Path]:
+def discover_sql_files(
+    config: Config,
+    projects: list[DbtProject],
+    used: set[Path],
+    spark: Sequence[Path] | None = None,
+) -> list[Path]:
     if config.sql_paths is not None:
         files: list[Path] = []
         for pattern in config.sql_paths:
@@ -1464,23 +1521,29 @@ def discover_sql_files(config: Config, projects: list[DbtProject], used: set[Pat
             files.extend(
                 sorted(p for p in globbed if FINDS['globs'](p, relative_text(p, config.root), (pattern,)))
             )
-        return [f for f in config.inside(files) if f.resolve() not in used]
-    owned = [p.resolve() for project in projects for p in [*project.source_paths, project.target_path]]
-    owned += [(project.root / name).resolve() for project in projects for name in ('analyses', 'analysis')]
-    # A path is under a base when it is the base or starts with it and a separator.
-    inside = tuple(f'{base}{os.sep}' for base in owned)
+        claimed = _pipeline_sql(config, projects, spark)
+        return [f for f in config.inside(files) if f.resolve() not in used and f not in claimed]
+    owned, inside = _dbt_owned(projects)
     # A file the walk found that is not a link has no link in its path, so it is its own resolved path
     # when the root is.
     real = config.root.resolve() == config.root
     found = _walk(config, suffixes=['.sql'])
     links = {name for name, link in found if link}
     result = []
+    claimed = _pipeline_sql(config, projects, spark)
     for path in config.inside_walked(found):
         resolved = path.resolve() if not real or str(path) in links else path
-        if resolved in used or str(resolved).startswith(inside) or resolved in owned:
+        if resolved in used or str(resolved).startswith(inside) or resolved in owned or path in claimed:
             continue
         result.append(path)
     return result
+
+
+def _pipeline_sql(config: Config, projects: Sequence[DbtProject], spark: Sequence[Path] | None) -> set[Path]:
+    """The ``.sql`` files that Spark reads (a pipeline's SQL), which the SQL reader leaves alone.
+    ``spark`` is what discovery already found, so a build looks once."""
+    found = spark if spark is not None else discover_spark_files(config, projects)
+    return {p for p in found if p.suffix == '.sql'}
 
 
 def discover_warehouses(config: Config, projects: list[DbtProject]) -> list[WarehouseConfig]:
