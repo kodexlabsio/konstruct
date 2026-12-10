@@ -1,3 +1,13 @@
+## v0.13.59 (2026-12-10)
+
+### Feat
+
+- **cli**: Prove a metric's number and audit the proof without the warehouse
+
+### Fix
+
+- **lineage**: Report a Spark map with an odd number of arguments as unparsed
+
 ## v0.13.58 (2026-12-10)
 
 ### Feat
