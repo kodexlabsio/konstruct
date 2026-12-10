@@ -94,6 +94,7 @@ pub fn build(input: &Value) -> Value {
             .iter()
             .filter(|i| i.get("renamed").and_then(Value::as_bool) == Some(true))
             .count(),
+        "not_read": list(input.get("searched").unwrap_or(&Value::Null), "not_read").len(),
         "columns_changed": list(downstream, "changed").len(),
         "columns_unchanged": downstream.get("unchanged").and_then(Value::as_u64).unwrap_or(0),
     });
@@ -222,11 +223,13 @@ pub fn render(certificate: &Value) -> String {
         n("columns_changed")
     ));
     for item in list(downstream, "changed") {
-        out.push_str(&format!(
-            "    {}  (through {})\n",
-            text(item, "id"),
-            text(item, "via")
-        ));
+        let via = text(item, "via");
+        let because = if via == text(item, "id") {
+            "rewritten".to_string()
+        } else {
+            format!("through {via}")
+        };
+        out.push_str(&format!("    {}  ({because})\n", text(item, "id")));
     }
     let exposures = list(downstream, "exposures");
     if exposures.is_empty() {
@@ -239,6 +242,30 @@ pub fn render(certificate: &Value) -> String {
                 text(item, "id"),
                 text(item, "path")
             ));
+        }
+    }
+    if let Some(searched) = certificate.get("searched").filter(|v| !v.is_null()) {
+        out.push_str("\nsearched\n");
+        for input in list(searched, "inputs") {
+            let count = input.get("count").and_then(Value::as_u64).unwrap_or(0);
+            out.push_str(&format!("  {:<34}{count}\n", text(input, "name")));
+        }
+        let not_read = list(searched, "not_read");
+        if !not_read.is_empty() {
+            out.push_str(&format!(
+                "  {} found but not read, so not compared:\n",
+                not_read.len()
+            ));
+            for item in not_read {
+                out.push_str(&format!("    {}  {}\n", place(item), text(item, "reason")));
+            }
+        }
+        let missed: Vec<&str> = list(searched, "not_searched")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        if !missed.is_empty() {
+            out.push_str(&format!("  not searched: {}\n", missed.join("; ")));
         }
     }
     for problem in list(certificate, "problems") {
@@ -308,6 +335,36 @@ mod tests {
                 .unwrap()
                 .contains("definitions.yml")
         );
+    }
+
+    #[test]
+    fn a_rewritten_column_is_not_said_to_depend_on_itself() {
+        let text = render(&build(&facts(true, &[])));
+        assert!(text.contains("t.d  (through t.a)"), "{text}");
+        let mut input = facts(true, &[]);
+        input["downstream"]["changed"] = json!([{"id": "t.a", "via": "t.a"}]);
+        assert!(render(&build(&input)).contains("t.a  (rewritten)"));
+    }
+
+    #[test]
+    fn what_was_searched_and_what_was_not_read_are_said() {
+        let mut input = facts(true, &[]);
+        input["searched"] = json!({
+            "inputs": [{"name": "columns with a formula", "count": 12}],
+            "not_read": [{"path": "a.lkml", "line": 4, "reason": "uses ${other.f}"}],
+            "not_searched": ["notebooks"],
+        });
+        let c = build(&input);
+        assert_eq!(c["counts"]["not_read"], 1);
+        let text = render(&c);
+        for expected in [
+            "searched\n",
+            "columns with a formula",
+            "a.lkml:4  uses ${other.f}",
+            "not searched: notebooks",
+        ] {
+            assert!(text.contains(expected), "{expected}\n{text}");
+        }
     }
 
     #[test]
