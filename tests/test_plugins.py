@@ -1885,6 +1885,7 @@ def test_tool_listings_a_plugin_gets_wrong_leave_the_rest_served(
         'compile_metric',
         'release_notes',
         'mutation_test',
+        'why_moved',
         'definition_effect',
         'lock_check',
         'contract_check',

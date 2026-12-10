@@ -778,6 +778,33 @@ def shortest_key_path(
     ``ends``, as ``(link index, walked from the link's first relation)``, links tried in order;
     None when no chain of links joins them. A relation number out of range raises ``ValueError``."""
 
+def why_moved(
+    metric: str,
+    formula: list[tuple[str, float]],
+    dimensions: list[tuple[str, list[str | None]]],
+    a: list[list[float | None]],
+    b: list[list[float | None]],
+    counts: list[list[float | None]],
+    last: list[list[str | None]],
+    paths: list[tuple[str, str, str, str | None, list[str], list[str]]],
+    facts: list[tuple[str, str]],
+    options: tuple[int, int, float, int, int, bool],
+) -> dict[str, Any]:
+    """The split of a metric's change between two periods over cells, the segments that explain it
+    and the path through the pipeline of each (``konstruct whymoved``).
+
+    ``formula`` is reverse Polish over the factors: ``('var', i)``, ``('const', x)`` and
+    ``('+' | '-' | '*' | '/', 0)``. ``dimensions`` are ``(name, value of each cell)``; ``a`` and ``b``
+    hold, for each factor, its sum in each cell in the first and second period; ``counts`` are the
+    rows and the rows whose measured source column is itself null in each period (``rows_a``,
+    ``rows_b``, ``nulls_a``, ``nulls_b``), then the distinct times in each cell in the first period
+    (``days_a``); ``last`` the latest time in each cell in each period and the earliest in the first.
+    ``paths`` are, per
+    dimension, ``(name, source, column, loader, steps, filters)``, and ``facts`` are ``(source,
+    text)``. ``options`` are ``(segments, depth, target share of the gross movement, budget in milliseconds,
+    threads, whether the rows' own history is stated)``. A limit out of range, a formula with no
+    sum or that is undefined in a period, or columns of different lengths, raise ``ValueError``."""
+
 def relation_key(*parts: str | None) -> str:
     """Canonical, case-insensitive key for a warehouse relation, e.g. ``jaffle.main.orders``."""
 

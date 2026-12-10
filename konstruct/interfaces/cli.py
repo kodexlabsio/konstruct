@@ -708,6 +708,40 @@ def cmd_timeline(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def cmd_whymoved(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.query import QueryError
+
+    if args.base and args.to:
+        console.error(
+            '--base compares two definitions on the same data: give --from to limit it to a period, not --to'
+        )
+        return 2
+    if not args.base and not (args.from_ and args.to):
+        console.error('give both periods with --from and --to, or a commit to compare with --base')
+        return 2
+    project = _ready(_project(args), args, console, warn_stale=False)
+    try:
+        with console.progress(f'Tracing why {args.metric} moved'):
+            result = project.whymoved(
+                args.metric,
+                args.from_,
+                args.to,
+                warehouse=args.warehouse,
+                time=args.time,
+                agg=args.agg,
+                base=args.base,
+                segments=args.segments,
+                depth=args.depth,
+                budget=args.budget,
+                max_rows=args.rows,
+            )
+    except QueryError as error:
+        console.error(str(error))
+        return 1
+    _emit(console, result, args.json)
+    return 0
+
+
 def _notes(console: Console, result: ReleaseNotes | Timeline, args: argparse.Namespace) -> None:
     if getattr(args, 'json_file', None):
         Path(args.json_file).write_text(json.dumps(document(result), indent=2) + '\n', encoding='utf-8')
@@ -1413,7 +1447,7 @@ GROUPS = (
         ),
     ),
     ('Sensitive data', ('sensitivity', 'erasure')),
-    ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'verify', 'lock')),
+    ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Agents', ('install', 'mcp', 'receipts', 'hook')),
     ('Plugins', ('plugins',)),
 )
@@ -1593,6 +1627,20 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     'release-notes': (
         ('konstruct release-notes', 'what changed in each formula since the latest tag, in plain English'),
         ('konstruct release-notes --since 2026-10-01 --format markdown', 'to post to a wiki or a channel'),
+    ),
+    'whymoved': (
+        (
+            'konstruct whymoved order_revenue.revenue --from 2026-01-05..2026-01-11 --to 2026-01-12..2026-01-18',
+            'why revenue moved week on week: the waterfall, with the path of each part',
+        ),
+        (
+            'konstruct whymoved daily_summary.avg_payment --from 2026-01-05 --to 2026-01-12 --json',
+            'a ratio, as JSON',
+        ),
+        (
+            'konstruct whymoved order_revenue.revenue --base v1.4',
+            "what a change to the definition did, on today's data",
+        ),
     ),
     'timeline': (
         ('konstruct timeline', "how the business's meaning changed, commit by commit, in plain English"),
@@ -2521,6 +2569,67 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(timing)
     timing.set_defaults(func=cmd_timeline)
+
+    moved = add(
+        'whymoved', 'why a metric moved between two periods, through the formula, the lineage and the code'
+    )
+    moved.add_argument('metric', metavar='METRIC', help='a column, such as order_revenue.revenue')
+    moved.add_argument(
+        '--from',
+        dest='from_',
+        metavar='PERIOD',
+        help='the first period: a date (2026-01-05) or a range of days (2026-01-05..2026-01-11)',
+    )
+    moved.add_argument('--to', metavar='PERIOD', help='the period compared with it')
+    moved.add_argument(
+        '--time',
+        metavar='COLUMN',
+        help="the column of the metric's model the periods are on (default: found from its grain and names)",
+    )
+    moved.add_argument(
+        '--base',
+        metavar='REF',
+        help="compare the metric's definition at this commit with the one now, on today's data; --from limits "
+        'the rows to a period',
+    )
+    moved.add_argument(
+        '--agg',
+        choices=['sum', 'avg', 'count'],
+        default='sum',
+        help='for a column computed row by row: the sum (default), average or count of it over the rows',
+    )
+    moved.add_argument(
+        '--warehouse',
+        metavar='WAREHOUSE',
+        help='DuckDB file, postgresql:// URL, or snowflake, bigquery, databricks or trino for the configured one, '
+        'sampled (default: discovered)',
+    )
+    moved.add_argument(
+        '--segments', type=int, default=5, metavar='N', help='the most segments listed (default 5)'
+    )
+    moved.add_argument(
+        '--depth',
+        type=int,
+        default=3,
+        metavar='N',
+        help='the most source columns one segment fixes (default 3)',
+    )
+    moved.add_argument(
+        '--budget',
+        type=float,
+        default=10.0,
+        metavar='SECONDS',
+        help='the time the segment search may take (default 10)',
+    )
+    moved.add_argument(
+        '--rows',
+        type=int,
+        default=10_000_000,
+        metavar='N',
+        help='the most rows copied from each source (default 10000000)',
+    )
+    _query_options(moved)
+    moved.set_defaults(func=cmd_whymoved)
 
     gate_ = add('gate', 'the check a change must pass before it is proposed (exits 1 when it fails)')
     gate_.add_argument(

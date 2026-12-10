@@ -289,34 +289,7 @@ class _Runner:
         )
 
     def _query(self, relation: Node, text: str | None) -> tuple[str, str | None, str | None]:
-        """The query that builds ``relation`` in one version of its file, refused where templating
-        could not be rendered as it would be run: a guess at the SQL is not run."""
-        if text is None:
-            raise LookupError('the file does not exist on this side of the commit')
-        if relation.kind in ('model', 'snapshot') and 'dbt' in relation.origins:
-            renderer = self.context.renderers.get(relation.id)
-            if renderer is None and any(mark in text for mark in ('{%', '{#')):
-                raise LookupError('the model has Jinja that renders only with the dbt artefacts (target/)')
-            if renderer is not None:
-                try:
-                    renderer.render(text)
-                except Exception as error:
-                    raise LookupError(f'the model does not render as dbt would: {error}') from error
-            sql, catalog, schema = self.context.model_sql(relation, text)
-        else:
-            if not relation.relation:
-                raise LookupError(f'{self.graph.label(relation)} has no relation name')
-            if any(mark in text for mark in ('{%', '{#')):
-                raise LookupError('the SQL file has Jinja blocks, which are not rendered')
-            found = query_for(text, relation.relation, self.graph)
-            if found is None:
-                raise LookupError(f'no query that builds {self.graph.label(relation)} in this version')
-            sql, (catalog, schema) = found, defaults(self.graph)
-        if PLACEHOLDER in sql:
-            raise LookupError(
-                f'the SQL is templated where it shows {PLACEHOLDER!r}, which only its own runner fills in'
-            )
-        return sql, catalog, schema
+        return definition_query(self.context, relation, text)
 
     def _outputs(self, relation: Node, texts: Sequence[str | None]) -> tuple[Output, Output, bool]:
         engine = self.engine
@@ -339,6 +312,60 @@ class _Runner:
             query, _ = rewrite(sql, mapping, catalog, schema, dialect, write)
             outputs.append(engine.run(query))
         return outputs[0], outputs[1], sampled
+
+
+def definition_query(
+    context: Context, relation: Node, text: str | None
+) -> tuple[str, str | None, str | None]:
+    """The query that builds ``relation`` in one version of its file, refused where templating
+    could not be rendered as it would be run: a guess at the SQL is not run."""
+    graph = context.graph
+    if text is None:
+        raise LookupError('the file does not exist on this side of the commit')
+    if relation.kind in ('model', 'snapshot') and 'dbt' in relation.origins:
+        renderer = context.renderers.get(relation.id)
+        if renderer is None and any(mark in text for mark in ('{%', '{#')):
+            raise LookupError('the model has Jinja that renders only with the dbt artefacts (target/)')
+        if renderer is not None:
+            try:
+                renderer.render(text)
+            except Exception as error:
+                raise LookupError(f'the model does not render as dbt would: {error}') from error
+        sql, catalog, schema = context.model_sql(relation, text)
+    else:
+        if not relation.relation:
+            raise LookupError(f'{graph.label(relation)} has no relation name')
+        if any(mark in text for mark in ('{%', '{#')):
+            raise LookupError('the SQL file has Jinja blocks, which are not rendered')
+        found = query_for(text, relation.relation, graph)
+        if found is None:
+            raise LookupError(f'no query that builds {graph.label(relation)} in this version')
+        sql, (catalog, schema) = found, defaults(graph)
+    if PLACEHOLDER in sql:
+        raise LookupError(
+            f'the SQL is templated where it shows {PLACEHOLDER!r}, which only its own runner fills in'
+        )
+    return sql, catalog, schema
+
+
+def definition_at(graph: Graph, root: Path, relation: Node, ref: str) -> str:
+    """The query that builds ``relation`` as its file is at the commit ``ref``, by the same rules
+    :func:`effects` runs a change's two versions.
+
+    Raises:
+        LookupError: The file does not exist there, or its SQL cannot be rendered as it would run."""
+    from konstruct.analysis.verify import defining_sql_file
+
+    top = Path(run_git(root, 'rev-parse', '--show-toplevel').strip())
+    prefix = Path(root).resolve().relative_to(top.resolve())
+    file = Path(relation.path) if relation.path else None
+    if file is None or file.suffix != '.sql':
+        found = defining_sql_file(graph, relation, root)
+        file = found.relative_to(root) if found is not None else None
+    if file is None:
+        raise LookupError(f'no file builds {graph.label(relation)}')
+    path = (prefix / file).as_posix() if str(prefix) != '.' else file.as_posix()
+    return definition_query(Context(graph, root), relation, file_at(top, ref, path))[0]
 
 
 def _numeric(values: list[Any]) -> float | None:

@@ -661,6 +661,8 @@ mod core_module {
     #[pymodule_export]
     use crate::vector::python::{VectorIndex, concept, terms};
     #[pymodule_export]
+    use crate::whymoved::python::why_moved;
+    #[pymodule_export]
     use crate::write::files::{real_directory, write_text};
     #[pymodule_export]
     use crate::yaml::python::{yaml_load, yaml_load_all};
