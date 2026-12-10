@@ -74,8 +74,8 @@ impl TwinPlan {
 /// A drawn twin, held in memory until it is written.
 #[pyclass(module = "konstruct._core")]
 pub struct TwinData {
-    plan: Arc<Plan>,
-    twin: Twin,
+    pub(crate) plan: Arc<Plan>,
+    pub(crate) twin: Twin,
 }
 
 #[pymethods]

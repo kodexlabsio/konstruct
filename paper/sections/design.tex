@@ -390,6 +390,11 @@ through copies, hashed copies, foreign keys and joins;
 \cmd{konstruct twin} draws a synthetic copy of the raw tables the project reads, with keys,
 foreign keys, ranges and date orders that hold by construction, and solves its row counts, means and
 category weights so that the numbers the project's own SQL makes of it reach values given;
+\cmd{konstruct simulate} states a decision as a change to the raw columns of such a twin, a factor on
+a number, a share of rows taken out with the rows that refer to them, a category replaced, a date
+moved or rows added, applies it exactly or refuses it, runs the project's own models over
+independent twins before and after, and reports each number's change with an interval, the path of
+models and filters that carried it, and where the run and the lineage disagree;
 \cmd{konstruct export} writes OpenLineage events (\cmd{openlineage}), Mermaid (\cmd{mermaid}),
 Graphviz (\cmd{dot}), CSV (\cmd{csv}), Apache Ossie (\cmd{ossie}), and the ontology as OWL in
 Turtle (\cmd{owl}), a Snowflake semantic view (\cmd{semantic-view}) and Databricks metric views
@@ -410,7 +415,7 @@ with the question.
 \paragraph{Grounding agents} \cmd{konstruct mcp} runs a Model Context Protocol server with
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
 \cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
-\cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
+\cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
 \cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric} and \cmd{audit\_proof}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved
 definition of the business term it holds, its owner and the entities it touches, before it writes

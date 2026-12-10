@@ -405,8 +405,44 @@ fn draw_measure(measure: &Measure, stream: Stream, shift: f64, rows: usize) -> D
     }
 }
 
+/// Where each key value is in a table: by arithmetic when the keys run on from the first, and by a
+/// map once rows have been taken out or added.
+pub(crate) struct KeyIndex {
+    first: i64,
+    len: usize,
+    map: Option<HashMap<i64, usize>>,
+}
+
+impl KeyIndex {
+    pub(crate) fn new(keys: &[i64]) -> Self {
+        let first = keys.first().copied().unwrap_or(0);
+        let run = keys
+            .iter()
+            .enumerate()
+            .all(|(i, &k)| k == first.wrapping_add(i as i64));
+        KeyIndex {
+            first,
+            len: keys.len(),
+            map: (!run).then(|| keys.iter().enumerate().map(|(i, &k)| (k, i)).collect()),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn get(&self, key: i64) -> Option<usize> {
+        match &self.map {
+            Some(map) => map.get(&key).copied(),
+            None => usize::try_from(key.wrapping_sub(self.first))
+                .ok()
+                .filter(|&at| at < self.len),
+        }
+    }
+}
+
 /// Make each conserved parent column the total of its children: `factor * sum(child)` per row.
-fn apply_conserves(plan: &Plan, twin: &mut Twin) -> Result<(), String> {
+pub(crate) fn apply_conserves(plan: &Plan, twin: &mut Twin) -> Result<(), String> {
     for conserve in &plan.conserves {
         let (pt, pc) = conserve.parent;
         let (kt, kc) = conserve.child_key;
@@ -417,11 +453,11 @@ fn apply_conserves(plan: &Plan, twin: &mut Twin) -> Result<(), String> {
         else {
             return Err("a conservation's child_key is not a foreign key".to_string());
         };
-        let Spec::Key { start, .. } = plan.tables[pt].columns[parent_key].spec else {
-            return Err("a conservation's parent has no key".to_string());
+        let parent_keys = match &twin.tables[pt].columns[parent_key].data {
+            Data::Ids { values, .. } => KeyIndex::new(values),
+            _ => return Err("a conservation's parent has no key".to_string()),
         };
-        let parents =
-            usize::try_from(twin.tables[pt].rows).map_err(|_| "too many rows".to_string())?;
+        let parents = parent_keys.len();
         let keys: Vec<i64> = match &twin.tables[kt].columns[kc].data {
             Data::Ids { values, .. } => values.clone(),
             _ => return Err("a conservation's child_key was not drawn as keys".to_string()),
@@ -437,8 +473,8 @@ fn apply_conserves(plan: &Plan, twin: &mut Twin) -> Result<(), String> {
             Data::Int(v) | Data::Decimal { units: v, .. } => {
                 let mut sums = vec![0i128; parents];
                 for (row, (&k, &x)) in keys.iter().zip(v).enumerate() {
-                    if live(row) {
-                        sums[(k - start) as usize] += i128::from(x);
+                    if let (true, Some(at)) = (live(row), parent_keys.get(k)) {
+                        sums[at] += i128::from(x);
                     }
                 }
                 let scaled = |s: i128| total(s as f64).round() as i64;
@@ -465,8 +501,8 @@ fn apply_conserves(plan: &Plan, twin: &mut Twin) -> Result<(), String> {
             Data::Float(v) => {
                 let mut sums = vec![0.0f64; parents];
                 for (row, (&k, &x)) in keys.iter().zip(v).enumerate() {
-                    if live(row) {
-                        sums[(k - start) as usize] += x;
+                    if let (true, Some(at)) = (live(row), parent_keys.get(k)) {
+                        sums[at] += x;
                     }
                 }
                 match &twin.tables[pt].columns[pc].data {
@@ -497,7 +533,7 @@ fn apply_conserves(plan: &Plan, twin: &mut Twin) -> Result<(), String> {
 
 /// Swap the two values of each row where `low` is above `high`, so the pair is in order and
 /// neither column's values change.
-fn apply_orders(plan: &Plan, twin: &mut Twin) {
+pub(crate) fn apply_orders(plan: &Plan, twin: &mut Twin) {
     for order in &plan.orders {
         let table = &mut twin.tables[order.table];
         let (a, b) = if order.low < order.high {

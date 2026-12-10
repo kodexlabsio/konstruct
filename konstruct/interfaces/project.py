@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.release_notes import ReleaseNotes
     from konstruct.analysis.review import Review
     from konstruct.analysis.sensitivity import Sensitivity, Settings
+    from konstruct.analysis.simulate import Simulation
     from konstruct.analysis.timeline import Timeline
     from konstruct.analysis.twin import Twin
     from konstruct.analysis.verify import Engine, Verification
@@ -2682,6 +2683,120 @@ class Project:
                 warehouse=engine,
                 epsilon=epsilon,
                 clips=clips,
+            )
+        finally:
+            if engine is not None:
+                engine.close()
+
+    def simulate(
+        self,
+        intervention: str,
+        *,
+        twin: str | Path | None = None,
+        metrics: Sequence[str] = (),
+        runs: int = 5,
+        targets: Sequence[str] = (),
+        out: str | Path | None = None,
+        seed: int = 1,
+        rows: int = 1000,
+        row_counts: Mapping[str, int] | None = None,
+        like_warehouse: bool | str | Path = False,
+        epsilon: float | None = None,
+        clips: Mapping[str, float] | None = None,
+        tolerance: float = 0.005,
+        start: str = '2024-01-01',
+        days: int = 366,
+        seconds: float | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> Simulation:
+        """Run a business decision through the project's own models, on a synthetic twin.
+
+        The decision is a change to the raw data, written in a small grammar and applied to the
+        twin exactly or refused: ``raw.orders.amount *= 1.05 where status = 'completed'`` (a price
+        rise), ``drop 10% of raw.customers where segment = 'smb'`` (churn, which takes the rows that
+        refer to them too), ``raw.payments.payment_method: 'coupon' -> 'credit_card' for 30%`` (a
+        mix shift), ``shift raw.orders.order_date +7 days`` (a delay) and ``add 20% rows to
+        raw.orders like status = 'completed'`` (growth); several may be joined with ``;``. The
+        project's SQL, dbt, Airflow or plain, runs over each of ``runs`` independent twins before
+        and after the change, in a locked DuckDB that can read nothing but the twin, and no user
+        code runs. Each metric is reported with its value before and after, the change and an
+        interval across the runs, the path through the code that carries the change, and, for those
+        that did not move, why; effects that came through filters and rows rather than through the
+        changed column's arithmetic are ranked, and a metric that moved with no lineage path, or a
+        formula that reads the column through nothing that could hide the change and did not move,
+        is a lineage finding.
+
+        Args:
+            intervention: The change, in the grammar above.
+            twin: A twin made earlier by ``twin`` (or by an earlier simulation) to use, instead of
+                making one.
+            metrics: The metrics to report (``orders.amount``, ``avg(orders.amount)``,
+                ``customers`` for rows); by default every number the project makes that is not a key.
+            runs: Independent twins to run on, 1 to 50.
+            targets: With no ``twin``, the targets the twin is calibrated to, as in :meth:`twin`.
+            out: The simulation's own directory (default ``simulate`` in the output directory).
+            seed: The seed of the first twin; run ``n`` uses ``seed + n``.
+            rows: Rows of a table that refers to no other, for a twin made here.
+            row_counts: Rows of the tables named.
+            like_warehouse: Shape the twin by aggregates of the warehouse, as in :meth:`twin`.
+            epsilon: With ``like_warehouse``, the privacy budget the aggregates spend.
+            clips: With ``epsilon``, the largest value a row holds in a column.
+            tolerance: How near a target counts as reached.
+            start: The first day dates fall in.
+            days: The length of that period in days.
+            seconds: The longest the whole simulation may take (default 1800).
+            progress: Called with a line on each step.
+
+        Returns:
+            The simulation: each metric, the second-order effects, what did not move and why, and
+            the lineage findings.
+
+        Raises:
+            konstruct.QueryError: The intervention is not the grammar or cannot be applied exactly,
+                a name resolves to nothing, or ``out`` is not a simulation's own directory.
+
+        Example::
+
+            result = project.simulate("raw.orders.amount *= 1.05 where status = 'completed'")
+            [(m.label, m.relative) for m in result.second_order]
+        """
+        from konstruct.analysis.sensitivity import sensitive_columns
+        from konstruct.analysis.simulate import simulate
+        from konstruct.analysis.verify import engine_for
+
+        if twin is not None and (rows != 1000 or row_counts or targets or like_warehouse):
+            raise query.QueryError(
+                'a twin made earlier is used as it is: rows, row_counts, targets and like_warehouse shape '
+                'a new one, and are not given with twin'
+            )
+        engine = None
+        if like_warehouse and twin is None:
+            engine = engine_for(self._target(None if like_warehouse is True else like_warehouse))
+        destination = Path(out) if out else self.out_dir / 'simulate'
+        try:
+            return simulate(
+                self.graph,
+                self.root,
+                self.ontology(),
+                intervention,
+                destination,
+                twin=Path(twin) if twin else None,
+                metrics=metrics,
+                runs=runs,
+                seed=seed,
+                progress=progress,
+                sensitive=sensitive_columns(self.graph, self._sensitivity_settings()),
+                targets=targets,
+                rows=rows,
+                row_overrides=row_counts,
+                tolerance=tolerance,
+                start=start,
+                days=days,
+                warehouse=engine,
+                epsilon=epsilon,
+                clips=clips,
+                overwrite=True,
+                **({} if seconds is None else {'seconds': seconds}),
             )
         finally:
             if engine is not None:
