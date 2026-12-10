@@ -524,3 +524,25 @@ uv run .kodex/scripts/redefine_benchmark.py examples/jaffle_shop "order amount" 
 | `agent`, 4 requests, 5 tool calls, two verifications (copies, builds, gate, `check_sql`, metrics before and after), the patch and `agent.json` | 2.50 s, of which verification 1.71 s | |
 
 The guard matches each number by a binary search over the values, each value once however many cells hold it, and every difference, sum, ratio and relative change of two values of one column among the first 256, sorted once for the whole answer; it reads at most 100,000 values and a question of at most 4,000 characters, so its time grows with the length of the answer alone. An answer of a few hundred words is checked in well under a millisecond. Each real run's receipt gives the model's time beside Konstruct's, as `model` and `Konstruct` in seconds, and `ask.json` and `agent.json` record both as `usage.model_seconds` and `usage.tool_seconds`. The times vary between runs on a shared machine.
+
+## The Crew
+
+`uv run .kodex/scripts/crew_benchmark.py` measures the crew's memory and redaction, each at a size and at ten times that size, and one crew run with the model's turns replayed from a recording, so the model takes no time, on the plain SQL fixture of the tests (`tests/fixtures/crew_shop`: CSV files, four SQL files and an Airflow DAG). Best of three runs, a release build on shared cores of a 2.3 GHz Xeon:
+
+| Memory invalidation | Items | Pins | Stale | Keys visited | Pins visited | Time |
+|---|---:|---:|---:|---:|---:|---:|
+| | 2,000 | 16,000 | 1,600 | 2,000 | 16,000 | 12.3 ms |
+| | 20,000 | 160,000 | 16,000 | 20,000 | 160,000 | 186.2 ms |
+| ten times the items | | | | 10.00 | 10.00 | 15.19 |
+
+| Redaction of hostile text | Bytes | Secrets redacted | Time |
+|---|---:|---:|---:|
+| | 356,000 | 3,999 | 6.2 ms |
+| | 3,560,000 | 39,999 | 57.6 ms |
+| ten times the text | | 10.00 | 9.35 |
+
+| One crew run | Time |
+|---|---:|
+| Lead, Analyst and Auditor: 8 turns, 1 query checked and run read-only, 3 claims audited, the memory refreshed and written, the briefing and `crew.json` | 0.24 s |
+
+The store counts its own work: an invalidation visits each pinned key once and each pin once, so ten times the items is exactly ten times the work, however many items share a key. Its time grows a little faster than its work at the larger size, where most of it is spent handing the 16,000 stale items back to Python. The hostile text repeats a unit made to make a regular expression engine backtrack (an unclosed private key block, long runs of key-like characters, `password =` and `token:` with no value, a URL with an empty password); the redaction runs in one pass of a linear-time engine.

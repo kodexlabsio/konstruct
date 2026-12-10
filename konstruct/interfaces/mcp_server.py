@@ -87,7 +87,8 @@ Konstruct's MCP tools take the names and main arguments of the commands below (`
 `sensitivity`, `erasure`, `simulate`, `history`, `compile_metric` for `konstruct compile-metric`,
 `redefine_plan` for `konstruct redefine`,
 `joins` for `konstruct joins`, `benchmark_metric` for `konstruct benchmark`, `path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
-for `konstruct check-sql --history`, `verify_answer`, which has no command of its own, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
+for `konstruct check-sql --history`, `verify_answer`, which has no command of its own, `crew_ask` for `konstruct crew ask`, `crew_memory` for
+`konstruct crew memory`, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
 --mutate`, `why` for `konstruct verify --why`, `why_moved` for `konstruct whymoved`, `definition_effect` for `konstruct verify
 --effect`, `receipt` for `konstruct receipts issue`, `laws` for `konstruct verify --laws` and
 `lock_check` for `konstruct lock --check`, `prove_metric` for `konstruct prove`, `audit_proof` for `konstruct audit` and `contract_check` for `konstruct contract check`) and return what the command returns with `--json`; use
@@ -169,6 +170,11 @@ PROVES = ToolAnnotations(
 )
 """Runs the metric's SQL read-only on the warehouse the project names, and writes a proof and its
 data file into Konstruct's own outputs in konstruct-out/: each call makes a new proof."""
+CALLS_CLAUDE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+)
+"""Calls the Claude API, runs queries read-only on the warehouse the project names, and writes its
+results into Konstruct's own outputs in konstruct-out/: each call is a new run."""
 PLUGIN_TOOL = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
 )
@@ -436,6 +442,50 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
             lambda: project.verify_answer(
                 answer, queries, question=question or '', accept_derived=accept_derived
             )
+        )
+
+    @server.tool(annotations=CALLS_CLAUDE)
+    def crew_ask(
+        question: str, max_requests: int = 60, max_dollars: float = 20.0, timeout: float = 1800.0
+    ) -> dict[str, Any]:
+        """Run Konstruct's crew, a team of Claude agents (Lead, Analyst, Engineer, Steward and
+        Auditor), on a question about the data, and return its briefing as crew.json. Every number
+        in it was computed by Konstruct; every claim names the agent that made it and was checked by
+        the Auditor, and a claim it could not verify is in `struck`, never softened. A memory item
+        whose pinned facts changed since it was written is listed under `memory.stale` with the
+        change. Bounded by `max_requests`, `max_dollars` and `timeout` (seconds). Writes the
+        briefing to konstruct-out/crew/. Needs the Anthropic SDK and credentials where the server
+        runs."""
+        from konstruct.interfaces.claude import ClaudeError
+        from konstruct.interfaces.crew_bus import Budget
+
+        if max_requests <= 0 or max_dollars <= 0 or timeout <= 0:
+            raise _untrusted_error('max_requests, max_dollars and timeout must be positive')
+        budget = Budget(requests=max_requests, dollars=max_dollars, seconds=timeout)
+
+        def asked() -> dict[str, Any]:
+            try:
+                found: dict[str, Any] = project.crew_ask(question, budget=budget).to_dict()
+            except ClaudeError as error:
+                raise QueryError(str(error)) from error
+            found.pop('turns', None)
+            return found
+
+        return run(asked)
+
+    @server.tool(annotations=UPDATES_OUTPUTS)
+    def crew_memory(
+        text: str | None = None, status: list[str] | None = None, limit: int = 50
+    ) -> dict[str, Any]:
+        """The crew's memory in konstruct-out/memory/: what `crew_ask` runs found, decided and
+        answered, each item pinned to the composed formulas, metrics, definitions and data files it
+        rests on. It is compared with the graph first, so an item whose facts changed is `stale`,
+        with `why_stale`, the exact change, and is shown without its numbers: never state a stale
+        item as true. With `text`, the items that best match it; `status` keeps only fresh, stale,
+        superseded or dropped items."""
+        wanted = [s for s in status or [] if s in ('fresh', 'stale', 'superseded', 'dropped')]
+        return run(
+            lambda: project.crew_memory(text or '', statuses=wanted or None, limit=max(1, min(limit, 500)))
         )
 
     @server.tool(annotations=READS_WAREHOUSE)
@@ -923,6 +973,10 @@ def _prompts(server: MCPServer) -> None:
     )
     def export_semantic_layer(output: str = '') -> str:
         return workflow('export-semantic-layer', output)
+
+    @server.prompt('crew', title='Run the crew', description=_description('crew'))
+    def crew(question: str = '') -> str:
+        return workflow('crew', question)
 
 
 def _resources(server: MCPServer, project: Project) -> None:

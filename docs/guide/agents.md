@@ -16,6 +16,7 @@ Each skill is an [Agent Skill](https://agentskills.io/), a `SKILL.md` an agent l
 | `konstruct-define-terms` | Records a term in `definitions.yml` with its owner, status, grain, filters and columns, leaves approval to the owner, and checks the build's warnings |
 | `konstruct-onboard` | Gives an overview of a repository from `status`, `REPORT.md`, the ontology and the most used models |
 | `konstruct-export-semantic-layer` | Exports the ontology as an [Apache Ossie](ossie.md) model and reports each measure left out and why |
+| `konstruct-crew` | Runs [the crew](crew.md) on a question or watches the project, and reads the briefing: receipts, struck claims and stale memory |
 
 Claude Code also gets a `konstruct-data-reviewer` subagent, which reviews a change with the same commands and does not edit files. Each skill pre-approves `konstruct` shell commands for the turn it runs in.
 
