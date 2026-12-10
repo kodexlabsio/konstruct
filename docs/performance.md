@@ -420,6 +420,19 @@ Konstruct reads Data Factory, Synapse and Fabric pipelines as JSON and SSIS pack
 | 500 pipelines (3,000 activities) | 0.114 s | 4,400 | 1.71 s | 292 |
 | 500 packages (1,500 tasks) | 0.094 s | 5,300 | 0.40 s | 1,250 |
 
+## Alteryx and Informatica
+
+Alteryx workflows and Informatica PowerCenter exports are read by the Rust core into SQL, which the build analyses for columns, lineage and formulas as it does any SQL. `uv run .kodex/scripts/flow_benchmark.py` generates 500 workflows (the two bundled ones with their own table names, 3.4 MB of XML) and 500 mappings in 10 exports (a source qualifier with a SQL override, an expression, a lookup, a filter, an aggregator and a target each, 2.3 MB of XML), and reports the median of five runs of the read and of three cold builds, on the four-core Intel Xeon cloud machine at 2.3 GHz with Python 3.12.
+
+| | Rust read alone | Whole cold build |
+|---|---:|---:|
+| 500 Alteryx workflows | 0.102 s (4,900 workflows/s) | 16.6 s (30 workflows/s) |
+| 500 Informatica mappings | 0.079 s (6,300 mappings/s) | 3.8 s (132 mappings/s) |
+
+The read is a small part of a build: most of the time is the analysis of the SQL it produces, which has one query for each tool or transformation.
+
+The SQL a file makes is bounded, whatever the file holds: fields of one Formula tool that read each other are steps of their own, so a chain of 20 fields that each read the one before twice is 2.4 KB; an Informatica transformation whose expressions pass 4 KiB is a step of its own, so a chain of 8,000 expression transformations is 49 KB; a port that would be over 8 KiB of SQL is not read; and a file that would make more than 32 MiB of SQL (an Alteryx workflow whose every output carries a chain of a thousand tools, for one) is refused. Reading a workflow, and the connections of its tools, costs in proportion to the tools: 8,000 tools in a chain are read in 0.04 s.
+
 ## Reading Terraform
 
 The Terraform files of Airbyte and Fivetran resources are read by one reader in the Rust core, which turns blocks, arguments, strings, heredocs, lists and objects into values and keeps what Terraform would evaluate (references, calls, conditionals, `for` expressions) as text. It builds the values with the interpreter's lock released, so files can be read from several threads. `uv run .kodex/scripts/hcl_benchmark.py` generates a Terraform tree (an Airbyte source, destination and connection with six streams, and a Fivetran connector and schema configuration, per pipeline, with heredocs, interpolation and expressions among them) in files of 100 resources, and times reading every file in one thread. The table is the median CPU time of reading all the files, over five runs (three for the Python reader at 10,000 resources). `--old-hcl PATH` adds a `hcl.py` to time as well, here the Python reader on main at 6aa3f44:
