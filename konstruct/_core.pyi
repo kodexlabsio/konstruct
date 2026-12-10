@@ -988,6 +988,27 @@ def simulate_compare(baseline: list[list[float | None]], simulated: list[list[fl
     share of the baseline, whether it moved and whether the interval leaves out zero; null where
     no run has both values."""
 
+def heal_parse(text: str) -> str:
+    """The statements of a change to a source table (``konstruct heal``) as a JSON list: ``kind``
+    (``rename``, ``replace``, ``move`` or ``recode``), ``table``, ``column``, ``subject`` and what the
+    kind adds (``to``, ``expr`` and ``reads``, ``target`` and ``via``, or ``from`` and ``to``). Raises
+    ``ValueError``, saying what is not the grammar and where, for text that is not it or is too long."""
+
+def heal_rewrite(sql: str, changes: str, catalog: str) -> str:
+    """The edits that make the SQL ``sql`` read changed tables in their new shape and give what it
+    gave before. ``changes`` are the statements as :func:`heal_parse` gives them, each with its table's
+    ``key`` (as lower-case parts) and ``column``; ``catalog`` lists ``{parts, columns}`` of the tables
+    whose columns are known. JSON: the ``statements`` of the text, each with its byte span, the
+    ``hits`` found and a ``refusal`` when it cannot be rewritten, and the ``edits`` (``start``,
+    ``end``, ``old``, ``new``, ``statement``) of the statements that can."""
+
+def heal_transform(changes: str, tables: str) -> str:
+    """The SQL that turns a twin of the old shape into one of the new: ``before`` (run on both
+    shapes, so both read the same rows), ``after`` (the new shape), the ``checks`` the old twin must
+    pass (each a query that gives 0) and the ``coverage`` queries that count the rows the change
+    touches. ``tables`` are the twin's ``{name, columns: [[name, type], ...]}``. Raises ``ValueError``
+    for a twin that cannot hold the change."""
+
 def relation_key(*parts: str | None) -> str:
     """Canonical, case-insensitive key for a warehouse relation, e.g. ``jaffle.main.orders``."""
 

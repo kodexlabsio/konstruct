@@ -541,12 +541,17 @@ def plan_schema(
     fanout: float = 2.0,
     row_overrides: Mapping[str, int] | None = None,
     profile: bool = True,
+    listed: bool = False,
 ) -> Schema:
     """Plan the twin of every source table the project reads.
 
     ``profile`` lets the category values and shares a build recorded from the warehouse seed the
     twin, with each value a column holds in fewer than ``MIN_GROUP`` rows left out. Without it only
-    what the project's code declares (an ``accepted_values`` test, a literal in its SQL) does."""
+    what the project's code declares (an ``accepted_values`` test, a literal in its SQL) does.
+
+    ``listed`` draws a relation whose columns the warehouse, a catalog or a seed's header listed as
+    exactly that list, in its order; a relation with no column at all gets one placeholder, so that
+    a query that only counts or tests its rows has a table to run on."""
     from konstruct.analysis.sensitivity import looks_sensitive
 
     schema = Schema()
@@ -563,8 +568,9 @@ def plan_schema(
     hints, literals = usage(queries, dialect)
     sensitive_ids = set(sensitive)
 
-    owner_of = {c.id: n for n in nodes for c in graph.columns_of(n.id)}
-    column_of = {c.id: c for n in nodes for c in graph.columns_of(n.id)}
+    drawn = {n.id: _drawn(graph, n) if listed else graph.columns_of(n.id) for n in nodes}
+    owner_of = {c.id: n for n in nodes for c in drawn[n.id]}
+    column_of = {c.id: c for n in nodes for c in drawn[n.id]}
 
     # Keys: a unique test, a declared parent of a foreign key, or a name that says it.
     parents: dict[str, str] = {}
@@ -574,7 +580,7 @@ def plan_schema(
     keys: set[str] = {c for c, t in tests.items() if t.unique and c in column_of}
     keys |= set(parents.values())
     for node in nodes:
-        for column in graph.columns_of(node.id):
+        for column in drawn[node.id]:
             if _is_key_name(node.relation or node.name, column.name):
                 keys.add(column.id)
     for a, b in joins:
@@ -595,7 +601,7 @@ def plan_schema(
     for node in nodes:
         table = SourceTable(node, str(node.relation), [], rows)
         by_relation[node.id] = table
-        for column in graph.columns_of(node.id):
+        for column in drawn[node.id]:
             table.columns.append(
                 _column(
                     column,
@@ -621,6 +627,42 @@ def plan_schema(
         if not any(c.spec.get('kind') == 'key' for c in table.columns):
             schema.notes.append(f'{table.name} has no key the graph can tell; its rows are drawn without one')
     return schema
+
+
+def listing_of(node: Node) -> list[dict[str, Any]]:
+    """The entries of ``node``'s ``listing``, in order, or none when it is not one a twin can draw:
+    names that differ only in case are one column to a twin, so a table that has such a pair has no
+    listing, and is drawn from the graph's columns."""
+    listing = node.attrs.get('listing')
+    entries = (
+        [e for e in listing if isinstance(e, dict) and e.get('name')] if isinstance(listing, list) else []
+    )
+    names = [str(e['name']).lower() for e in entries]
+    return entries if len(set(names)) == len(names) else []
+
+
+def _drawn(graph: Graph, node: Node) -> list[Node]:
+    """The columns the twin draws for ``node`` when it is listed: its ``listing``, in order, each as
+    the graph's column of that name or, where the graph has none, one made of the listing's entry."""
+    listing = listing_of(node)
+    if not listing:
+        found = graph.columns_of(node.id)
+        return found or [Node(id=f'{node.id}._unlisted', kind='column', name='_unlisted')]
+    have = {c.name.lower(): c for c in graph.columns_of(node.id)}
+    out: list[Node] = []
+    for entry in listing:
+        name = str(entry['name'])
+        # The type the warehouse or a catalog reports is the column's, over a YAML file's.
+        reported = entry.get('type') if entry.get('source') in ('warehouse', 'catalog') else None
+        column = have.get(name.lower())
+        if column is None:
+            column = Node(id=f'{node.id}.{name}', kind='column', name=name, data_type=entry.get('type'))
+        elif reported and column.data_type != reported:
+            column = Node(
+                id=column.id, kind='column', name=column.name, data_type=reported, attrs=dict(column.attrs)
+            )
+        out.append(column)
+    return out
 
 
 def _twin_name(node: Node) -> str:

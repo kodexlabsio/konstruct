@@ -513,10 +513,14 @@ def _information_schema(
         "where lower(table_schema) <> 'information_schema' order by 1, 2, 3"
     )
     columns: dict[tuple[str, str, str], list[ColumnMeta]] = {}
-    for table_catalog, schema, table, name, dtype, comment, _ in rows(
-        f'select table_catalog, table_schema, table_name, column_name, {column_type}, comment, ordinal_position '
+    # Snowflake reports every fixed-point column as NUMBER; its precision and scale are their own columns.
+    fixed = ', numeric_precision, numeric_scale' if dialect == 'snowflake' else ''
+    for table_catalog, schema, table, name, dtype, comment, _, *numeric in rows(
+        f'select table_catalog, table_schema, table_name, column_name, {column_type}, comment, ordinal_position{fixed} '
         f"from {prefix}.columns where lower(table_schema) <> 'information_schema' order by 1, 2, 3, 7"
     ):
+        if numeric and numeric[0] is not None and str(dtype).strip().upper() == 'NUMBER':
+            dtype = f'NUMBER({int(numeric[0])},{int(numeric[1] or 0)})'
         key = (str(table_catalog), str(schema), str(table))
         columns.setdefault(key, []).extend(
             [ColumnMeta(str(name), dtype, comment), *struct_fields(str(name), dtype, dialect)]

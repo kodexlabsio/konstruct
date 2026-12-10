@@ -1066,7 +1066,8 @@ class Builder:
                 f'{count} {kind}{"s" if count != 1 else ""}' for kind, count in loaded.counts.items() if count
             )
             self.loads.append(loaded)
-            self.complete |= loaded.catalogued | dbt.headed_seeds(self.graph, project, self.config.inside)
+            listed = loaded.catalogued | dbt.headed_seeds(self.graph, project, self.config.inside)
+            self.complete |= listed
             if self.dialect is None and loaded.dialect:
                 self.dialect = loaded.dialect
                 self.dialect_choice = Choice(loaded.dialect, 'manifest', (project.name,))
@@ -1648,6 +1649,7 @@ class Builder:
                 node.attrs.setdefault(key, value)
             node.attrs.pop('inferred', None)
         node.attrs['in_warehouse'] = True
+        self._list_columns(node, meta)
         if meta.view_sql and 'dbt' not in node.origins:
             node.attrs['view_sql'] = meta.view_sql
         for column in meta.columns:
@@ -1671,6 +1673,30 @@ class Builder:
                 existing.attrs['in_warehouse'] = True
                 for key, value in column.attrs.items():
                     existing.attrs.setdefault(key, value)
+
+    def _list_columns(self, node: Node, meta: RelationMeta) -> None:
+        """What the warehouse says the relation has, in its order and with its types, as the node's
+        ``listing``: the columns the graph holds beyond it (a YAML column the warehouse lacks, one a
+        query inferred) are not the relation's, and a struct's fields are inside a column. A listing
+        another warehouse gave differently leaves it empty: no listing is then trusted."""
+        listing = [
+            {'name': c.name, 'type': c.data_type, 'source': 'warehouse'}
+            for c in meta.columns
+            if not c.attrs.get('nested')
+        ]
+        if not listing:
+            return
+        known = node.attrs.get('listing')
+        if (
+            known
+            and known[0].get('source') == 'header'
+            and [e['name'] for e in known] != [e['name'] for e in listing]
+        ):
+            node.attrs['listing'] = []  # the seed's file and the warehouse disagree
+        elif known is None or (known and known[0].get('source') != 'warehouse'):
+            node.attrs['listing'] = listing  # the warehouse over a catalog
+        elif known != listing:
+            node.attrs['listing'] = []
 
     def link_shared_relations(self) -> None:
         """Connect nodes that describe one physical relation, such as a seed and the dbt source
@@ -4036,6 +4062,11 @@ def merge_repository(
     read = {n.id for n in shared_relations if not n.path and graph.nodes[n.id].path}
     for node in shared_relations:
         existing = graph.nodes[node.id]
+        known, theirs = existing.attrs.get('listing'), node.attrs.get('listing')
+        if known is not None and theirs is not None and known != theirs:
+            # Two repositories list one relation differently: neither list is the relation's.
+            existing.attrs['listing'] = []
+            node.attrs['listing'] = []
         if node.path and existing.path and node.relation:
             first = existing.attrs.get('repository') or 'this project'
             graph.warn(

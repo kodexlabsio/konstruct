@@ -45,6 +45,7 @@ pub mod graph;
 pub mod guard;
 pub mod handshake;
 pub mod hcl;
+pub mod heal;
 pub mod identity;
 pub mod informatica;
 pub mod jinja;

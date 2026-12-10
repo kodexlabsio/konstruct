@@ -271,7 +271,9 @@ class Twin:
 # Finding the project's SQL
 
 
-def queries_of(graph: Graph, root: Path, *, compiled: bool = True) -> dict[str, Any]:
+def queries_of(
+    graph: Graph, root: Path, *, compiled: bool = True, tick: Callable[[], object] | None = None
+) -> dict[str, Any]:
     """The SQL of every relation the project builds that Konstruct can read, by relation key: a dbt
     model rendered by Konstruct's sandbox (or, with ``compiled``, from a compiled manifest, which
     dbt wrote after running the project's macros and may hold what they read from a warehouse), and
@@ -282,11 +284,13 @@ def queries_of(graph: Graph, root: Path, *, compiled: bool = True) -> dict[str, 
     from konstruct.core.sql import PLACEHOLDER
 
     found: dict[str, Candidate] = {}
-    for candidate in candidates(graph, root):
+    for candidate in candidates(graph, root, tick=tick):
         if candidate.node.relation and (compiled or candidate.node.kind != 'model'):
             found[candidate.node.relation] = candidate
     context: Context | None = None
     for node in sorted(graph.relations(), key=lambda n: n.id):
+        if tick is not None:
+            tick()
         if node.kind not in ('model', 'snapshot') or not node.relation or node.relation in found:
             continue
         if not node.path or not node.path.endswith('.sql'):

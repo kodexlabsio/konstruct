@@ -568,3 +568,13 @@ The guard matches each number by a binary search over the values, each value onc
 | Lead, Analyst and Auditor: 8 turns, 1 query checked and run read-only, 3 claims audited, the memory refreshed and written, the briefing and `crew.json` | 0.24 s |
 
 The store counts its own work: an invalidation visits each pinned key once and each pin once, so ten times the items is exactly ten times the work, however many items share a key. Its time grows a little faster than its work at the larger size, where most of it is spent handing the 16,000 stale items back to Python. The hostile text repeats a unit made to make a regular expression engine backtrack (an unclosed private key block, long runs of key-like characters, `password =` and `token:` with no value, a URL with an empty password); the redaction runs in one pass of a linear-time engine.
+## Healing After a Source Changes Shape
+
+`uv run .kodex/scripts/heal_benchmark.py 500` heals `rename raw.orders.amount to total` with 3 twins of 300 rows, first on the plain SQL fixture `tests/fixtures/heal_shop` (nine models, an Airflow SQL task and a raw schema), then on a generated project of 500 models in chains of 10, of which the first of each chain reads `raw.orders.amount`. The time is the whole of `Project.heal`, which rewrites the files, draws the twins, runs both projects over each and compares every output column of every relation, on a release build on four shared cores.
+
+| Project | Relations compared | Healed | Heal and proof |
+|---|---:|---:|---:|
+| `tests/fixtures/heal_shop` | 11 | 8 (1 refused for a `*` with `EXCLUDE`, 1 for a `*` over a table no warehouse listed) | 1.0 s |
+| 500 generated models | 500 | 50, every one of the 500 identical | 24.2 s |
+
+The rewrite takes 0.06 s and 0.30 s of these; the rest is the proof, which builds each relation in both shapes on each twin.

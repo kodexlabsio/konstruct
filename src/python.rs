@@ -635,6 +635,8 @@ mod core_module {
     #[pymodule_export]
     use crate::hcl::python::{Block, Ref, hcl_parse};
     #[pymodule_export]
+    use crate::heal::python::{heal_parse, heal_rewrite, heal_transform};
+    #[pymodule_export]
     use crate::identity::python::FormulaSet;
     #[pymodule_export]
     use crate::informatica::python::informatica_read;
