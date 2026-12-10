@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.release_notes import ReleaseNotes
     from konstruct.analysis.semantic import SimilarResult
     from konstruct.analysis.sensitivity import Sensitivity
+    from konstruct.analysis.simulate import Simulation
     from konstruct.analysis.timeline import Timeline
     from konstruct.analysis.twin import Twin
     from konstruct.analysis.verify import Verification
@@ -1206,6 +1207,11 @@ def _quantity(value: float | None) -> str:
     return f'{value:,.0f}' if abs(value) >= 1000 or value == int(value) else f'{value:,.2f}'
 
 
+def _measured(value: float | None) -> str:
+    """A measured value of a simulation, where None is a metric that had no value (an average of no rows)."""
+    return 'no value' if value is None else _quantity(value)
+
+
 def twin_lines(result: Twin, style: Style) -> Lines:
     """The twin: where it is, each target against what the project's own SQL made of it, the
     checks, and what was built."""
@@ -1289,6 +1295,106 @@ def twin_lines(result: Twin, style: Style) -> Lines:
     taken = result.seconds.get('total')
     if taken is not None:
         lines.append(Text((f'{taken:.1f}s', 'dim')))
+    return lines
+
+
+def _relative(value: float | None) -> str:
+    return '' if value is None else f'{value:+.2%}'
+
+
+def _span(low: float | None, high: float | None, shown: Callable[[float], str]) -> str:
+    return '' if low is None or high is None else f'{shown(low)} to {shown(high)}'
+
+
+def simulate_lines(result: Simulation, style: Style) -> Lines:
+    """A simulation: what was changed, each metric that moved with the path the change took,
+    the effects that came through filters and rows, and what did not move and why."""
+    lines = [header('Simulation', result.intervention, f'{_plural(result.runs, "run")}')]
+    moved = result.moved
+    lines += _summary(
+        style,
+        f'{_plural(len(result.metrics), "metric")} measured on {_plural(result.runs, "independent twin")}: '
+        f'{len(moved)} moved, {len(result.unmoved)} did not'
+        + (f', {len(result.second_order)} of them through filters or rows.' if result.second_order else '.'),
+    )
+    lines += [blank(), section('Changes made', len(result.steps))]
+    for step in result.steps:
+        where = f'{step["table"]}.{step["column"]}' if step.get('column') else step['table']
+        if step.get('column'):
+            done = (
+                f'{step["matched"]:,} rows match, {step.get("selected", step["changed"]):,} chosen, '
+                f'{step["changed"]:,} changed'
+            )
+        else:
+            done = f'{step["changed"]:,} of {step["matched"]:,} rows matched'
+        lines.append(Text(('  ', ''), (step['statement'], 'subject')))
+        lines.append(Text(('    ', ''), (f'{where}: {done}', 'dim')))
+        for dropped in step.get('dropped', []):
+            lines.append(
+                Text(('    ', ''), (f'{dropped["table"]}: {dropped["rows"]:,} rows taken out', 'dim'))
+            )
+        if step.get('note'):
+            lines.append(Text(('    ', ''), (step['note'], 'dim')))
+    if moved:
+        lines += [blank(), section('Moved', len(moved))]
+        rows: list[list[Cell]] = []
+        for m in moved:
+            rows.append(
+                [
+                    m.label,
+                    _measured(m.baseline),
+                    _measured(m.simulated),
+                    _measured(m.change),
+                    _relative(m.relative),
+                    _span(m.relative_low, m.relative_high, lambda v: f'{v:+.2%}'),
+                    m.via,
+                ]
+            )
+        lines += table(
+            style,
+            rows,
+            right=(1, 2, 3, 4),
+            headers=['metric', 'baseline', 'simulated', 'change', '', '95% interval', 'through'],
+        )
+        for m in moved[:5]:
+            lines.append(Text((m.label, 'subject')))
+            for hop in m.path:
+                lines.append(Text(('  ', ''), (hop, 'dim')))
+    if result.second_order:
+        lines += [blank(), section('Second-order effects', len(result.second_order))]
+        lines += _note(
+            style,
+            'Metrics that moved because a filter, join or group reads the changed data, or because rows were taken out or added, ranked by size.',
+        )
+        lines += table(
+            style,
+            [
+                [
+                    m.label,
+                    _relative(m.relative) or _measured(m.change),
+                    m.via,
+                    m.path[-2] if len(m.path) > 1 else '',
+                ]
+                for m in result.second_order
+            ],
+            right=(1,),
+            headers=['metric', 'change', 'through', 'by'],
+        )
+    if result.unmoved:
+        lines += [blank(), section('Did not move', len(result.unmoved))]
+        shown = result.unmoved[:25]
+        lines += table(style, [[m.label, m.reason or ''] for m in shown], headers=['metric', 'why'])
+        if len(result.unmoved) > len(shown):
+            lines.append(Text((f'and {len(result.unmoved) - len(shown)} more', 'dim')))
+    if result.findings:
+        lines += [blank(), section('Lineage findings', len(result.findings))]
+        for finding in result.findings:
+            lines.append(Text(('  ', ''), (finding.label, 'subject'), ' ', (finding.message, 'dim')))
+    for note in result.notes:
+        lines.append(Text(('note:', 'dim'), ' ', note))
+    taken = result.seconds.get('total')
+    if taken is not None:
+        lines.append(Text((f'{taken:.1f}s', 'dim'), ('  written to ', 'dim'), (result.out, 'dim')))
     return lines
 
 

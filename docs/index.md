@@ -69,6 +69,7 @@ guide/benchmark
 guide/conform
 guide/sensitivity
 guide/twin
+guide/simulate
 guide/usage
 guide/exporting
 guide/agents
