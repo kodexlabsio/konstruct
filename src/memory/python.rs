@@ -258,7 +258,7 @@ impl MemoryStore {
     }
 
     /// Write `index.json` whole.
-    fn save(&self, py: Python<'_>) -> PyResult<()> {
+    fn save(&mut self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.store.save()).map_err(error)
     }
 
