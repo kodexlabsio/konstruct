@@ -23,6 +23,8 @@ from typing import Any
 
 from konstruct.interfaces.claude import (
     DEFAULT_MODEL,
+    MAX_TOKENS,
+    RATES,
     Client,
     Conversation,
     Ending,
@@ -96,7 +98,8 @@ class Budget:
     tokens: int = 4_000_000
     """Input and output tokens, cache reads and writes included."""
     dollars: float = 20.0
-    """The estimated cost, in US dollars, from the public list rates."""
+    """The estimated cost, in US dollars, from the public list rates. A request is sent only while
+    the cost so far and the most the request may cost, its whole output, stay within it."""
     seconds: float = 1800.0
     """Wall-clock time for the whole run."""
     files: int = 20
@@ -122,11 +125,18 @@ class Budget:
 
 
 class Spend:
-    """What a run has spent against its :class:`Budget`."""
+    """What a run has spent against its :class:`Budget`, for ``model``, whose rate must be known."""
 
-    def __init__(self, budget: Budget, clock: Callable[[], float]) -> None:
+    def __init__(self, budget: Budget, clock: Callable[[], float], model: str = DEFAULT_MODEL) -> None:
+        rate = RATES.get(model)
+        if rate is None:
+            raise ValueError(
+                f'{model} has no known rate, so the budget of ${budget.dollars:g} could not be kept'
+            )
         self.budget = budget
         self.clock = clock
+        self.reserve = MAX_TOKENS * rate[1] / 1_000_000
+        """The most the next request may cost: a turn that writes all the output it may."""
         self.started = clock()
         self.usage = Usage()
         self.tool_calls = 0
@@ -147,8 +157,13 @@ class Spend:
             reason = f'the run reached its budget of {budget.requests} requests'
         elif usage.tokens >= budget.tokens:
             reason = f'the run reached its budget of {budget.tokens:,} tokens'
-        elif usage.cost is not None and usage.cost >= budget.dollars:
-            reason = f'the run reached its budget of ${budget.dollars:g}'
+        elif usage.cost is None:
+            unknown = ', '.join(m for m in usage.models if m not in RATES) or 'a model'
+            reason = (
+                f'the cost of {unknown} is not known, so the budget of ${budget.dollars:g} cannot be kept'
+            )
+        elif usage.cost + self.reserve > budget.dollars:
+            reason = f'the next request could take the run past its budget of ${budget.dollars:g}'
         elif self.elapsed() >= budget.seconds:
             reason = f'the run reached its budget of {budget.seconds:g} seconds'
         if reason:
