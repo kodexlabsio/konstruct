@@ -1,3 +1,9 @@
+## v0.13.56 (2026-12-10)
+
+### Perf
+
+- **warehouse**: Move the dbt seed file reader into the Rust core
+
 ## v0.13.55 (2026-12-10)
 
 ### Feat
