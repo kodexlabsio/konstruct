@@ -32,9 +32,9 @@ and a `graph.json` written by a newer Konstruct raises {class}`konstruct.FormatE
 | `konstruct.inputs` | `dbt`, `dbt_commit` (a dbt manifest as a commit's files are), `jinja`, `airflow`, `dagster`, `spark`, `looker`, `powerbi`, `loaders`, `ingestion`, `hcl`, `warehouse`, `usage` |
 | `konstruct.engine` | `build`, `config`, `worker`, `snapshot` (a commit's files, and the user's private cache) |
 | `konstruct.semantics` | `definitions`, `vocabulary`, `ontology`, `world`, `world_facts` (the world as facts to compare), `ossie`, `rows` (whether a composed formula counts its column's rows), `registry` |
-| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `review`, `seeds`, `synthesis`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure` |
+| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `review`, `seeds`, `synthesis`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure`, `answers` (queries checked and run for an answer), `guard` (the answer guard) |
 | `konstruct.outputs` | `report`, `html`, `export`, `compiled` (the ontology as tables, relationships and metrics for the platform exports), `owl`, `semantic_view`, `metric_view`, `odcs` |
-| `konstruct.interfaces` | `cli`, `project`, `mcp_server`, `skill`, `console`, `status` |
+| `konstruct.interfaces` | `cli`, `project`, `mcp_server`, `skill`, `console`, `status`, `claude` (the conversation with Claude), `ask`, `agent` |
 | `konstruct.plugins` | `api` (the plugin API: protocols and types), `registry` (finding, enabling and loading plugins) |
 
 `konstruct.core.yamlio` has `load(text, loader=None, *, lines=False)`, `load_all` and `read(path, loader=None, *, lines=False)`. They read as PyYAML's safe loader reads, YAML 1.1: `loader` may be `yaml.SafeLoader`, `yaml.CSafeLoader` or None, and any other, a subclass of them too, raises `TypeError`; text that cannot be read, or a source that is not `str` or `bytes`, raises a `yaml.YAMLError`; with `lines` every mapping is a dict of string keys that holds its line as `__line__`.
@@ -169,6 +169,33 @@ for metric in history.shadow:
 ```{eval-rst}
 .. automethod:: konstruct.Project.check_sql
 .. automethod:: konstruct.Project.check_history
+```
+
+## Asking Claude, and Changes by Claude
+
+{meth}`~konstruct.Project.ask` answers a question with every number computed by Konstruct, and
+{meth}`~konstruct.Project.agent` makes a change in a copy of the project and keeps it only when
+Konstruct verifies it (see [Asking Questions](../guide/ask.md) and
+[Changes by Claude](../guide/agent.md)). Both need the `ai` extra and credentials for the Claude
+API, unless `client` is given: any object with a `send(request, timeout=None)` method that returns a
+`konstruct.interfaces.claude.Turn`, such as `konstruct.interfaces.claude.Replay`, which sends back
+recorded turns. {meth}`~konstruct.Project.verify_answer` needs no model.
+
+```python
+answer = project.ask('What was revenue in March?')
+print(answer.text())  # the answer, then its receipt
+answer.verified  # every number traced to a result Konstruct computed
+
+change = project.agent('Count only settled payments in order amount', intend=['Order amount'])
+if change.passed:
+    print(change.description())
+    change.apply()  # writes the files, uncommitted
+```
+
+```{eval-rst}
+.. automethod:: konstruct.Project.ask
+.. automethod:: konstruct.Project.agent
+.. automethod:: konstruct.Project.verify_answer
 ```
 
 ## Checking Semantic Layers

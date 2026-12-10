@@ -511,3 +511,16 @@ uv run .kodex/scripts/redefine_benchmark.py examples/jaffle_shop "order amount" 
 | `examples/jaffle_shop` | 48 | 1 | 538 ms | 138 ms | 211 ms |
 
 `redefine` runs on the warm cache, so it is read beside the warm build.
+
+## Asking and Changes by Claude
+
+`uv run .kodex/scripts/ask_benchmark.py` times the answer guard on a generated answer of 39,422 words (257,125 characters, 1,714 sentences, each with one reference to a computed value, one number written by hand, a date and a year), and the work Konstruct does in `konstruct ask` and `konstruct agent` with the model's turns replayed from a recording, so the model takes no time, on the plain SQL fixture of the tests (`tests/fixtures/ask_shop`: CSV files and four SQL models, no dbt). Medians of three runs, a release build on four shared cores of a 2.3 GHz Xeon:
+
+| Step | Time | Throughput |
+|---|---:|---:|
+| `guard.check`: 1,714 references rendered, 1,714 numbers refused (no value, and no pair of one column, gives them, so none has a hint), 3,428 dates and years set aside, over 1,000 values | 53.2 ms | 740,541 words/s |
+| `guard.trace`: 3,428 numbers, 1,714 traced to one of 1,000 values and 1,714 to none of them or of the pairs of one column among the first 256 | 41.8 ms | 942,088 words/s |
+| `ask`, 3 requests, 3 tool calls (two queries checked and run read-only), one guard round, the receipt and `ask.json` | 0.36 s | |
+| `agent`, 4 requests, 5 tool calls, two verifications (copies, builds, gate, `check_sql`, metrics before and after), the patch and `agent.json` | 2.50 s, of which verification 1.71 s | |
+
+The guard matches each number by a binary search over the values, each value once however many cells hold it, and every difference, sum, ratio and relative change of two values of one column among the first 256, sorted once for the whole answer; it reads at most 100,000 values and a question of at most 4,000 characters, so its time grows with the length of the answer alone. An answer of a few hundred words is checked in well under a millisecond. Each real run's receipt gives the model's time beside Konstruct's, as `model` and `Konstruct` in seconds, and `ask.json` and `agent.json` record both as `usage.model_seconds` and `usage.tool_seconds`. The times vary between runs on a shared machine.

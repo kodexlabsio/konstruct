@@ -13,7 +13,6 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +32,7 @@ from konstruct.engine.config import Config, ConfigError
 from konstruct.interfaces import toolkit
 from konstruct.interfaces.project import Project
 from konstruct.interfaces.untrusted import UNTRUSTED_CONTENT as UNTRUSTED_CONTENT
+from konstruct.interfaces.untrusted import private as private
 from konstruct.outputs.html import view_html
 from konstruct.plugins.registry import describe as describe_error
 from konstruct.semantics.ontology import name_matches
@@ -87,7 +87,7 @@ Konstruct's MCP tools take the names and main arguments of the commands below (`
 `sensitivity`, `erasure`, `simulate`, `history`, `compile_metric` for `konstruct compile-metric`,
 `redefine_plan` for `konstruct redefine`,
 `joins` for `konstruct joins`, `benchmark_metric` for `konstruct benchmark`, `path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
-for `konstruct check-sql --history`, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
+for `konstruct check-sql --history`, `verify_answer`, which has no command of its own, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
 --mutate`, `why` for `konstruct verify --why`, `why_moved` for `konstruct whymoved`, `definition_effect` for `konstruct verify
 --effect`, `receipt` for `konstruct receipts issue`, `laws` for `konstruct verify --laws` and
 `lock_check` for `konstruct lock --check`, `prove_metric` for `konstruct prove`, `audit_proof` for `konstruct audit` and `contract_check` for `konstruct contract check`) and return what the command returns with `--json`; use
@@ -106,23 +106,6 @@ def workflow(name: str, request: str) -> str:
     """A skill's workflow as an MCP prompt's text, with the user's request in place."""
     body = toolkit.split(toolkit.skill(name, 'prompt')).body
     return PROMPT_PREFACE + body.replace('$ARGUMENTS', request.strip() or '(none given)')
-
-
-def private(text: str, project: Project) -> str:
-    """``text`` with the project's own directory as ``.`` and the home directory as ``~``, so what
-    the server hands an agent does not reveal where the project or the user's files are. A
-    directory is replaced only as a whole path: with a home of ``/home/al``, ``/home/alice`` is
-    left as it is."""
-    roots = {str(p) for p in (project.root, project.root.resolve(), project.path, project.path.resolve())}
-    home = str(Path.home())
-    replacements = [(root, '.') for root in sorted(roots, key=len, reverse=True)]
-    if len(home) > 1:
-        replacements.append((home, '~'))
-    for old, new in replacements:
-        # A Windows path in JSON text has its backslashes doubled.
-        for spelling in {old, old.replace('\\', '\\\\')}:
-            text = re.sub(re.escape(spelling) + r'(?![\w.-])', new, text)
-    return text
 
 
 def _shown(path: Path, project: Project) -> str:
@@ -433,6 +416,27 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         `corrected` holds the SQL with the safe fixes applied. Fix the query and check it again
         until `passed` is true; `checked` is false when a statement could not be analysed."""
         return run(project.check_sql, sql)
+
+    @server.tool(annotations=READS_WAREHOUSE)
+    def verify_answer(
+        answer: str, queries: list[str], question: str | None = None, accept_derived: bool = False
+    ) -> dict[str, Any]:
+        """Check the numbers of an answer you wrote against the queries you ran for it, before you
+        give it: Konstruct reruns each query (at most 20, each one SELECT) read-only, in verify's
+        sandbox over the warehouse or the project's data, checks it with check_sql, and says of each
+        number of `answer` whether a value of a result backs it (`backed`), a difference, sum, ratio
+        or relative change of two values of one column does (`derived`, with the expression, which
+        is weaker), `question` states it (`quoted`), the query states it rather than reads it from
+        the data (`constant`, as in `select 777`), or nothing does (`unbacked`). Dates, years,
+        times, ordinals and identifiers are not numbers it checks. Each query has check_sql's
+        verdict, its findings and `corrected`, the governed fix: run that instead, or state how the
+        number departs from the definition. `verified` is true when every number is backed or
+        quoted (or derived, with `accept_derived`) and every query passed."""
+        return run(
+            lambda: project.verify_answer(
+                answer, queries, question=question or '', accept_derived=accept_derived
+            )
+        )
 
     @server.tool(annotations=READS_WAREHOUSE)
     def check_history(days: int | None = None, limit: int = HISTORY_LIMIT) -> dict[str, Any]:

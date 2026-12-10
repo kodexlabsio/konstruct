@@ -404,7 +404,10 @@ Turtle (\cmd{owl}), a Snowflake semantic view (\cmd{semantic-view}) and Databric
 (\cmd{metric-view}), and as ODCS data contracts (\cmd{odcs}), which
 \cmd{konstruct contract} checks against the graph; \cmd{konstruct plugins}
 lists the installed plugins, which add inputs, export formats, gate checks, ontology packs and
-MCP tools, and whether each runs; and \cmd{konstruct install}, \cmd{konstruct mcp} and
+MCP tools, and whether each runs; \cmd{konstruct ask} answers a question about the data with a
+language model, every number of the answer computed by Konstruct, and \cmd{konstruct agent} has a
+model make a change in a copy of the project and keeps it only when Konstruct has verified it
+(Section~\ref{sec:model-answers}); and \cmd{konstruct install}, \cmd{konstruct mcp} and
 \cmd{konstruct hook} connect coding agents. The Python API, \cmd{konstruct.Project}, returns
 typed results for each question, and \cmd{graph.html} is one offline file with the lineage,
 formulas, terms, verification results and usage. \cmd{konstruct serve} sends the same viewer from
@@ -418,7 +421,7 @@ with the question.
 \paragraph{Grounding agents} \cmd{konstruct mcp} runs a Model Context Protocol server with
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
 \cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
-\cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
+\cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{verify\_answer}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
 \cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric} and \cmd{audit\_proof}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved
 definition of the business term it holds, its owner and the entities it touches, before it writes
@@ -456,3 +459,39 @@ so an agent can fix the change and run the gate again. \cmd{konstruct hook} runs
 Claude Code hook after an agent edits SQL or dbt YAML, from files alone, so the findings arrive
 next to the edit. The GitHub Action runs the same check on a
 pull request when it is configured with \cmd{gate: true}.
+
+\paragraph{Answers and changes by a model}
+\label{sec:model-answers}
+A language model that answers a business question writes numbers, and a number it writes is not
+evidence. \cmd{konstruct ask} gives the model Konstruct's tools and one way to compute a number:
+a query that Konstruct compiles from a governed definition or checks with \cmd{check-sql}, runs
+read-only in the sandbox of \cmd{konstruct verify}, and keeps as a result with an identifier. The
+model writes each number of its answer as a reference to a value of a result, or to arithmetic over
+such values, and Konstruct evaluates the reference and writes the value in. An answer guard in the
+Rust core then reads the answer: it finds every token that states a quantity (amounts with
+separators, currencies and scale suffixes, percentages, percentage points, basis points and
+multiples, numbers in words, and words with digits in them), reading the text as Unicode
+compatibility normalisation writes it, sets aside those that state none (dates, years after a word
+of time, times, ordinals, list markers, versions and a few names), and refuses each number written
+by hand that the question does not state, naming the reference that would give it when a computed
+value of the same unit does. It also refuses a value the query states rather than reads from the
+data, which Konstruct finds by following each column of the result to the expressions that
+compute it. A refused
+answer returns to the model for a bounded number of rounds. The guarantee is about numbers: each
+number of a verified answer was computed by Konstruct, and the receipt names its query, the
+definition it follows, the check's verdict and its source columns by lineage. The prose, and so the
+reasoning, is not checked, and a small number written in words is not read. The MCP tool
+\cmd{verify\_answer} applies the same tracing to an answer written with ordinary numbers: it reruns
+the queries an agent ran and matches each number, at the precision it is written to, to a value, or
+to a difference, sum, ratio or relative change of a pair of values of one column, which it reports
+as derived and weaker than a value it backs.
+
+\cmd{konstruct agent} lets a model edit SQL, YAML files of models and definitions, and LookML, and
+no other file, only in a private copy of the project. When the model is done, Konstruct builds the copy, runs the gate against the project as it
+was, checks the SQL of every relation the change alters, and, for every governed metric the user
+did not name as one the change may move, shows the formula of each column that holds it identical by
+the identity test or, failing that, computes the metric before and after on the project's data,
+each relation composed from the project's own SQL. A change that fails returns to the model with
+the findings; only a change that passes is emitted, as a patch with a receipt that gives each
+named metric's values before and after and says first how many approved metrics the change moves. Equal values show the metric unchanged on the data the
+project has, not on every database.

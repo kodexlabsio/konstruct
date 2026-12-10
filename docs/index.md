@@ -74,6 +74,8 @@ guide/simulate
 guide/usage
 guide/exporting
 guide/agents
+guide/ask
+guide/agent
 guide/receipts
 guide/handshake
 guide/plugins
