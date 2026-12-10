@@ -320,6 +320,22 @@ The seeds `konstruct verify --conflicts` and `--why` read from their CSV files a
 
 Reading one file whole is no faster: it is the cost of the disk and of the `bytes` it returns, in both versions. Loading is mostly DuckDB parsing the CSV; the core saves the copy of each file through Python's memory, and the process peaks at about 350 MB where it peaked at about 405 MB.
 
+## Terminal Layout
+
+The text every command prints (styled runs, display widths, tables, trees, wrapping and SQL highlighting) is laid out in the Rust core, and `konstruct.interfaces.layout` names it. Widths follow Python's `unicodedata` of Python 3.12 (Unicode 15.0.0), from tables the core carries. `uv run .kodex/scripts/layout_benchmark.py --ref v0.13.53` times the core against the Python it replaced (`konstruct/interfaces/layout.py` at that tag, loaded from a temporary file) on 20,000 rows, the best of five runs, and the outputs are checked equal before they are timed:
+
+| Job | Python | Core | Speedup |
+|---|---:|---:|---:|
+| Building 20,000 lines of four runs | 46 ms | 29 ms | 1.6x |
+| A plain table of 20,000 rows and 6 columns | 25 ms | 22 ms | 1.1x |
+| The same, with half its cells as `(text, role)` pairs | 29 ms | 21 ms | 1.3x |
+| A coloured table fitted to 120 columns | 343 ms | 133 ms | 2.6x |
+| A tree of 5,000 nodes on a terminal | 68 ms | 24 ms | 2.8x |
+| Highlighting 2,000 SQL statements | 529 ms | 327 ms | 1.6x |
+| Wrapping 4,000 words to 200 columns | 2.3 s | 0.19 s | 12x |
+
+A plain table, the one written to a pipe, is barely faster for strings: most of its time is converting each cell between Python and the core. Reading `Text.parts` of a long text is slower than the list it was (about 0.2 times the speed),, since each read builds the list again from the core's runs. Highlighting still calls Python for the statements that carry a formula.
+
 ## Finding Files
 
 A build walks the repository once, on every CPU, and each input finds its files in that walk: the directories are read by a pool of threads, put in name order afterwards so the answer does not depend on which thread was first, and matched against suffixes, name patterns and `exclude` patterns as they are found. The record a build keeps of each file it read (size, times, device and inode) and of the folders beside it is made in the same native code. On the 2,000-model project of `tests/test_scale.py` (four cores, a release build), the time spent finding files in an `--update` build fell from about 0.22 s to 0.016 s, the median of three builds, and the whole build from about 3.3 s to 2.8 s; on the 500-model project discovery fell from about 55 ms to 6 ms. `.kodex/scripts/benchmark.py` prints the time to discover every input of each size it builds. The rest of an `--update` build is spent reading dbt's selectors for each Airflow task, building nodes and edges and writing graph.json, and the viewer's formulas.

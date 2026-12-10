@@ -629,6 +629,13 @@ mod core_module {
     #[pymodule_export]
     use crate::keypath::python::shortest_key_path;
     #[pymodule_export]
+    use crate::layout::python::{
+        Style, Text, layout_bar, layout_char_width, layout_command, layout_cut, layout_formula,
+        layout_header, layout_pad, layout_pairs, layout_paragraph, layout_plain_of,
+        layout_printable, layout_section, layout_sql, layout_table, layout_text, layout_tree,
+        layout_width_of, layout_wrap,
+    };
+    #[pymodule_export]
     use crate::model::query::{
         NodeSearch, define, describe, item, list_nodes, path, query, resolve_one, search,
         search_nodes, suggest, term_definition, walk,
@@ -681,6 +688,8 @@ mod core_module {
         crate::hcl::python::install(module)?;
         crate::glossary::python::add_constants(module)?;
         crate::seedfiles::python::add_constants(module)?;
+        crate::layout::python::add_constants(module)?;
+        crate::layout::python::install(module)?;
         crate::usage::python::add_constants(module)?;
         crate::yaml::python::add_exceptions(module)
     }
