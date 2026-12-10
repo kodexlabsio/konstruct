@@ -40,6 +40,48 @@ fn secrets_are_redacted() {
 }
 
 #[test]
+fn a_secret_named_inside_a_longer_name_is_redacted() {
+    for (text, kept) in [
+        ("DB_PASSWORD=hunter2hunter2", "DB_PASSWORD=[REDACTED]"),
+        ("PGPASSWORD=hunter2hunter2", "PGPASSWORD=[REDACTED]"),
+        (
+            "SNOWFLAKE_PASSWORD: \"s3cr3tpass\"",
+            "SNOWFLAKE_PASSWORD: \"[REDACTED]\"",
+        ),
+        (
+            "export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "export AWS_SECRET_ACCESS_KEY=[REDACTED]",
+        ),
+        (
+            "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "aws_secret_access_key = [REDACTED]",
+        ),
+        ("GITHUB_TOKEN=abcd1234efgh", "GITHUB_TOKEN=[REDACTED]"),
+        (
+            r#"{"text": "SNOWFLAKE_PASSWORD: \"s3cr3tpass\""}"#,
+            r#"{"text": "SNOWFLAKE_PASSWORD: \"[REDACTED]\""}"#,
+        ),
+        (
+            "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+            "Authorization: Basic [REDACTED]",
+        ),
+    ] {
+        let (out, count) = redact(text).unwrap();
+        assert_eq!(out, kept, "{text}");
+        assert_eq!(count, 1, "{text}");
+    }
+    // A name that only contains a secret's word as part of another word, and prose, stay.
+    for text in [
+        "secretary_count: 1234",
+        "token_count: 1200",
+        "tokens: 1200",
+        "a basic figure of 1200",
+    ] {
+        assert_eq!(redact(text).unwrap(), (text.to_string(), 0), "{text}");
+    }
+}
+
+#[test]
 fn redaction_scales_with_its_input_on_hostile_input() {
     // Prefixes that start a match and seldom finish one, repeated: a backtracking matcher would be
     // quadratic here. What is replaced grows in proportion to the input; the time is measured by
@@ -51,6 +93,9 @@ fn redaction_scales_with_its_input_on_hostile_input() {
         "a://b:",
         "eyJabcdefgh.",
         "Bearer ",
+        "a_password",
+        "PGPASSWORD:",
+        "Authorization: Basic ",
     ] {
         let (small, small_count) = redact(&unit.repeat(1_000)).unwrap();
         let (large, large_count) = redact(&unit.repeat(10_000)).unwrap();
