@@ -811,6 +811,22 @@ def test_a_formula_too_long_to_keep_is_a_warning() -> None:
     assert any('too long' in w for w in warnings_of(plan))
 
 
+def best_of_both(
+    small: Callable[[], object], large: Callable[[], object], runs: int = 7
+) -> tuple[float, float]:
+    """The fastest of ``runs`` timings of each, taken in turn, so that a slow spell on a shared
+    machine falls on both sizes alike rather than on one."""
+    t_small = t_large = float('inf')
+    for _ in range(runs):
+        started = time.perf_counter()
+        small()
+        t_small = min(t_small, time.perf_counter() - started)
+        started = time.perf_counter()
+        large()
+        t_large = min(t_large, time.perf_counter() - started)
+    return t_small, t_large
+
+
 def test_long_chains_and_many_constraints_cost_in_step_with_their_size() -> None:
     def chain(n: int) -> str:
         comps, paths, prev = [], [], SOURCE_OUTPUT
@@ -827,8 +843,9 @@ def test_long_chains_and_many_constraints_cost_in_step_with_their_size() -> None
         return package(data_flow(ORDERS + ''.join(comps[::-1]) + dest, ''.join(paths)))
 
     small, large = chain(1000), chain(16000)
-    t_small = best_of(lambda: ssis_plan({'p.dtsx': small}), 7)
-    t_large = best_of(lambda: ssis_plan({'p.dtsx': large}), 7)
+    t_small, t_large = best_of_both(
+        lambda: ssis_plan({'p.dtsx': small}), lambda: ssis_plan({'p.dtsx': large})
+    )
     assert t_large / t_small < 64, (t_small, t_large)
 
     def constraints(n: int) -> str:
@@ -846,8 +863,9 @@ def test_long_chains_and_many_constraints_cost_in_step_with_their_size() -> None
         )
 
     small, large = constraints(1250), constraints(20000)
-    t_small = best_of(lambda: ssis_plan({'p.dtsx': small}), 7)
-    t_large = best_of(lambda: ssis_plan({'p.dtsx': large}), 7)
+    t_small, t_large = best_of_both(
+        lambda: ssis_plan({'p.dtsx': small}), lambda: ssis_plan({'p.dtsx': large})
+    )
     assert t_large / t_small < 64, (t_small, t_large)
 
 
