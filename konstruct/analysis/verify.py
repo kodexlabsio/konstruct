@@ -757,9 +757,32 @@ class DuckDBEngine(Engine):
         self.con.execute('DROP SCHEMA IF EXISTS kp CASCADE')
         self.con.execute('CREATE SCHEMA kp')
 
-    def table(self, key: str) -> str:
+    def parts(self, key: str) -> list[str] | None:
+        """The catalog, schema and table of the relation ``key``, or None when it is not here.
+
+        A project that names no catalog has keys of a schema and a table, which are in the database
+        this engine reads. A key is only the parts joined by dots, so ``s.t`` is as well a table of
+        that name in ``main``: the key is taken as the one of these the database has, and refused
+        when it has both."""
         parts = key.split('.')
-        if len(parts) != 3 or parts[0] != self.database:
+        if len(parts) == 3:
+            return parts if parts[0] == self.database else None
+        if len(parts) != 2:
+            return None
+        found = [
+            candidate
+            for candidate in ([self.database, *parts], [self.database, 'main', key])
+            if self.con.execute(
+                'SELECT 1 FROM information_schema.tables WHERE lower(table_catalog) = ? '
+                'AND lower(table_schema) = ? AND lower(table_name) = ? LIMIT 1',
+                [c.lower() for c in candidate],
+            ).fetchone()
+        ]
+        return found[0] if len(found) == 1 else None
+
+    def table(self, key: str) -> str:
+        parts = self.parts(key)
+        if parts is None:
             raise LookupError(f'input {key} is not in the warehouse {self.database}')
         return '.'.join(quote(p) for p in parts)
 

@@ -2498,9 +2498,9 @@ def _quoted(column: str | None) -> str:
 def _engine_table(engine: Engine, key: str) -> exp.Table:
     """The relation ``key`` as the engine names it: catalog, schema and table in DuckDB, schema and
     table in the Postgres database connected to."""
-    parts = key.split('.')
     database = str(getattr(engine, 'database', ''))
-    if len(parts) != 3 or parts[0] != database:
+    parts = engine.parts(key) if isinstance(engine, DuckDBEngine) else key.split('.')
+    if parts is None or len(parts) != 3 or parts[0] != database:
         raise LookupError(f'{key} is not in the warehouse {database}')
     quoted = [exp.to_identifier(p, quoted=True) for p in parts]
     if isinstance(engine, PostgresEngine):
