@@ -356,6 +356,7 @@ files and tasks it passes through;
 business numbers a change gives a new meaning, with \cmd{verify --effect --base} what each does
 on the project's seeds or a warehouse, and \cmd{konstruct lock} pins, in
 a lockfile, what each upstream column a project reads means and fails when that changes;
+\cmd{konstruct prove} computes a metric in the read-only sandbox and commits to the source rows behind it in a Merkle sum tree, and \cmd{konstruct audit} checks that proof, and a sample of the opened rows, without the warehouse;
 \cmd{konstruct receipts} records
 what an answer rests on (each column's composed formula, row conditions, sources, bound terms and
 verification state) and later reports the answers whose basis has changed;
@@ -398,7 +399,7 @@ with the question.
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
 \cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
 \cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
-\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check} and \cmd{contract\_check}. Answers are the same structured results the Python API returns, so an
+\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric} and \cmd{audit\_proof}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved
 definition of the business term it holds, its owner and the entities it touches, before it writes
 a query that joins or aggregates. The server rereads the graph whenever it changes, and

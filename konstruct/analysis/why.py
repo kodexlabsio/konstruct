@@ -101,6 +101,8 @@ class SourceRow:
     """The row's columns."""
     shown: list[str] = field(default_factory=list)
     """The columns that identify it or that the formula reads, shown in the table."""
+    key: str = ''
+    """The relation's full name in the warehouse, which a proof names its rows by."""
 
     def text(self) -> str:
         names = self.shown or list(self.values)[:3]
@@ -220,6 +222,9 @@ class Why:
     masked: list[str] = field(default_factory=list)
     """The sensitive columns whose values are shown masked, by short name (see
     :mod:`konstruct.analysis.sensitivity`)."""
+    result_expression: str | None = None
+    """The value's expression at the computing step with each aggregate written ``$0``, ``$1``, in
+    the order of ``aggregates``: what a proof turns the aggregates into the result with."""
 
     @property
     def capped(self) -> bool:
@@ -605,6 +610,24 @@ def _aggregates(expression: exp.Expr) -> list[exp.AggFunc]:
         for node in expression.find_all(exp.AggFunc)
         if node is not expression and _local(node, expression) and not isinstance(node.parent, exp.Window)
     ]
+
+
+def _with_placeholders(expression: exp.Expr, aggregates: list[exp.AggFunc], dialect: str) -> str:
+    """``expression`` as SQL with each aggregate (and the FILTER that qualifies it) written
+    ``$0``, ``$1`` in order, which the Rust core's formula language reads."""
+    tree = expression.copy()
+    found = _aggregates(tree)
+    for at, aggregate in enumerate(found):
+        target = aggregate.parent if isinstance(aggregate.parent, exp.Filter) else aggregate
+        replacement = exp.column(f'__kp_agg{at}')
+        if target is tree:
+            tree = replacement
+        else:
+            target.replace(replacement)
+    text = tree.sql(dialect=dialect)
+    for at in range(len(found)):
+        text = text.replace(f'__kp_agg{at}', f'${at}')
+    return text
 
 
 def _columns(expression: exp.Expr) -> list[exp.Column]:
@@ -1290,6 +1313,9 @@ def why(
     limit: int = 50,
     max_rows: int = 1_000_000,
     settings: Settings | None = None,
+    max_witnesses: int = MAX_WITNESSES,
+    keyless: bool = False,
+    left_out: bool = True,
 ) -> Why:
     """The source rows behind one value of ``column``: the row of its model that ``where`` picks.
 
@@ -1298,13 +1324,17 @@ def why(
     in each source row, and the value and its shares when ``column`` is sensitive itself. Raises
     :class:`~konstruct.analysis.query.QueryError` when the column is not built by SQL that verify
     can rerun, the key does not lead to the rows that compute it, or the SQL is of a shape whose
-    rows cannot be traced (a UNION, a RIGHT JOIN in the computing step, a recursive CTE)."""
+    rows cannot be traced (a UNION, a RIGHT JOIN in the computing step, a recursive CTE).
+
+    ``keyless`` lets ``where`` be empty, for a value of a model that holds one row; ``left_out``
+    False skips the rows a filter or a join removed; ``max_witnesses`` caps the rows that reach the
+    value (a proof reads them all)."""
     started = time.perf_counter()
     node = resolve_one(graph, column) if isinstance(column, str) else column
     if node.kind != 'column':
         raise QueryError(f'{graph.label(node)} is a {node.kind}; --why takes a column such as orders.amount')
     where = dict(where)
-    if not where:
+    if not where and not keyless:
         raise QueryError('give the row with --where column=value')
     owner = graph.parent_of(node)
     found = {c.node.relation: c for c in candidates(graph, root) if c.node.relation}
@@ -1331,7 +1361,9 @@ def why(
     )
     sensitive = sensitive_columns(graph, settings)
     try:
-        _Run(engine, graph, found, formula, result, max_rows, sensitive).run(candidate, node.name)
+        _Run(engine, graph, found, formula, result, max_rows, sensitive, max_witnesses, left_out).run(
+            candidate, node.name
+        )
     except _Unsupported as error:
         raise QueryError(f'the rows behind {result.label} cannot be traced: the SQL uses {error}') from error
     except SqlglotError as error:
@@ -1369,7 +1401,11 @@ class _Run:
         result: Why,
         max_rows: int,
         sensitive: Mapping[str, list[str]],
+        max_witnesses: int = MAX_WITNESSES,
+        left_out: bool = True,
     ) -> None:
+        self.max_witnesses = max_witnesses
+        self.left_out = left_out
         self.engine = engine
         self.sensitive = sensitive
         self.graph = graph
@@ -1407,6 +1443,7 @@ class _Run:
             result.notes.append(f'A filter may remove the row: {"; ".join(removed)}.')
 
         aggregates = _aggregates(plan.expression)
+        result.result_expression = _with_placeholders(plan.expression, aggregates, dialect)
         window = not aggregates and _has_window(plan.expression)
         shares = [_share(a, dialect) for a in aggregates]
         result.aggregates = [s[1] for s in shares]
@@ -1417,7 +1454,7 @@ class _Run:
             )
         terms = self._terms(rewriter, plan, [s[0] for s in shares])
         contributing = {source for term in terms.values() for source in term[1]}
-        excluded = self._excluded(rewriter, plan, contributing)
+        excluded = self._excluded(rewriter, plan, contributing) if self.left_out else {}
         self._report(plan, terms, excluded)
 
     def _read(self, key: str, index: int, where: str | None) -> tuple[str, list[tuple[str, str]]]:
@@ -1516,8 +1553,8 @@ class _Run:
         _strip(anchor, grouped=grouped)
         rewritten = rewriter.rows(anchor, relaxed=False)
         names, rows = self.engine.run(self._keyed(rewritten.query))
-        if len(rows) > MAX_WITNESSES:
-            raise QueryError(f'more than {MAX_WITNESSES} rows reach this value; explain a narrower one')
+        if len(rows) > self.max_witnesses:
+            raise QueryError(f'more than {self.max_witnesses} rows reach this value; explain a narrower one')
         index = {n: i for i, n in enumerate(names)}
         share_at = [index[f'__kp_c{t}'] for t in range(len(shares))]
         group_at = [index[f'__kp_a{j}'] for j in range(len(groups))]
@@ -1551,7 +1588,7 @@ class _Run:
             exp.select(exp.Star())
             .from_(_subquery(query, alias), copy=False)
             .where(_and(conditions), copy=False)
-            .limit(MAX_WITNESSES + 1, copy=False)
+            .limit(self.max_witnesses + 1, copy=False)
         )
         return wrapped.sql(dialect=self.dialect)
 
@@ -1580,8 +1617,10 @@ class _Run:
                 f'Rows left out are not traced: the warehouse refused the query ({first}).'
             )
             return {}
-        if len(rows) > MAX_WITNESSES:
-            self.result.notes.append(f'Rows left out are not traced: more than {MAX_WITNESSES} are related.')
+        if len(rows) > self.max_witnesses:
+            self.result.notes.append(
+                f'Rows left out are not traced: more than {self.max_witnesses} are related.'
+            )
             return {}
         index = {n: i for i, n in enumerate(names)}
         why_at = index['__kp_why']
@@ -1602,25 +1641,31 @@ class _Run:
         found: dict[tuple[str, Any], SourceRow] = {}
         for key, rids in by_key.items():
             label = self._label(key)
-            for start in range(0, len(rids), 500):
-                chunk = rids[start : start + 500]
-                literals = [
-                    exp.Literal.number(r) if isinstance(r, int) else exp.Literal.string(str(r)) for r in chunk
-                ]
-                query = (
-                    exp.select(exp.alias_(row_id('t'), '__kp_rid'), exp.Star())
-                    .from_(exp.to_table(self.scratch[key]).as_('t'))
-                    .where(exp.In(this=row_id('t'), expressions=literals))
+            # A proof reads every row: past a few thousand, the whole copy is read once rather
+            # than a scan of it for each chunk of ids.
+            whole = len(rids) > 5_000
+            keep = set(rids)
+            for start in range(0, 1 if whole else len(rids), 500):
+                query = exp.select(exp.alias_(row_id('t'), '__kp_rid'), exp.Star()).from_(
+                    exp.to_table(self.scratch[key]).as_('t')
                 )
+                if not whole:
+                    literals = [
+                        exp.Literal.number(r) if isinstance(r, int) else exp.Literal.string(str(r))
+                        for r in rids[start : start + 500]
+                    ]
+                    query = query.where(exp.In(this=row_id('t'), expressions=literals))
                 names, rows = self.engine.run(query.sql(dialect=self.dialect))
                 shown = _shown_columns(self.graph, key, names[1:], self.formula)
                 hidden = self._hidden(key, names[1:])
                 for row in rows:
+                    if row[0] not in keep:
+                        continue
                     values = dict(zip(names[1:], row[1:], strict=True))
                     for name, kinds in hidden.items():
                         if values.get(name) is not None:
                             values[name] = mask(kinds)
-                    found[(key, row[0])] = SourceRow(label, str(row[0]), values, shown)
+                    found[(key, row[0])] = SourceRow(label, str(row[0]), values, shown, key)
         return found
 
     def _hidden(self, key: str, names: Sequence[str]) -> dict[str, list[str]]:

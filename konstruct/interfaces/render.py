@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.laws import Laws
     from konstruct.analysis.lock import LockCheck, LockResult
     from konstruct.analysis.mutation import MutationTesting
+    from konstruct.analysis.proofs import Audited, Opened, Proved
     from konstruct.analysis.query import (
         Definitions,
         Description,
@@ -2179,4 +2180,216 @@ def findings_lines(result: TopFindings, style: Style) -> Lines:
     lines += pairs(style, [(f.kind, _commands(printable(f.line()))) for f in shown])
     for note in result.notes:
         lines += paragraph(style, Text((printable(note), 'dim')), indent=2)
+    return lines
+
+
+# Proofs
+
+_CHECK_ROLES = {'pass': 'good', 'fail': 'bad', 'skip': 'warn'}
+
+
+def _probability(probability: float) -> str:
+    shown = probability * 100
+    return f'{shown:.2g}%' if shown < 1 else f'{shown:.1f}%'
+
+
+def proved_lines(result: Proved, style: Style) -> Lines:
+    where = ', '.join(f'{k}={v}' for k, v in result.where.items())
+    lines = [header('Proof', result.metric, where or None, f'{result.leaves:,} rows')]
+    lines += _summary(
+        style,
+        Text(
+            (f'{result.metric} = {result.result}', 'strong'),
+            (
+                f', committed to {_plural(result.leaves, "source row")} by a Merkle sum tree'
+                + (', and signed.' if result.signed else '; not signed.'),
+                '',
+            ),
+        ),
+    )
+    rows: list[tuple[str, Cell]] = [
+        ('formula', result.formula),
+        ('digest', result.digest),
+        ('aggregates', ', '.join(result.aggregates)),
+        ('root', result.root),
+        ('id', result.id),
+        ('signed by', result.public_key or ''),
+        ('proof', result.path or ''),
+        ('data', f'{result.data_path} (keep it: it holds the rows)' if result.data_path else ''),
+    ]
+    lines += [blank(), *pairs(style, rows, width=10)]
+    if not result.recomputable:
+        lines += [
+            blank(),
+            *_summary(
+                style,
+                Text(
+                    (
+                        'An opened row cannot be recomputed from this proof: its shares are those of a step '
+                        'above the source rows. Opened rows are checked against the commitment only.',
+                        'warn',
+                    )
+                ),
+            ),
+        ]
+    for note in result.notes:
+        lines += paragraph(style, Text((note, 'dim')), indent=2)
+    lines += [
+        blank(),
+        *_summary(
+            style,
+            Text(
+                ('Give the auditor the .kproof file. Keep the .kdata file: ', 'dim'),
+                ('`konstruct prove --open REQUEST`', 'accent'),
+                (' answers a sample request from it.', 'dim'),
+            ),
+        ),
+    ]
+    return lines
+
+
+def audited_lines(result: Audited, style: Style) -> Lines:
+    lines = [
+        header('Audit', result.proof, result.metric, f'{result.leaves:,} rows' if result.leaves else None)
+    ]
+    verdict = 'The proof holds.' if result.passed else 'The proof does not hold.'
+    lines += _summary(style, Text((verdict, 'good' if result.passed else 'bad')))
+    if result.passed and not result.code_compared:
+        lines += _summary(
+            style, Text(('Its formula was not compared with the code: run with --code to do so.', 'dim'))
+        )
+    lines.append(blank())
+    width = max([10, *(len(check['name']) for check in result.checks)])
+    for check in result.checks:
+        lead = Text(
+            '  ',
+            (f'{check["status"]:<5}', _CHECK_ROLES[check['status']]),
+            ' ',
+            (f'{check["name"]:<{width}}', 'strong'),
+        )
+        lines += wrap(style, Text((check['message'], '')), first=lead + ' ', hanging=width + 10)
+    if result.accepted_unchecked:
+        lines += [blank(), Text('  ', ('Accepted without checking, as the auditor asked:', 'bad'))]
+        for item in result.accepted_unchecked:
+            lines += wrap(style, Text((item, '')), first=Text('    - '), hanging=6)
+    if result.notes:
+        lines += [blank(), Text('  ', ('What the holder says about the proof:', 'strong'))]
+        for note in result.notes:
+            lines += wrap(style, Text((note, 'dim')), first=Text('    - '), hanging=6)
+    if result.request:
+        lines += [
+            blank(),
+            *_summary(
+                style,
+                Text(
+                    ('Asked for a sample: ', 'strong'),
+                    (f'{result.request}', 'accent'),
+                    (' holds the leaves and the seed. Send it to the holder, who answers with ', ''),
+                    ('`konstruct prove --open`', 'accent'),
+                    ('; then check the answer with ', ''),
+                    ('`konstruct audit --data DIR`', 'accent'),
+                    ('.', ''),
+                ),
+            ),
+        ]
+    if result.openings is not None:
+        opened = result.openings
+        lines += [blank(), section('Opened rows', opened.get('sample')), blank()]
+        for check in opened['checks']:
+            lead = Text('  ', (f'{check["status"]:<5}', _CHECK_ROLES[check['status']]), ' ')
+            lines += wrap(style, Text((check['message'], '')), first=lead, hanging=8)
+        if opened.get('soundness'):
+            sound = opened['soundness']
+            lines += [blank(), Text(('What this sample is worth', 'strong'))]
+            if sound['sample']:
+                lines += paragraph(
+                    style,
+                    Text(
+                        (
+                            f'{sound["sample"]:,} of {sound["leaves"]:,} leaves, drawn uniformly from a seed '
+                            'chosen after the commitment, find a bad leaf unless they miss all of them. '
+                            'If k leaves are bad, they are all missed with probability:',
+                            'dim',
+                        )
+                    ),
+                    indent=2,
+                )
+                rows = [
+                    (
+                        f'k = {row["bad"]:,}',
+                        f'{_probability(row["miss"])} (at most {_probability(row["bound"])})',
+                    )
+                    for row in sound['rows']
+                ]
+                lines += pairs(style, rows, indent=4)
+            if sound['points']:
+                lines += paragraph(
+                    style,
+                    Text(
+                        (
+                            f'{sound["points"]:,} points drawn uniformly from the total amount find a node that '
+                            'states a sum unless they all miss it. If a node states a sum of a fraction f of '
+                            'the total mass, they all miss it with probability at most (1 - f)^points. This '
+                            'covers a node that states more than is beneath it, not one that states less (a '
+                            'refund stated as 0), which only the draw of leaves finds:',
+                            'dim',
+                        )
+                    ),
+                    indent=2,
+                )
+                rows = [
+                    (f'f = {_probability(row["fraction"])}', _probability(row['bound']))
+                    for row in sound['units']
+                ]
+                lines += pairs(style, rows, indent=4)
+                ratio = sound.get('mass_ratio')
+                if ratio is None:
+                    shown = 'The result is zero or not a number, so the total mass says nothing about it.'
+                else:
+                    shown = f'The total mass is {ratio:,.1f} times the result.'
+                if sound.get('mass_is_large'):
+                    shown += (
+                        ' That is large: rows that cancel, or large rows beside a small result, make a '
+                        'node that overstates the result state a small fraction of the mass, which the '
+                        'points rarely reach. Rely on the draw of leaves and open more of them.'
+                    )
+                lines += paragraph(
+                    style, Text((shown, 'bad' if sound.get('mass_is_large') else 'dim')), indent=2
+                )
+    if result.code is not None:
+        code = result.code
+        lines += [blank(), section('The code')]
+        if code.holds:
+            lines += paragraph(
+                style,
+                Text(('The formula, its conditions and its sources are what the code says now.', 'good')),
+                indent=2,
+            )
+        else:
+            lines += [Text('  ', ('The code no longer says what the proof states:', 'bad'))]
+            lines += [Text('    ', (line, '')) for line in code.lines]
+            for change in code.changes:
+                for attribution in change.get('changed_by', []):
+                    sha = attribution.get('sha', '')[:7] or 'working tree'
+                    lines.append(Text('    ', (f'changed in {sha}: {attribution.get("subject", "")}', 'dim')))
+        for note in code.notes:
+            lines += paragraph(style, Text((note, 'dim')), indent=2)
+    return lines
+
+
+def opened_lines(result: Opened, style: Style) -> Lines:
+    lines = [header('Openings', result.openings, _plural(len(result.leaves), 'leaf', 'leaves'))]
+    lines += _summary(
+        style,
+        Text(
+            (
+                f'Opened leaves {", ".join(str(i) for i in result.leaves[:12])}'
+                + (' and more' if len(result.leaves) > 12 else '')
+                + ', each with its Merkle path. Send ',
+                '',
+            ),
+            (result.openings, 'accent'),
+            (' to the auditor.', ''),
+        ),
+    )
     return lines

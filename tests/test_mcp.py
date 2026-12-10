@@ -68,6 +68,8 @@ async def _exercise(client: Client) -> None:
         'sensitivity',
         'erasure',
         'contract_check',
+        'prove_metric',
+        'audit_proof',
     }
     assert all(t.description and t.input_schema for t in tools.tools)
     # Every tool states all four hints as booleans, as hosts and directories require.
@@ -78,8 +80,13 @@ async def _exercise(client: Client) -> None:
     annotated = {t.name: t.annotations for t in tools.tools if t.annotations is not None}
     # search saves its index, gate brings its copy of the graph up to date and receipt records a
     # receipt; everything else writes nothing.
-    assert {n for n, a in annotated.items() if not a.read_only_hint} == {'search', 'gate', 'receipt'}
-    assert {n for n, a in annotated.items() if not a.idempotent_hint} == {'receipt'}
+    assert {n for n, a in annotated.items() if not a.read_only_hint} == {
+        'search',
+        'gate',
+        'receipt',
+        'prove_metric',
+    }
+    assert {n for n, a in annotated.items() if not a.idempotent_hint} == {'receipt', 'prove_metric'}
     assert not any(a.destructive_hint for a in annotated.values())
     # These reach the warehouse: running the models' SQL, reading its query history or the
     # semantic layers it serves.
@@ -91,6 +98,7 @@ async def _exercise(client: Client) -> None:
         'check_history',
         'definition_effect',
         'laws',
+        'prove_metric',
     }
     exposed = structured(await client.call_tool('sensitivity', {}))
     assert 'customers.first_name' in exposed['unheld']

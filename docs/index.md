@@ -49,6 +49,7 @@ guide/viewer
 guide/explain
 guide/search
 guide/verify
+guide/proofs
 guide/reviewing-changes
 guide/review-gallery
 guide/public-projects
