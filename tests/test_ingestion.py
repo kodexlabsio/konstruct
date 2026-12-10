@@ -211,9 +211,11 @@ def test_a_meltano_task_pairs_each_extractor_with_the_loader_after_it() -> None:
     text = (
         f'plugins:\n  extractors:\n{extractors}  loaders:\n{loaders}jobs:\n- name: j\n  tasks: ["{task}"]\n'
     )
-    start = time.process_time()
+    # The read is the calling thread's own work: process time would also count threads an earlier
+    # test in this worker left running, which is how this failed on a busy runner.
+    start = time.thread_time()
     reading = read('meltano', 'meltano.yml', text)
-    assert time.process_time() - start < 2
+    assert time.thread_time() - start < 2
     assert {f.task.split()[1] for f in reading.feeds} == {'target-0'} and len(reading.feeds) == 2_000
 
 
