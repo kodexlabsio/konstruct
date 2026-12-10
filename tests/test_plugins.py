@@ -1725,6 +1725,8 @@ def _rust_attribute_reads(source: str) -> set[str]:
 
     names = set(re.findall(r'\b(?:attr_get|get_or)\([^,()]+,\s*"(\w+)"', source))
     names |= set(re.findall(r'\b(?:attr|listed)\("(\w+)"\)', source))
+    # A binding that reads a node's attrs dict through Python's own mapping: attrs.get("name").
+    names |= set(re.findall(r'\battrs\.call_method1\("get",\s*\("(\w+)",\)\)', source))
     listed = re.search(r'attributes:\s*\[([^\]]*)\]', source)
     if listed is not None:
         names |= set(re.findall(r'"(\w+)"', listed.group(1)))
@@ -1750,6 +1752,8 @@ def test_attributes_konstruct_reads_are_reserved() -> None:
             read |= _python_attribute_reads(path.read_text())
     # The questions over a graph are answered by the core, which reads attributes in Rust.
     read |= _rust_attribute_reads((ROOT / 'src' / 'model' / 'graph' / 'query.rs').read_text())
+    # The seeds a build loads are read by the core, which takes their delimiter and column types.
+    read |= _rust_attribute_reads((ROOT / 'src' / 'seedfiles' / 'python.rs').read_text())
     viewer = {
         path: _viewer_attribute_reads(path.read_text())
         for path in [*(ROOT / 'viewer' / 'src').rglob('*.ts'), *(ROOT / 'viewer' / 'src').rglob('*.svelte')]
