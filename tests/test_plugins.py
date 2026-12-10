@@ -377,7 +377,7 @@ def test_the_plugins_command_lists_each_plugin(
     assert f'  {"packs":<10} {"pipelines":<24} API {PACKS}' in out
     assert 'konstruct-absent: enabled in konstruct.toml, but not installed' in out
     assert (
-        'Built in: inputs alteryx, looker; exports openlineage, mermaid, dot, csv, ossie, owl, semantic-view, metric-view, odcs;'
+        'Built in: inputs alteryx, informatica, looker; exports openlineage, mermaid, dot, csv, ossie, owl, semantic-view, metric-view, odcs;'
         in out
     )
     assert main(['plugins', '-C', str(root), '--json']) == 0

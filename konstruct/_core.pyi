@@ -206,6 +206,12 @@ def alteryx_read(name: str, text: str, macros: dict[str, str]) -> str:
     lower-case file name. Raises ``ValueError`` for a file that is refused (not XML, a document
     type declaration, too large or too deep)."""
 
+def informatica_read(name: str, text: str) -> str:
+    """An Informatica PowerCenter export as JSON: for each folder, the SQL of each target a mapping
+    loads (mapplets expanded), its warnings, and its sessions and workflows with their links.
+    Raises ``ValueError`` for a file that is refused (not an export, a document type declaration,
+    too large or too deep)."""
+
 def atlas_key(name: str) -> str:
     """The key a metric's name is a concept of the definition atlas by: its words as search by
     meaning reads them, each folded to its concept, without the words that only qualify a measure
