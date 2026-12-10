@@ -272,7 +272,12 @@ class Twin:
 
 
 def queries_of(
-    graph: Graph, root: Path, *, compiled: bool = True, tick: Callable[[], object] | None = None
+    graph: Graph,
+    root: Path,
+    *,
+    compiled: bool = True,
+    tick: Callable[[], object] | None = None,
+    dialect: str = 'duckdb',
 ) -> dict[str, Any]:
     """The SQL of every relation the project builds that Konstruct can read, by relation key: a dbt
     model rendered by Konstruct's sandbox (or, with ``compiled``, from a compiled manifest, which
@@ -284,7 +289,7 @@ def queries_of(
     from konstruct.core.sql import PLACEHOLDER
 
     found: dict[str, Candidate] = {}
-    for candidate in candidates(graph, root, tick=tick):
+    for candidate in candidates(graph, root, tick=tick, dialect=dialect):
         if candidate.node.relation and (compiled or candidate.node.kind != 'model'):
             found[candidate.node.relation] = candidate
     context: Context | None = None

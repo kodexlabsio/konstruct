@@ -36,6 +36,9 @@ pub enum How {
         to: String,
         /// Written with its capitals kept, in double quotes.
         quoted: bool,
+        /// The new name as the dialect writes it when it must not be read as a keyword or a
+        /// function (`"user"`, `` `user` ``), when the caller found it so.
+        written: Option<String>,
     },
     Replace {
         expr: Expr,
@@ -75,6 +78,9 @@ pub struct Table {
     /// the order of `columns`; a `*` is written out with these, so that a reserved word or a name
     /// with capitals reads as the column it is. Empty: the names as they are.
     pub written: Vec<String>,
+    /// The Jinja calls dbt resolves to this table, as `ref:name` and `source:source.name`, lower
+    /// case. A call that is not listed here is not this table, whatever its last part is.
+    pub calls: Vec<String>,
 }
 
 /// A replacement of the bytes `start..end` of the text with `new`.
@@ -95,6 +101,9 @@ pub struct Statement {
     /// References to a changed column and stars over a changed table.
     pub hits: usize,
     pub refusal: Option<String>,
+    /// Whether an edit of it lies inside a Jinja block (`{% if %}`, `{% for %}`), which a render
+    /// that takes one branch does not show.
+    pub branch: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -108,7 +117,7 @@ impl Output {
         json!({
             "statements": self.statements.iter().map(|s| json!({
                 "index": s.index, "start": s.start, "end": s.end, "hits": s.hits,
-                "refusal": s.refusal,
+                "refusal": s.refusal, "branch": s.branch,
             })).collect::<Vec<_>>(),
             "edits": self.edits.iter().map(|e| json!({
                 "start": e.start, "end": e.end, "old": text[e.start..e.end],
@@ -171,6 +180,15 @@ fn call_parts(call: &str) -> Option<(&'static str, Vec<String>)> {
     Some((function, parts))
 }
 
+/// The name a table is looked up by: for a dbt call, the call itself (`ref:orders`), whose last
+/// part would otherwise match any table of that name; else the parts, matched by their ends.
+fn is_table(call: Option<&str>, parts: &[String], table: &[String], calls: &[String]) -> bool {
+    match call {
+        Some(call) => calls.iter().any(|c| c == call),
+        None => names(parts, table),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Binder {
     /// The relation, as parts in lower case; empty for a subquery or a table function.
@@ -217,6 +235,7 @@ struct Group {
     columns: Vec<String>,
     exact: bool,
     written: Vec<String>,
+    calls: Vec<String>,
     changes: Vec<Change>,
 }
 
@@ -299,11 +318,15 @@ impl<'a> Reader<'a> {
             || CLAUSE.iter().any(|w| self.scan.word(k, w))
     }
 
-    fn known(&self, parts: &[String]) -> Option<(Vec<String>, bool, Vec<String>)> {
+    fn known(
+        &self,
+        call: Option<&str>,
+        parts: &[String],
+    ) -> Option<(Vec<String>, bool, Vec<String>)> {
         let found: Vec<&Table> = self
             .catalog
             .iter()
-            .filter(|t| names(parts, &t.parts))
+            .filter(|t| is_table(call, parts, &t.parts, &t.calls))
             .collect();
         (found.len() == 1).then(|| {
             (
@@ -316,6 +339,11 @@ impl<'a> Reader<'a> {
 
     fn binder(&self, k: usize, next: usize, alias: Option<String>, after: usize) -> Binder {
         let jinja = self.is_jinja(k);
+        let call: Option<String> = if jinja {
+            call_parts(self.tok(k)).map(|(f, p)| format!("{f}:{}", p.join(".")))
+        } else {
+            None
+        };
         let (parts, written): (Vec<String>, String) = if jinja {
             let call = self.tok(k);
             (
@@ -346,7 +374,11 @@ impl<'a> Reader<'a> {
             .or_else(|| parts.last().cloned())
             .unwrap_or_default();
         let changed = (!parts.is_empty())
-            .then(|| self.groups.iter().position(|g| names(&parts, &g.table)))
+            .then(|| {
+                self.groups
+                    .iter()
+                    .position(|g| is_table(call.as_deref(), &parts, &g.table, &g.calls))
+            })
             .flatten();
         let (columns, exact, written_columns) = match changed {
             Some(g) => (
@@ -355,7 +387,7 @@ impl<'a> Reader<'a> {
                 self.groups[g].written.clone(),
             ),
             None if parts.is_empty() => (None, false, Vec::new()),
-            None => match self.known(&parts) {
+            None => match self.known(call.as_deref(), &parts) {
                 Some((columns, exact, written)) => (Some(columns), exact, written),
                 None => (None, false, Vec::new()),
             },
@@ -518,6 +550,17 @@ impl<'a> Reader<'a> {
         if !self.scan.is_name(i) || (i > 0 && self.scan.punct(i - 1, b'.')) {
             return None;
         }
+        // A name written against a single colon is a field of a semi-structured value
+        // (`payload:amount`) or a bound parameter (`:amount`), never a column. Behind a string
+        // (`{'k':amount}`) it is the value of a struct's field; `::` is a cast.
+        if i > 0
+            && self.scan.punct(i - 1, b':')
+            && !(i > 1 && self.scan.punct(i - 2, b':'))
+            && self.scan.toks[i - 1].end == self.scan.toks[i].start
+            && !(i > 1 && self.scan.toks[i - 2].kind == Kind::Str)
+        {
+            return None;
+        }
         let mut names = vec![i];
         let mut last = i;
         while self.scan.punct(last + 1, b'.') && self.scan.is_name(last + 2) {
@@ -665,8 +708,14 @@ impl<'a> Reader<'a> {
         whole: bool,
     ) -> String {
         match &change.how {
-            How::Rename { to, quoted } => {
-                if *quoted {
+            How::Rename {
+                to,
+                quoted,
+                written,
+            } => {
+                if let Some(written) = written {
+                    format!("{prefix}{written}")
+                } else if *quoted {
                     format!("{prefix}\"{to}\"")
                 } else {
                     format!("{prefix}{to}")
@@ -763,8 +812,8 @@ impl<'a> Reader<'a> {
             if b >= 2 && self.scan.punct(b - 1, b'=') && self.is_literal(b - 2) {
                 literal_at = Some(b - 2);
             } else if b >= 3
-                && ((self.scan.punct(b - 2, b'!') || self.scan.punct(b - 2, b'<'))
-                    && (self.scan.punct(b - 1, b'=') || self.scan.punct(b - 1, b'>')))
+                && ((self.scan.punct(b - 2, b'!') && self.scan.punct(b - 1, b'='))
+                    || (self.scan.punct(b - 2, b'<') && self.scan.punct(b - 1, b'>')))
                 && self.is_literal(b - 3)
             {
                 literal_at = Some(b - 3);
@@ -1110,6 +1159,7 @@ pub fn rewrite(text: &str, changes: &[Change], catalog: &[Table]) -> Output {
                 refusal: Some(format!(
                     "the text nests brackets {nested} deep, more than the {MAX_NESTING} a rewrite reads"
                 )),
+                branch: false,
             }],
             edits: Vec::new(),
         };
@@ -1126,6 +1176,7 @@ pub fn rewrite(text: &str, changes: &[Change], catalog: &[Table]) -> Output {
                 columns: found.map(|t| t.columns.clone()).unwrap_or_default(),
                 exact: found.is_some_and(|t| t.exact),
                 written: found.map(|t| t.written.clone()).unwrap_or_default(),
+                calls: found.map(|t| t.calls.clone()).unwrap_or_default(),
                 changes: Vec::new(),
             });
             groups.len() - 1
@@ -1202,6 +1253,7 @@ pub fn rewrite(text: &str, changes: &[Change], catalog: &[Table]) -> Output {
                 refusal: Some(format!(
                     "the text holds {why}, which dialects read differently"
                 )),
+                branch: false,
             });
         }
         return output;
@@ -1379,6 +1431,18 @@ pub fn rewrite(text: &str, changes: &[Change], catalog: &[Table]) -> Output {
             reader.refuse(statement, "two rewrites meet in one place".into());
         }
     }
+    let blocks = reader.block_depths();
+    let mut branched: BTreeSet<usize> = BTreeSet::new();
+    for e in &edits {
+        let at = reader
+            .scan
+            .toks
+            .partition_point(|t| t.start <= e.start)
+            .saturating_sub(1);
+        if blocks.get(at).copied().unwrap_or(0) > 0 {
+            branched.insert(e.statement);
+        }
+    }
     for (n, &(start, end)) in spans.iter().enumerate() {
         output.statements.push(Statement {
             index: n,
@@ -1386,6 +1450,7 @@ pub fn rewrite(text: &str, changes: &[Change], catalog: &[Table]) -> Output {
             end,
             hits: reader.hits.get(&n).copied().unwrap_or(0),
             refusal: reader.refusals.get(&n).cloned(),
+            branch: branched.contains(&n),
         });
     }
     output.edits = edits
@@ -1396,6 +1461,44 @@ pub fn rewrite(text: &str, changes: &[Change], catalog: &[Table]) -> Output {
 }
 
 impl Reader<'_> {
+    /// How many Jinja blocks (`{% if %}`, `{% for %}`, ...) are open at each token.
+    fn block_depths(&self) -> Vec<usize> {
+        const OPENS: [&str; 10] = [
+            "if",
+            "for",
+            "macro",
+            "call",
+            "filter",
+            "block",
+            "with",
+            "autoescape",
+            "raw",
+            "trans",
+        ];
+        let mut depth = 0usize;
+        let mut out = Vec::with_capacity(self.scan.toks.len());
+        for t in &self.scan.toks {
+            out.push(depth);
+            if t.kind != Kind::Jinja || !self.text[t.start..t.end].starts_with("{%") {
+                continue;
+            }
+            let body = self.text[t.start + 2..t.end]
+                .trim_start_matches(['-', '+'])
+                .trim_start();
+            let tag: String = body
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let tag = tag.to_ascii_lowercase();
+            if OPENS.contains(&tag.as_str()) || (tag == "set" && !body.contains('=')) {
+                depth += 1;
+            } else if tag.starts_with("end") {
+                depth = depth.saturating_sub(1);
+            }
+        }
+        out
+    }
+
     fn handle_star_if_changed(&mut self, select: usize, item: &Item) {
         let statement = self.stmt_of[self.selects[select].tok];
         self.handle_star(select, item, statement);
@@ -1443,18 +1546,30 @@ impl Reader<'_> {
 
     /// The table a column moved to, written the way the file writes the table it moved from.
     fn target_written(&self, from: &Binder, target: &[String]) -> String {
-        let last = target.last().cloned().unwrap_or_default();
         if from.jinja
             && let Some((function, _)) = call_parts(&from.written)
         {
-            if function == "ref" {
-                return format!("{{{{ ref('{last}') }}}}");
+            // dbt names the table by the names the project gave it, which the catalog holds as
+            // the calls that resolve to it; the schema and the identifier may be others.
+            let calls = self
+                .catalog
+                .iter()
+                .find(|t| t.parts == target)
+                .map(|t| t.calls.as_slice())
+                .unwrap_or_default();
+            let chosen = calls
+                .iter()
+                .find(|c| c.starts_with(function))
+                .or_else(|| calls.first());
+            if let Some((kind, rest)) = chosen.and_then(|c| c.split_once(':')) {
+                return match kind {
+                    "source" => {
+                        let (source, table) = rest.split_once('.').unwrap_or(("", rest));
+                        format!("{{{{ source('{source}', '{table}') }}}}")
+                    }
+                    _ => format!("{{{{ ref('{rest}') }}}}"),
+                };
             }
-            let schema = target
-                .len()
-                .checked_sub(2)
-                .map_or(String::new(), |i| target[i].clone());
-            return format!("{{{{ source('{schema}', '{last}') }}}}");
         }
         let n = from.parts.len().clamp(1, target.len());
         target[target.len() - n..].join(".")
@@ -1471,6 +1586,12 @@ mod tests {
             columns: columns.iter().map(|c| (*c).to_string()).collect(),
             exact: true,
             written: Vec::new(),
+            calls: key
+                .rsplit('.')
+                .next()
+                .map(|n| format!("ref:{n}"))
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -1506,6 +1627,7 @@ mod tests {
             How::Rename {
                 to: "total".into(),
                 quoted: false,
+                written: None,
             },
         )
     }
@@ -1747,6 +1869,83 @@ mod tests {
     }
 
     #[test]
+    fn an_ordering_with_the_literal_on_the_left_is_not_an_equality() {
+        let ch = change(
+            "raw.orders",
+            "status",
+            How::Recode {
+                from: Literal::Text("completed".into()),
+                to: Literal::Text("done".into()),
+            },
+        );
+        for op in ["<=", ">=", "<", ">", "!>", "!<"] {
+            let sql = format!("SELECT order_id FROM raw.orders o WHERE 'completed' {op} o.status");
+            let out = rewrite(&sql, std::slice::from_ref(&ch), &[orders()]);
+            let new = apply(&sql, &out);
+            assert!(
+                new.contains(&format!("'completed' {op} CASE WHEN o.status = 'done'")),
+                "{op}: {new}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_after_a_colon_is_not_a_column() {
+        let sql = "SELECT o.amount, try_parse_json(payload):amount AS a, payload:amount::int AS b, payload:x.amount AS c, o.amount::int AS d FROM raw.orders o WHERE o.status = :amount";
+        let out = rewrite(sql, &[rename()], &[orders()]);
+        let new = apply(sql, &out);
+        assert_eq!(
+            new,
+            "SELECT o.total AS amount, try_parse_json(payload):amount AS a, payload:amount::int AS b, payload:x.amount AS c, o.total::int AS d FROM raw.orders o WHERE o.status = :amount"
+        );
+    }
+
+    #[test]
+    fn an_edit_inside_a_jinja_block_is_marked_as_one() {
+        let inside = "SELECT o.order_id FROM raw.orders o\n{% if is_incremental() %}WHERE o.amount > 1{% endif %}";
+        let out = rewrite(inside, &[rename()], &[orders()]);
+        assert!(!out.edits.is_empty() && out.statements[0].branch);
+        let outside = "SELECT o.amount FROM raw.orders o\n{% if is_incremental() %}WHERE o.order_id > 1{% endif %}";
+        let out = rewrite(outside, &[rename()], &[orders()]);
+        assert!(!out.edits.is_empty() && !out.statements[0].branch);
+        let after = "{% set x = 1 %}SELECT o.amount FROM raw.orders o";
+        let out = rewrite(after, &[rename()], &[orders()]);
+        assert!(!out.statements[0].branch);
+    }
+
+    #[test]
+    fn a_call_is_the_table_dbt_resolves_it_to_and_no_other_of_the_same_last_name() {
+        let ch = change(
+            "raw.orders",
+            "amount",
+            How::Rename {
+                to: "total".into(),
+                quoted: false,
+                written: None,
+            },
+        );
+        let mut source = table("raw.orders", &["order_id", "amount"]);
+        source.calls = vec!["source:shop_raw.orders".into()];
+        let sql = "select amount from {{ source('shop_raw', 'orders') }}";
+        let out = rewrite(
+            sql,
+            std::slice::from_ref(&ch),
+            std::slice::from_ref(&source),
+        );
+        assert_eq!(
+            apply(sql, &out),
+            "select total AS amount from {{ source('shop_raw', 'orders') }}"
+        );
+        let sql = "select amount from {{ ref('orders') }}";
+        let out = rewrite(
+            sql,
+            std::slice::from_ref(&ch),
+            std::slice::from_ref(&source),
+        );
+        assert!(out.edits.is_empty() && out.statements[0].hits == 0);
+    }
+
+    #[test]
     fn jinja_relations_and_ctes_are_followed() {
         let sql = "with source as (\n select * from {{ ref('raw_orders') }}\n),\nrenamed as (\n select amount as a from source\n)\nselect * from renamed";
         let ch = change(
@@ -1755,6 +1954,7 @@ mod tests {
             How::Rename {
                 to: "total".into(),
                 quoted: false,
+                written: None,
             },
         );
         let cat = table("jaffle.main.raw_orders", &["id", "amount"]);
@@ -1850,6 +2050,7 @@ mod tests {
             How::Rename {
                 to: "Total".into(),
                 quoted: true,
+                written: None,
             },
         );
         let sql = "SELECT o.amount FROM raw.orders o";

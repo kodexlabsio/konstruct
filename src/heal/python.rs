@@ -42,6 +42,10 @@ fn change(value: &Value) -> Result<Shaped, String> {
                 .get("to_quoted")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            written: value
+                .get("to_written")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         },
         "replace" => How::Replace {
             expr: value
@@ -130,6 +134,7 @@ pub(crate) fn heal_rewrite(
             columns: strings(t.get("columns")),
             exact: t.get("exact").and_then(Value::as_bool).unwrap_or(false),
             written: strings(t.get("written")),
+            calls: strings(t.get("calls")),
         })
         .collect();
     let list: Vec<Change> = shaped.into_iter().map(|s| s.change).collect();

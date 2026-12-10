@@ -563,6 +563,22 @@ def keyed(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope='module')
+def headed(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A dbt project of two seeds, one that sets ``quote_columns`` and one that leaves it to the
+    adapter: the columns the build lists for them come from their headers, which give no type."""
+    root = tmp_path_factory.mktemp('interfaces') / 'headed'
+    (root / 'seeds').mkdir(parents=True)
+    (root / 'dbt_project.yml').write_text(
+        "name: headed\nversion: '1'\nprofile: headed\nseed-paths: ['seeds']\n"
+        'seeds:\n  headed:\n    quoted_seed:\n      +quote_columns: true\n'
+    )
+    (root / 'seeds' / 'quoted_seed.csv').write_text('id,Label\n1,a\n')
+    (root / 'seeds' / 'plain_seed.csv').write_text('id,label\n1,a\n')
+    Project(root).build(warehouses=False, run_dbt=False)
+    return root
+
+
+@pytest.fixture(scope='module')
 def misbound(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """An entity whose key has no uniqueness test: an ontology rule broken."""
     from tests.test_ontology import _sql_project
@@ -1080,6 +1096,8 @@ EMPTY.update(
 UNFILLED: dict[str, str] = {
     'json release-notes .changes[].effect': 'release-notes runs no SQL; verify --effect fills it',
     'json release-notes .warehouse': 'release-notes runs no SQL; verify --effect fills it',
+    'json graph.json .nodes[].attrs.listing[].quoted': "only a dbt manifest that sets a seed's quote_columns "
+    'fills it; a project read without one leaves it to the adapter (tests/test_heal.py)',
     'json gate .base_unread': 'only --only-new with a base it cannot build fills it (tests/test_gate.py)',
     **{
         f'json timeline .entries[].changes[].{side}.{fact}': (
@@ -1175,6 +1193,7 @@ def test_json_documents(
     measured: Path,
     emptied: Path,
     keyed: Path,
+    headed: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -1274,7 +1293,7 @@ def test_json_documents(
         '--json',
     )
     add('compile-metric', '-C', str(filtered), 'compile-metric', 'net revenue', '--by', 'region', '--json')
-    for root in (copy, small, revenue, unexplained, landed, measured, keyed):
+    for root in (copy, small, revenue, unexplained, landed, measured, keyed, headed):
         documents.setdefault('graph.json', []).append(
             json.loads((root / 'konstruct-out' / 'graph.json').read_text())
         )

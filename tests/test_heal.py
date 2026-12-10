@@ -885,9 +885,11 @@ def test_the_files_the_heal_reads_are_read_and_parsed_once_whatever_the_statemen
     reads: list[str] = []
     original = verify.query_for
 
-    def counting(text: str, relation: str, graph: Any, resolved: Any = None, cache: Any = None) -> Any:
+    def counting(
+        text: str, relation: str, graph: Any, resolved: Any = None, cache: Any = None, dialect: str = 'duckdb'
+    ) -> Any:
         reads.append(relation)
-        return original(text, relation, graph, resolved, cache)
+        return original(text, relation, graph, resolved, cache, dialect)
 
     ticks: list[int] = []
     from unittest import mock
@@ -1114,7 +1116,8 @@ def test_a_type_that_is_the_same_in_both_shapes_is_compared_exactly() -> None:
 
 def test_a_reason_is_never_empty() -> None:
     assert 'cannot be built' in healing._Result(old_failed='boom').why()
-    assert healing._Result(measured=1).why().strip().endswith('every twin')
+    assert healing._Result(measured=1, shown=1).why().strip().endswith('every twin')
+    assert 'no row' in healing._Result(measured=1).why()
 
 
 # The options
@@ -1352,9 +1355,9 @@ def test_a_file_is_read_once_for_the_statements_it_builds(tmp_path: Path) -> Non
     calls: list[str] = []
     real = healing._statement_queries
 
-    def counting(text: str, resolved: Any) -> Any:
+    def counting(text: str, resolved: Any, dialect: str) -> Any:
         calls.append(text)
-        return real(text, resolved)
+        return real(text, resolved, dialect)
 
     with mock.patch.object(healing, '_statement_queries', counting):
         result = project.heal(RENAME, runs=1, out=tmp_path / 'heal')
@@ -1616,3 +1619,310 @@ def test_a_refused_statement_is_not_proved_is_reported_and_its_readers_are_named
     code = main(['-C', str(project.root), 'heal', change, '--runs', '1', '-o', str(tmp_path / 'h2')])
     shown = capsys.readouterr().out
     assert code == 2 and 'different types' in shown and 'refused' in shown.lower()
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'name', 'written'),
+    [
+        ('postgres', 'user', '"user"'),
+        ('postgres', 'session_user', '"session_user"'),
+        ('bigquery', 'current_date', '`current_date`'),
+        ('postgres', 'total', 'total'),
+    ],
+)
+def test_a_new_name_the_dialect_reads_as_a_value_is_written_quoted(
+    tmp_path: Path, dialect: str, name: str, written: str
+) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'konstruct.toml': f'dialect = "{dialect}"\n',
+            'sql/m.sql': 'CREATE TABLE analytics.m AS SELECT order_id, amount FROM raw.orders;\n',
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, amount VARCHAR);',
+    )
+    result = project.heal(f'rename raw.orders.amount to {name}', runs=2, out=tmp_path / 'heal')
+    added = [line for line in result.diff.splitlines() if line.startswith('+CREATE')]
+    assert added, result.diff
+    assert f'{written} AS amount' in added[0], added[0]
+
+
+def test_an_ordering_with_the_literal_on_the_left_is_not_recoded_as_an_equality(tmp_path: Path) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'sql/late.sql': "CREATE TABLE analytics.late AS SELECT order_id FROM raw.orders WHERE 'completed' <= status;\n"
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, status VARCHAR);',
+    )
+    result = project.heal("recode raw.orders.status 'completed' -> 'done'", runs=3, out=tmp_path / 'heal')
+    assert "'done' <=" not in result.diff, result.diff
+
+
+LOOKER_VIEW = """view: orders {
+  sql_table_name: raw.orders ;;
+  dimension: order_id { primary_key: yes sql: ${TABLE}.order_id ;; }
+  measure: revenue { type: sum sql: ${TABLE}.amount ;; }
+}
+"""
+DBT_SHELL = {
+    'dbt_project.yml': "name: shop\nversion: '1.0'\nconfig-version: 2\nprofile: shop\n",
+    'konstruct.toml': 'dialect = "duckdb"\n',
+}
+
+
+def test_a_looker_view_that_reads_the_column_is_named_and_the_heal_is_not_proved(tmp_path: Path) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'sql/models/m.sql': 'CREATE TABLE analytics.m AS SELECT order_id FROM raw.orders;\n',
+            'looker/orders.view.lkml': LOOKER_VIEW,
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, amount DECIMAL(12,2));',
+    )
+    result = project.heal('rename raw.orders.amount to total', runs=2, out=tmp_path / 'heal')
+    found = {r.relation: r for r in result.relations}
+    assert found['looker.view.orders'].status == 'missed' and 'by hand' in (
+        found['looker.view.orders'].reason or ''
+    )
+    assert not result.proved
+
+
+@pytest.mark.parametrize('dialect', ['snowflake', 'databricks'])
+def test_a_field_after_a_colon_is_not_renamed_as_a_column(tmp_path: Path, dialect: str) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'konstruct.toml': f'dialect = "{dialect}"\n',
+            'sql/m.sql': 'CREATE TABLE analytics.m AS SELECT order_id, amount, payload:amount AS declared FROM raw.orders;\n',
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, amount DECIMAL(12,2), payload VARCHAR);',
+    )
+    result = project.heal('rename raw.orders.amount to total', runs=1, out=tmp_path / 'heal')
+    # Healed or not, the path into the JSON is the path it was.
+    assert 'payload:total' not in result.diff and (not result.diff or 'payload:amount' in result.diff), (
+        result.diff
+    )
+
+
+BRANCH_SHELL = {
+    **DBT_SHELL,
+    'models/sources.yml': 'version: 2\nsources:\n  - name: raw\n    schema: raw\n    tables:\n      - name: orders\n'
+    '        columns:\n          - name: order_id\n          - name: status\n',
+}
+
+
+@pytest.mark.parametrize(
+    'tail',
+    [
+        "{% if is_incremental() %}where status = 'completed'{% endif %}",
+        "{% if target.name == 'prod' %}where status = 'completed'{% endif %}",
+    ],
+)
+def test_an_edit_inside_a_jinja_block_the_proof_does_not_render_is_not_proved(
+    tmp_path: Path, tail: str
+) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            **BRANCH_SHELL,
+            'models/m.sql': "select order_id from {{ source('raw', 'orders') }}\n" + tail + '\n',
+        },
+    )
+    result = project.heal("recode raw.orders.status 'completed' -> 'done'", runs=2, out=tmp_path / 'heal')
+    # Where the lineage sees the branch it is unproved for it; where it does not (is_incremental() is
+    # false in the render) the file is named as one the lineage missed. Either way it is not healed.
+    (m,) = [r for r in result.relations if r.relation.endswith(('.m', 'm.sql'))]
+    assert m.status in ('unproved', 'missed'), (m.status, m.reason)
+    assert m.status != 'unproved' or 'Jinja' in (m.reason or '')
+    assert result.diff == '' and not result.proved
+
+
+def test_a_relation_built_by_two_statements_is_refused_not_half_proved(tmp_path: Path) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'sql/done.sql': (
+                "CREATE TABLE analytics.done AS SELECT order_id FROM raw.orders WHERE status = 'completed' AND order_id < 100;\n"
+                "INSERT INTO analytics.done SELECT order_id FROM raw.orders WHERE status = 'completed' AND order_id >= 100;\n"
+            )
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, status VARCHAR);',
+    )
+    result = project.heal("recode raw.orders.status 'completed' -> 'done'", runs=2, out=tmp_path / 'heal')
+    (done,) = [r for r in result.relations if short(r.relation) == 'analytics.done']
+    assert done.status == 'refused' and '2 statements' in (done.reason or ''), (done.status, done.reason)
+    assert result.diff == '' and not result.proved
+
+
+def test_a_relation_that_is_empty_on_every_twin_is_not_proved(tmp_path: Path) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'sql/late.sql': "CREATE TABLE analytics.late AS SELECT order_id FROM raw.orders WHERE status = 'completed' AND amount > 9999999999;\n"
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, status VARCHAR, amount DECIMAL(12,2));',
+    )
+    result = project.heal("recode raw.orders.status 'completed' -> 'done'", runs=2, out=tmp_path / 'heal')
+    (late,) = [r for r in result.relations if short(r.relation) == 'analytics.late']
+    assert late.status == 'unproved' and 'no row' in (late.reason or ''), (late.status, late.reason)
+    assert result.diff == '' and not result.proved
+
+
+def test_a_reader_the_twin_cannot_read_is_unproved_and_never_a_traceback(tmp_path: Path) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'konstruct.toml': 'dialect = "bigquery"\n',
+            'sql/m.sql': 'CREATE TABLE analytics.m AS SELECT order_id, amount, `payload` FROM raw.orders;\n',
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, amount DECIMAL(12,2), payload VARCHAR);',
+    )
+    result = project.heal('rename raw.orders.amount to total', runs=1, out=tmp_path / 'heal')
+    # Read in the project's dialect, its backticks are read: it is proved or reported, never raised.
+    assert [r.status for r in result.relations] == ['healed'] and result.proved
+    assert '`payload`' in result.diff
+
+
+SOURCE_NAMES = {
+    **DBT_SHELL,
+    'models/sources.yml': 'version: 2\nsources:\n  - name: shop_raw\n    schema: raw\n    tables:\n'
+    '      - name: orders\n        columns:\n          - name: order_id\n          - name: amount\n',
+    'models/m.sql': "select order_id, amount from {{ source('shop_raw', 'orders') }}\n",
+}
+
+
+def test_a_source_is_found_by_the_name_the_project_gave_it_not_its_schema(tmp_path: Path) -> None:
+    project = small_project(tmp_path, SOURCE_NAMES)
+    result = project.heal('rename raw.orders.amount to total', runs=2, out=tmp_path / 'heal')
+    assert "{{ source('shop_raw', 'orders') }}" in result.diff and 'total' in result.diff, result.diff
+    assert not any(r.status == 'missed' for r in result.relations), status(result)
+
+
+def test_a_ref_is_not_taken_for_a_source_table_of_the_same_name(tmp_path: Path) -> None:
+    files = {
+        **SOURCE_NAMES,
+        'models/sources.yml': 'version: 2\nsources:\n  - name: raw\n    tables:\n      - name: orders\n'
+        '        columns:\n          - name: order_id\n          - name: amount\n',
+        'models/orders.sql': "select order_id, amount from {{ source('raw', 'orders') }}\n",
+        'models/big_orders.sql': "select order_id, amount from {{ ref('orders') }} where amount > 10\n",
+    }
+    del files['models/m.sql']
+    project = small_project(tmp_path, files)
+    result = project.heal('rename raw.orders.amount to total', runs=2, out=tmp_path / 'heal')
+    assert not any(r.status == 'missed' for r in result.relations), status(result)
+    assert "ref('orders') where total" not in result.diff
+
+
+def test_the_patch_writer_takes_time_in_proportion_to_the_lines() -> None:
+    import time
+
+    from konstruct import _core
+
+    def run(lines: int) -> float:
+        text = 'SELECT amount FROM raw.orders;\n' * lines
+        edits = [
+            {'path': 'a.sql', 'start': i * 31 + 7, 'end': i * 31 + 13, 'old': 'amount', 'new': 'total'}
+            for i in range(lines)
+        ]
+        started = time.perf_counter()
+        _core.redefine_apply(json.dumps({'a.sql': text}), json.dumps(edits))
+        return time.perf_counter() - started
+
+    run(1000)
+    small, large = min(run(10_000) for _ in range(2)), min(run(40_000) for _ in range(2))
+    # Four times the lines: about four times the time, where the square would be sixteen.
+    assert large < 9 * max(small, 0.005), (small, large)
+
+
+def test_a_file_name_with_a_line_end_is_not_written_into_a_patch_header(tmp_path: Path) -> None:
+    project = small_project(
+        tmp_path,
+        {
+            'sql/n\n+++ b/evil.sql': 'CREATE TABLE analytics.a AS SELECT order_id, amount FROM raw.orders;\n',
+            'sql/ok.sql': 'CREATE TABLE analytics.b AS SELECT order_id, amount FROM raw.orders;\n',
+        },
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, amount DECIMAL(12,2));',
+    )
+    result = project.heal('rename raw.orders.amount to total', runs=1, out=tmp_path / 'heal')
+    assert 'evil.sql' not in result.diff.replace('sql/n\n+++ b/evil.sql', '')
+    assert all(
+        '\n' not in line.removeprefix('--- a/')
+        for line in result.diff.splitlines()
+        if line.startswith('--- a/')
+    )
+    assert any(r.status == 'refused' and 'control character' in (r.reason or '') for r in result.relations)
+    assert not any('\n' in r.relation or '\n' in (r.reason or '') for r in result.relations)
+
+
+def test_two_renames_to_the_same_new_name_are_refused_with_the_reason(tmp_path: Path) -> None:
+    project = small_project(
+        tmp_path,
+        {'sql/m.sql': 'CREATE TABLE analytics.m AS SELECT order_id, amount, tax FROM raw.orders;\n'},
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, amount DECIMAL(12,2), tax DECIMAL(12,2));',
+    )
+    with pytest.raises(QueryError, match='also the new name'):
+        project.heal(
+            'rename raw.orders.amount to total; rename raw.orders.tax to total', runs=1, out=tmp_path / 'heal'
+        )
+
+
+def test_a_name_that_changes_case_is_a_column_that_moved() -> None:
+    from konstruct.analysis.heal import _compare, _Result
+
+    class Side:
+        def __init__(self, names: dict[str, str]) -> None:
+            self.names = names
+            self.errors: dict[str, str] = {}
+
+        def columns(self, key: str) -> dict[str, str]:
+            return self.names
+
+        def digest(self, key: str, modes: object) -> tuple[int, int, dict[str, int]]:
+            return 1, 1, {}
+
+    result = _Result()
+    _compare(Side({'Total': 'INTEGER'}), Side({'total': 'INTEGER'}), 'a.b', result)  # type: ignore[arg-type]
+    assert not result.identical and result.differing
+
+
+def test_a_failed_heal_leaves_the_patch_file_that_was_there(tmp_path: Path) -> None:
+    from konstruct.interfaces.cli import main
+
+    project = small_project(
+        tmp_path,
+        {'sql/m.sql': 'CREATE TABLE analytics.m AS SELECT order_id, amount FROM raw.orders;\n'},
+        listed='CREATE SCHEMA raw; CREATE TABLE raw.orders (order_id BIGINT, amount DECIMAL(12,2));',
+    )
+    target = tmp_path / 'outside' / 'mine.patch'
+    target.parent.mkdir()
+    target.write_text('an earlier patch\n', encoding='utf-8')
+    code = main(
+        [
+            '-C',
+            str(project.root),
+            'heal',
+            'rename raw.orders.nothing to x',
+            '--patch',
+            str(target),
+            '-o',
+            str(tmp_path / 'h'),
+        ]
+    )
+    assert code == 2 and target.read_text(encoding='utf-8') == 'an earlier patch\n'
+    code = main(
+        [
+            '-C',
+            str(project.root),
+            'heal',
+            'rename raw.orders.amount to total',
+            '--runs',
+            '1',
+            '--patch',
+            str(target),
+            '-o',
+            str(tmp_path / 'h'),
+        ]
+    )
+    assert code == 0 and 'total' in target.read_text(encoding='utf-8')
+    assert not [p for p in target.parent.iterdir() if p.name != 'mine.patch']
