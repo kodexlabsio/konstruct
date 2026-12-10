@@ -2328,3 +2328,16 @@ def test_an_untrusted_build_watches_a_bounded_number_of_files(
                 'the build watches at most 3 files of an untrusted project for changes, so a change '
                 'to any other does not mark the graph out of date'
             ]
+
+
+def test_a_sql_file_that_is_not_utf8_is_skipped_with_a_warning(tmp_path: Path) -> None:
+    root = tmp_path / 'p'
+    (root / 'sql').mkdir(parents=True)
+    (root / 'sql' / 'ok.sql').write_text('CREATE TABLE a.b AS SELECT 1 AS x;\n', encoding='utf-8')
+    (root / 'sql' / 'latin.sql').write_bytes(b"CREATE TABLE a.c AS SELECT 'caf\xe9' AS y;\n")
+    from konstruct import Project
+
+    project = Project(root)
+    project.build(run_dbt=False, warehouses=False)
+    assert any('latin.sql' in w and 'not valid UTF-8' in w for w in project.graph.warnings)
+    assert any((n.relation or '').endswith('a.b') for n in project.graph.relations())
