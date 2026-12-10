@@ -1593,3 +1593,51 @@ class SnapshotListing:
     def plan(self, present: dict[str, bytes]) -> tuple[list[str], list[tuple[bytes, list[str]]]]: ...
 
 def snapshot_attributes(stdout: bytes) -> set[str]: ...
+def proof_commit(body: str, leaves: bytes, blind: bytes, seed: bytes | None = None) -> tuple[str, bytes]:
+    """The proof of ``body`` (a JSON object: the metric, result, formula, lineage and code) over
+    ``leaves`` (a JSON list of ``{rows, shares}``), as the proof's text and the holder's data file;
+    signed with the 32-byte ``seed`` when given. ``blind`` is at least 16 random bytes that stay
+    with the holder: each leaf's salt comes from it. Raises ``ValueError`` when a leaf does not bear
+    out the formula, when the rows do not aggregate to the stated result or the input is
+    malformed."""
+
+def proof_audit(
+    proof: str,
+    expected_key: str | None = None,
+    accept: list[str] = ...,
+    derived: str | None = None,
+) -> str:
+    """The checks of a proof, without data, as JSON: structure, id, signature (against the public
+    key ``expected_key``, in hexadecimal, when given, which is never printed), that the shares,
+    filters and result formula equal ``derived`` (a JSON object the composed formula gives), that
+    the sum tree aggregates to the result, and that every share and filter can be evaluated, unless
+    its category (or ``*``) is in ``accept``. The result formula is always derived. A missing
+    ``derived`` fails the derivation."""
+
+def proof_request(proof: str, leaves: int, points: int, seed: bytes) -> str:
+    """A request, as JSON, for ``leaves`` leaves chosen uniformly and ``points`` points of the
+    total mass, drawn from the auditor's ``seed`` (16 to 64 bytes). Raises ``ValueError`` when
+    ``proof`` is not a proof."""
+
+def proof_open(request: str, data: bytes) -> tuple[str, list[int]]:
+    """The holder's openings of a request, as JSON, from the data file the proof was made with,
+    and the indices of the leaves opened. Raises ``ValueError`` when the data is not the committed
+    rows."""
+
+def proof_check_openings(
+    proof: str, request: str, openings: str, accept: list[str] = ..., derived: str | None = None
+) -> str:
+    """The checks, as JSON, of the openings of a request against a proof: each leaf against the
+    commitment, each point of the total against the leaf that covers it, and each share and filter
+    recomputed."""
+
+def proof_miss_probability(leaves: int, bad: int, sample: int) -> float:
+    """The chance that a sample of ``sample`` of ``leaves`` leaves, drawn without replacement,
+    holds none of the ``bad`` bad ones."""
+
+def proof_sample_size(leaves: int, bad: int, confidence: float) -> int | None:
+    """The smallest sample that finds one of ``bad`` bad leaves with at least ``confidence``, or
+    None when there are none to find."""
+
+def proof_seed(text: str) -> bytes:
+    """A signing key's 32 bytes from its 64 hexadecimal digits."""

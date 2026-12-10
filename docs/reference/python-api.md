@@ -233,6 +233,10 @@ laws = project.laws(confirm=True)  # writes konstruct-out/laws.json, which the g
 for law in laws.laws:
     print(law.status, law.statement, law.detail)
 
+proof = project.prove('revenue.total_revenue', as_of='2026-09-30')  # .kproof and .kdata
+verdict = project.audit(proof.path, code=True)
+print(verdict.passed, [c['status'] for c in verdict.checks])
+
 project.lock()  # pin the upstream columns this project reads in konstruct.lock
 pins = project.check_lock()
 for pinned in pins.changes:
@@ -263,6 +267,9 @@ for finding in checked.findings:
 .. automethod:: konstruct.Project.laws
 .. automethod:: konstruct.Project.lock
 .. automethod:: konstruct.Project.check_lock
+.. automethod:: konstruct.Project.prove
+.. automethod:: konstruct.Project.audit
+.. automethod:: konstruct.Project.open_proof
 .. automethod:: konstruct.Project.export
 .. automethod:: konstruct.Project.check_contract
 ```
@@ -690,6 +697,22 @@ tables, skipped = load_seeds(con, project.root, seeds)  # into a DuckDB connecti
    :members:
 
 .. autoclass:: konstruct.analysis.receipts.CheckedReceipt
+   :members:
+```
+
+### Verifiable Metrics
+
+```{eval-rst}
+.. autoclass:: konstruct.analysis.proofs.Proved
+   :members:
+
+.. autoclass:: konstruct.analysis.proofs.Audited
+   :members:
+
+.. autoclass:: konstruct.analysis.proofs.CodeCheck
+   :members:
+
+.. autoclass:: konstruct.analysis.proofs.Opened
    :members:
 ```
 

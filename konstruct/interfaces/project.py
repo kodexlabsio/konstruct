@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from konstruct.analysis import query
 from konstruct.core import jsonio
 from konstruct.core.formats import document
-from konstruct.core.graph import Graph
+from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
     from konstruct.analysis.checksql import HistoryCheck, SqlCheck
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.laws import Laws
     from konstruct.analysis.lock import LockCheck, LockResult
     from konstruct.analysis.mutation import MutationTesting
+    from konstruct.analysis.proofs import Audited, Opened, Proved
     from konstruct.analysis.question import Brief
     from konstruct.analysis.receipts import Receipt, ReceiptCheck
     from konstruct.analysis.release_notes import ReleaseNotes
@@ -1989,6 +1990,158 @@ class Project:
         )
         result.warehouse = self._shown(target, result.warehouse)
         return result
+
+    def prove(
+        self,
+        metric: str,
+        where: Mapping[str, str] | None = None,
+        *,
+        as_of: str | None = None,
+        sign_key: str | Path | None = None,
+        warehouse: str | Path | None = None,
+        out: str | Path | None = None,
+        max_rows: int = 1_000_000,
+        write: bool = True,
+    ) -> Proved:
+        """A proof that a metric's value was computed by its formula over specific rows.
+
+        The metric is computed in verify's read-only sandbox (see :meth:`why`), and the source
+        rows that make it up are committed to in a Merkle sum tree with BLAKE2b: the proof
+        (``.kproof``) holds the result, the formula composed down to source columns and its
+        digest, the lineage, the root and the code's commit; the data file (``.kdata``, beside
+        it) holds the rows, which the holder keeps. :meth:`audit` checks a proof without the
+        warehouse. SUM, COUNT, MIN, MAX, AVG and ratios of them are proven.
+
+        Args:
+            metric: A column, such as ``revenue.total_revenue``, or the name of a metric that
+                one column holds.
+            where: Output columns of the metric's model and the values that pick its row, when it
+                has more than one.
+            as_of: The reporting date or period the holder states, recorded and signed.
+            sign_key: A file holding an ed25519 key you supply (64 hexadecimal digits, a PKCS#8
+                PEM or 32 raw bytes) to sign with. No key is generated or kept.
+            warehouse: As for :meth:`verify`.
+            out: Where to write the proof; by default ``konstruct-out/proofs/<metric>.kproof``.
+            max_rows: The most rows copied from any source.
+            write: False to make the proof without writing it.
+
+        Raises:
+            konstruct.QueryError: The metric is not an aggregate that decomposes, its SQL cannot
+                be traced, or the rows do not give its value.
+
+        Example::
+
+            proved = project.prove('revenue.total_revenue', sign_key='audit.key')
+            proved.path, proved.result, proved.leaves
+        """
+        from konstruct.analysis import proofs
+
+        target = self._seeded(warehouse)
+        proved = proofs.prove(
+            self.graph,
+            self.root,
+            target,
+            self._metric_column(metric),
+            where,
+            as_of=as_of,
+            sign_key=Path(sign_key) if sign_key else None,
+            max_rows=max_rows,
+            settings=self._sensitivity_settings(),
+        )
+        if write:
+            path = Path(out) if out else proofs.default_path(proved, self.out_dir / 'proofs')
+            proofs.write(proved, path, self.path)
+        return proved
+
+    def _metric_column(self, name: str) -> Node:
+        """The column a metric is: the column ``name`` names, or the first that holds the metric."""
+        try:
+            node = query.resolve_one(self.graph, name)
+            if node.kind == 'column':
+                return node
+        except query.QueryError:
+            pass
+        for found in self.metric(name).metrics:
+            for column in found.columns:
+                if column.id and column.id in self.graph.nodes:
+                    return self.graph.nodes[column.id]
+        raise query.QueryError(f'{name} is not a column or a metric that a column holds')
+
+    def open_proof(
+        self, request: str | Path, data: str | Path | None = None, out: str | Path | None = None
+    ) -> Opened:
+        """The holder's answer to an auditor's sample request: the leaves it asks for, each with
+        its Merkle path, from the data file :meth:`prove` wrote (by default beside the request,
+        with the suffix ``.kdata``). Written beside the request as ``.kopen`` unless ``out`` says.
+
+        Raises:
+            konstruct.QueryError: A file cannot be read, or the data is not the committed rows.
+        """
+        from konstruct.analysis import proofs
+
+        return proofs.open_sample(Path(request), Path(data) if data else None, Path(out) if out else None)
+
+    def audit(
+        self,
+        proof: str | Path,
+        *,
+        public_key: str | None = None,
+        sample: int | None = None,
+        method: str = 'both',
+        data: str | Path | None = None,
+        seed: str | None = None,
+        accept_unchecked: bool = False,
+        accept: Sequence[str] = (),
+        key_file: bool = False,
+        code: bool = False,
+    ) -> Audited:
+        """Check a proof: its structure, id, signature, that the shares, filters and result formula
+        it evaluates are what its composed formula and conditions give, that its sum tree
+        aggregates to its result, and that what it states of a row can be evaluated. Needs no
+        warehouse and no graph unless ``code`` is True.
+
+        Args:
+            proof: A ``.kproof`` file.
+            public_key: The public key (64 hexadecimal digits, or with ``key_file`` a PEM public
+                key file) the proof must be signed by.
+            sample: Write a request for this many random leaves and, by ``method``, as many points
+                of the total amount, beside the proof, drawn from a seed chosen now (``seed``, in
+                hexadecimal digits, at least 16 bytes, or random).
+            method: What the sample draws: ``both`` (leaves chosen uniformly, which bound how many
+                are bad, and points of the total amount, which bound a node that states a large
+                sum) or ``leaves``. ``units`` alone is refused: points do not find an error towards
+                zero.
+            data: The folder the holder's openings (``.kopen``) are in: check them against the
+                request issued earlier.
+            accept_unchecked: Accept every category of what an auditor cannot evaluate (a share
+                or filter outside the formula language, a condition no row decides) without
+                checking it; the result names what was passed over. The result formula is derived
+                and never accepted unchecked.
+            accept: The categories to accept, by name (``having``, ``window``, ``limit``,
+                ``distinct``, ``nested``, ``share``, ``filter``, ``condition``), as the failed
+                check lists them.
+            key_file: Read ``public_key`` from a file where it is not 64 digits.
+            code: Also compare the proof's formula with this project's code as it is now, as the
+                lineage lockfile compares a pin, and say what changed.
+
+        Raises:
+            konstruct.QueryError: A file cannot be read.
+        """
+        from konstruct.analysis import proofs
+
+        return proofs.audit(
+            Path(proof),
+            public_key=public_key,
+            sample=sample,
+            method=method,
+            data=Path(data) if data else None,
+            seed=seed,
+            accept_unchecked=accept_unchecked,
+            accept=accept,
+            allow_key_file=key_file,
+            graph=self.graph if code else None,
+            root=self.root if code else None,
+        )
 
     def verify_conflicts(
         self,

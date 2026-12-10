@@ -35,6 +35,9 @@ sha2 = "0.11.1"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 # The shortest digits of a float that read back the same, ties to even, as `repr` writes them.
 ryu = "1.0.23"
+# Signatures on proofs (src/proof/): ed25519 verification and, with a key the user supplies,
+# signing. BSD-3-Clause, from the dalek-cryptography project; no key is ever generated.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 # Linear-time matching for the routing expressions in Kafka Connect configuration (src/route.rs).
 regex = "1.13.1"
 # Its parser, to refuse Java's possessive repeats (a*+), which regex reads as a repeat of a repeat.

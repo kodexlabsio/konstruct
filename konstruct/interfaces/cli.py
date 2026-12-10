@@ -1370,6 +1370,54 @@ class _ExtendDefault(argparse._ExtendAction):
         super().__call__(parser, namespace, values, option_string)
 
 
+def cmd_prove(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.proofs import ProofError
+    from konstruct.analysis.why import parse_where
+
+    if args.open:
+        project = _project(args)
+        opened = project.open_proof(args.open, args.data, args.output)
+        _emit(console, opened, args.json)
+        return 0
+    if not args.metric:
+        raise ProofError(
+            'name the metric to prove, such as revenue.total_revenue, or answer a request with --open'
+        )
+    project = _ready(_project(args), args, console)
+    with console.progress(f'Proving {args.metric}'):
+        proved = project.prove(
+            args.metric,
+            parse_where(args.where) if args.where else {},
+            as_of=args.as_of,
+            sign_key=args.sign_key,
+            warehouse=args.warehouse,
+            out=args.output,
+            max_rows=args.rows,
+        )
+    _emit(console, proved, args.json)
+    return 0
+
+
+def cmd_audit(args: argparse.Namespace, console: Console) -> int:
+    project = _project(args)
+    if args.code:
+        project = _ready(project, args, console)
+    result = project.audit(
+        args.proof,
+        public_key=args.public_key,
+        sample=args.sample,
+        method=args.method,
+        data=args.data,
+        seed=args.seed,
+        accept_unchecked=args.accept_unchecked,
+        accept=[c for c in (args.accept or '').split(',') if c.strip()],
+        key_file=True,
+        code=args.code,
+    )
+    _emit(console, result, args.json)
+    return 0 if result.passed else 1
+
+
 def cmd_install(args: argparse.Namespace, console: Console) -> int:
     from konstruct.interfaces.skill import DEFAULT_AGENTS, install
 
@@ -1448,6 +1496,7 @@ GROUPS = (
     ),
     ('Sensitive data', ('sensitivity', 'erasure')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
+    ('Proofs', ('prove', 'audit')),
     ('Agents', ('install', 'mcp', 'receipts', 'hook')),
     ('Plugins', ('plugins',)),
 )
@@ -1673,6 +1722,22 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct lock --check', 'exit 1 when a pinned column means something else, and say what'),
         ('konstruct lock --update main.ltv.total', 'accept a reviewed change to one pinned column'),
         ('konstruct lock --check --format markdown', 'the check for a pull request comment'),
+    ),
+    'prove': (
+        ('konstruct prove revenue.total_revenue', 'prove a metric over the rows it is computed from'),
+        (
+            'konstruct prove revenue.total_revenue --sign-key audit.key --as-of 2026-09-30',
+            'signed with your own ed25519 key',
+        ),
+        ('konstruct prove daily_revenue.revenue --where day=2026-09-30', 'one row of a grouped model'),
+        ('konstruct prove --open revenue.krequest', "the holder's answer to an auditor's sample request"),
+    ),
+    'audit': (
+        ('konstruct audit revenue.kproof', 'check a proof: no warehouse and no rows needed'),
+        ('konstruct audit revenue.kproof --sample 30', 'ask the holder for 30 random rows'),
+        ('konstruct audit revenue.kproof --data answers/', 'check the rows the holder opened'),
+        ('konstruct audit revenue.kproof --code', 'does the formula still match the code?'),
+        ('konstruct audit revenue.kproof --public-key auditor.pub', 'only if signed by this key'),
     ),
     'open': (
         ('konstruct open', 'graph.html in the default browser'),
@@ -2921,6 +2986,118 @@ def parser() -> argparse.ArgumentParser:
     serving.add_argument('--open', action='store_true', help='open the viewer in a browser')
     serving.add_argument('--no-build', action='store_true', help='serve the graph as it is, if there is one')
     serving.set_defaults(func=cmd_serve)
+
+    proving = add(
+        'prove', 'prove that a metric was computed by its formula over specific rows (writes a .kproof file)'
+    )
+    proving.add_argument(
+        'metric',
+        nargs='?',
+        metavar='METRIC',
+        help='a column such as revenue.total_revenue, or the name of a metric one column holds',
+    )
+    proving.add_argument(
+        '--where',
+        action='append',
+        metavar='COLUMN=VALUE',
+        help="the row of the metric's model to prove, when it has more than one (repeatable)",
+    )
+    proving.add_argument(
+        '--as-of', metavar='TEXT', help='the reporting date or period you state, recorded and signed'
+    )
+    proving.add_argument(
+        '--sign-key',
+        metavar='FILE',
+        help='sign with the ed25519 key in FILE (64 hexadecimal digits, a PKCS#8 PEM or 32 raw bytes); '
+        'no key is generated or kept',
+    )
+    proving.add_argument(
+        '--warehouse',
+        metavar='WAREHOUSE',
+        help='DuckDB file or postgresql:// URL to compute the metric in, read only (default: discovered)',
+    )
+    proving.add_argument(
+        '--rows',
+        type=int,
+        default=1_000_000,
+        metavar='N',
+        help='the most rows copied from any source (default 1000000)',
+    )
+    proving.add_argument(
+        '-o',
+        '--output',
+        metavar='FILE',
+        help='the proof file (default konstruct-out/proofs/<metric>.kproof); with --open, the openings',
+    )
+    proving.add_argument(
+        '--open',
+        metavar='REQUEST',
+        help="answer an auditor's sample request (a .krequest file): write the rows it asks for with "
+        'their Merkle paths (a .kopen file)',
+    )
+    proving.add_argument(
+        '--data',
+        metavar='FILE',
+        help='with --open: the .kdata file the proof was made with (default beside REQUEST)',
+    )
+    _query_options(proving)
+    proving.set_defaults(func=cmd_prove)
+
+    auditing = add('audit', 'check a proof of a metric, without the warehouse (exits 1 when it fails)')
+    auditing.add_argument('proof', metavar='PROOF', help='a .kproof file')
+    auditing.add_argument(
+        '--sample',
+        type=int,
+        metavar='N',
+        help='ask the holder for N random leaves and N points of the total amount: writes a .krequest '
+        'file beside the proof, drawn from a seed of your own',
+    )
+    auditing.add_argument(
+        '--method',
+        choices=('both', 'units', 'leaves'),
+        default='both',
+        help='with --sample: draw leaves chosen uniformly (which bound how many are bad) and points of '
+        'the total amount (which bound a node that states a large sum) (both, the default), or leaves only. '
+        'units alone is refused: points do not find an error towards zero',
+    )
+    auditing.add_argument(
+        '--seed',
+        metavar='HEX',
+        help='with --sample: the seed, 32 to 128 hexadecimal digits, chosen after the proof was '
+        'published and unknown to the holder (default: random)',
+    )
+    auditing.add_argument(
+        '--accept-unchecked',
+        action='store_true',
+        help='accept every category of what cannot be checked on an opened row (a share or filter that '
+        'cannot be evaluated here, a condition no row decides), which the output names; by default such a '
+        'proof fails. The result formula is always derived and never accepted. Prefer --accept',
+    )
+    auditing.add_argument(
+        '--accept',
+        metavar='CATEGORIES',
+        help='accept only these categories, comma separated (having, window, limit, distinct, nested, '
+        'share, filter, condition), as the failed check lists them',
+    )
+    auditing.add_argument(
+        '--data',
+        metavar='DIR',
+        help="the folder the holder's answer (a .kopen file) is in: check the rows it opens against the "
+        'request issued earlier',
+    )
+    auditing.add_argument(
+        '--public-key',
+        metavar='KEY',
+        help='fail unless the proof is signed by this ed25519 public key (64 hexadecimal digits, or a PEM '
+        'public key file); never printed',
+    )
+    auditing.add_argument(
+        '--code',
+        action='store_true',
+        help="also compare the proof's formula with this project's code as it is now, and say what changed",
+    )
+    _query_options(auditing)
+    auditing.set_defaults(func=cmd_audit)
 
     receipting = add('receipts', 'record what an answer rests on, and check later whether it still holds')
     actions = receipting.add_subparsers(
