@@ -998,6 +998,7 @@ GAP_REASONS = {
     'macro': 'renders a macro Konstruct does not know',
     'columns_unknown': 'asks the warehouse for the columns of a relation',
     'star': 'selects * from relations whose columns are unknown',
+    'by_position': 'writes its columns by position or merges into it',
 }
 """Why a relation's columns can have no upstream column the lineage could follow, by its
 ``partial_lineage``, as the end of a sentence about its SQL."""
