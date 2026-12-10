@@ -157,8 +157,14 @@ class Heal:
 
     @property
     def proved(self) -> bool:
-        """Whether every relation that reads the change is healed and proved."""
-        return not self.unhealed
+        """Whether every statement was made and every relation that reads the change is healed and
+        proved: a statement that was refused is a change nothing was proved for."""
+        return not self.unhealed and not self.refused
+
+    @property
+    def refused(self) -> list[dict[str, Any]]:
+        """The statements of the change that were refused, each with its reason."""
+        return [s for s in self.statements if s.get('refused')]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1402,7 +1408,11 @@ def heal(
             for key in _readers(graph, [changes[at]]):
                 readers.pop(key, None)
                 refused[key] = Relation(
-                    key, 'refused', None, 0, f'{_subject(changes[at].statement)} is not changed: {reason}'
+                    key,
+                    'refused',
+                    _path_of(graph, root, key),
+                    0,
+                    f'{_subject(changes[at].statement)} is not changed: {reason}',
                 )
         units, texts, unit_refused, counts = _units(graph, root, chosen, readers, clock)
         for key, relation in unit_refused.items():
@@ -1647,9 +1657,10 @@ def heal(
                 0,
                 'nothing in it reads a changed column the rewrite could find',
             )
-        if chosen:
+        if changes:
+            # A refused statement is searched too: a reader of it is named, though nothing is rewritten.
             known = {r.path for r in relations.values() if r.path}
-            for relation in _unlisted(graph, root, chosen, set(texts) | known, clock):
+            for relation in _unlisted(graph, root, changes, set(texts) | known, clock):
                 relations.setdefault(relation.relation, relation)
         result.relations = sorted(
             relations.values(), key=lambda r: ({'healed': 0}.get(r.status, 1), r.relation)

@@ -76,7 +76,7 @@ The heal's own directory (`-o/--out`, default `konstruct-out/heal`) holds
 
 `--patch FILE` also writes the patch to a file of your choice, outside the project and readable only by you, in place of any file or link that is there (a link is replaced, not followed; with nothing proved the file is removed). The command removes what is at that path before the heal starts, so it does so even when the heal then fails. `--json` prints the receipt on the standard output. `--seed N` (0 to 2^62) is the seed of the first twin, and `--rows N` the number of rows in each table that refers to no other.
 
-Exits 0 when every relation that reads the change is healed and proved, 1 when some could not be healed (the patch holds the proved rest), and 2 when the change is refused or the heal cannot run.
+Exits 0 when every statement was made and every relation that reads the change is healed and proved, 1 when some relation could not be healed (the patch holds the proved rest), and 2 when any statement is refused (the others are still healed and the patch holds what was proved, and what reads a refused statement is named) or the heal cannot run. A refused statement is never counted as proved: the output and `heal.json` give its reason.
 
 ## Where It Stops
 
