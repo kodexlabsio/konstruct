@@ -477,3 +477,19 @@ Konstruct is faster than a loop over rows, and slower than numpy drawing bare co
 | 1,000,000 | 25.6 s | 2.0 s | 23.6 s |
 
 The time is the project's own models: each run loads two twins into DuckDB, builds every model over each and measures every metric, which is DuckDB's work on the project's SQL. The change to the data is 0.12 s on 2,000,000 orders, which includes copying the whole twin so that the baseline is kept; an `UPDATE` in DuckDB on the one table takes 0.03 s, and keeps no baseline and takes no rows out of the tables that refer to them. The times vary between runs on a shared machine.
+
+## Redefining a term
+
+`konstruct redefine` finds every implementation of a term, plans the text edits and proves them. The proof builds the project twice in temporary copies, before and after the edits, so its time is two builds of the project plus the comparison of every column's formula.
+
+```
+uv run .kodex/scripts/redefine_benchmark.py tests/fixtures/redefine_stack "active customers" --where "order_date >= current_date - 30"
+uv run .kodex/scripts/redefine_benchmark.py examples/jaffle_shop "order amount" --formula "sum(amount) * 2"
+```
+
+| Project | Columns | Implementations rewritten | Cold build | Warm build | `redefine`, with its proof |
+|---|---:|---:|---:|---:|---:|
+| `tests/fixtures/redefine_stack` | 5 | 3 | 368 ms | 84 ms | 161 ms |
+| `examples/jaffle_shop` | 48 | 1 | 538 ms | 138 ms | 211 ms |
+
+`redefine` runs on the warm cache, so it is read beside the warm build.
