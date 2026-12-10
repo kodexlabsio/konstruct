@@ -29,6 +29,7 @@ pub mod answers;
 pub mod atlas;
 pub mod brief;
 pub mod conform;
+pub mod crew;
 pub mod dagster;
 pub mod datafile;
 pub mod dbt;
@@ -49,6 +50,7 @@ pub mod keypath;
 pub mod keys;
 pub mod layout;
 pub mod load;
+pub mod memory;
 #[cfg(feature = "python")]
 pub(crate) mod model;
 pub mod names;

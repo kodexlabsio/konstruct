@@ -613,6 +613,8 @@ mod core_module {
     #[pymodule_export]
     use crate::atlas::python::{atlas_benchmark, atlas_key};
     #[pymodule_export]
+    use crate::crew::python::crew_redact;
+    #[pymodule_export]
     use crate::facts::python::{
         Formulas, bounded_condition, condition_id, unique_keys, world_diff, world_evidence,
         world_of, world_resolved,
@@ -646,6 +648,8 @@ mod core_module {
         layout_printable, layout_section, layout_sql, layout_table, layout_text, layout_tree,
         layout_width_of, layout_wrap,
     };
+    #[pymodule_export]
+    use crate::memory::python::{MemoryStore, memory_digest};
     #[pymodule_export]
     use crate::model::query::{
         NodeSearch, define, describe, item, list_nodes, path, query, resolve_one, search,
