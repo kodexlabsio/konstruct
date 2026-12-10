@@ -267,6 +267,7 @@ def _resolve(
     dialect = tw._dialect(graph).lower()
     out: list[_Change] = []
     seen: set[tuple[str, str]] = set()
+    named: set[tuple[str, str]] = set()
     for statement in statements:
         ref = str(statement['subject'])
         node = resolve_one(graph, ref)
@@ -284,6 +285,12 @@ def _resolve(
         if (table.key, column.lower()) in seen:
             raise QueryError(f'{ref} is changed twice')
         seen.add((table.key, column.lower()))
+        if statement['kind'] == 'rename':
+            if (table.key, str(statement['to']).lower()) in named:
+                raise QueryError(
+                    f'{ref}: {statement["to"]} is also the new name of another column of {table.key}'
+                )
+            named.add((table.key, str(statement['to']).lower()))
         target: SourceTable | None = None
         if statement['kind'] == 'move':
             other = resolve_one(graph, str(statement['target_table']))
@@ -305,10 +312,59 @@ def _resolve(
                 # The statement is not made; the others still are.
                 out.append(_Change(statement, table, column, target, node, None, str(error)))
                 continue
+        if statement['kind'] == 'rename':
+            written = _new_name_written(dialect, str(statement['to']), bool(statement.get('to_quoted')))
+            if written is not None:
+                statement = {**statement, 'to_written': written}
         kind = _listed_type(table.node, node)
         cast, problem = _division_cast(dialect, statement, kind)
         out.append(_Change(statement, table, column, target, node, cast, problem))
     return out
+
+
+# Names a dialect reads as a value when they are written bare, though no brackets follow them.
+_NILADIC = frozenset(
+    {
+        'user',
+        'current_user',
+        'session_user',
+        'system_user',
+        'current_role',
+        'current_schema',
+        'current_catalog',
+        'current_database',
+        'current_date',
+        'current_time',
+        'current_timestamp',
+        'localtime',
+        'localtimestamp',
+        'sysdate',
+        'systimestamp',
+    }
+)
+
+
+def _new_name_written(dialect: str, name: str, quoted: bool) -> str | None:
+    """The new name of a rename as the dialect must have it written, when a bare name would not be
+    the column: a keyword, or a name the dialect reads as a value (``user`` in PostgreSQL is the
+    session's user, not a column). ``None`` where the bare name is a plain column."""
+    from sqlglot import exp
+    from sqlglot.dialects.dialect import Dialect
+
+    try:
+        found = Dialect.get_or_raise(dialect)
+    except ValueError:
+        found = Dialect.get_or_raise('')
+    keywords = {str(k).lower() for k in found.tokenizer_class.KEYWORDS}
+    keywords |= {str(k).lower() for k in getattr(found, 'RESERVED_KEYWORDS', ())}
+    lower = name.lower()
+    if not quoted and lower not in _NILADIC and lower not in keywords:
+        return None
+    identifier = exp.to_identifier(name)
+    if not quoted:
+        # Written bare, the dialect would fold it: quoted, it must be the folded name.
+        identifier = found.normalize_identifier(identifier)
+    return exp.to_identifier(identifier.name, quoted=True).sql(dialect=dialect)
 
 
 _DECIMAL = re.compile(r'^(?:DECIMAL|NUMERIC|NUMBER|DEC)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)$', re.IGNORECASE)
@@ -494,6 +550,29 @@ def _readers(graph: Graph, changes: Sequence[_Change]) -> dict[str, Node]:
     return found
 
 
+def _consumers(graph: Graph, changes: Sequence[_Change]) -> dict[str, tuple[Node, str]]:
+    """What reads a changed column or its table and is not SQL heal can rewrite: a Looker view or
+    measure, a dbt exposure, a dashboard or any other node the graph holds that is not a relation.
+    Each with the subject it reads."""
+    found: dict[str, tuple[Node, str]] = {}
+    for change in changes:
+        subject = str(change.statement['subject'])
+        for origin in (change.node, change.table.node):
+            for edge in graph.out_edges(origin.id, 'feeds'):
+                target = graph.nodes.get(edge.target)
+                if target is None or target.kind in RELATION_KINDS or target.kind == 'column':
+                    continue
+                # A task that builds a relation only carries the read on: the relation it builds is
+                # what is rewritten and proved.
+                if any(
+                    (built := graph.nodes.get(out.target)) is not None and built.kind in RELATION_KINDS
+                    for out in graph.out_edges(target.id, 'feeds')
+                ):
+                    continue
+                found.setdefault(target.id, (target, subject))
+    return found
+
+
 def _upstream(graph: Graph, node: Node, known: Mapping[str, Any]) -> set[str]:
     """The relations, among those the project builds, that ``node`` reads, directly or not."""
     seen = {node.id}
@@ -587,6 +666,19 @@ def _written_columns(node: Node, dialect: str) -> tuple[list[str], list[str]] | 
     return (names, written) if names else None
 
 
+def _calls(node: Node) -> list[str]:
+    """The calls dbt's Jinja resolves to ``node``: ``source('s', 't')`` for a source table (by the
+    names the project gave, which need not be its schema or its identifier) and ``ref('x')`` for a
+    model, a seed or a snapshot."""
+    name = str(node.attrs.get('dbt_name') or node.name).lower()
+    if node.kind == 'source':
+        source = node.attrs.get('source_name')
+        return [f'source:{str(source).lower()}.{node.name.lower()}'] if source else []
+    if 'dbt' in node.origins and node.kind in ('model', 'seed', 'snapshot'):
+        return [f'ref:{name}']
+    return []
+
+
 def _catalog(
     graph: Graph,
     changes: Sequence[_Change],
@@ -595,14 +687,21 @@ def _catalog(
     """The tables whose columns decide what a bare name belongs to and what a ``*`` is written as:
     the changed tables and what the relations being rewritten read, each with whether its list of
     columns is the whole of it, in order."""
-    seen: dict[str, tuple[list[str], bool, list[str]]] = {}
+    seen: dict[str, tuple[list[str], bool, list[str], list[str]]] = {}
 
-    def entry(node: Node, own: list[str]) -> tuple[list[str], bool, list[str]]:
+    def entry(node: Node, own: list[str]) -> tuple[list[str], bool, list[str], list[str]]:
         found = _written_columns(node, tw._dialect(graph).lower()) if _listing(node) else None
-        return (found[0], True, found[1]) if found is not None else (own, False, [])
+        calls = _calls(node)
+        return (found[0], True, found[1], calls) if found is not None else (own, False, [], calls)
 
     for change in changes:
         seen[change.table.key.lower()] = entry(change.table.node, [c.name for c in change.table.columns])
+    for change in changes:
+        if change.target is not None:
+            seen.setdefault(
+                change.target.key.lower(),
+                entry(change.target.node, [c.name for c in change.target.columns]),
+            )
     for node in nodes:
         for edge in graph.in_edges(node.id, 'feeds'):
             source = graph.nodes.get(edge.source)
@@ -613,25 +712,28 @@ def _catalog(
             seen[source.relation.lower()] = entry(source, [c.name for c in graph.columns_of(source.id)])
     return json.dumps(
         [
-            {'parts': key.split('.'), 'columns': cols, 'exact': exact, 'written': written}
-            for key, (cols, exact, written) in seen.items()
+            {'parts': key.split('.'), 'columns': cols, 'exact': exact, 'written': written, 'calls': calls}
+            for key, (cols, exact, written, calls) in seen.items()
         ]
     )
 
 
-def _builds(text: str, statements: Sequence[Mapping[str, Any]], resolved: Any) -> dict[str, int]:
-    """The relation each statement of the file creates, by relation key: every statement is read once."""
+def _builds(
+    text: str, statements: Sequence[Mapping[str, Any]], resolved: Any, dialect: str
+) -> dict[str, list[int]]:
+    """The statements of the file that create each relation, by relation key: every statement is read
+    once, in the dialect of the project."""
     import sqlglot
     from sqlglot import exp
 
     from konstruct.core.sql import PARSE_ERRORS, strip_templating, table_key
 
     catalog, schema = resolved
-    built: dict[str, int] = {}
+    built: dict[str, list[int]] = {}
     for entry in statements:
         piece = text[int(entry['start']) : int(entry['end'])]
         try:
-            trees = sqlglot.parse(strip_templating(piece), dialect='duckdb')
+            trees = sqlglot.parse(strip_templating(piece), dialect=dialect)
         except PARSE_ERRORS:
             continue
         for statement in trees:
@@ -641,7 +743,7 @@ def _builds(text: str, statements: Sequence[Mapping[str, Any]], resolved: Any) -
                 this = statement.this
                 table = this.this if isinstance(this, exp.Schema) else this
                 if isinstance(table, exp.Table):
-                    built.setdefault(table_key(table, catalog, schema), int(entry['index']))
+                    built.setdefault(table_key(table, catalog, schema), []).append(int(entry['index']))
     return built
 
 
@@ -672,6 +774,12 @@ def _units(
             inside = file.resolve().relative_to(root_real)
             if file.is_symlink() or file.stat().st_size > MAX_FILE:
                 raise ValueError
+            if any(ord(c) < 32 or ord(c) == 127 for c in inside.as_posix()):
+                # A patch header ends at a line end, so a name with one could write another file.
+                refused[key] = Relation(
+                    key, 'refused', None, 0, 'the name of its file holds a control character'
+                )
+                continue
             texts.setdefault(inside.as_posix(), file.read_text(encoding='utf-8'))
         except UnicodeDecodeError:
             # Read lossily it would be written back damaged, so it is left as it is.
@@ -686,6 +794,7 @@ def _units(
             continue
         by_file.setdefault(inside.as_posix(), []).append(node)
     specs = json.dumps([c.spec() for c in changes])
+    dialect = tw._dialect(graph).lower()
     units: list[_Unit] = []
     counts: dict[str, int] = {}
     for path, nodes in by_file.items():
@@ -700,20 +809,43 @@ def _units(
                 )
             continue
         counts[path] = len(found['statements'])
-        built = _builds(text, found['statements'], resolved) if counts[path] > 1 else {}
+        built = _builds(text, found['statements'], resolved, dialect) if counts[path] > 1 else {}
         for node in nodes:
             key = node.relation or node.id
-            index = 0 if counts[path] == 1 else built.get(key)
-            if index is None:
+            indexes = [0] if counts[path] == 1 else built.get(key, [])
+            if len(indexes) > 1:
+                # Only one statement of a relation is run over the twin, so the others would go
+                # unproved.
+                refused[key] = Relation(
+                    key,
+                    'refused',
+                    path,
+                    0,
+                    f'{len(indexes)} statements of the file build it, and heal rewrites and proves one',
+                )
+                continue
+            if not indexes:
                 refused[key] = Relation(
                     key, 'refused', path, 0, 'Konstruct cannot tell which statement of the file builds it'
                 )
                 continue
+            index = indexes[0]
             entry = found['statements'][index]
             if entry['refusal']:
                 refused[key] = Relation(key, 'refused', path, 0, str(entry['refusal']))
                 continue
             edits = [e for e in found['edits'] if e['statement'] == index]
+            if edits and entry.get('branch'):
+                # A render takes one branch of a block, so an edit inside it is never run.
+                refused[key] = Relation(
+                    key,
+                    'unproved',
+                    path,
+                    len(edits),
+                    'an edit lies inside a Jinja block ({% if %}, {% for %}), a branch the proof does not '
+                    'render, so it is not proved',
+                )
+                continue
             units.append(_Unit(node, path, index, edits, None, int(entry['hits'])))
     return units, texts, refused, counts
 
@@ -734,7 +866,9 @@ def _apply(texts: Mapping[str, str], units: Sequence[_Unit]) -> tuple[dict[str, 
     return dict(done['files']), str(done['diff'])
 
 
-def _statement_queries(text: str, resolved: tuple[str | None, str | None]) -> dict[str, str] | None:
+def _statement_queries(
+    text: str, resolved: tuple[str | None, str | None], dialect: str
+) -> dict[str, str] | None:
     """The query of each relation the SQL file ``text`` builds, by relation key (the first of a
     relation that two statements build), read in one pass, or None when it does not parse."""
     import sqlglot
@@ -743,7 +877,7 @@ def _statement_queries(text: str, resolved: tuple[str | None, str | None]) -> di
     from konstruct.core.sql import PARSE_ERRORS, strip_templating, table_key
 
     try:
-        statements = sqlglot.parse(strip_templating(text), dialect='duckdb')
+        statements = sqlglot.parse(strip_templating(text), dialect=dialect)
     except PARSE_ERRORS:
         return None
     built: dict[str, str] = {}
@@ -752,7 +886,7 @@ def _statement_queries(text: str, resolved: tuple[str | None, str | None]) -> di
             this = statement.this
             table = this.this if isinstance(this, exp.Schema) else this
             if isinstance(table, exp.Table):
-                built.setdefault(table_key(table, *resolved), statement.expression.sql(dialect='duckdb'))
+                built.setdefault(table_key(table, *resolved), statement.expression.sql(dialect=dialect))
     return built
 
 
@@ -792,7 +926,7 @@ def _healed_queries(
                 out[relation] = Candidate(unit.node, sql, catalog, schema)
             else:
                 if unit.path not in queries:
-                    queries[unit.path] = _statement_queries(text, resolved)
+                    queries[unit.path] = _statement_queries(text, resolved, tw._dialect(graph).lower())
                 query = (queries[unit.path] or {}).get(relation)
                 if query is None:
                     raise ValueError('its statement is not one Konstruct can read once rewritten')
@@ -906,14 +1040,15 @@ class _Side:
         name = self.table(key)
         if name is None:
             return {}
-        return {str(r[0]).lower(): str(r[1]) for r in self.con.execute(f'DESCRIBE {name}').fetchall()}
+        # In the case written: a name that changes case is a column a case-sensitive reader misses.
+        return {str(r[0]): str(r[1]) for r in self.con.execute(f'DESCRIBE {name}').fetchall()}
 
     def digest(self, key: str, modes: Mapping[str, str]) -> tuple[int, int, dict[str, int]]:
         """The rows, the digest of the rows as wholes and the digest of each column, over canonical
         values, which do not depend on the order of the rows."""
         name = self.table(key)
         assert name is not None
-        described = {str(r[0]).lower(): str(r[0]) for r in self.con.execute(f'DESCRIBE {name}').fetchall()}
+        described = {str(r[0]): str(r[0]) for r in self.con.execute(f'DESCRIBE {name}').fetchall()}
         order = sorted(modes)
         canon = [_canonical(tw._quote(described[c]), modes[c]) for c in order]
         # Lists of text, with NULL kept as NULL inside them, so that no value runs into the next
@@ -965,6 +1100,9 @@ class _Result:
     """What the proof found for one relation, over the runs."""
 
     measured: int = 0
+    shown: int = 0
+    """The runs in which the old relation held at least one row: a relation with none on any twin is
+    the same as itself whatever was done to it."""
     old_failed: str | None = None
     new_failed: str | None = None
     differing: set[str] = field(default_factory=set)
@@ -984,7 +1122,14 @@ class _Result:
             and not self.whole_mismatch
         )
 
+    @property
+    def empty(self) -> bool:
+        """Compared on every twin and identical, but with no row to show it on."""
+        return self.identical and self.shown == 0
+
     def why(self) -> str:
+        if self.empty:
+            return 'it holds no row on any twin, so the proof shows nothing about it; raise --rows'
         if self.old_failed is not None:
             return f'it cannot be built over the twin ({self.old_failed}), so the proof cannot compare it'
         if self.new_failed is not None:
@@ -1030,6 +1175,8 @@ def _compare(old: _Side, new: _Side, key: str, result: _Result) -> None:
     a_rows, a_whole, a_each = old.digest(key, modes)
     b_rows, b_whole, b_each = new.digest(key, modes)
     result.rows = (a_rows, b_rows)
+    if a_rows > 0:
+        result.shown += 1
     if a_rows != b_rows:
         result.row_mismatch = True
     result.differing |= {c for c in shared if a_each.get(c) != b_each.get(c)}
@@ -1270,11 +1417,14 @@ def _unlisted(
             continue
         reading = [st for st in found['statements'] if st['hits']]
         if reading:
+            # A name with a control character is shown escaped, so that it cannot write into a terminal.
+            clean = not any(ord(c) < 32 or ord(c) == 127 for c in relative)
+            shown = relative if clean else relative.encode('unicode_escape').decode('ascii')
             out.append(
                 Relation(
-                    relative,
+                    shown,
                     'missed',
-                    relative,
+                    relative if clean else None,
                     0,
                     f'{len(reading)} statement(s) read a changed column, and the lineage did not name this '
                     'file as a reader; it is not rewritten',
@@ -1330,7 +1480,11 @@ def heal(
         say('reading the project')
         dialect = tw._dialect(graph)
         old_queries = tw.queries_of(
-            graph, root, compiled=False, tick=lambda: clock.left('reading the project')
+            graph,
+            root,
+            compiled=False,
+            tick=lambda: clock.left('reading the project'),
+            dialect=dialect.lower(),
         )
         hints = [c.sql for c in old_queries.values()]
         # A recoded value must be in the twin for the proof to say anything about it.
@@ -1453,6 +1607,19 @@ def heal(
             if built in unreadable:
                 refused[built] = Relation(built, 'unproved', unit.path, len(unit.edits), unreadable[built])
         edited = [u for u in edited if (u.node.relation or '') not in unreadable]
+        # A relation the twin cannot read the SQL of has no old side to compare the new one with.
+        for unit in edited:
+            built = unit.node.relation or ''
+            if built not in old_queries:
+                refused[built] = Relation(
+                    built,
+                    'unproved',
+                    unit.path,
+                    len(unit.edits),
+                    'Konstruct cannot read the SQL that builds it as it is, so the proof has nothing to '
+                    'compare the rewrite with',
+                )
+        edited = [u for u in edited if (u.node.relation or '') in old_queries]
         silent = [u for u in units if not u.edits]
 
         step = time.perf_counter()
@@ -1525,7 +1692,9 @@ def heal(
         accepted = [
             u
             for u in edited
-            if proof.results[u.node.relation or ''].identical and (u.node.relation or '') not in weak
+            if proof.results[u.node.relation or ''].identical
+            and not proof.results[u.node.relation or ''].empty
+            and (u.node.relation or '') not in weak
         ]
         # A rewrite stands alone only if the relations it reads are rewritten with it: prove again on
         # exactly what is kept, until it is stable.
@@ -1553,7 +1722,12 @@ def heal(
                 say,
                 composed=({}, {}),
             )
-            still = [u for u in accepted if second.results[u.node.relation or ''].identical]
+            still = [
+                u
+                for u in accepted
+                if second.results[u.node.relation or ''].identical
+                and not second.results[u.node.relation or ''].empty
+            ]
             if len(still) == len(accepted):
                 break
             accepted = still
@@ -1572,7 +1746,7 @@ def heal(
                 )
             elif key in weak:
                 relations[key] = Relation(key, 'unproved', unit.path, len(unit.edits), weak[key])
-            elif found.identical:
+            elif found.identical and not found.empty:
                 relations[key] = Relation(
                     key,
                     'blocked',
@@ -1633,10 +1807,8 @@ def heal(
             found_result = proof.results.get(key)
             if key not in old_queries:
                 why = 'Konstruct cannot read the SQL that builds it, so the proof cannot compare it'
-            elif (
-                found_result is not None
-                and not found_result.identical
-                and found_result.old_failed is not None
+            elif found_result is not None and (
+                found_result.empty or (not found_result.identical and found_result.old_failed is not None)
             ):
                 why = found_result.why()
             else:
@@ -1647,7 +1819,7 @@ def heal(
             if key in relations or key in broken:
                 continue
             quiet = proof.results.get(key)
-            if quiet is not None and quiet.old_failed is not None:
+            if quiet is not None and (quiet.old_failed is not None or quiet.empty):
                 relations[key] = Relation(key, 'unproved', unit.path, 0, quiet.why())
                 continue
             relations[key] = Relation(
@@ -1656,6 +1828,20 @@ def heal(
                 unit.path,
                 0,
                 'nothing in it reads a changed column the rewrite could find',
+            )
+        # What is not SQL is not rewritten or proved: it is named, so that it is changed by hand.
+        for consumer, subject in _consumers(graph, changes).values():
+            what = str(consumer.attrs.get('type') or consumer.kind)
+            relations.setdefault(
+                consumer.id,
+                Relation(
+                    consumer.id,
+                    'missed',
+                    consumer.path,
+                    0,
+                    f'a {what} reads {subject}; heal rewrites SQL only, so it is neither changed nor '
+                    'proved: change it by hand',
+                ),
             )
         if changes:
             # A refused statement is searched too: a reader of it is named, though nothing is rewritten.

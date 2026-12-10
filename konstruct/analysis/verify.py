@@ -257,11 +257,13 @@ class Candidate:
     default_schema: str | None
 
 
-def candidates(graph: Graph, root: Path, *, tick: Callable[[], object] | None = None) -> list[Candidate]:
+def candidates(
+    graph: Graph, root: Path, *, tick: Callable[[], object] | None = None, dialect: str = 'duckdb'
+) -> list[Candidate]:
     """Nodes whose defining SELECT Konstruct can rerun: dbt models from the manifest, and tables
     built by a SQL file or an Airflow SQL task. ``tick`` is called before each relation, so that a
     caller with a clock can stop the walk; a file is read and parsed once, whatever number of
-    relations it builds."""
+    relations it builds. A SQL file is read in ``dialect``, DuckDB's unless the caller says another."""
     found: list[Candidate] = []
     texts: dict[Path, str] = {}
     parsed: dict[str, list[Any]] = {}
@@ -294,7 +296,7 @@ def candidates(graph: Graph, root: Path, *, tick: Callable[[], object] | None = 
         resolved = resolved or defaults(graph)
         if sql_file not in texts:
             texts[sql_file] = sql_file.read_text(encoding='utf-8', errors='replace')
-        query = query_for(texts[sql_file], node.relation, graph, resolved, parsed)
+        query = query_for(texts[sql_file], node.relation, graph, resolved, parsed, dialect)
         if query is not None:
             found.append(Candidate(node, query, *resolved))
     return found
@@ -340,6 +342,7 @@ def query_for(
     graph: Graph,
     resolved: tuple[str | None, str | None] | None = None,
     parsed: dict[str, list[Any]] | None = None,
+    dialect: str = 'duckdb',
 ) -> str | None:
     """The query of the statement in the SQL file ``text`` that builds ``relation``, if one does;
     ``resolved`` is the catalog and schema its unqualified names resolve to, :func:`defaults` of
@@ -354,7 +357,7 @@ def query_for(
     statements = parsed.get(text) if parsed is not None else None
     if statements is None:
         try:
-            statements = sqlglot.parse(strip_templating(text), dialect='duckdb')
+            statements = sqlglot.parse(strip_templating(text), dialect=dialect)
         except PARSE_ERRORS:
             return None
         if parsed is not None:
@@ -364,7 +367,7 @@ def query_for(
             this = statement.this
             table = this.this if isinstance(this, exp.Schema) else this
             if isinstance(table, exp.Table) and table_key(table, catalog, schema) == relation:
-                return statement.expression.sql(dialect='duckdb')
+                return statement.expression.sql(dialect=dialect)
     return None
 
 

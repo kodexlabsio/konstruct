@@ -387,6 +387,7 @@ mod tests {
                 How::Rename {
                     to: "total".into(),
                     quoted: false,
+                    written: None,
                 },
                 "amount",
                 None,
@@ -458,6 +459,7 @@ mod tests {
                 How::Rename {
                     to: "status".into(),
                     quoted: false,
+                    written: None,
                 },
                 "amount",
                 None,
@@ -466,6 +468,7 @@ mod tests {
                 How::Rename {
                     to: "x".into(),
                     quoted: false,
+                    written: None,
                 },
                 "nope",
                 None,
