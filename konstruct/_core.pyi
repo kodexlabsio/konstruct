@@ -380,6 +380,22 @@ class DagInfo:
     def __deepcopy__(self, memo: dict[int, Any]) -> Self: ...
     def __reduce__(self) -> tuple[Any, ...]: ...
 
+def adf_read(files: list[tuple[str, str]]) -> str:
+    """The pipelines of Azure Data Factory, Synapse and Fabric files, given as ``(path, text)``, as the
+    JSON of a plan: tasks, the tables they write and the lineage and formula of each column. Nothing
+    runs."""
+
+def adf_is_factory_file(path: str) -> bool:
+    """Whether a file is one the Data Factory reader takes: a resource folder's JSON, an ARM
+    template or a Fabric pipeline."""
+
+def ssis_read(files: list[tuple[str, str]]) -> str:
+    """The packages of SSIS ``.dtsx`` files, with the project's ``.conmgr`` files, given as
+    ``(path, text)``, as the JSON of a plan. A DTD is refused."""
+
+def ssis_is_ssis_file(path: str) -> bool:
+    """Whether a file is an SSIS package, connection manager or project."""
+
 def looks_like_dag_file(text: str) -> bool:
     """Whether ``text`` looks like the file of an Airflow DAG: it mentions Airflow and a DAG."""
 

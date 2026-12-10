@@ -16,6 +16,7 @@ from konstruct.engine.config import (
     Config,
     UntrustedConfig,
     WarehouseConfig,
+    discover_adf_files,
     discover_dag_files,
     discover_dagster_files,
     discover_definitions_files,
@@ -26,6 +27,7 @@ from konstruct.engine.config import (
     discover_powerbi_files,
     discover_spark_files,
     discover_sql_files,
+    discover_ssis_files,
     discover_warehouses,
     load_config,
     read_config,
@@ -48,6 +50,8 @@ class Status:
     sql_files: list[str] = field(default_factory=list)
     looker_files: list[str] = field(default_factory=list)
     powerbi_files: list[str] = field(default_factory=list)
+    adf_files: list[str] = field(default_factory=list)
+    ssis_files: list[str] = field(default_factory=list)
     definitions_files: list[str] = field(default_factory=list)
     dagster_files: list[str] = field(default_factory=list)
     glossary_files: list[str] = field(default_factory=list)
@@ -84,6 +88,8 @@ class Status:
             'sql_files': self.sql_files,
             'looker_files': self.looker_files,
             'powerbi_files': self.powerbi_files,
+            'adf_files': self.adf_files,
+            'ssis_files': self.ssis_files,
             'definitions_files': self.definitions_files,
             'dagster_files': self.dagster_files,
             'glossary_files': self.glossary_files,
@@ -155,6 +161,10 @@ class Status:
             rows.append(('looker', _files(self.looker_files, 'LookML file')))
         if self.powerbi_files:
             rows.append(('power bi', _files(self.powerbi_files, 'TMDL file')))
+        if self.adf_files:
+            rows.append(('data factory', _files(self.adf_files, 'pipeline file')))
+        if self.ssis_files:
+            rows.append(('ssis', _files(self.ssis_files, 'SSIS file')))
         rows.append(('definitions', _files(self.definitions_files, 'definitions file')))
         if self.vocabulary_files:
             rows.append(('vocabularies', _files(self.vocabulary_files, 'vocabulary file')))
@@ -246,6 +256,8 @@ _INPUT_KEYS = (
     'sql_files',
     'looker_files',
     'powerbi_files',
+    'adf_files',
+    'ssis_files',
     'definitions_files',
     'vocabulary_files',
     'ingestion_files',
@@ -399,6 +411,8 @@ def inspect(
     status.definitions_files = [_relative(p, root) for p in discover_definitions_files(config)]
     status.looker_files = [_relative(p, root) for p in discover_looker_files(config)]
     status.powerbi_files = [_relative(p, root) for p in discover_powerbi_files(config)]
+    status.adf_files = [_relative(p, root) for p in discover_adf_files(config)]
+    status.ssis_files = [_relative(p, root) for p in discover_ssis_files(config)]
     status.dagster_files = [_relative(p, root) for p in discover_dagster_files(config)]
     status.glossary_files = [_relative(p, root) for p in discover_glossary_files(config)]
     status.ossie_files = [_relative(p, root) for p in discover_ossie_files(config)]
@@ -425,6 +439,8 @@ def inspect(
                 _count(len(other.sql_files), 'SQL file'),
                 _count(len(other.looker_files), 'LookML file'),
                 _count(len(other.powerbi_files), 'TMDL file'),
+                _count(len(other.adf_files), 'Data Factory file'),
+                _count(len(other.ssis_files), 'SSIS file'),
                 _count(len(other.definitions_files), 'definitions file'),
                 _count(len(other.vocabulary_files), 'vocabulary file'),
                 _count(len(other.glossary_files), 'glossary file'),

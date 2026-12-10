@@ -581,6 +581,8 @@ mod core_module {
     #[pymodule_export]
     use super::{GraphIndex, RelationNames, Router, SearchIndex, Server, graph_version, openapi};
     #[pymodule_export]
+    use crate::adf::python::{adf_is_factory_file, adf_read};
+    #[pymodule_export]
     use crate::airflow::python::{
         DagInfo, DbtInvocation, TaskInfo, looks_like_dag_file, parse_dag_file, parse_dag_source,
         parse_dbt_commands,
@@ -679,6 +681,8 @@ mod core_module {
     use crate::simulate::python::{simulate_apply, simulate_compare, simulate_parse};
     #[pymodule_export]
     use crate::snapshot::python::{SnapshotListing, snapshot_attributes};
+    #[pymodule_export]
+    use crate::ssis::python::{ssis_is_ssis_file, ssis_read};
     #[pymodule_export]
     use crate::twin::python::{TwinData, TwinPlan, twin_noise, twin_solve};
     #[pymodule_export]

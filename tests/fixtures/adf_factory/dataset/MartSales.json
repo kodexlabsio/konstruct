@@ -1,0 +1,14 @@
+{
+    "name": "MartSales",
+    "properties": {
+        "linkedServiceName": {
+            "referenceName": "WarehouseSql",
+            "type": "LinkedServiceReference"
+        },
+        "type": "AzureSqlTable",
+        "typeProperties": {
+            "schema": "mart",
+            "table": "sales"
+        }
+    }
+}

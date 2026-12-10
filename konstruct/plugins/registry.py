@@ -70,10 +70,10 @@ directory) that provides it."""
 # not take one of these.
 RESERVED = frozenset(
     {
-        'airbyte', 'airflow', 'analysis', 'column', 'dag', 'dagster', 'dbt', 'definitions', 'exposure',
+        'adf', 'airbyte', 'airflow', 'analysis', 'column', 'dag', 'dagster', 'dbt', 'definitions', 'exposure',
         'fivetran', 'looker', 'metric', 'model', 'ontologies', 'operation', 'ossie', 'plugins',
-        'powerbi', 'repositories', 'saved_query', 'seed', 'semantic_model', 'sensitivity', 'snapshot',
-        'source', 'spark', 'sql', 'table', 'task', 'term', 'test', 'usage', 'vocabularies', 'vocabulary',
+        'powerbi', 'query', 'repositories', 'saved_query', 'seed', 'semantic_model', 'sensitivity', 'snapshot',
+        'source', 'spark', 'sql', 'ssis', 'table', 'task', 'term', 'test', 'usage', 'vocabularies', 'vocabulary',
         'warehouse',
     }
 )  # fmt: skip

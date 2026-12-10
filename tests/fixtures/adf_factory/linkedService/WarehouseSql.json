@@ -1,0 +1,10 @@
+{
+    "name": "WarehouseSql",
+    "type": "Microsoft.DataFactory/factories/linkedservices",
+    "properties": {
+        "type": "AzureSqlDatabase",
+        "typeProperties": {
+            "connectionString": "Data Source=tcp:contoso.database.windows.net,1433;Initial Catalog=sales;Integrated Security=False;Encrypt=True"
+        }
+    }
+}

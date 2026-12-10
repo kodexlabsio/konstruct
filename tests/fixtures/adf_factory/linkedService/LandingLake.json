@@ -1,0 +1,10 @@
+{
+    "name": "LandingLake",
+    "type": "Microsoft.DataFactory/factories/linkedservices",
+    "properties": {
+        "type": "AzureBlobFS",
+        "typeProperties": {
+            "url": "https://contosolake.dfs.core.windows.net/"
+        }
+    }
+}
