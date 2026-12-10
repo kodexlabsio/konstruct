@@ -43,6 +43,7 @@ pub mod joins;
 pub mod json;
 pub mod keypath;
 pub mod keys;
+pub mod layout;
 pub mod load;
 #[cfg(feature = "python")]
 pub(crate) mod model;

@@ -8,6 +8,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -790,3 +791,24 @@ def test_text_from_the_repository_cannot_drive_the_terminal(
     written = ESCAPE.sub('', console.err.getvalue())
     assert '\x1b' not in written and '‮' not in written and '\x07' not in written
     assert 'x [2Jy ' in written and 'it is  [1Abroken' in written
+
+
+def test_a_style_and_a_text_copy_and_pickle() -> None:
+    import copy
+    import pickle
+
+    from konstruct.interfaces.layout import Style, Text
+
+    style = Style(colour=1, unicode=None, width=80)  # type: ignore[arg-type]
+    assert (style.colour, style.unicode) == (True, False)
+    text = Text('ab', ('cd', 'dim'), whole=True)
+
+    def repickled(value: Any) -> Any:
+        return pickle.loads(pickle.dumps(value))
+
+    for copied in (copy.copy, copy.deepcopy, repickled):
+        assert copied(style) == style
+        made = copied(text)
+        assert (made.parts, made.width, made.whole) == (text.parts, text.width, True)
+    style.colour = 0  # type: ignore[assignment]
+    assert style.colour is False
