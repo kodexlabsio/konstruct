@@ -929,6 +929,10 @@ def cmd_heal(args: argparse.Namespace, console: Console) -> int:
             console.print(f'\nWrote the patch to {args.patch}; apply it with `git apply {args.patch}`.')
         else:
             console.print(f'\nNo patch written to {args.patch}: nothing was proved.')
+    # A statement that was refused is a change nothing was proved for: the same status as a change
+    # that cannot be run.
+    if result.refused:
+        return 2
     return 0 if result.proved else 1
 
 
