@@ -271,6 +271,7 @@ Composed formulas are evaluated on the data and must match the final model row f
 |---|---|
 | **Transformation** | dbt (manifest, catalog, or rendered without dbt), standalone SQL files, the SQL in PySpark jobs, warehouse views, and the Parquet, CSV and JSON files queries read by path |
 | **Orchestration** | Airflow (DAGs, TaskGroups, TaskFlow, assets, Cosmos) and Dagster (assets, op jobs, schedules, sensors), parsed without running them |
+| **Microsoft** | Azure Data Factory, Synapse pipelines and Fabric Data Factory (Copy mappings, Mapping Data Flows, T-SQL activities) and SSIS packages (data flows followed by lineage id), with column lineage and formulas, read statically and never run |
 | **Warehouses** | DuckDB, Postgres, Snowflake, BigQuery, Databricks, Trino, and Iceberg through any PyIceberg catalogue |
 | **Dashboards** | dbt exposures, Looker views field by field from LookML, and Power BI semantic models from TMDL |
 | **Ingestion** | The tables two dozen loaders land (Fivetran, Airbyte, dlt, Singer, Meltano, Stitch, Debezium, Datastream, Openflow, Estuary, Segment, Snowplow and more), and lineage from the source systems they read |

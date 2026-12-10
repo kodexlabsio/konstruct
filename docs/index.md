@@ -45,6 +45,8 @@ performance
 :caption: Guide
 
 guide/inputs
+guide/data-factory
+guide/ssis
 guide/viewer
 guide/explain
 guide/search

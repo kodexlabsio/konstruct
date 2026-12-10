@@ -411,6 +411,15 @@ Konstruct finds the files that declare Airflow DAGs or Dagster definitions by lo
 
 Listing the files, which takes about 0.5 s and is done once for DAG files and once for Dagster files, is the largest part of finding them. The look at a file's bytes runs at about 20 GB/s on a megabyte of source (`cargo bench --bench core scan`).
 
+## Data Factory and SSIS
+
+Konstruct reads Data Factory, Synapse and Fabric pipelines as JSON and SSIS packages as XML, without running them. `uv run .kodex/scripts/microsoft_benchmark.py` generates 500 pipelines (each with a Copy activity, a Mapping Data Flow of two sources, a derived column, a join and an aggregate, a stored procedure, a script and a ForEach, with their datasets: 3,005 files) and 500 SSIS packages (each a data flow of a SQL command source, a derived column, a lookup, an aggregate and a destination, between two Execute SQL Tasks), and gives the median of five runs. Reading is the plan of every file from its text; the build is discovery, reading and applying the plans to the graph (the lineage of every written column):
+
+| Input | Reading | Per second | Build | Per second |
+|---|---:|---:|---:|---:|
+| 500 pipelines (3,000 activities) | 0.114 s | 4,400 | 1.71 s | 292 |
+| 500 packages (1,500 tasks) | 0.094 s | 5,300 | 0.40 s | 1,250 |
+
 ## Reading Terraform
 
 The Terraform files of Airbyte and Fivetran resources are read by one reader in the Rust core, which turns blocks, arguments, strings, heredocs, lists and objects into values and keeps what Terraform would evaluate (references, calls, conditionals, `for` expressions) as text. It builds the values with the interpreter's lock released, so files can be read from several threads. `uv run .kodex/scripts/hcl_benchmark.py` generates a Terraform tree (an Airbyte source, destination and connection with six streams, and a Fivetran connector and schema configuration, per pipeline, with heredocs, interpolation and expressions among them) in files of 100 resources, and times reading every file in one thread. The table is the median CPU time of reading all the files, over five runs (three for the Python reader at 10,000 resources). `--old-hcl PATH` adds a `hcl.py` to time as well, here the Python reader on main at 6aa3f44:
