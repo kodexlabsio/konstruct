@@ -22,7 +22,7 @@ vars = { claims_enabled = true }  # dbt vars, as `dbt build --vars` gives them; 
 dags = ["orchestration/dags"]     # default: Python files that look like DAGs
 
 [spark]
-paths = ["jobs/"]                 # PySpark jobs; default: Python files that use spark.sql
+paths = ["jobs/"]                 # Spark jobs, notebooks and pipelines; default: every file that uses Spark
 dialect = "spark"                 # the SQL dialect of their spark.sql strings (or "databricks")
 
 [looker]
