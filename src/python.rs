@@ -643,6 +643,8 @@ mod core_module {
     #[pymodule_export]
     use crate::scan::python::scan_python_files;
     #[pymodule_export]
+    use crate::seedfiles::python::{seedfiles_find, seedfiles_load, seedfiles_read};
+    #[pymodule_export]
     use crate::usage::python::{
         usage_aggregate, usage_bigquery_sql, usage_databricks_history_sql, usage_databricks_sql,
         usage_history, usage_snowflake_history_sql, usage_snowflake_sql,
@@ -678,6 +680,7 @@ mod core_module {
         crate::dagster::python::add_tables(module)?;
         crate::hcl::python::install(module)?;
         crate::glossary::python::add_constants(module)?;
+        crate::seedfiles::python::add_constants(module)?;
         crate::usage::python::add_constants(module)?;
         crate::yaml::python::add_exceptions(module)
     }
