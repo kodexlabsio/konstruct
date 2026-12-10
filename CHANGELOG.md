@@ -1,3 +1,22 @@
+## v0.13.54 (2026-12-10)
+
+### Fix
+
+- **query**: Read the attributes the core reads in the plugin test and label nested columns alike
+- **query**: Stop a free-text query when its neighbourhood has no more to reach
+- **graph**: Label columns that name each other as parent without recursing forever
+- **query**: Keep a lone surrogate as it is in a hint and rank suggestions on code points
+- **query**: Find the tests on the columns of a node of any kind and set every field of an item
+- **query**: Pass ruff and mypy in the tests of the native questions
+
+### Refactor
+
+- **query**: Delete the walk of steps and the alias of the search index
+
+### Perf
+
+- **query**: Answer the questions over a graph in the native core
+
 ## v0.13.53 (2026-12-09)
 
 ### Feat
