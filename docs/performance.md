@@ -485,6 +485,18 @@ uv run .kodex/scripts/benchmark.py --yaml 2000 --old-yamlio /tmp/old_yamlio.py
 
 The proof file is 3.0 kB at any size. The data file the holder keeps, with every committed row and its salt, is 213 MB at this size. An audit reads only the proof, so it takes the same time at any size; opening a sample reads the data file once, and checking it reads the opened rows and their paths, about 20 hashes each.
 
+## Diligence Packs
+
+`uv run .kodex/scripts/diligence_benchmark.py 1000 10000 100000` builds the subscription company of the tests (plain SQL files and an Airflow DAG over a DuckDB file of 21 months of invoice lines and a snapshot of each customer's recurring revenue now and twelve months before) for 1,000, 10,000 and 100,000 customers, then packs it with `--no-model`: the seven standard KPIs mapped, three months of each computed, proven and signed, 21 proofs in all. It verifies the pack without data, asks for a sample of 30 rows and 30 points of the amount of each proof, has the company open them and verifies the answers. One run of each size on 4 shared cores of a 2.3 GHz Xeon:
+
+| Customers | Invoice lines | Committed rows | `diligence pack` | of which proving | `verify` | `open` the sample | `verify --data` |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 12,835 | 15,260 | 2.09 s | 1.90 s | 0.04 s | 0.12 s | 0.08 s |
+| 10,000 | 128,196 | 150,424 | 8.97 s | 8.75 s | 0.03 s | 0.73 s | 0.09 s |
+| 100,000 | 1,283,489 | 1,499,925 | 85.3 s | 84.8 s | 0.03 s | 7.09 s | 0.10 s |
+
+Packing is proving, and grows with the committed rows, as `konstruct prove` does; mapping, binding the columns the deviations read and writing the pack take under 0.3 s at every size. The pack is 225 kB at every size, so the counterparty's verify takes the same time at any size; the committed rows the company keeps are 4.8 MB, 46.6 MB and 467.7 MB.
+
 ## A Synthetic Twin
 
 `konstruct twin` draws its tables in the Rust core, one thread for each column or slice of rows (at most four) from a counter-based generator, so the same seed gives the same twin whatever the number of threads. `uv run .kodex/scripts/twin_benchmark.py 10000000` makes a twin of 10,000,000 rows (a tenth customers, three tenths orders and six tenths order lines of the plain SQL and Airflow example) into DuckDB, first with no target and then with two targets, a sum over orders and the customers counted, and then draws tables of the same shapes with two generators anyone can write: a loop over rows with Python's `random` (run on a tenth of the rows), and numpy drawing whole columns, which the script also loads into DuckDB. It is a release build on four shared cores. The phases are in the report's `seconds`:

@@ -619,6 +619,11 @@ mod core_module {
     #[pymodule_export]
     use crate::crew::python::crew_redact;
     #[pymodule_export]
+    use crate::diligence::python::{
+        diligence_assemble, diligence_bind, diligence_deviations, diligence_requested,
+        diligence_verify,
+    };
+    #[pymodule_export]
     use crate::facts::python::{
         Formulas, bounded_condition, condition_id, unique_keys, world_diff, world_evidence,
         world_of, world_resolved,

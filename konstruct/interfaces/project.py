@@ -14,6 +14,7 @@ Example::
 
 from __future__ import annotations
 
+import builtins
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
     from konstruct.analysis.conflicts import Conflicts
     from konstruct.analysis.contract import ContractCheck
     from konstruct.analysis.diff import Diff
+    from konstruct.analysis.diligence import Packed as DiligencePacked
+    from konstruct.analysis.diligence import Verified as DiligenceVerified
     from konstruct.analysis.english import English
     from konstruct.analysis.erasure import ErasureMap
     from konstruct.analysis.explain import Explanation
@@ -2356,6 +2359,142 @@ class Project:
             allow_key_file=key_file,
             graph=self.graph if code else None,
             root=self.root if code else None,
+        )
+
+    def diligence_pack(
+        self,
+        *,
+        request: str | Path | Mapping[str, Any] | None = None,
+        as_of: str | None = None,
+        periods: str = 'monthly',
+        count: int | None = None,
+        sign_key: str | Path | None = None,
+        out: str | Path | None = None,
+        private: str | Path | None = None,
+        warehouse: str | Path | None = None,
+        model: bool = False,
+        client: Any = None,
+        claude_model: str | None = None,
+        limits: Any = None,
+    ) -> DiligencePacked:
+        """A diligence pack: each requested KPI mapped to the company's governed definition (or
+        reported missing), computed for each period in verify's read-only sandbox, proven and
+        signed with :meth:`prove`, and set against the standard definition, in one directory a
+        counterparty checks with :meth:`diligence_verify` without the data.
+
+        Args:
+            request: A request file (JSON or YAML with ``kpis``) or its contents; the standard
+                KPI list when left out.
+            as_of: The reporting date; the periods end with the one that holds it.
+            periods: ``monthly`` or ``quarterly``.
+            count: How many periods (default 12 months or 4 quarters).
+            sign_key: The ed25519 key file the proofs and the pack are signed with.
+            out: The pack's directory (default ``konstruct-out/diligence/pack``).
+            private: Where the committed rows are kept (default beside the pack, never inside).
+            warehouse: As for :meth:`verify`.
+            model: True to have Claude map the KPIs and write the summary; by default each KPI
+                is mapped by its names, with no model.
+            client: The Claude client (a :class:`konstruct.interfaces.claude.Replay` in tests).
+            claude_model: The Claude model, when ``model`` is True.
+            limits: The :class:`konstruct.interfaces.claude.Limits` of the run.
+
+        Raises:
+            konstruct.analysis.diligence.DiligenceError: The request, a period or a directory is
+                refused.
+
+        Example::
+
+            packed = project.diligence_pack(as_of='2026-09-30', sign_key='company.key')
+            packed.directory, [k['status'] for k in packed.kpis]
+        """
+        from konstruct.analysis import diligence
+
+        name = None
+        if isinstance(request, (str, Path)):
+            name = Path(request).name
+            request = diligence.read_request(request)
+        common: dict[str, Any] = {
+            'request': request,
+            'request_name': name,
+            'as_of': as_of,
+            'period_kind': periods,
+            'count': count,
+            'sign_key': Path(sign_key) if sign_key else None,
+            'out': Path(out) if out else None,
+            'warehouse': warehouse,
+        }
+        if model:
+            from konstruct.interfaces import diligence as agent
+            from konstruct.interfaces.claude import DEFAULT_MODEL
+
+            return agent.run(
+                self,
+                **common,
+                private_dir=Path(private) if private else None,
+                client=client,
+                model=claude_model or DEFAULT_MODEL,
+                limits=limits,
+            )
+        return diligence.pack(self, **common, private=Path(private) if private else None)
+
+    def diligence_open(
+        self, requests: str | Path, private: str | Path | None = None
+    ) -> builtins.list[Opened]:
+        """The company's answer to a counterparty's sample requests: each ``.krequest`` in
+        ``requests`` opened from the committed rows in ``private`` (by default the directory
+        :meth:`diligence_pack` kept them in), written beside it as ``.kopen``."""
+        from konstruct.analysis import diligence
+
+        where = Path(private) if private else self.out_dir / 'diligence' / 'pack-private'
+        return diligence.open_requests(Path(requests), where)
+
+    def diligence_verify(
+        self,
+        pack: str | Path,
+        *,
+        public_key: str | None = None,
+        sample: int | None = None,
+        method: str = 'both',
+        seed: str | None = None,
+        data: str | Path | None = None,
+        accept: Sequence[str] = (),
+        allow_unsigned: bool = False,
+        key_file: bool = False,
+    ) -> DiligenceVerified:
+        """Check a diligence pack without the company's data: every proof's audit, the pack's id
+        and signature, each figure against its proof, the deviations from the standard
+        definitions run again, and a verdict per KPI (``verified``, ``verified_with_deviation``,
+        ``failed`` or ``missing``), with a headline of how many requested KPIs are proved.
+
+        Args:
+            pack: The pack's directory, or its ``pack.json``.
+            public_key: The key the pack must be signed by (64 hexadecimal digits, or with
+                ``key_file`` a PEM public key file).
+            sample: Write a sample request for this many rows of each proof, to send to the
+                company.
+            method: What the sample draws, as for :meth:`audit`.
+            seed: The sample's seed, in hexadecimal digits.
+            data: The folder of the company's answers (``.kopen``) to check.
+            accept: The categories of what a proof cannot recompute that you accept, as for
+                :meth:`audit` (``nested`` for an aggregate of aggregates).
+            allow_unsigned: Check an unsigned pack instead of failing it.
+            key_file: Read ``public_key`` from a file.
+
+        Raises:
+            konstruct.analysis.diligence.DiligenceError: The directory holds no pack.
+        """
+        from konstruct.analysis import diligence
+
+        return diligence.verify(
+            pack,
+            public_key=public_key,
+            sample=sample,
+            method=method,
+            seed=seed,
+            data=data,
+            accept=accept,
+            allow_unsigned=allow_unsigned,
+            allow_key_file=key_file,
         )
 
     def verify_conflicts(

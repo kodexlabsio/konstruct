@@ -36,6 +36,7 @@ pub mod dagster;
 pub mod datafile;
 pub mod dbt;
 pub mod difflib;
+pub mod diligence;
 pub mod discover;
 pub mod facts;
 pub mod flowsql;
