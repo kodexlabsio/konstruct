@@ -74,6 +74,9 @@ def test_non_dbt_project_hits_its_targets(plain: Project, tmp_path: Path) -> Non
     for target in result.targets:
         assert target.error is not None and abs(target.error) <= 0.01, target
     assert not result.failed
+    laws = [c for c in result.checks if c.origin == 'law']
+    assert len(laws) == 3
+    assert all(c.holds and c.note is None for c in laws), [(c.where, c.note) for c in laws]
 
 
 def test_keys_are_unique_and_foreign_keys_resolve(plain: Project, tmp_path: Path) -> None:
@@ -282,6 +285,29 @@ def test_the_command_prints_json(plain: Project, tmp_path: Path, capsys: pytest.
     document = json.loads(capsys.readouterr().out)
     assert document['format_version'] == FORMAT_VERSION
     assert document['rows']
+
+
+def test_a_relation_without_a_catalog_is_the_one_the_database_has(tmp_path: Path) -> None:
+    from konstruct.analysis.verify import DuckDBEngine
+
+    path = tmp_path / 'wh.duckdb'
+    con = duckdb.connect(str(path))
+    con.execute('create schema raw; create table raw.orders as select 1 as amount')
+    con.execute('create schema s; create table s.t as select 999 as amount')
+    con.execute('create table main."s.t" as select 5 as amount')
+    con.execute('create table main."only.dotted" as select 5 as amount')
+    con.close()
+    engine = DuckDBEngine(path)
+    try:
+        assert engine.parts('raw.orders') == ['wh', 'raw', 'orders']
+        assert engine.parts('wh.raw.orders') == ['wh', 'raw', 'orders']
+        assert engine.parts('other.raw.orders') is None
+        assert engine.parts('orders') is None
+        # "s.t" is a table of schema s and a table named s.t in main: not told apart, so not read.
+        assert engine.parts('s.t') is None
+        assert engine.parts('only.dotted') == ['wh', 'main', 'only.dotted']
+    finally:
+        engine.close()
 
 
 def test_a_dangling_link_at_the_output_is_not_written_through(plain: Project, tmp_path: Path) -> None:
