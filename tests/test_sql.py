@@ -858,6 +858,9 @@ CRASHES = [
     ('duckdb', 'select a -> from t'),
     ('postgres', '#>'),
     ('bigquery', 'select {:}'),
+    # sqlglot's Spark reader indexes past the end of a map with an odd number of arguments.
+    ('spark', 'select map(1)'),
+    ('databricks', 'select map(1, 2, 3)'),
 ]
 
 
