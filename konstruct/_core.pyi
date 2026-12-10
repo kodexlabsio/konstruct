@@ -788,6 +788,55 @@ def shortest_key_path(
     ``ends``, as ``(link index, walked from the link's first relation)``, links tried in order;
     None when no chain of links joins them. A relation number out of range raises ``ValueError``."""
 
+@final
+class TwinPlan:
+    """The plan of a twin (``konstruct.analysis.twin_plan``), read from its JSON: what each table
+    holds, how each column is drawn, and the parameters a calibration may move."""
+
+    def __init__(self, plan: str) -> None:
+        """Raises ValueError, with a message, for a plan that is not valid."""
+    def tables(self) -> list[tuple[str, int]]:
+        """Each table's name and its rows at parameter 1."""
+    def params(self) -> list[tuple[str, str, int, float, float]]:
+        """Each parameter: its name, its kind (``rows``, ``shift`` or ``weight``), the position of
+        the table it acts on, and its lowest and highest value. Every parameter starts at 1."""
+    def row_counts(self, theta: list[float], scale: float = 1.0) -> list[int]:
+        """The rows of each table at ``theta``, with a pilot's ``scale``."""
+    def generate(self, theta: list[float], scale: float = 1.0) -> TwinData:
+        """Draw the twin at ``theta``: the same plan, parameters and seed always give the same."""
+
+@final
+class TwinData:
+    """A drawn twin, in memory until it is written."""
+
+    def rows(self) -> list[tuple[str, int]]:
+        """Each table's name and row count."""
+    def columns(self, table: int) -> list[tuple[str, str]]:
+        """The name and DuckDB type of each column of table number ``table``."""
+    def check(self) -> list[tuple[str, str, str | None, str, int]]:
+        """Every check of the plan on the drawn columns: kind, table, column, what it asks and the
+        number of rows that break it."""
+    def write_csv(self, directory: str) -> list[str]:
+        """Write each table into ``directory`` as ``<n>.csv`` and return the paths, in the plan's order."""
+
+def twin_solve(
+    oracle: Callable[[list[float]], list[float]],
+    theta: list[float],
+    bounds: tuple[list[float], list[float]],
+    targets: list[float],
+    tolerance: float = 0.002,
+    max_iterations: int = 12,
+    stiffness: list[float] | None = None,
+) -> tuple[list[float], list[float], list[float], int, int, bool]:
+    """Find the parameters within ``bounds`` (lowest and highest of each), from ``theta``, for which
+    ``oracle`` (the value of each target at given parameters) hits ``targets``: the parameters, the
+    values, each value's relative error, the iterations and evaluations used, and whether every
+    target is within ``tolerance``. The step is the one of least cost, where moving a parameter
+    costs its ``stiffness`` (1 for each when not given) times its squared change in logarithm."""
+
+def twin_noise(values: list[float], scales: list[float], seed: int) -> list[float]:
+    """``values`` with Laplace noise of each ``scales`` added, reproducibly from ``seed``."""
+
 def why_moved(
     metric: str,
     formula: list[tuple[str, float]],

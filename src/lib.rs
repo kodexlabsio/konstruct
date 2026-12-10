@@ -60,6 +60,7 @@ pub mod serve;
 pub mod snapshot;
 pub(crate) mod stack;
 pub mod substring;
+pub mod twin;
 pub mod usage;
 pub mod vector;
 pub mod whymoved;

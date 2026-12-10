@@ -686,6 +686,62 @@ def cmd_erasure(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def cmd_twin(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.query import QueryError
+
+    project = _ready(_project(args), args, console)
+    counts: dict[str, int] = {}
+    for item in args.table_rows:
+        name, _, value = item.partition('=')
+        if not value.isdigit() or int(value) < 1:
+            console.error(f'--table-rows is TABLE=N with N at least 1, as in orders=5000; got {item!r}')
+            return 2
+        counts[name.strip()] = int(value)
+    clips: dict[str, float] = {}
+    for item in args.clip:
+        name, _, value = item.partition('=')
+        try:
+            clips[name.strip()] = float(value)
+        except ValueError:
+            console.error(f'--clip is TABLE.COLUMN=MAX, as in orders.amount=500; got {item!r}')
+            return 2
+        if not 0 < clips[name.strip()] < float('inf'):
+            console.error(
+                f'--clip is a finite number above 0 for the largest value a row holds; got {item!r}'
+            )
+            return 2
+    if args.epsilon is not None and not args.like_warehouse:
+        console.error('--epsilon adds noise to what --like-warehouse reads; add --like-warehouse')
+        return 2
+    if args.clip and args.epsilon is None:
+        console.error('--clip bounds the sums read under --epsilon; add --epsilon')
+        return 2
+    try:
+        with console.progress('Making the twin'):
+            result = project.twin(
+                targets=args.target,
+                out=args.out,
+                fmt=args.format,
+                rows=args.rows,
+                row_counts=counts,
+                seed=args.seed,
+                run=args.run,
+                tolerance=args.tolerance,
+                like_warehouse=args.like_warehouse or False,
+                epsilon=args.epsilon,
+                clips=clips,
+                start=args.start,
+                days=args.days,
+                overwrite=args.force,
+                progress=logging.getLogger('konstruct.twin').info,
+            )
+    except QueryError as error:
+        console.error(str(error))
+        return 2
+    _emit(console, result, args.json)
+    return 1 if result.failed or not all(t.met for t in result.targets) else 0
+
+
 def cmd_history(args: argparse.Namespace, console: Console) -> int:
     project = _ready(_project(args), args, console)
     _emit(console, project.history(args.ref, limit=args.limit), args.json)
@@ -1514,6 +1570,7 @@ GROUPS = (
         ),
     ),
     ('Sensitive data', ('sensitivity', 'erasure')),
+    ('Test data', ('twin',)),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Proofs', ('prove', 'audit')),
     ('Agents', ('install', 'mcp', 'receipts', 'hook')),
@@ -1740,6 +1797,18 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct verify --conflicts', 'do the conflicting definitions disagree on the data, and where?'),
         ('konstruct verify --laws', 'the totals the lineage says must agree, checked per day'),
         ('konstruct verify --laws --propose', 'the laws alone, reading no warehouse'),
+    ),
+    'twin': (
+        ('konstruct twin', 'a synthetic copy of the raw tables the project reads, in konstruct-out/twin'),
+        (
+            'konstruct twin --target orders.amount=125000 --target customers=1800 --run',
+            'calibrated so the models make those numbers, then the models and tests run over it',
+        ),
+        (
+            'konstruct twin --like-warehouse --epsilon 1 --clip orders.amount=500',
+            'shaped by noisy aggregates',
+        ),
+        ('konstruct twin --rows 1000000 --seed 7 --format parquet', 'a larger twin as Parquet files'),
     ),
     'lock': (
         ('konstruct lock', 'pin what each upstream column this project reads means'),
@@ -2934,6 +3003,94 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(verify)
     verify.set_defaults(func=cmd_verify)
+
+    twinning = add('twin', 'a synthetic copy of the raw data the project reads, calibrated to its numbers')
+    twinning.add_argument(
+        '-t',
+        '--target',
+        action='append',
+        default=[],
+        metavar='COLUMN=VALUE',
+        help='a number the project must make from the twin: orders.amount=125000 sums a column (or counts '
+        'the distinct values of one that is not a number), customers=1800 counts rows, and avg(), count() '
+        'and distinct() say what else; with --like-warehouse the value may be left out. Repeat it',
+    )
+    twinning.add_argument(
+        '-o',
+        '--out',
+        metavar='PATH',
+        help='the DuckDB file, or with --format parquet the directory (default konstruct-out/twin)',
+    )
+    twinning.add_argument(
+        '--format',
+        choices=['duckdb', 'parquet'],
+        default='duckdb',
+        metavar='FORMAT',
+        help='duckdb (default) or parquet',
+    )
+    twinning.add_argument(
+        '--rows',
+        type=int,
+        default=1000,
+        metavar='N',
+        help='rows of each table that refers to no other (default 1000); the others have twice those of the largest table they refer to',
+    )
+    twinning.add_argument(
+        '--table-rows',
+        action='append',
+        default=[],
+        metavar='TABLE=N',
+        help='the rows of one table, instead of the rule of --rows. Repeat it',
+    )
+    twinning.add_argument(
+        '--seed', type=int, default=1, metavar='N', help='the same seed gives the same twin (default 1)'
+    )
+    twinning.add_argument(
+        '--start',
+        default='2024-01-01',
+        metavar='DATE',
+        help='the first day dates fall in (default 2024-01-01)',
+    )
+    twinning.add_argument(
+        '--days', type=int, default=366, metavar='N', help='the length of that period in days (default 366)'
+    )
+    twinning.add_argument(
+        '--tolerance',
+        type=float,
+        default=0.005,
+        metavar='SHARE',
+        help='how near a target counts as reached, as a share of it (default 0.005)',
+    )
+    twinning.add_argument(
+        '--run',
+        action='store_true',
+        help="build the project's models over the twin, run its dbt tests and check its data laws on them",
+    )
+    twinning.add_argument(
+        '--like-warehouse',
+        nargs='?',
+        const=True,
+        default=False,
+        metavar='W',
+        help='shape the twin by aggregates (counts, sums, category shares; no row is selected) of the warehouse the '
+        'build read, or of this DuckDB file or postgresql:// URL; a sensitive column is not read',
+    )
+    twinning.add_argument(
+        '--epsilon',
+        type=float,
+        metavar='E',
+        help='with --like-warehouse, add Laplace noise to each aggregate, E being the budget this run spends',
+    )
+    twinning.add_argument(
+        '--clip',
+        action='append',
+        default=[],
+        metavar='TABLE.COLUMN=MAX',
+        help='with --epsilon, the largest value a row holds in a column, which bounds the noise of its sum. Repeat it',
+    )
+    twinning.add_argument('--force', action='store_true', help='replace an earlier twin at --out')
+    _query_options(twinning)
+    twinning.set_defaults(func=cmd_twin)
 
     locking = add('lock', 'pin what each upstream column this project reads means, in konstruct.lock')
     locking.add_argument(
