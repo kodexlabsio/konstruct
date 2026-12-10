@@ -28,14 +28,15 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from konstruct.analysis import guard
 from konstruct.analysis.answers import Runner, write_private
-from konstruct.analysis.memory import Memory, MemoryItem
+from konstruct.analysis.memory import Memory, MemoryItem, no_link
 from konstruct.analysis.query import QueryError
 from konstruct.core import jsonio
 from konstruct.interfaces.ask import (
@@ -48,7 +49,9 @@ from konstruct.interfaces.ask import (
 )
 from konstruct.interfaces.claude import (
     DEFAULT_MODEL,
+    RATES,
     AnthropicClient,
+    ClaudeError,
     Client,
     Replay,
     Tool,
@@ -471,8 +474,9 @@ class CrewRun:
     """``ask`` (a question) or ``event`` (what ``crew watch`` saw)."""
     status: str = 'stopped'
     """``briefed`` (the Lead wrote a briefing), ``not_material`` (the Lead judged the event does not
-    matter), ``stopped`` (the budget ran out, or the model stopped, first) or ``refused`` (the
-    model declined)."""
+    matter), ``stopped`` (the budget ran out, or the model stopped, first), ``refused`` (the
+    model declined) or, for a run of ``crew watch``, ``failed`` (the API failed it; the watch went
+    on)."""
     reason: str = ''
     briefing: list[Claim] = field(default_factory=list)
     reports: list[dict[str, Any]] = field(default_factory=list)
@@ -568,7 +572,6 @@ class Crew:
         memory: Memory,
         intend: Sequence[str] = (),
     ) -> None:
-        from konstruct import _core
 
         self.project = project
         self.client = client
@@ -580,11 +583,10 @@ class Crew:
         self.model = model
         self.effort = effort
         self.fallback = fallback
-        self.spend = Spend(budget, clock)
+        self.spend = Spend(budget, clock, model)
 
         def scrub(text: str) -> str:
-            cleaned, _ = _core.crew_redact(private(text, project))
-            return str(cleaned)
+            return _scrubbed(project, text)
 
         self.scrub = scrub
         self.bus = Bus(scrub)
@@ -1075,7 +1077,13 @@ def _run(
         raise QueryError(f'the request is longer than {MAX_QUESTION:,} characters')
     intended = governed(project, intend)
     budget = budget or Budget()
+    if model not in RATES:
+        raise QueryError(
+            f'{model} has no known rate, so the budget of ${budget.dollars:g} could not be kept; '
+            f'the models with one are {", ".join(sorted(RATES))}'
+        )
     target = out if out is not None else project.out_dir / 'crew'
+    _no_link(project, target)
     memory = Memory(project)
     stale = memory.refresh()
     crew = Crew(
@@ -1097,39 +1105,42 @@ def _run(
     crew.stale_ids = {i.id for i in crew.stale}
     crew.caught = caught
     run = CrewRun(request=crew.scrub(request), kind=kind, model=model, effort=effort, budget=budget.to_dict())
-    try:
-        if seed is not None:
-            seed(crew)
-        fresh = memory.recall(request, stale=False, limit=5)
-        crew.bus.send('request', 'person' if kind == 'ask' else 'watch', 'lead', request)
-        if crew.stale:
-            crew.bus.send(
-                'memory',
-                'memory',
-                'lead',
-                f'{len(crew.stale)} item(s) stale',
-                {'stale': [{'item': i.id[:8], 'changed': i.why_stale()} for i in crew.stale]},
-            )
-        ending = crew.lead(_prompt(project, request, kind, crew.stale, fresh))
-        if (
-            ending.status == 'answered'
-            and kind == 'event'
-            and ending.text.strip().lower().startswith(NOT_MATERIAL)
-        ):
-            run.status = 'not_material'
-            run.reason = crew.shown(ending.text.strip()[len(NOT_MATERIAL) :].strip())
-        else:
-            if ending.text:
-                crew.current = 'lead'
-                run.briefing = Audit(crew).claims('lead', ending.text)
-                Audit(crew).run(run.briefing, 'the briefing of the Lead')
-            # A briefing the guard still refused after every round is briefed all the same: the
-            # Auditor strikes each claim it cannot pass.
-            run.status = {'answered': 'briefed', 'unverified': 'briefed'}.get(ending.status, ending.status)
-            run.reason = ending.reason
-        crew.bus.send('briefing' if run.status == 'briefed' else 'stop', 'lead', 'person', run.status)
-    finally:
-        crew.close()
+    with _terminated_as_exit():
+        try:
+            if seed is not None:
+                seed(crew)
+            fresh = memory.recall(request, stale=False, limit=5)
+            crew.bus.send('request', 'person' if kind == 'ask' else 'watch', 'lead', request)
+            if crew.stale:
+                crew.bus.send(
+                    'memory',
+                    'memory',
+                    'lead',
+                    f'{len(crew.stale)} item(s) stale',
+                    {'stale': [{'item': i.id[:8], 'changed': i.why_stale()} for i in crew.stale]},
+                )
+            ending = crew.lead(_prompt(project, request, kind, crew.stale, fresh))
+            if (
+                ending.status == 'answered'
+                and kind == 'event'
+                and ending.text.strip().lower().startswith(NOT_MATERIAL)
+            ):
+                run.status = 'not_material'
+                run.reason = crew.shown(ending.text.strip()[len(NOT_MATERIAL) :].strip())
+            else:
+                if ending.text:
+                    crew.current = 'lead'
+                    run.briefing = Audit(crew).claims('lead', ending.text)
+                    Audit(crew).run(run.briefing, 'the briefing of the Lead')
+                # A briefing the guard still refused after every round is briefed all the same: the
+                # Auditor strikes each claim it cannot pass.
+                run.status = {'answered': 'briefed', 'unverified': 'briefed'}.get(
+                    ending.status, ending.status
+                )
+                run.reason = ending.reason
+            crew.bus.send('briefing' if run.status == 'briefed' else 'stop', 'lead', 'person', run.status)
+        finally:
+            crew.close()
     run.reports = crew.reports
     run.results = [_receipt(r, crew.runner) for r in crew.runner.ledger.results.values()]
     run.change = crew.change
@@ -1141,6 +1152,43 @@ def _run(
     run.memory = _settle(crew, run, remember)
     _write(crew, run, target)
     return run
+
+
+@contextmanager
+def _terminated_as_exit() -> Iterator[None]:
+    """While the crew runs, a SIGTERM ends it as ``SystemExit`` does, so the Engineer's copy of the
+    project is removed on the way out, not left behind. Only the main thread can take signals."""
+    import signal
+    import threading
+
+    def stop(signum: int, frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    before: Any = None
+    installed = False
+    if threading.current_thread() is threading.main_thread():
+        try:
+            before = signal.signal(signal.SIGTERM, stop)
+            installed = True
+        except ValueError:  # not the main interpreter's thread
+            pass
+    try:
+        yield
+    finally:
+        if installed:
+            signal.signal(signal.SIGTERM, before)
+
+
+def _no_link(project: Project, target: Path) -> None:
+    """Refuse an output directory under ``konstruct-out`` that is, or is reached through, a link.
+
+    Raises:
+        konstruct.QueryError: It is.
+    """
+    try:
+        no_link(project.out_dir, target)
+    except ValueError as error:
+        raise QueryError(str(error)) from error
 
 
 def _settle(crew: Crew, run: CrewRun, remember: bool) -> dict[str, Any]:
@@ -1505,6 +1553,8 @@ def crew_watch(
     limit = 1 if once else max_passes
     budget = budget or Budget()
     started = (clock or now)()
+    target = project.out_dir / 'crew'
+    _no_link(project, target)
     while True:
         if build:
             # A whole build, not an update: an update keeps what a deleted file defined.
@@ -1524,25 +1574,37 @@ def crew_watch(
                 crew.runner.ledger = seeded.ledger
                 crew.runner.owners = dict.fromkeys(seeded.ledger.results, 'watch')
 
-            run = _run(
-                project,
-                _band_text(text, events),
-                kind='event',
-                client=client,
-                model=model,
-                effort=effort,
-                budget=budget,
-                fallback=fallback,
-                warehouse=warehouse,
-                out=None,
-                clock=clock,
-                remember=True,
-                seed=seed,
-            )
+            request = _band_text(text, events)
+            try:
+                run = _run(
+                    project,
+                    request,
+                    kind='event',
+                    client=client,
+                    model=model,
+                    effort=effort,
+                    budget=budget,
+                    fallback=fallback,
+                    warehouse=warehouse,
+                    out=None,
+                    clock=clock,
+                    remember=True,
+                    seed=seed,
+                )
+            except ClaudeError as error:
+                # The API failed this run: it is recorded, and the watch goes on.
+                run = CrewRun(
+                    request=_scrubbed(project, request),
+                    kind='event',
+                    status='failed',
+                    reason=_scrubbed(project, str(error)),
+                    model=model,
+                    effort=effort,
+                    budget=budget.to_dict(),
+                )
             watch.runs.append(run)
             if progress:
                 progress(f'crew watch: {run.status}')
-        target = project.out_dir / 'crew'
         target.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_private(target / 'watch.json', jsonio.dumps(state).encode())
         if len(watch.runs) >= max_events:
@@ -1556,6 +1618,13 @@ def crew_watch(
             break
         sleep(interval)
     return watch
+
+
+def _scrubbed(project: Project, text: str) -> str:
+    from konstruct import _core
+
+    cleaned, _ = _core.crew_redact(private(text, project))
+    return str(cleaned)
 
 
 def _band_text(text: str, events: Sequence[Event]) -> str:
