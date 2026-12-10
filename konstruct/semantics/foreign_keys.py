@@ -130,7 +130,9 @@ def connect(graph: Graph, ontology: Ontology, start: str, end: str) -> Connectio
     if not starts or not ends:
         return None
     path = shortest(foreign_keys(graph, ontology), starts, ends)
-    if path is None:
+    # Two names that share a relation and no key between them are not joined by a foreign key: an
+    # entity whose key column sits in another entity's table says nothing of how their rows match.
+    if path is None or (not path.steps and start != end):
         return Connection(start, end, False)
     hops = [_hop(graph, key, forward) for key, forward in path.steps]
     return Connection(
