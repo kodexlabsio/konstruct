@@ -289,6 +289,10 @@ proof = project.prove('revenue.total_revenue', as_of='2026-09-30')  # .kproof an
 verdict = project.audit(proof.path, code=True)
 print(verdict.passed, [c['status'] for c in verdict.checks])
 
+packed = project.diligence_pack(as_of='2026-09-30', sign_key='company.key')  # the KPI pack
+checked = project.diligence_verify(packed.directory, public_key=packed.public_key)  # the counterparty
+print(checked.headline, [(k['key'], k['verdict']) for k in checked.kpis])
+
 project.lock()  # pin the upstream columns this project reads in konstruct.lock
 pins = project.check_lock()
 for pinned in pins.changes:
@@ -322,6 +326,9 @@ for finding in checked.findings:
 .. automethod:: konstruct.Project.prove
 .. automethod:: konstruct.Project.audit
 .. automethod:: konstruct.Project.open_proof
+.. automethod:: konstruct.Project.diligence_pack
+.. automethod:: konstruct.Project.diligence_open
+.. automethod:: konstruct.Project.diligence_verify
 .. automethod:: konstruct.Project.export
 .. automethod:: konstruct.Project.check_contract
 ```
@@ -765,6 +772,19 @@ tables, skipped = load_seeds(con, project.root, seeds)  # into a DuckDB connecti
    :members:
 
 .. autoclass:: konstruct.analysis.proofs.Opened
+   :members:
+```
+
+### Diligence Packs
+
+```{eval-rst}
+.. autoclass:: konstruct.analysis.diligence.Packed
+   :members:
+
+.. autoclass:: konstruct.analysis.diligence.Verified
+   :members:
+
+.. autoclass:: konstruct.analysis.diligence.Matched
    :members:
 ```
 

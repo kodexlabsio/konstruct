@@ -1823,6 +1823,31 @@ def proof_commit(body: str, leaves: bytes, blind: bytes, seed: bytes | None = No
     out the formula, when the rows do not aggregate to the stated result or the input is
     malformed."""
 
+def diligence_requested(request: str | None = None) -> str:
+    """The KPIs a request (JSON with ``kpis``) asks for, or every standard KPI, as JSON: each with
+    its key, title, names, question, unit, kind, standard definition, roles and scenarios."""
+
+def diligence_bind(kpi: str, columns: str, values: str) -> str:
+    """The binding, as JSON, of a KPI's roles to ``columns`` (a JSON list of ``{column, name}``)
+    and of the kinds of a charge to ``values`` (JSON, the distinct values by column)."""
+
+def diligence_deviations(kpi: str, binding: str, proof: str) -> str:
+    """Each scenario of a KPI run through a proof's formula with a binding, as JSON."""
+
+def diligence_assemble(manifest: str, proofs: str, seed: bytes | None = None) -> str:
+    """The text of pack.json from a manifest and the proofs it names (``{path: text}``), signed
+    with the 32-byte ``seed`` when given. Raises ValueError when a proof is missing or unreadable."""
+
+def diligence_verify(
+    pack: str,
+    proofs: str,
+    audits: str,
+    expected_key: str | None = None,
+    allow_unsigned: bool = False,
+) -> str:
+    """The counterparty's report on a pack, as JSON: its checks, a verdict per KPI and the
+    headline."""
+
 def proof_audit(
     proof: str,
     expected_key: str | None = None,

@@ -59,6 +59,7 @@ guide/explain
 guide/search
 guide/verify
 guide/proofs
+guide/diligence
 guide/reviewing-changes
 guide/review-gallery
 guide/public-projects

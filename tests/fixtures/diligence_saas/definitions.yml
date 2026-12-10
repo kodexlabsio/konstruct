@@ -1,0 +1,65 @@
+# The company's governed KPI definitions: what each means, who owns it, and the column that holds it.
+version: 1
+terms:
+  - name: Annual recurring revenue
+    synonyms: [ARR]
+    definition: The month's invoiced amount, annualised.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per month
+    columns: [kpi_arr.arr]
+    unit: currency
+    currency: GBP
+
+  - name: Net revenue retention
+    synonyms: [NRR, net dollar retention]
+    definition: MRR now of the customers who had MRR twelve months ago, over their MRR then.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per month
+    columns: [kpi_retention.net_revenue_retention]
+    unit: ratio
+
+  - name: Gross revenue retention
+    synonyms: [GRR]
+    definition: The MRR of twelve months ago kept by customers who did not cancel, over that MRR.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per month
+    columns: [kpi_retention.gross_revenue_retention]
+    unit: ratio
+
+  - name: Logo churn
+    synonyms: [customer churn rate]
+    definition: The share of the customers of twelve months ago that have cancelled.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per month
+    columns: [kpi_retention.logo_churn]
+    unit: ratio
+
+  - name: Gross margin
+    definition: Revenue less the cost of delivering it, over revenue.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per month
+    columns: [kpi_margin.gross_margin]
+    unit: ratio
+
+  - name: Revenue
+    definition: Everything invoiced in the month.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per month
+    columns: [kpi_revenue.revenue]
+    unit: currency
+    currency: GBP
+
+  - name: Revenue concentration
+    synonyms: [largest customer share]
+    definition: The largest customer's share of the month's revenue.
+    owner: {name: Finance, role: Finance}
+    status: agreed
+    grain: one row per month
+    columns: [kpi_concentration.largest_customer_share]
+    unit: ratio
