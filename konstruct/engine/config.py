@@ -108,6 +108,7 @@ FOLD_PATHS = os.path.normcase('A') != 'A'
 """Whether this system's file names do not distinguish case (Windows), so patterns do not either."""
 INPUT_PATH_FIELDS = {
     'alteryx': 'alteryx_paths',
+    'informatica': 'informatica_paths',
     'looker': 'looker_paths',
 }
 """The registry inputs whose ``[<name>] paths`` the configuration keeps in a field of its own."""
@@ -320,6 +321,7 @@ class Config:
     fills each table."""
     looker_paths: list[Path] | None = None
     alteryx_paths: list[Path] | None = None
+    informatica_paths: list[Path] | None = None
     definitions_paths: list[Path] | None = None
     vocabulary_paths: list[Path] = field(default_factory=list)
     """SKOS or OWL vocabularies to read as business terms."""
@@ -671,6 +673,7 @@ PATH_SETTINGS: tuple[tuple[str | None, str, str], ...] = (
     ('spark', 'paths', 'spark_paths'),
     ('looker', 'paths', 'looker_paths'),
     ('alteryx', 'paths', 'alteryx_paths'),
+    ('informatica', 'paths', 'informatica_paths'),
     ('powerbi', 'paths', 'powerbi_paths'),
     ('adf', 'paths', 'adf_paths'),
     ('ssis', 'paths', 'ssis_paths'),
@@ -867,6 +870,7 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         spark_dialect=_spark_dialect(data.get('spark', {}).get('dialect')),
         looker_paths=_listed(data, root, 'looker', 'paths'),
         alteryx_paths=_listed(data, root, 'alteryx', 'paths'),
+        informatica_paths=_listed(data, root, 'informatica', 'paths'),
         powerbi_paths=_listed(data, root, 'powerbi', 'paths'),
         adf_paths=_listed(data, root, 'adf', 'paths'),
         ssis_paths=_listed(data, root, 'ssis', 'paths'),

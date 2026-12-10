@@ -32,6 +32,8 @@
  "fivetran.lineage": "key",
  "glossary": "key",
  "glossary.paths": "key",
+ "informatica": "key",
+ "informatica.paths": "key",
  "ingestion": "key",
  "ingestion.paths": "key",
  "looker": "key",

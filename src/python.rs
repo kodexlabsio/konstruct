@@ -637,6 +637,8 @@ mod core_module {
     #[pymodule_export]
     use crate::identity::python::FormulaSet;
     #[pymodule_export]
+    use crate::informatica::python::informatica_read;
+    #[pymodule_export]
     use crate::jinja::python::Renderer;
     #[pymodule_export]
     use crate::joins::python::{

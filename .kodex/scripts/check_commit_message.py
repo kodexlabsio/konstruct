@@ -37,6 +37,7 @@ SCOPES = {
     'dbt',
     'definitions',
     'iceberg',
+    'informatica',
     'sql',
     'warehouse',
     # Graph and outputs
