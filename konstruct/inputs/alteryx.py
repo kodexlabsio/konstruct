@@ -77,6 +77,7 @@ class AlteryxInput:
 
     api_version = API_VERSION
     patterns: tuple[str, ...] = tuple(f'*{s}' for s in (*WORKFLOW_SUFFIXES, MACRO_SUFFIX))
+    max_bytes = 128 << 20
 
     def read(self, files: Sequence[InputFile], context: InputContext) -> Fragment:
         fragment = Fragment()

@@ -610,7 +610,8 @@ class InputPlugin(Protocol):
     files (an input that reads from elsewhere). An input may also define ``sniff(head: bytes) ->
     bool``, given the first 4 KiB of each file its patterns found: a file it returns false for is
     neither read nor watched, which an input with a common pattern (``*.xml``) uses to leave the
-    other files of a repository alone."""
+    other files of a repository alone. An input may also set ``max_bytes``: a file larger than that
+    is not read into memory, with a warning."""
 
     def read(self, files: Sequence[InputFile], context: InputContext) -> Fragment:
         """What the files hold, as a fragment of the graph."""

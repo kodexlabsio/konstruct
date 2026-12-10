@@ -44,11 +44,16 @@ def is_export(content: bytes) -> bool:
     return MARKER in head.upper()
 
 
+def count(n: int, noun: str) -> str:
+    return f'{n} {noun}{"" if n == 1 else "s"}'
+
+
 class InformaticaInput:
     """Informatica PowerCenter as an input in the plugin registry."""
 
     api_version = API_VERSION
     patterns: tuple[str, ...] = ('*.xml',)
+    max_bytes = 128 << 20
 
     def sniff(self, head: bytes) -> bool:
         """Whether a file is an export, from its first bytes: the build neither watches nor reads
@@ -81,8 +86,9 @@ class InformaticaInput:
             fragment.sources.append(
                 Source(
                     file.path,
-                    f'{sum(len(f["mappings"]) for f in export["folders"])} mappings, '
-                    f'{sum(len(f["workflows"]) for f in export["folders"])} workflows, {loaded} targets loaded',
+                    f'{count(sum(len(f["mappings"]) for f in export["folders"]), "mapping")}, '
+                    f'{count(sum(len(f["workflows"]) for f in export["folders"]), "workflow")}, '
+                    f'{count(loaded, "target")} loaded',
                 )
             )
         for key, value in counts.items():

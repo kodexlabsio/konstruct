@@ -45,9 +45,38 @@ pub struct Trans {
     pub attrs: HashMap<String, String>,
     /// Router and Union groups: name, type and expression.
     pub groups: Vec<(String, String, String)>,
+    /// The first port of each name, lower-cased, so a name is found without a scan.
+    pub by_name: HashMap<String, usize>,
 }
 
 impl Trans {
+    pub fn new(
+        name: String,
+        ttype: String,
+        ports: Vec<Port>,
+        attrs: HashMap<String, String>,
+        groups: Vec<(String, String, String)>,
+    ) -> Self {
+        let mut by_name = HashMap::new();
+        for (i, p) in ports.iter().enumerate() {
+            by_name.entry(p.name.to_ascii_lowercase()).or_insert(i);
+        }
+        Trans {
+            name,
+            ttype,
+            ports,
+            attrs,
+            groups,
+            by_name,
+        }
+    }
+
+    fn port(&self, name: &str) -> Option<&Port> {
+        self.by_name
+            .get(&name.to_ascii_lowercase())
+            .map(|&i| &self.ports[i])
+    }
+
     fn attr(&self, name: &str) -> &str {
         self.attrs.get(name).map_or("", |v| v.trim())
     }
@@ -399,11 +428,7 @@ impl<'a> Scope<'a> {
             merge(&mut self.filters.borrow_mut(), found.filters);
             return (!found.sql.is_empty()).then_some(found.sql);
         }
-        let port = self
-            .trans
-            .ports
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(name))?;
+        let port = self.trans.port(name)?;
         if port.computes() {
             if !self.busy.borrow_mut().insert(key.clone()) {
                 return None;
@@ -470,7 +495,27 @@ impl<'a> Scope<'a> {
             );
             return Some(sql);
         }
-        let found = self.inputs.get(&key)?.clone();
+        let Some(found) = self.inputs.get(&key).cloned() else {
+            if !port.has("INPUT") {
+                return None;
+            }
+            // PowerCenter gives a port nothing feeds the value NULL, whatever a column of the same
+            // name is upstream.
+            self.warnings.borrow_mut().push(format!(
+                "the input port `{}` in `{}` is not connected, so it is NULL",
+                port.name, self.trans.name
+            ));
+            self.memo.borrow_mut().insert(
+                key,
+                Resolved {
+                    sql: "NULL".to_string(),
+                    mark: None,
+                    used: Vec::new(),
+                    filters: Vec::new(),
+                },
+            );
+            return Some("NULL".to_string());
+        };
         self.note(&found);
         Some(found.sql)
     }
@@ -482,16 +527,18 @@ impl<'a> Scope<'a> {
         let is_variable = |p: &Port| p.has("LOCAL VARIABLE") || p.has("VARIABLE");
         // Input ports are set first, then the variables in the order listed, then the outputs: only
         // a variable can read one that is not set yet.
-        let Some(at) = ports
-            .iter()
-            .position(|p| p.name == port.name)
+        let Some(at) = self
+            .trans
+            .by_name
+            .get(&port.name.to_ascii_lowercase())
+            .copied()
             .filter(|_| is_variable(port))
         else {
             return Vec::new();
         };
         let mut found: Vec<String> = Vec::new();
         for w in words(&port.expr) {
-            let Some(j) = ports.iter().position(|p| p.name.eq_ignore_ascii_case(&w)) else {
+            let Some(&j) = self.trans.by_name.get(&w.to_ascii_lowercase()) else {
                 continue;
             };
             if is_variable(&ports[j])
@@ -534,7 +581,7 @@ impl<'a> Scope<'a> {
             .collect();
         let quote = self.shared.quote;
         let field = |n: &str| -> Option<String> {
-            let port = t.ports.iter().find(|p| p.name.eq_ignore_ascii_case(n))?;
+            let port = t.port(n)?;
             if port.has("LOOKUP") {
                 return Some(format!("lk.{}", sql::ident(&port.name, quote)));
             }
@@ -1018,24 +1065,19 @@ impl Compiler<'_> {
                     .filter(|p| p.expr_type == "GROUPBY")
                     .filter_map(|p| scope.resolve(&p.name))
                     .collect();
-                // With no group, a port that only passes a value on holds the last row's.
-                let items: Vec<String> = if group.is_empty() {
-                    items
-                        .into_iter()
-                        .zip(outputs.iter())
-                        .map(|(item, p)| {
-                            if p.computes() {
-                                item
-                            } else {
-                                let value =
-                                    item.rsplit_once(" AS ").map_or(item.as_str(), |(v, _)| v);
-                                format!("INFA_LAST_ROW({value}) AS {}", self.id(&p.name))
-                            }
-                        })
-                        .collect()
-                } else {
-                    items
-                };
+                // A port that only passes a value on, and is not grouped on, holds the last row's.
+                let items: Vec<String> = items
+                    .into_iter()
+                    .zip(outputs.iter())
+                    .map(|(item, p)| {
+                        if p.computes() || p.expr_type == "GROUPBY" {
+                            item
+                        } else {
+                            let value = item.rsplit_once(" AS ").map_or(item.as_str(), |(v, _)| v);
+                            format!("INFA_LAST_ROW({value}) AS {}", self.id(&p.name))
+                        }
+                    })
+                    .collect();
                 self.finish(
                     node,
                     &scope,
@@ -1284,7 +1326,7 @@ impl Compiler<'_> {
             .iter()
             .map(|k| trans.attr(k))
             .filter(|v| !v.is_empty())
-            .map(|v| format!("({v})"))
+            .map(|v| format!("({})", sql::embed(v)))
             .collect();
         if !conditions.is_empty() {
             body.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
@@ -1330,6 +1372,14 @@ impl Compiler<'_> {
                     r.ctes.iter().copied(),
                 );
             }
+        }
+        if let ([m], [d]) = (master.as_slice(), detail.as_slice())
+            && m == d
+        {
+            self.warn(format!(
+                "both sides of the join `{}` read the same upstream, and a condition names its ports without telling the sides apart, so what it relates is not exact",
+                trans.name
+            ));
         }
         let kind = trans.attr("join type").to_ascii_lowercase();
         let used: Vec<usize> = master.iter().chain(detail.iter()).copied().collect();
@@ -1393,7 +1443,7 @@ impl Compiler<'_> {
             .collect();
         let alias = format!("lk_{clean}");
         let field = |n: &str| -> Option<String> {
-            match trans.ports.iter().find(|p| p.name.eq_ignore_ascii_case(n)) {
+            match trans.port(n) {
                 Some(p) if p.has("LOOKUP") && !p.has("INPUT") => {
                     Some(format!("{alias}.{}", sql::ident(&p.name, quote)))
                 }
@@ -1414,7 +1464,14 @@ impl Compiler<'_> {
                         lookup: &none,
                     },
                 )
-                .unwrap_or_else(|_| "TRUE".into())
+                .unwrap_or_else(|error| {
+                    scope.warnings.borrow_mut().push(format!(
+                        "the lookup condition of `{}` is not read ({error}), so it is opaque with lineage to the ports it names",
+                        trans.name
+                    ));
+                    let args: Vec<String> = words(condition).iter().filter_map(|w| field(w)).collect();
+                    format!("INFA_UNPARSED({})", args.join(", "))
+                })
             }
         });
         let join = Cond::Join(format!("LEFT JOIN {source} AS {alias} ON {on}"));
@@ -1464,10 +1521,22 @@ impl Compiler<'_> {
             .iter()
             .filter(|g| g.1.starts_with("OUTPUT"))
             .collect();
+        // A condition that is not read still keeps rows out of its group, and out of the default
+        // group, so it stands as an opaque condition on the ports it names.
+        let condition = |text: &str, group: &str| {
+            scope.translate(text).unwrap_or_else(|error| {
+                scope.warnings.borrow_mut().push(format!(
+                    "the condition of the group `{group}` in `{}` is not read ({error}), so it is opaque with lineage to the ports it names",
+                    trans.name
+                ));
+                let args: Vec<String> = words(text).iter().filter_map(|w| scope.resolve(w)).collect();
+                format!("INFA_UNPARSED({})", args.join(", "))
+            })
+        };
         let (conditions, cused, cfilters, _) = scope.track(|| {
             outs.iter()
                 .filter(|g| !g.1.contains("DEFAULT") && !g.2.is_empty())
-                .filter_map(|g| scope.translate(&g.2).ok())
+                .map(|g| condition(&g.2, &g.0))
                 .collect::<Vec<String>>()
         });
         for g in &outs {
@@ -1483,7 +1552,7 @@ impl Compiler<'_> {
                 } else if g.2.is_empty() {
                     None
                 } else {
-                    scope.translate(&g.2).ok()
+                    Some(condition(&g.2, &g.0))
                 }
             });
             let mut ports = Vec::new();
@@ -1577,9 +1646,11 @@ impl Compiler<'_> {
     }
 
     fn normalizer(&mut self, node: &Node, trans: &Trans, scope: &Scope, outputs: &[&Port]) {
+        // The designer names the occurrences of a multiple-occurring input `<COLUMN>_in1`, `_in2`.
         let stem = |name: &str| {
-            name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_')
-                .to_ascii_lowercase()
+            let lower = name.to_ascii_lowercase();
+            let digits = lower.trim_end_matches(|c: char| c.is_ascii_digit());
+            digits.strip_suffix("_in").unwrap_or(digits).to_string()
         };
         let inputs: Vec<&Port> = trans.ports.iter().filter(|p| p.has("INPUT")).collect();
         let items: Vec<String> = outputs
@@ -1593,7 +1664,16 @@ impl Compiler<'_> {
                     .filter_map(|i| scope.resolve(&i.name))
                     .collect();
                 let value = match same.len() {
-                    0 => "NORMALIZER_GENERATED()".to_string(),
+                    0 => {
+                        let name = p.name.to_ascii_uppercase();
+                        if !(name.starts_with("GK_") || name.starts_with("GCID_")) {
+                            self.warn(format!(
+                                "transformation {}: the output `{}` finds no input of its name, so its value is not traced",
+                                node.name, p.name
+                            ));
+                        }
+                        "NORMALIZER_GENERATED()".to_string()
+                    }
                     1 => same[0].clone(),
                     _ => format!("NORMALIZE({})", same.join(", ")),
                 };

@@ -98,6 +98,46 @@ const RESERVED: &[&str] = &[
     "with",
     "partition",
     "over",
+    "qualify",
+    "fetch",
+    "top",
+    "row",
+    "rows",
+    "range",
+    "groups",
+    "lateral",
+    "ilike",
+    "rlike",
+    "regexp",
+    "minus",
+    "connect",
+    "start",
+    "prior",
+    "level",
+    "sample",
+    "tablesample",
+    "pivot",
+    "unpivot",
+    "only",
+    "rollup",
+    "cube",
+    "grouping",
+    "sets",
+    "returning",
+    "match",
+    "some",
+    "current_time",
+    "current_user",
+    "localtime",
+    "localtimestamp",
+    "unnest",
+    "natural",
+    "of",
+    "nulls",
+    "escape",
+    "following",
+    "preceding",
+    "unbounded",
 ];
 
 fn is_plain(name: &str) -> bool {
@@ -224,6 +264,17 @@ pub fn is_query(text: &str) -> bool {
     })
 }
 
+/// Text of the user's to put inside parentheses: a line comment at its end would otherwise take the
+/// closing parenthesis, and the rest of the statement, with it.
+pub fn embed(text: &str) -> String {
+    let last = text.lines().next_back().unwrap_or("");
+    if last.contains("--") {
+        format!("{text}\n")
+    } else {
+        text.to_string()
+    }
+}
+
 /// A query ready to sit in a common table expression: without a trailing semicolon, and refused
 /// (None) when it holds more than one statement.
 pub fn single_query(text: &str) -> Option<String> {
@@ -231,7 +282,7 @@ pub fn single_query(text: &str) -> Option<String> {
     if trimmed.is_empty() || contains_semicolon(trimmed) {
         None
     } else {
-        Some(trimmed.to_string())
+        Some(embed(trimmed))
     }
 }
 
@@ -276,9 +327,39 @@ fn contains_semicolon(text: &str) -> bool {
 }
 
 /// The sqlglot dialect a connection string names, when it does. Only the kind of database is
-/// taken from it: a connection string can hold a password, which is never read further.
+/// taken from it, from the scheme before the first colon and the values of its `Driver`,
+/// `Provider` and database type keys: a data source name or a server name is whatever its owner
+/// called it, and a connection string can hold a password, which is never read further.
 pub fn dialect_of(connection: &str) -> Option<&'static str> {
-    let lower = connection.to_ascii_lowercase();
+    let lower = connection.trim().to_ascii_lowercase();
+    let mut named = String::new();
+    if let Some((scheme, _)) = lower.split_once(':')
+        && !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        named.push_str(scheme);
+        named.push(' ');
+    }
+    for part in lower.split(';') {
+        if let Some((key, value)) = part.split_once('=') {
+            let key = key.rsplit(':').next().unwrap_or(key).trim();
+            if [
+                "driver",
+                "provider",
+                "dbtype",
+                "database type",
+                "servertype",
+            ]
+            .contains(&key)
+            {
+                named.push_str(value);
+                named.push(' ');
+            }
+        }
+    }
+    let lower = named;
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     if has(&["snowflake"]) {
         Some("snowflake")
@@ -295,6 +376,8 @@ pub fn dialect_of(connection: &str) -> Option<&'static str> {
     } else if has(&[
         "sql server",
         "sqlserver",
+        "sqloledb",
+        "msoledbsql",
         "mssql",
         "sqlncli",
         "tsql",
