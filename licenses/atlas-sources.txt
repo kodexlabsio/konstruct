@@ -1,0 +1,1423 @@
+The definition atlas (konstruct/semantics/atlas/atlas.json.gz) holds the structure of metric
+definitions read from the public dbt projects below, each under the licence listed, at the
+commit listed, with the copyright lines its licence text names. It holds no SQL text of theirs:
+only the aggregation, the conditions in a normalised form (column names and literal values),
+the grain and a fingerprint. The licence texts are in atlas-sources-licences.txt, Apache-2.0 in
+atlas-sources-apache-2.0.txt, and the NOTICE files of the Apache-2.0 sources in
+atlas-sources-notices.txt.
+
+https://github.com/dagster-io/dagster  Apache-2.0  6e9e1785549c
+    Copyright 2025 Dagster Labs, Inc.
+    not counted, a copy of its template: https://github.com/dbt-labs/dbt-docs
+    not counted, a copy of its template: https://github.com/tle-moel/dbt_analytics_engineering
+    not counted, a copy of its template: https://github.com/yoloinfinity55/jaffle_shop_duckdb
+https://github.com/open-metadata/OpenMetadata  Apache-2.0  447548288116
+    not counted, a copy of its template: https://github.com/marmotdata/marmot
+https://github.com/sqlfluff/sqlfluff  MIT  4b4325fdcbca
+    Copyright (c) 2018-2026 Alan Cruickshank
+https://github.com/rilldata/rill  Apache-2.0  abc024d56c74
+    Copyright 2022 Rill Data Inc.
+https://github.com/kenkoooo/AtCoderProblems  MIT  c22ce6177adf
+    Copyright (c) 2019 kenkoooo
+https://github.com/xlang-ai/Spider2  MIT  cafb867313aa
+    Copyright (c) 2024 bird_sql
+https://github.com/Velir/dbt-ga4  MIT  664be2850501
+    Copyright (c) 2022 Adam Ribaudo
+https://github.com/enola-labs/enola  Apache-2.0  557af8bd1b86
+    Copyright (c) 2026 Dejan Menges
+https://github.com/GoogleCloudPlatform/serverless-expeditions  Apache-2.0  60df7099b73e
+https://github.com/oxy-hq/oxygen  Apache-2.0  cc8c373e126c
+    Copyright 2025 Titanium Intelligence, Inc.
+https://github.com/Cocoon-Data-Transformation/cocoon  MIT  410a4f710a93
+    Copyright (c) 2023 Cocoon
+https://github.com/PostHog/duckgres  MIT  7f25d9b93709
+    Copyright (c) 2025 PostHog, Inc.
+https://github.com/exmergo/dex  Apache-2.0  c33f28e90d6a
+    Copyright 2026 Exmergo, Inc.
+https://github.com/trickle-labs/pg-trickle  Apache-2.0  2afd91158c1e
+https://github.com/docglow/docglow  MIT  bb7928f43a7f
+    Copyright (c) 2026 Josh
+https://github.com/Embucket/embucket-labs  Apache-2.0  08dd93f40cd7
+    Copyright 2024-2025 Embucket Inc.
+https://github.com/ashish10alex/vscode-dataform-tools  MIT  5eb021ff4a7c
+    Copyright (c) 2024 Ashish Alex
+https://github.com/Snowflake-Labs/data-eng-bench  Apache-2.0  74d4bcd4192e
+    Copyright 2026 Snowflake Inc.
+https://github.com/fivetran/dbt_shopify  Apache-2.0  e67c95872197
+https://github.com/rasinmuhammed/misata  MIT  b834f2b1eb7f
+    Copyright (c) 2024 Muhammed Rasin
+https://github.com/OpenLakeForge/openlakeforge  Apache-2.0  e7b58f60caf1
+https://github.com/WhoopInc/snowflake-semantic-tools  Apache-2.0  58554468fca9
+    Copyright (c) 2025 WHOOP Inc.
+https://github.com/dbt-labs/semantic-layer-llm-benchmarking  Apache-2.0  ac20c9292fa8
+https://github.com/edwinweber/dbt_duckdb_demo_public  MIT  331adac42544
+    Copyright (c) 2025 Edwin Weber
+https://github.com/OHDSI/Tutorial-ETL  Apache-2.0  360e8d492a54
+https://github.com/fivetran/dbt_salesforce  Apache-2.0  9980e8e5be29
+https://github.com/mitodl/ol-data-platform  BSD-3-Clause  cba9e9e6aeca
+    Copyright (c) 2020, MIT Open Learning
+https://github.com/MaterializeInc/demos  Apache-2.0  a8ecb5a24b09
+https://github.com/osmanuygar/veri-platformlari-egitim  MIT  702b8ccfd198
+    Copyright (c) 2025 osman uygar
+https://github.com/OHDSI/dbt-synthea  Apache-2.0  33fdbfa9b354
+https://github.com/onthemarkdata/sonnet-scripts  Apache-2.0  a3fee6ec71b0
+https://github.com/gmyrianthous/dbt-dummy  MIT  8cbe76f9a4d9
+    Copyright (c) 2022 George Myrianthous
+https://github.com/wisemuffin/nsw-doe-data-stack-in-a-box  MIT  1101f11d62d9
+    Copyright (c) 2024 David Griffiths
+https://github.com/dbt-labs/dbt-cost-optimization  Apache-2.0  d74637a75dc3
+    Copyright 2026 dbt Labs, Inc.
+https://github.com/sfc-gh-dflippo/snowflake-dbt-demo  Apache-2.0  bf740e344236
+https://github.com/nnadtoka/agentic-medallion-pipeline  MIT  de318db1c70a
+    Copyright (c) 2026 Nataliya Nadtoka
+https://github.com/Data-Engineer-Camp/modern-elt-demo  MIT  fe236cf4f6a4
+    Copyright (c) 2022 Data Engineer Camp
+https://github.com/Mohith-akash/Global-News-Intel-Platform  MIT  ac8710d5a587
+    Copyright (c) 2025 Mohith Akash
+https://github.com/fivetran/dbt_google_ads  Apache-2.0  08a5f5d023a0
+https://github.com/infinitelambda/dbt-tags  Apache-2.0  d396144991f3
+    Copyright 2023 Infinite Lambda
+https://github.com/eduardocornelsen/full-funnel-ai-analytics  MIT  8ef74255d31e
+    Copyright (c) 2026 Eduardo Cornelsen
+https://github.com/longNguyen010203/Youtube-Recommend-Master-ETL-Pipeline  MIT  8847b288bcd5
+    Copyright (c) 2024 Long Nguyen
+https://github.com/datamindedbe/eu-data-platform  MIT  119712adeb19
+    Copyright (c) 2025 Dataminded
+https://github.com/getcommunityone/open-navigator  MIT  47f2fe7e1b6a
+    Copyright (c) 2026 CommunityOne
+https://github.com/Leonxu6/datasteward  Apache-2.0  345cd0eb0f04
+    Copyright 2026 DataSteward contributors
+https://github.com/TEAMSchools/teamster  Apache-2.0  10ac6a70f520
+https://github.com/tunguyenn99/a-simple-t2s-flow  MIT  4a72f1baa908
+    Copyright (c) 2026 Tu Nguyen
+https://github.com/ashita-ai/tessera  Apache-2.0  588e2a77e988
+    Copyright 2025 Ashita AI
+https://github.com/NiclasOlofsson/dbt-core-mcp  MIT  343225e50c7f
+    Copyright (c) 2025 Niclas Olofsson
+https://github.com/appspace/kwwhat  MIT  47ce7955aeda
+    Copyright (c) 2025 daria-sukhareva
+    Copyright (c) 2025 kWwhat Consulting Inc.
+https://github.com/flyersworder/agentic-data-contracts  MIT  d9e8089e8004
+    Copyright (c) 2026 Qing Ye
+https://github.com/godatadriven/dbt-data-ai-summit  Apache-2.0  72423a5cf50e
+https://github.com/tunguyenn99/ecommerce-data-modeling  MIT  63401c2739ae
+    Copyright (c) 2026 Tu Nguyen
+https://github.com/LienBosmans/stack-t  MIT  2deb99009ae5
+    Copyright (c) 2024-2025 Lien Bosmans
+https://github.com/flidai/leapview  Apache-2.0  101284d4943e
+    Copyright 2026 Flid AI ApS
+https://github.com/tusharchou/local-data-platform  MIT  762b39378793
+    Copyright (c) 2024-2026 Tushar Choudhary and the local-data-platform contributors
+https://github.com/DJLemkes/dbt-metric-utils  MIT  52a10b5971bf
+    Copyright (c) 2023 Diederik Jan Lemkes
+https://github.com/WillianFuks/dbt-flow  MIT  deb819913f24
+    Copyright (c) 2022 willfuks
+https://github.com/unytics/bi-components  MIT  94f535b49109
+    Copyright (c) 2025 Unytics
+https://github.com/anhhoangdev/KonohaDataPlatform  MIT  73ab523a3858
+    Copyright (c) 2025 anhhoangdev
+https://github.com/fivetran/dbt_xero  Apache-2.0  451c8d6640ed
+https://github.com/Anhsnotes/data_warehouse  MIT  a7b58284c4cd
+    Copyright (c) 2025 Anh Dong
+https://github.com/Atomz-org/data-platform  Apache-2.0  31c0300d514a
+https://github.com/k3XD16/contoso-retail-analytics  MIT  c62d2d909a38
+    Copyright (c) 2026 Mohamed Khasim
+https://github.com/Calon-Analytics/dbt-lineage  Apache-2.0  909a6a38f3db
+https://github.com/MarkPhamm/cte-diff  Apache-2.0  adfea0511a14
+https://github.com/Snowflake-Labs/sfguide-build-end-to-end-ai-app-on-snowflake  Apache-2.0  2815d93634e3
+https://github.com/hipposys-ltd/dbt-to-english  MIT  276d52ca7dd4
+    Copyright (c) 2025 hipposys-ltd
+https://github.com/DevDizzle/gammarips-engine  MIT  2b44df05f6d1
+    Copyright (c) 2024 ProfitScout
+https://github.com/LucasGoulartCouto/data-engineering-medallion  MIT  1dcd80263ece
+    Copyright (c) 2024 Data Engineering Project
+https://github.com/deepskydatahq/ga4-attribution-dbt-workshop  MIT  f053d5cc67e8
+    Copyright (c) 2026
+https://github.com/farrux05-ai/b2b-saas-revops-intelligence  MIT  7ca0103034a5
+    Copyright (c) 2026 Farrux
+https://github.com/fivetran/dbt_mixpanel  Apache-2.0  010c39389af9
+https://github.com/tunguyenn99/dbt-supabase-postgres  MIT  48771fdbfe79
+    Copyright (c) 2025 Tu Nguyen
+https://github.com/Data-Masterclass/sovereign-agentic-os  Apache-2.0  d3aa698844df
+    Copyright 2026 Borek Data Ventures UG
+https://github.com/IbraheemTaha/Enterprise-AI-Workflow-Platform  MIT  1a01ee4a6641
+    Copyright (c) 2026 Ibraheem Taha
+https://github.com/RicardoAGL/onto-datamodel  MIT  853e1f6a3389
+    Copyright (c) 2026 Ricardo Granados Lopez
+https://github.com/Tee-works/bnpl-financial-data-warehouse  MIT  949a0f5a1efb
+    Copyright (c) 2025 Iyanujesu Taiwo Akinyefa
+https://github.com/ToGiaBaoKDL/mini-lakehouse  Apache-2.0  2ec2848f4754
+https://github.com/fivetran/dbt_aws_cloud_cost  Apache-2.0  f8429d0087f2
+https://github.com/gip-inclusion/dora  MIT  b952ef97a502
+    Copyright (c) 2021 beta.gouv.fr
+https://github.com/hackclub/nemo  MIT  1376f76c5e85
+    Copyright (c) 2026 dracula
+https://github.com/sarathchandrikak/Data-Projects  MIT  2cf451f60cff
+    Copyright (c) 2021 Sarath Chandrika K
+https://github.com/tunguyenn99/generative-analytical-insights  MIT  2739021563ba
+    Copyright (c) 2026 Tu Nguyen
+https://github.com/windsor-ai/dbt-facebook-big_query  MIT  d17e3b669ac8
+    Copyright (c) 2021 Windsor.ai
+https://github.com/Ddscully/dlt-dbt-duckdb-evidence  MIT  fc34d3bd4fed
+    Copyright (c) 2026 Daniel Scully
+https://github.com/Hiflylabs/dbt_snowflake_artifacts  Apache-2.0  5783fda7d1f5
+https://github.com/MCA-Team/Local-Data-Lakehouse-Project  Apache-2.0  fa96732e8234
+https://github.com/dbt-labs/advent-of-dbt  Apache-2.0  41f8d0275083
+    Copyright 2026 dbt Labs, Inc.
+https://github.com/fivetran/dbt_amplitude  Apache-2.0  e967e2af2db5
+https://github.com/saurabhkr0/finance-analytics  MIT  1bf05f8ed016
+    Copyright (c) 2026 Saurabh Kumar
+https://github.com/CallumWalterWhite/crucible  Apache-2.0  46c53c61ff3e
+https://github.com/OpenLineage/compatibility-tests  Apache-2.0  23c532c7d89e
+https://github.com/Svencol/data-modeling-pipeline  MIT  d78551a8c516
+    Copyright (c) 2024 Sven Collins
+https://github.com/Tsumu-x/lineage-lite  Apache-2.0  f3231b6e0d25
+https://github.com/anirvandecodes/job-ready-dbt-databricks-data-engineering-project  MIT  e1c2a3282349
+    Copyright (c) 2026 anirvandecodes
+https://github.com/cardonajsebas/olist-analytics-engineering  MIT  5bed37bf874a
+    Copyright (c) 2026 John S Cardona
+https://github.com/dataders/fusion_issue_analysis  Apache-2.0  7c330d3d5cbb
+https://github.com/hicham-bab/dbt-legacy-migration-skills  Apache-2.0  e88b3bef5a60
+https://github.com/miguelvotre/olist-ecommerce-analytics  MIT  ac2b1b4e5abf
+    Copyright (c) 2025 Miguel Votre
+https://github.com/nhonhoccode/agentic-data-platform  MIT  4eb755a743e7
+    Copyright (c) 2026 Nhơn Võ
+https://github.com/rahrajlat/air-labs  MIT  e805507be197
+    Copyright (c) 2025 Rahul Rajasekharan
+https://github.com/semantic-rails/semantic-rails  Apache-2.0  04116cf9dc34
+    Copyright 2026 Semantic Rails, Inc.
+https://github.com/smithclay/dbt_opentelemetry  Apache-2.0  69c614f29e08
+    Copyright 2025 dbt-opentelemetry contributors
+https://github.com/sqllocks/shape  MIT  e53d3c7eab90
+    Copyright (c) 2025-2026 SQLLocks (Jonathan Stewart)
+https://github.com/syphon1c/promptsense_ai  Apache-2.0  9374a993c3ff
+    Copyright 2026 Gareth Phillips / syphon1c
+https://github.com/uyen-huynh2808/ebay-data-warehouse  MIT  fa1a54c8287c
+    Copyright (c) 2025 Uyen Huynh Le Khanh
+https://github.com/EAlmazanG/gcp-dbt  Apache-2.0  e70ba69a8038
+https://github.com/IFRI-Future-of-AI/Data-Eng-Workshop  MIT  df23b2be675a
+    Copyright (c) 2025 IFRI - Future of AI
+https://github.com/M-Oubriche/E-commerce-Price-Intelligence-platform  MIT  ad1834f2bc82
+    Copyright (c) 2026 Ou-briche Mohamed
+https://github.com/MRendiks/lakehouse-paradigm-comparison  MIT  74d02f8c69cf
+    Copyright (c) 2026 Muhamad Rendi (MRendiks)
+https://github.com/Muhozgu/finserve  MIT  3b2bf79c0144
+    Copyright (c) 2026 Guy Brillant M.
+https://github.com/PacktPublishing/Developing-AI-ML-Solutions-on-AWS  MIT  50621feaf24c
+    Copyright (c) 2026 Packt
+https://github.com/abiralpokhrel-learns/ecommerce-data-platform  MIT  c17f25d36336
+    Copyright (c) 2026 Abiral pokhrel
+https://github.com/airdeniz/ecommerce-lakehouse  MIT  bfede7b2b384
+    Copyright (c) 2026 Deniz
+https://github.com/astronomer/de-bench  Apache-2.0  5dcfc2b81b13
+    Copyright 2026 Astronomer, Inc.
+https://github.com/behramkorkut/Governed-Analytics-Agent  MIT  312e97ad192d
+    Copyright (c) 2026 Behram Korkut
+https://github.com/brunolnetto/deh-dbt-mastery  MIT  53c738e452bb
+    Copyright (c) 2026 Bruno Peixoto
+https://github.com/daniloofrs/data-pipeline-dbt  MIT  be097553a5df
+    Copyright (c) 2026 Danilo Fernandes
+https://github.com/emmanuelrichard01/modern-warehouse  MIT  ec2e9388032f
+    Copyright (c) 2026 Emmanuel Moghalu
+https://github.com/fgarofalo56/csa-inabox  MIT  3e3bff58bda8
+    Copyright (c) 2023 Frank Garofalo
+https://github.com/fivetran/dbt_ga4_export  Apache-2.0  6f912fe1ea59
+https://github.com/iamsocool24/dbt-core-mcp  MIT  ebc31c5f620e
+    Copyright (c) 2025 Niclas Olofsson
+https://github.com/joseluis-m/cryptolake  MIT  e20e502967fa
+    Copyright (c) 2026 José Luis Moreno Rodríguez
+https://github.com/karsten-s-nielsen/luxury-lakehouse  Apache-2.0  afb9da44bf95
+    Copyright 2026 Karsten S. Nielsen
+https://github.com/kiyeonjeon21/data-stack-lab  MIT  4c9bf0583924
+    Copyright (c) 2026 Kiyeon Jeon
+https://github.com/manfredcml/dbt-tui  MIT  13f44656a633
+    Copyright (c) 2025, Manfred Lee
+https://github.com/monospaceai/evaldata  Apache-2.0  f24bcdc9de95
+https://github.com/mz-jy/orca-dbt  MIT  f61720c15c63
+    Copyright (c) 2026 mz-jy
+https://github.com/northgraindata/dbt-resend  MIT  979264761bdc
+    Copyright (c) 2026 dbt-resend contributors
+https://github.com/oulrich-ops/enterprise-analytics-engineering-challenge  MIT  30c99b9b5479
+    Copyright (c) 2026 Ulrich Ouedraogo
+https://github.com/prasad0411/job-market-intelligence  MIT  64d03fe77137
+    Copyright (c) 2026 Prasad Kanade
+https://github.com/pyoska11/Data-lakehouse  MIT  523d40dbc8f1
+    Copyright (c) 2024 TheLook E-commerce Lakehouse
+https://github.com/sarangambekar1997/data-engineering-handbook  MIT  ada008d7bbda
+    Copyright (c) 2026 Sarang Ambekar
+https://github.com/vbalalian/estore-analytics  MIT  b7423d0711df
+    Copyright (c) 2025 vbalalian
+https://github.com/vincevv017/modern-data-stack  MIT  2f0869467a0f
+    Copyright 2025 VINCENT VIKOR
+https://github.com/yadneshSalvi/datahub-repair-agent  Apache-2.0  b993020ee0f7
+https://github.com/AIVIETNAM-AIO-PhanVanTien/retail-customer-intelligence-platform  MIT  68977df82547
+    Copyright (c) 2026 AIVIETNAM-AIO-PhanVanTien
+https://github.com/AndreaBozzo/dlt-dbt-databricks  Apache-2.0  aa533b7d9014
+    Copyright 2026 Andrea Bozzo
+https://github.com/Ayaindeed/Supply_Chain_Analytics  MIT  4c503eed114d
+    Copyright (c) 2026 Aya & Hassane
+https://github.com/Brightpmk/olist-ecommerce-platform  MIT  cba843c0b4dc
+    Copyright (c) 2026 Brightpmk(Thummachart Pugmongkol)
+https://github.com/CarlFlereau-Data/olist-analytics-dbt-snowflake  MIT  1fd9b037b62c
+    Copyright (c) 2026 Carl Fléreau
+https://github.com/Dharmeshkumar2327/shopflow-analytics  MIT  b905e41113ec
+    Copyright (c) 2026 Dharmesh Kumar
+https://github.com/EbEmad/airflow-dbt-demo  MIT  96c60e8777cb
+    Copyright (c) 2025 Ebrahim Emad
+https://github.com/Gaurav0807/fleet-tracking-data-pipeline  MIT  94b98b9b4b2f
+    Copyright (c) 2026 Gaurav Rawat
+https://github.com/HersheyGeez/ecommerce-cloud-data-platform  MIT  0a46196f4d77
+    Copyright (c) 2026 Harsh Gupta
+https://github.com/KayvanShah1/gws-audit-analytics-pipeline  MIT  741eaa6cca7a
+    Copyright (c) 2025 Kayvan Shah
+https://github.com/KrasForge/Noesis  MIT  af5ae5b58367
+    Copyright (c) 2025 Ikey168
+https://github.com/MarkPhamm/dbt_duckdb_cicd_template  Apache-2.0  dc87909bf2c6
+https://github.com/MarkPhamm/qdbd-dbt-demo  Apache-2.0  e8db653596ce
+https://github.com/Maycoooz/ELT_olist  MIT  f953b14276c8
+    Copyright (c) 2026 Marcus Chua
+https://github.com/Phelipe-Sempreboni/data-engineering  MIT  ebf720289dff
+    Copyright (c) 2021 Phelipe Sempreboni
+https://github.com/PhucTruong11/laplaptech_pipeline  MIT  3bf9d78df294
+    Copyright (c) 2026 Truong Trong Phuc
+https://github.com/PohTeyToe/SearchFlow  MIT  fa4a92fffe9a
+    Copyright (c) 2025 Abdallah Safi
+https://github.com/Rafid-Bin-Sadeque/de-agent  Apache-2.0  67f5071d7e17
+https://github.com/SteinerTan/SCTP-Module-2-Project  MIT  779bf15c3ed0
+    Copyright (c) 2026 SteinerTan
+https://github.com/Teradata/jaffle_shop_teradata  Apache-2.0  a938e54d02aa
+https://github.com/Willie-Conway/DBT-Databricks-Project  Apache-2.0  1422a7bead79
+https://github.com/ai-tech-karthik/banking-data-pipeline  MIT  cfeb616965be
+    Copyright (c) 2024 Karthik Rajasekaran
+https://github.com/aksharavinod/nyc-taxi-data-warehouse  MIT  56165d09d9b6
+    Copyright (c) 2026 Akshara Vinod
+https://github.com/alexfrancisross/tableau-ossie-quickstart  MIT  298804148347
+    Copyright (c) 2026 Alex Ross
+https://github.com/brunolnetto/deh-dbt-fundamentals  MIT  4b1127f817a9
+    Copyright (c) 2026 Bruno Peixoto
+https://github.com/brunolnetto/trace-correalation-span-mvp  MIT  36d64ddc5915
+    Copyright (c) 2026 Bruno Peixoto
+https://github.com/datnguye/dbt-sugar  MIT  fef42e7bf047
+    Copyright (c) 2026 Dat Nguyen
+https://github.com/dbt-labs/summit-2026-governed-and-scalable-ai  Apache-2.0  cca64cd8b568
+https://github.com/dbt-labs/summit-2026-operationalize-cost-visibility-in-dbt  Apache-2.0  a45b762b348d
+https://github.com/exploreomni/Data-Model-Accelerator  MIT  fcd25743a21d
+    Copyright (c) 2026 Austin Aranda and Data Model Accelerator contributors
+https://github.com/gadelha-allan/log-analytics-engine  MIT  fa293932b4d0
+    Copyright (c) 2026 Allan Gadelha
+https://github.com/galafis/people-analytics-dwh-dbt  MIT  eaf636c8e0b9
+    Copyright (c) 2026 Gabriel Demetrios Lafis
+https://github.com/hytfjwr/dbtl  MIT  b5933e31070c
+    Copyright (c) 2026 hytfjwr
+https://github.com/islamhasib953/Ecommerce-analytics-platform  MIT  faf9817c9f6f
+    Copyright (c) 2026 E-Commerce Analytics Platform
+https://github.com/matheusjo83/payer-data-readiness  MIT  7920c4dc87de
+    Copyright (c) 2026 Matheus Julio de Oliveira
+https://github.com/mhanssari/Data-AI-Engineering-Portfolio  MIT  f5966de06f43
+    Copyright (c) 2026 Mohammad Hassan Anssari
+https://github.com/nikolayGU/marketplace-lakehouse  MIT  b969e2fcb4ae
+    Copyright (c) 2026 nikolayGU
+https://github.com/nwipfli/dbt-bigquery-demo  Apache-2.0  746d64522089
+    Copyright 2026 Nicolas Wipfli
+https://github.com/supreetha9/supply-chain-optimization  MIT  f37fb2d1a646
+    Copyright (c) 2026 Vijaya Supreetha Gurrala
+https://github.com/syed-ahad13/Real-Time-Event-Driven-Analytics-Platform  MIT  dfc583a99c4b
+    Copyright (c) 2025 Syed Abdul Ahad
+https://github.com/techindicium/dbt-gcp-billing-monitoring  Apache-2.0  2a9c3cea3d61
+https://github.com/teoria/dbt-iceberg-utils  MIT  14f0dde140ff
+    Copyright (c) 2025 Rodrigo Carneiro
+https://github.com/venom-data/Youtube-ETL-Pipeline  MIT  5feb08c394d6
+    Copyright (c) 2024 Long Nguyen
+https://github.com/willowvibe/pipelineprobe  MIT  a45db3fda810
+    Copyright (c) 2026 WILLOWVIBE
+https://github.com/windsor-ai/dbt-bigquery-package-for-salesforce  MIT  84468dc4b7b6
+    Copyright (c) 2021 Windsor.ai
+https://github.com/yashhooda1/metar-stream  MIT  5d7f6ac17cab
+    Copyright (c) 2026 Yash Hooda
+https://github.com/yukikotani231/sqlsift  MIT  cd83be3f9002
+    Copyright (c) 2026 yukikotani
+https://github.com/AdamXiang/dbt-with-medallion-architecture  MIT  4b67263a6ac9
+    Copyright (c) 2025 Adam Chang
+https://github.com/AdamoElProfesor/SmartBnB  MIT  8fbb12528f59
+    Copyright (c) 2025-2026 Adam Gruber and the SmartBnB contributors
+https://github.com/AdrianLozanoMartinez/dbt_alumno1  MIT  5dc74ccab0c4
+    Copyright (c) 2025 Adrián Lozano Martínez
+https://github.com/Akshay0649/ecommerce-analytics-platform  MIT  d0e1ab88f029
+    Copyright (c) 2025
+https://github.com/AlexMajiA/Ecommerce-analytics-platform  MIT  d7d277b1db19
+    Copyright (c) 2025 Alex
+https://github.com/AntaraSaha4/NYC-Transit-DBT  BSD-3-Clause  1f34f148122b
+    Copyright (c) 2023, Pete Fein
+https://github.com/Ashok007-cmd/cloud-native-analytics-engineering-pipeline  MIT  d833cb835fae
+    Copyright (c) 2026 ASHOK KUMAR V
+https://github.com/Brightpmk/fintech-realtime-lakehouse  MIT  b95b9ff76ae8
+    Copyright (c) 2026 Brightpmk(Thummachart pugmongkol)
+https://github.com/Cliffe16/NBA-Analytics-Pipeline  MIT  697f89600022
+    Copyright (c) 2026 Cliffe Oluoch
+https://github.com/CoreSheep/company-atlas  MIT  ff0b1fa99ff4
+    Copyright (c) 2025 Jiufeng Li (https://jiufengblog.web.app/)
+https://github.com/DataCody/jaffle-shop-data-transformation  MIT  fe5a5c31a346
+    Copyright (c) 2025 Cody Hou
+    not counted, a copy of its template: https://github.com/shefalika-thapa/jaffle-shop
+https://github.com/Deepta-AI/bearing  MIT  1f56c0727106
+    Copyright (c) 2026 Ravi Teja Akella
+https://github.com/Franky-Boii/FinPulse  MIT  a27d0f668b89
+    Copyright (c) 2026 Franky
+https://github.com/GmGniap/mmdt-dbt-demo  Apache-2.0  5b80025a3be7
+https://github.com/GuillaumeGSicara/dbt-snowflake-cortex  MIT  1b9f14cea5a9
+    Copyright (c) 2021 DINUM
+https://github.com/GurutejaReddy-04/messy-to-marts  MIT  43cdfdb03f75
+    Copyright (c) 2026 Guruteja Reddy N
+https://github.com/Hemanth4994/Mend  MIT  09bf6e90a190
+    Copyright (c) 2026 Hemanth B
+https://github.com/Hussain0327/echo-analytics-platform  MIT  6a0e37bb3ecd
+    Copyright (c) 2025 Raja Hussain
+https://github.com/JB-Analytica/reference-architecture  MIT  83211bc10417
+    Copyright (c) 2026 JB Analytica
+https://github.com/Jeremiah-Data-Eng-Portfolio/saas-revenue-retention-engine  MIT  58ce78d92ac8
+    Copyright (c) 2026 jrmiahCodes / Jeremiah Garcia
+https://github.com/K-O-N/AE_Projects  MIT  274520d08d72
+    Copyright (c) 2025 Kon
+https://github.com/KETAN83567/pulsedb  MIT  298148564e3d
+    Copyright (c) 2026 Ketan
+https://github.com/Kevin1skyrj/RideFlow-Data-Engineering-Pipeline  MIT  7f173b3e7bd6
+    Copyright (c) 2026 Rajat Pandey
+https://github.com/Luis-eduardo-f/ecommerce-data-warehouse  MIT  d81d7591adcd
+    Copyright (c) 2026 Luis Eduardo
+https://github.com/Maddy123-sehg/duckdb-dbt-commerce-analytics  MIT  a5002bb393f4
+    Copyright (c) 2026
+https://github.com/Manonp59/dbt_snowflake  MIT  8535cec8123c
+    Copyright (c) 2025 Manonp59
+https://github.com/MavenTheKeen/torontrack  MIT  8130dc211d6f
+    Copyright (c) 2026 Kavan Moslemimoghaddam
+https://github.com/Maxencejules/retail-analytics-lakehouse  MIT  4fe988bb8823
+    Copyright (c) 2026 Maxence Jules
+https://github.com/NMathias59/project_warehouse_entreprise  Apache-2.0  8bfd73499c18
+https://github.com/NexuChat/sidq  Apache-2.0  e4fed873c431
+    Copyright 2026 Sidq contributors
+https://github.com/OGobidike/Morning-Manna  MIT  e8b3b07cbff7
+    Copyright (c) 2026 Oguguamakwa O.G. Obidike
+https://github.com/Rahul9121/dbt-analytics-warehouse  MIT  b08bda486bf7
+    Copyright (c) 2025 Rahul Ega
+https://github.com/RobbyTheFish/platybus  MIT  376ee0d3ed4a
+    Copyright (c) 2026 Yaroslav Ozerov
+https://github.com/Sangam919/AI-Sales-Command-Center  MIT  68a6015baf3c
+    Copyright (c) 2024 AI Sales Command Center Contributors
+https://github.com/SarrangTech/fraud-detection-feature-store  MIT  f7d8a259af37
+    Copyright (c) 2026 B. Sarang
+https://github.com/ShuCiG/olist-analytics-dbt  MIT  e9dfcafad3c1
+    Copyright (c) 2026 Aliaksandr Letsko
+https://github.com/Skysushant7366/ecommerce-etl-pipeline  MIT  98352ee31f55
+    Copyright (c) 2026 Sushant Kumar Yadav
+https://github.com/Tasachii/Siam-Commerce  MIT  0fe0a136263e
+    Copyright (c) 2026 Phasathat Jaruchitsophon
+https://github.com/ThatiK/clickstream-analytics-gcp  MIT  9914beebbe3b
+    Copyright (c) 2025 Sai Karthik Thati
+https://github.com/VibeHarboe/kpi-dashboards  MIT  ed5a956227af
+    Copyright (c) 2026 Vibes
+https://github.com/Wipawee0040/olist_dbt_bigquery_analytics  Apache-2.0  1d4444386bae
+https://github.com/Yashu24-coder/dbt-saas-analytics  MIT  9a818a3058b7
+    Copyright (c) 2026 Kavali Yashwanth Royal
+https://github.com/ahmedmaaloul/autotwin-de  Apache-2.0  4f04b1f3409a
+    Copyright 2026 AutoTwin DE contributors
+https://github.com/aleaurre/qversity-data-2026-montevideo-alexiaurrecochea  MIT  c89bde10787a
+    Copyright (c) 2026 Alexia Aurrecochea
+https://github.com/arytontediarjo/dbt-demo  MIT  632366d124a3
+    Copyright (c) 2023 Aryton Tediarjo
+https://github.com/baselnasser99/second-order  MIT  25db55dd9232
+    Copyright (c) 2026 Basel Nasser
+https://github.com/bbasaranemir/xforge  MIT  00e09a143d85
+    Copyright (c) 2024 Emir Başaran
+https://github.com/bdg-tbd/tbd-lakehouse-stud  Apache-2.0  26ff66367106
+https://github.com/belasoaress/ecommerce-pipeline  MIT  31c15f093ce4
+    Copyright (c) 2026 Isabela Soares
+https://github.com/bonamim/data-governance-portfolio  MIT  56c8bc5309ed
+    Copyright (c) 2026 Jefferson Bonamim
+https://github.com/brunohart/cinema-ops-platform  MIT  78110abe87b6
+    Copyright (c) 2026 Bruno Hart
+https://github.com/brunolnetto/linkedin_dbt  MIT  634d443f73aa
+    Copyright (c) 2026 Bruno Peixoto
+https://github.com/calebhabesh/courtlens  MIT  75d38a3c989a
+    Copyright (c) 2026 Caleb Habesh
+https://github.com/cecilidw/DimModWithDBT  MIT  79f6e3be7dca
+    Copyright (c) 2023 Cecilie Widsteen
+https://github.com/cher-ry2003/hearthloom-analytics  MIT  0e2579b7bf46
+    Copyright (c) 2026 Charan
+https://github.com/chouaibmouidis-py/Gh_Archive_Analytics  Apache-2.0  d1558408b814
+https://github.com/cloudcentrix-labs/dbt-snowflake-slim-ci  MIT  c02c89fd7e52
+    Copyright (c) 2026 Cloudcentrix (Pty) Ltd
+https://github.com/correlator-io/correlator  Apache-2.0  4b099228a1e1
+https://github.com/dasdatasensei/supabase_ecommerce_analytics  MIT  067d7c98c588
+    Copyright (c) 2025 Dr. Jody-Ann S. Jones
+https://github.com/datatribe-collective-labs/agritech  MIT  03808b611242
+    Copyright (c) 2026 DataTribe Collective
+https://github.com/dbt-labs/summit_2026_hands_on_lab_level_up  Apache-2.0  dd61864af26f
+    Copyright 2026 dbt Labs, Inc.
+https://github.com/dkurokawa/cross-product-dbt  MIT  05a53009a1c2
+    Copyright (c) 2026 Dai Kurokawa
+https://github.com/eminerdeger/opsflow-ai  MIT  c1c9ab153f76
+    Copyright (c) 2026 Emin Sirac Erdeger
+https://github.com/faroukBakari/dbt-airbyte  MIT  3e8ed0cf408d
+    Copyright (c) 2026
+https://github.com/fhoffa/dbt-tutorial  Apache-2.0  0891713913e9
+https://github.com/fivetran/dbt_ai_reporting  Apache-2.0  64dcd305856c
+https://github.com/flucido/local-data-stack  MIT  1339fcb766a5
+    Copyright (c) 2026 Frank Lucido
+https://github.com/foxtrotcommunications/foxtrotcommunications-avalon-public  Apache-2.0  7d98df988866
+https://github.com/galafis/dbt-data-warehouse-modeling  MIT  b6cdb80a1bd7
+    Copyright (c) 2025 Gabriel Demetrios Lafis
+https://github.com/galvysRodriguez/medallion-quality-gates  MIT  e20be1fc63cc
+    Copyright (c) 2026 Galvys Rodriguez
+https://github.com/galvysRodriguez/serverless-lakehouse-duckdb-dbt  MIT  f39e6e3c2b51
+    Copyright (c) 2026 Galvys Rodriguez
+https://github.com/haaaaaaash/clickstream-snowflake-dbt  MIT  b3912a2cefa9
+    Copyright (c) 2026 hash
+https://github.com/johnmikel/dbt-saboteur  MIT  bb5a502396b9
+    Copyright (c) 2026 John Mikel Regida
+https://github.com/kaajjalchoudhary/retail-analytics-dbt  MIT  195ee1caa3c1
+    Copyright (c) 2026 Kajal Choudhary
+https://github.com/lennon512-tucker/dbt-bigquery  Apache-2.0  ab4730cd4511
+https://github.com/lucasfazzib/data-engineering-lab  MIT  29bf04580be4
+    Copyright (c) 2026 data-engineering-lab contributors
+https://github.com/mahmudhasankhan/event-driven-elt-cloud-data-warehouse  Apache-2.0  bdbea7679314
+https://github.com/maiara-zyanya/airflow-dbt-project-bootcamp  Apache-2.0  3462a8f53395
+https://github.com/marcellin-de/crm-sales-analytics-platform  Apache-2.0  65bc713e3ac4
+https://github.com/markotalledo/dbt-ecommerce-warehouse  MIT  c8b56d617029
+    Copyright (c) 2026 Marko Talledo
+https://github.com/mcgrath-dylan/finops-dbt  Apache-2.0  7b2395c84b1d
+https://github.com/melisklc0/analytics-copilot  Apache-2.0  fa5d0a1b7608
+https://github.com/melissa-nicholas/ecommerce-operations-analytics  MIT  df052b482615
+    Copyright (c) 2025 Melissa Nicholas
+https://github.com/michaelf108/ecommerce-analytics-dbt  MIT  0e10734d7b7a
+    Copyright (c) 2026 michaelf108
+https://github.com/mldeepsystems/dbt-startup-template  MIT  52dd2add17ea
+    Copyright (c) 2026 MLDeep Systems
+https://github.com/naveed-data/healthcare-claims-data-pipeline  MIT  ad1ecc84dad6
+    Copyright (c) 2026 naveed-data
+https://github.com/nawyaunnam/supply-chain-analytics-control-tower  MIT  49dfb28ba888
+    Copyright (c) 2026 Nawya Unnam
+https://github.com/pizofreude/divvybikes-share-success  Apache-2.0  2af85720ec9b
+https://github.com/pmackowka/api-ingestion-lab  MIT  f70a1005c24c
+    Copyright (c) 2026 Piotr Maćkówka
+https://github.com/polvoazul/sqlassert  MIT  f32bd58f9099
+    Copyright (c) 2026 Fred Israel
+https://github.com/rahulkumar96t/dbt-duckdb-ecommerce  MIT  20567f74378b
+    Copyright (c) 2026 Rahul Kumar
+https://github.com/remisharoon/dbt-production-blueprint  MIT  f0d124091e63
+    Copyright (c) 2026 remisharoon
+https://github.com/renatoaragon/inventario-familiar  MIT  37b3c0f84c3e
+    Copyright (c) 2026 Renato Aragon
+https://github.com/reshmavarghese15/data-pipeline-dbt-aws-demo  MIT  682b90d74c25
+    Copyright (c) 2025 reshmavarghese15
+https://github.com/robertdefilippi/lightdash-dbt-pgadmin-example  MIT  de7e54493257
+    Copyright (c) 2022 Robert DeFilippi
+https://github.com/robertogonzalez-dev/CommercePulse  MIT  f55555d719c8
+    Copyright (c) 2026 Roberto Gonzalez
+https://github.com/rosscyking1115/responsible-neobank-growth  MIT  a4df60d5b81c
+    Copyright (c) 2026 Cheng-Yuan King
+https://github.com/rudderlabs/dbt-id-stitching  MIT  2fa4f6faf243
+    Copyright (c) 2022 RudderStack
+https://github.com/rushikeshdhumal/nyc-tlc-analytics  MIT  0e3edceb70f4
+    Copyright (c) 2026 Rushikesh Dhumal
+https://github.com/sachinthomas91/dbt-data  MIT  b4803caefc4b
+    Copyright (c) 2025 Sachin Thomas
+https://github.com/shaikfakruddin2018/enterprise-retail-data-mesh-snowflake  MIT  a2d980e871ce
+    Copyright (c) 2026 Baba Fakruddin Shaik
+https://github.com/simran08udhani/DBT  MIT  e4549a72beda
+    Copyright (c) 2025 Simran Udhani
+https://github.com/snowfall95/dbt-ecommerce-analytics  MIT  453d5c3c132a
+    Copyright (c) 2025 snowfall95
+https://github.com/sushil6666/dbt_morning  MIT  cf8653618a0e
+    Copyright (c) 2026 Analytics with Sushil
+https://github.com/theo-lyd/predictive-ltv-survival-pipeline  MIT  da4041b7399b
+    Copyright (c) 2026 Olaide Oladimeji
+https://github.com/tunguyenn99/dbt-snowflake  Apache-2.0  82f05c943f27
+https://github.com/viollaqq/composable-cdp-stack  MIT  496d418ed832
+    Copyright (c) 2026 the composable-cdp-stack contributors
+https://github.com/wyang10/airflow_dbt_demo  MIT  fa5320af41c6
+    Copyright (c) 2025 Weihong Yang
+https://github.com/yvan-ai/real-time-lakehouse  MIT  4be3dd502f98
+    Copyright (c) 2026 Yvan Kenne
+https://github.com/zhew9/wap-gcp-analytics-sandbox  MIT  96a9c2421d8c
+    Copyright (c) 2025 zhew9
+https://github.com/0GregoryJ/AutoAnalyst  MIT  20fa20c2ba0d
+    Copyright (c) 2026 Gregory Joshua
+https://github.com/14ayush/Financial-Transaction-Fraud-Detection-Platform  Apache-2.0  e8c71bfe687f
+https://github.com/A28-2001/ask-cortex-analyst  MIT  2e3611467139
+    Copyright (c) 2026 Aakash Mehta
+https://github.com/AAliKKhan/multicloud-ecommerce-data-platform  MIT  9a39979c7f7b
+    Copyright (c) 2026 AAliKKhan
+https://github.com/AQUHI/durham-environmental-monitoring  MIT  8394b2f62027
+    Copyright (c) 2025 AlainS7
+https://github.com/Abdullahi-Ahmed/The_Office  Apache-2.0  1dc16a977081
+https://github.com/AkhileshTandur/Large-Scale-Monetization-Data-Warehouse-and-A-B-Testing-Attribution-Model  MIT  9f9dfd731144
+    Copyright (c) 2026 Akhilesh Tandur
+https://github.com/AlekseiKholin/Data-analytics  MIT  d65d9dccd8a7
+    Copyright (c) 2026 Aleksei Kholin
+https://github.com/AlexLapsin/Sales-Data-Aggregation-Pipeline  MIT  bfe41208a2ab
+    Copyright (c) 2025 Sales Data Aggregation Pipeline Contributors
+https://github.com/AliBnh/urban-mobility-platform  MIT  1ab4533fe7b3
+    Copyright (c) 2024 Urban Mobility Intelligence Platform
+https://github.com/Amir-Mirkazemi/shotcast  MIT  30666d3fddc1
+    Copyright (c) 2026 Amir Mirkazemi
+https://github.com/Amit1092tiwari/open-lakehouse-platform-000a01bc  MIT  829f6266fcfe
+    Copyright (c) 2025 Son Nguyen
+    Copyright (c) 2026 Amit Tiwari
+https://github.com/AntoanetaStoyanova/dbtidy  MIT  52cab915e619
+    Copyright (c) 2026 Antoaneta Stoyanova
+https://github.com/AnuragBhandary/Product-Analytics-AB-Testing  MIT  29543f4f45aa
+    Copyright (c) 2026 Anurag Bhandary
+https://github.com/Arcade-20/customer-revenue-retention-churn  MIT  bbab7872603f
+    Copyright (c) 2026 Arcade-20
+https://github.com/Ayycc/data-science-transformation-30  MIT  9fcb119eab3f
+    Copyright (c) 2026 Ayycc
+https://github.com/BDepanfilis/ecom-analytics-olist  MIT  a50172850cfc
+    Copyright (c) 2025 Bradley DePanfilis
+https://github.com/BartoszKalinowski1/dbt-pipeline-snowflake  MIT  8adb480e8273
+    Copyright (c) 2026 BartoszKalinowski1
+https://github.com/Basiliskin/agentic-data-ops  Apache-2.0  8618c4a0e3e6
+https://github.com/Bilalkhank10/psl-analytics  MIT  0d0db4d31728
+    Copyright (c) 2026 Umer Iqbal
+https://github.com/Bit-Primitive/chainstar  Apache-2.0  7f3d4738c471
+https://github.com/BlodgettDavid/data-analytics-demo  MIT  84d2de742cfa
+    Copyright (c) 2026 BlodgettDavid
+https://github.com/BrandonN525/dbt-redshift  MIT  fa45498539cb
+    Copyright (c) 2025 Brandon Nicolas
+https://github.com/CL17189/dbt_analysis_DW  MIT  d6bd47e0bda0
+    Copyright (c) 2026 Chen Zhao
+https://github.com/CRITHINK-DEV/icecore  Apache-2.0  b6400c9a7268
+    Copyright 2026 Crithink
+https://github.com/Chakri-pixel/ecommerce-lakehouse  MIT  455c9f7eedb7
+    Copyright (c) 2026
+https://github.com/ChiTownTimmy23/dbt-project-template  MIT  b042ddbf5dbf
+    Copyright (c) 2026 Timothy Byrne
+https://github.com/Chibutechie/banking-retail-transactions  MIT  184fce142def
+    Copyright (c) 2026 Chibutechie
+https://github.com/Chicong00/customer-tracking-log  MIT  6e3da35130dc
+    Copyright (c) 2026 Cong Vo
+https://github.com/Cidro/snowplow  Apache-2.0  31a1e9cd54ab
+https://github.com/DaanyaalSobani/dbt-demo  MIT  43de0624d961
+    Copyright (c) 2026 Daanyaal Sobani
+https://github.com/DaiVo20/Retail-Finance-dbt-Project  MIT  743d2b860070
+    Copyright (c) 2026 Dai Vo
+https://github.com/DanielAlxzBrand/dbt-kimball-portfolio  MIT  daed97f2855f
+    Copyright (c) 2026 Daniel Alexander Brand García
+https://github.com/Decl1s/dbt-order-marts  MIT  3d0d49c061eb
+    Copyright (c) 2026 Polars Service Logs contributors
+https://github.com/DheerajRam12262/streaming-lakehouse  MIT  a1a8815c07ee
+    Copyright (c) 2026 Dheeraj Lagudu
+https://github.com/DiegoTDDD/olist-analytics  MIT  daf60d72ce31
+    Copyright (c) 2026 Diego Alves
+https://github.com/Dileep5/retail-data-lakehouse  MIT  1598c8222b23
+    Copyright (c) 2026 Venkata Sai Dileep Varada
+https://github.com/DivyaMaheshkumar/instacart-dbt  MIT  8eca954e7bea
+    Copyright (c) 2026 DivyaMaheshkumar
+https://github.com/DonguriAcorn/ecommerce-lakehouse-portfolio  MIT  77dccadf059e
+    Copyright (c) 2026 DonguriAcorn
+https://github.com/Duncan610/instacart-analytics-pipeline  MIT  143492a21a6c
+    Copyright (c) 2026 DUNCAN OTIENO
+https://github.com/ErenReyhanlioglu/tracemail  MIT  b809cbfbd0e6
+    Copyright (c) 2026 Mehmet Eren Reyhanlıoğlu
+https://github.com/EricYangg/ecommerce-dbt  MIT  bf66d4351479
+    Copyright (c) 2026 EricYangg
+https://github.com/ErikVargaD/analytics-platform  MIT  7c60853ad993
+    Copyright (c) 2024 Analytics Platform Contributors
+https://github.com/Eswarprajapati/dbtproject  MIT  f7e3d199bdc9
+    Copyright (c) 2026 Eswar Kumar Prajapati
+https://github.com/Exalt24/api-analytics-hub  MIT  f126c9f8bad9
+    Copyright (c) 2026 Daniel Alexis Cruz
+https://github.com/Faisal-khann/dbt-pipeline  MIT  3de1e137b5d5
+    Copyright (c) 2026 Faisal khan
+https://github.com/FedericoAguirre/dbt-course  Apache-2.0  bed187849c67
+https://github.com/FelipeRego/dbtBigQuery  MIT  3d99f45cbb81
+    Copyright (c) 2026 Felipe Rego
+https://github.com/FilipeOliveira94/open-data-platform  MIT  98417a97f753
+    Copyright (c) 2026 Filipe Oliveira
+https://github.com/GUOPUCHUN/headline-ab-audit  MIT  4199e4fee72a
+    Copyright (c) 2026 GUOPUCHUN
+https://github.com/GabrieelMelo97/saas-revenue-analytics-platform  MIT  bca2fe4fd5e4
+    Copyright (c) 2026 Gabriel Melo
+https://github.com/Ganga1204/sql-data-warehouse-project  MIT  f44c89738a21
+    Copyright (c) 2025 Ganga1204
+https://github.com/GautamD05/CMU-Data-Warehousing  BSD-3-Clause  a74fcfd7ab6a
+    Copyright (c) 2023, Pete Fein
+https://github.com/Gnanasudharsan/dockline-nyc-bikeshare-ops  MIT  0b353ea2d6b3
+    Copyright (c) 2026 Gnanasudharsan Ashokumar
+https://github.com/Gooowan/dwh_sneakershop  Apache-2.0  79b6046f61e5
+https://github.com/GreyskullAnalytics/crispy_duck_or_crusty_duck  Apache-2.0  43e72ebafad6
+    Copyright 2026 MotherDuck
+https://github.com/GucciTomato/dbt_Airbnb_Berlin  MIT  075f552ca67c
+    Copyright (c) 2026 GucciTomato
+https://github.com/HaiNguyen-python/learning-events-platform  MIT  bc52c5195944
+    Copyright (c) 2026 Hai Nguyen
+https://github.com/HaiNguyen-python/subscription-analytics  MIT  d9717a2e7018
+    Copyright (c) 2026 Hai Nguyen
+https://github.com/HarishNamasivayamM/RetailIQ-retail-data-platform  MIT  fb94d66fa997
+    Copyright (c) 2026 RetailIQ contributors
+https://github.com/HarishVijayV/CareerLens  MIT  7587c65982ab
+    Copyright (c) 2026 Harish Vijay V
+https://github.com/HarishVijayV/ElectronAPP_CareerLens  MIT  c8d29f686f1b
+    Copyright (c) 2026 Harish Vijay V
+https://github.com/HarlH/data_warehouse_delivery  MIT  d30e6a81d851
+    Copyright (c) 2026 - Ngoc Bao Chan Le
+https://github.com/HaydenC22/AML-Transaction-Monitoring---Alert-Triage-Platform  MIT  0e580cc03b31
+    Copyright (c) 2026 Hayden Chua
+https://github.com/Hen0k/dbt-quickstart  Apache-2.0  4cdd8ffb0ff1
+https://github.com/HestC/dbt-project-clean  MIT  03a53531a963
+    Copyright (c) 2024 HestC
+https://github.com/IlyasI/data-pipeline-demo  MIT  ca7d3b7b2717
+    Copyright (c) 2026 Ilyas Ibragimov
+https://github.com/Incredibuild-RND/build-cache-dbt  Apache-2.0  80f4385127b4
+    Copyright 2026 build-cache-dbt contributors
+https://github.com/IvanVatroslav/finance-tracker  MIT  660b69d995a2
+    Copyright (c) 2026 Ivan Vatroslav Željeznjak
+https://github.com/JB-Analytica/dbt-preflight  MIT  7cea1da5ba1c
+    Copyright (c) 2026 JB Analytica
+https://github.com/JB-Analytica/next-gen-analytics  MIT  bb38ee0068b1
+    Copyright (c) 2026 JB Analytica
+https://github.com/JackDatanerd/saas-metrics-layer  MIT  bd825f71e305
+    Copyright (c) 2026 Carl
+https://github.com/JacobWillson13/agent-ready-analytics  MIT  15bbb8bd8e52
+    Copyright (c) 2026 Jacob Willson
+https://github.com/Jennycruzy/twin  Apache-2.0  7c4ef4235d62
+https://github.com/Jeremy-Demlow/sf-feature-store  Apache-2.0  1b31c510c00d
+    Copyright 2022, fastai
+https://github.com/Jhasmriti/retail-data-engineering-dbt-snowflake  MIT  59707d36c4d3
+    Copyright (c) 2026 Smriti Jha
+https://github.com/JoMatata/retail-analytics-dbt-azure  MIT  abecaf28a674
+    Copyright (c) 2026 Joan Matata
+https://github.com/JoannaLei-ljq/fintech-data-platform  MIT  d47594b7c490
+    Copyright (c) 2026 Jingqiao Lei
+https://github.com/KanmegneTabouguie/ktayl-data-platform  MIT  ec98d3751088
+    Copyright (c) 2026 andrelair-platform
+https://github.com/KarthikDG/novabank-enterprise-ai-platform  MIT  e99e987f9db3
+    Copyright (c) 2026 KarthikDG
+https://github.com/KayvanShah1/b2b-ecommerce-platform  BSD-3-Clause  8c0e8ba62da0
+    Copyright (c) 2026, Kayvan Shah
+https://github.com/Kenchch/retail-ai-pipeline  MIT  207fb1e9fc3a
+    Copyright (c) 2026 Feng Jiang
+https://github.com/Kepler22j/petrova-pipeline  MIT  40ca3ce75e30
+    Copyright (c) 2025 Jay Pechnarai
+https://github.com/Kevin-yyuan/dbt-reconcile  MIT  8ff5fcdb717c
+    Copyright (c) 2026 Kevin Y
+https://github.com/Kigeamutethia/retail-analytics-engineering-platform  MIT  b1675e609c70
+    Copyright (c) 2026 Kigeamutethia
+https://github.com/KostasKgr/data-analysis-starter  MIT  efd5dc233227
+    Copyright (c) 2026 Kostas
+https://github.com/KunalFinData/uae-finpay-neobank-analytics  MIT  d542ffe5d35e
+    Copyright (c) 2026 Kunal Sharma
+https://github.com/KushPatel29/supply-chain-analytics-dbt  MIT  8f32520e8a3b
+    Copyright (c) 2026 Kush Patel
+https://github.com/LALITH0110/tidal  MIT  9e79b7426bea
+    Copyright (c) 2026 Lalith Kothuru
+https://github.com/LeroyChris/analytics-layer-investor-reporting  MIT  f1b4cf4d0df5
+    Copyright (c) 2026 roychrstpr
+https://github.com/Lifewitdata/financial-close-anomaly-engine  MIT  8359ae6b487b
+    Copyright (c) 2026 Isfaque Ansari
+https://github.com/LuciannErlan/engenharia-de-dados-netflix  MIT  df4dbce64b4b
+    Copyright (c) 2026 Luciana Erlan
+https://github.com/MRH-66/dbt  Apache-2.0  439a9beaf09c
+https://github.com/Maddy123-sehg/product-event-analytics-dbt  MIT  55e39d00ad36
+    Copyright (c) 2026 Madhvika Sehgal
+https://github.com/MasTristan/snowflake-dbt-gross-margin  MIT  38449044746d
+    Copyright (c) 2026 Tristan Mas
+https://github.com/MaterializeIncLabs/dbt-example  Apache-2.0  78bea03bac96
+https://github.com/MatthewLawrencel/Ecommerce-Lakehouse  MIT  780701dad97b
+    Copyright (c) 2025 Matthew Lawrence L
+https://github.com/MediJr/olist-ecommerce-modern-data-stack  MIT  0765373ec4c7
+    Copyright (c) 2026 Lumu Bamana Manasse
+https://github.com/Meghank0402/Modren-ETL-Pipeline  MIT  2f07243853e0
+    Copyright (c) 2026 Meghank Jubur
+https://github.com/MjTuplano18/talastock-etl-data-platform  MIT  4a8f0bb4bed3
+    Copyright (c) 2026 MJ Tuplano
+https://github.com/Mohaghafari/Financial-Document-Processing-Pipeline  MIT  406264f4ad0b
+    Copyright (c) 2024 Mohammad Ghafari
+https://github.com/MorganRennie/DBT_FUNDAMENTALS_SNOWFLAKE  MIT  3b12a480f36c
+    Copyright (c) 2024 Morgan Rennie
+https://github.com/MosesKing/dior-rvr-dbt  MIT  34f573018417
+    Copyright (c) 2026 Moesaeah King
+https://github.com/Muhammad-Farooq13/olist-analytics-engineering  MIT  26721c542dcc
+    Copyright (c) 2026 Muhammad Farooq Shafi
+https://github.com/MukeshSaren18/azure-lakehouse-dbt-terraform  MIT  89627f226f2b
+    Copyright (c) 2026 MukeshSaren18
+https://github.com/MzioudMohamed/ask-your-data  MIT  99434dd91851
+    Copyright (c) 2026 MzioudMohamed
+https://github.com/NOURELHOUDAFARHAT/aegis  MIT  e8d973473d1c
+    Copyright (c) 2026 Nourelhouda Farhat
+https://github.com/NamNguyen111/GradDataEngineerProject  MIT  a01b51619aec
+    Copyright (c) 2026 Nguyễn Đức Nam
+https://github.com/NamrataDatta04/nz-retail-data-warehouse  MIT  47b2b8e6e883
+    Copyright (c) 2026 Namrata Datta
+https://github.com/NamrathaP1999/retail-analytics-pipeline  MIT  9c83c3c54a55
+    Copyright (c) 2026 Namratha Prakash
+https://github.com/NapoliD/dbt-examples  Apache-2.0  9b7f96b510bb
+https://github.com/NatekarPallavi/dbt_marketo  Apache-2.0  4d18413d3141
+https://github.com/NguyenLoi851/ecommerce-analytics-pipeline  MIT  425712d29bc0
+    Copyright (c) 2026 NguyenLoi851
+https://github.com/NicksonIndiani/adscope  MIT  7ecf0f253e7b
+    Copyright (c) 2026 Nickson Indiani
+https://github.com/Nil-VJ/finstack-analytics  MIT  2865a93b254d
+    Copyright (c) 2026 Niloufar
+https://github.com/NitinReddy654/RetainIQ  MIT  640534e1f1cd
+    Copyright (c) 2026 Nitin Reddy Bommidi
+https://github.com/Nuri1977/rosetta-studio-analytics-demo  Apache-2.0  aa713d86f718
+https://github.com/OmarFaragalla56/findata-platform  MIT  8f6e25f78db7
+    Copyright (c) 2026 Omar Faragalla
+https://github.com/Open-Spellbook/Open-Spellbook-Spark  MIT  7c57239a4c6b
+    Copyright (c) 2020 Dune Analytics AS
+https://github.com/Oroboros26/dbt-antipatterns-testbed  MIT  24c531133fdb
+    Copyright (c) 2026 SAHBI Mohamed
+https://github.com/PacktPublishing/Advanced-Snowflake-Data-Engineering  MIT  5298103df4ec
+    Copyright (c) 2026 Packt
+https://github.com/Papufnik/retail-data-warehouse  MIT  03263e42794e
+    Copyright (c) 2026 Mitchell Sweeney
+https://github.com/ParvezHussain05/Ecommerce-sales-data-warehouse  MIT  b1c6e0a70ea9
+    Copyright (c) 2026 Parvez Hussain
+https://github.com/PassivelyIronic/rotten-review-pipeline  MIT  b093eb403652
+    Copyright (c) 2026 Jakub Arczewski
+https://github.com/PawanPatil19/openpipeline  Apache-2.0  ce569a9ce4fb
+https://github.com/Pepper178/platform-dags  Apache-2.0  55eb6140daa0
+https://github.com/PramithaReddyK/Snowflake-Data-Transformation-Pipeline  MIT  349abb8a8a84
+    Copyright (c) 2026 PramithaReddyK
+https://github.com/Prasanna38430/shopstream-analytics  MIT  c7ba8ebf0d7d
+    Copyright (c) 2026 Prasanna Kumar A.
+https://github.com/Prat716/snowflake-dbt-project  MIT  4d8f7c58c1ce
+    Copyright (c) 2026 Pratheeka J
+https://github.com/Pukujan/inference-recommendation-engine  MIT  f347e201a7b7
+    Copyright (c) 2026 Pukujan
+https://github.com/Revanthpotu/dbt-snowflake-elt-pipeline  MIT  6854eb142558
+    Copyright (c) 2026
+https://github.com/RichWyble/training-dbt-RpwDbtTraining  MIT  fa3bf5265418
+    Copyright (c) 2025 wybler
+https://github.com/RyutoYoda/dbt-core-databricks-ci  MIT  171fbe2bef15
+    Copyright (c) 2025 Ryuto Yoda
+https://github.com/SMJ-205/data-infra-template  MIT  30bf6885fa8f
+    Copyright (c) 2026 GoMeal Data Platform Contributors
+https://github.com/Sadiyaman1/dbt_movie_performance  MIT  372a79681876
+    Copyright (c) 2025 Sefer Adiyaman
+https://github.com/SaiPraneeth-E/Retail-Pulse  MIT  8ee2f8aa0751
+    Copyright (c) 2026 Sai Praneeth
+https://github.com/SamTakhar7/retail-analytics-snowflake-dbt  MIT  b46ba703fb5d
+    Copyright (c) 2026 SamTakhar7
+https://github.com/Sanika0212/LeakCheck  Apache-2.0  011792d1c65e
+https://github.com/Sehaan-1/vantagecommerce  MIT  418ab9027c22
+    Copyright (c) 2024-2026 VantageCommerce Contributors
+https://github.com/Seiraiyu/Kisenon  MIT  4d43caafd458
+    Copyright (c) 2026 Seiraiyu
+https://github.com/SimonNC/olist-dbt-duckdb  MIT  8828db9b88c9
+    Copyright (c) 2026 Simon JORITE
+https://github.com/Siyuan-Zhu/finance-analytics-warehouse  MIT  e9647f549a38
+    Copyright (c) 2026 Siyuan David Zhu
+https://github.com/SlateGitOrg/dbtmutant  MIT  e67a2282a740
+    Copyright (c) 2026 dbtmutant contributors
+https://github.com/SpencerRWood/synthetic-website-dbt  MIT  d1fabc2c0553
+    Copyright (c) 2026 Spencer Wood
+https://github.com/StephenR-DBT/partner-fusion-upgrade-repo  Apache-2.0  be6f55d2f48d
+https://github.com/SuperJohn/finance-lake-demo  MIT  37a302eaab28
+    Copyright (c) 2026 John Houghton
+https://github.com/SuppaTessta/channelpulse  MIT  98a63e8a01e1
+    Copyright (c) 2026 SuppaTessta
+https://github.com/SurajKumarrrrr/dbt-duckdb-ecommerce-analytics  MIT  1f09f95eb54f
+    Copyright (c) 2026 Suraj Kumar Ajampudi
+https://github.com/SykamVenkata/credit-union-member360-fabric  Apache-2.0  92c24b922410
+https://github.com/Tanmesh86/strataflow  MIT  bf6e19f87868
+    Copyright (c) 2026 Tanmesh Chandra Sahu
+https://github.com/TexAlphaWolf/ana-dbt-duckdb-warehouse  MIT  f5eaa9aa18b8
+    Copyright (c) 2026 Luca Tessitore
+https://github.com/TheBoogieman/dbt-sales-analytics  MIT  28ac1c527695
+    Copyright (c) 2025 Aydin Aksoy
+https://github.com/Thierry-Daconceicao-Alvares/ecommerce-analytics-engineering  MIT  b3d8c12ce036
+    Copyright (c) 2026 Thierry Daconceição Alvares
+https://github.com/ThorstenWeberGER/dbt_silverscreen  MIT  c58e0baa7f14
+    Copyright (c) 2025 Thorsten Weber
+https://github.com/TonyLee-99/marketplace-analytics  MIT  6b95e74e7387
+    Copyright (c) 2026 Zhengtao (Tony) Li
+https://github.com/TranRoger/DATAOPS  Apache-2.0  ba7783a2f1fb
+https://github.com/Trevor-Elliott-Hansen/tpch-snowflake-dbt  MIT  125d795664ea
+    Copyright (c) 2026 Trevor Elliott-Hansen
+https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly  MIT  d8930402c86e
+    Copyright (c) 2024 Tuo Yang
+https://github.com/Unyc1124/dbt_cap  MIT  250187351c06
+    Copyright (c) 2026 _AditiDubey
+https://github.com/UtkuFidan/audit-data-warehouse  MIT  09868048f99d
+    Copyright (c) 2026 Utku Fidan
+https://github.com/ValdesFeudjio/snowflake-dbt-pipeline  MIT  6ed3af9c2a9f
+    Copyright (c) 2026 Valdes Feudjio (DataHouz)
+https://github.com/VanditGupta/AdSpendIQ  MIT  4e24838c8c90
+    Copyright (c) 2024 AdSpendIQ
+https://github.com/Waldo20gp/DBT-Fundamentals  MIT  adeb921feed4
+    Copyright (c) 2025 Waldo Gómez
+https://github.com/Wxssxm/dbt-local-warehouse  MIT  976bbf825363
+    Copyright (c) 2026 Wassim Fayala
+https://github.com/XDJBPX02/web-server-analytics-pipeline  MIT  052a9c32fc0f
+    Copyright (c) 2026 TRG-00002366
+https://github.com/Yuuzulight/Hecate  MIT  1acbf3241419
+    Copyright (c) 2026 Yuuzu
+https://github.com/aayushi-jha2018/dbt-snowflake-elt-demo  MIT  edb99f4107a9
+    Copyright (c) 2026 Aayushi Jha
+https://github.com/abdullahhasan42/northstar-logistics-dbx-dbt  MIT  e84f0bddf4e4
+    Copyright (c) 2026 Northstar Logistics portfolio project contributors
+    Copyright (c) 2026 SentientShawarma
+https://github.com/abhr1994/dbtSnowflakeDeploy  Apache-2.0  bc53b117679e
+https://github.com/adikan2k/labellens  MIT  d0bfcdabb081
+    Copyright (c) 2026 Aditya Kanbargi
+https://github.com/adv-gh777/gcp-dbt-thelook  MIT  c05f5584b54e
+    Copyright (c) 2026 adv-gh777
+https://github.com/advien/llm-product-analytics-warehouse  MIT  80c580563d3d
+    Copyright (c) 2026 Di Vien
+https://github.com/affifariza04/order-analytics  MIT  55bba78c4a3d
+    Copyright (c) 2026 affifariza04
+https://github.com/ajhenaor/modelo-dimensional-northwind  MIT  e1c98ae706cd
+    Copyright (c) 2026 northwind_dimensional contributors
+https://github.com/alfianhid/de_project_id  MIT  cd0941d16418
+    Copyright (c) 2026 Data Engineer Project ID Contributors
+https://github.com/alfinosp/olist-cdc-lakehouse  MIT  01ddc3e56c15
+    Copyright (c) 2026 alfinosp
+https://github.com/alvarodc093-pixel/CitiBike-dbt-Analytics  MIT  47e1c251b531
+    Copyright (c) 2026 alvarodc093-pixel
+https://github.com/ameijin/modern-warehouse-stack  MIT  5a3a244388f7
+    Copyright (c) 2025 ameijin
+https://github.com/amine-LabsCraft/AWS-Jenkins-Pipeline  MIT  a28ddc57fc77
+    Copyright (c) 2026 Amine AIT ALI
+https://github.com/amorasavellar/dbt-cloud_with_big-query  MIT  5db3b0f5ef33
+    Copyright (c) 2025 Leandro Amoras
+https://github.com/amritanshagrawal99/dbt-impact  MIT  47b0b4c23a0b
+    Copyright (c) 2026 Amritansh Agrawal
+https://github.com/anarchitects/governance-demo-dbt-governance  MIT  4de80184114d
+    Copyright (c) 2026 Anarchitects
+https://github.com/anjolok1997/runtriage  Apache-2.0  1f4bd76dad2d
+    Copyright 2026 Angelina Lok
+https://github.com/antonpious/dbtcloudplayground  Apache-2.0  789328d0e6ef
+https://github.com/aosman101/mini-lake-dbt-duckdb  MIT  7dff01f9aec6
+    Copyright (c) 2026 Adil Osman
+https://github.com/apratsunrthd/refhealth-starter-dbt-project  MIT  012ad2d5bd73
+    Copyright (c) 2026 ref(health) Consulting (https://refhealth.consulting)
+https://github.com/arrufus/lineagepilot  MIT  c53c484325f9
+    Copyright (c) 2026 Rotimi Ademola
+https://github.com/aryaMehta26/Automated-Data-Governance-Metadata-Catalog  Apache-2.0  7a8518f8341e
+https://github.com/ashim1600/fintech_project_with_dbt  Apache-2.0  d0f05efa0042
+https://github.com/ataghipourfard/earthquake-elt-warehouse  MIT  e79f4774f529
+    Copyright (c) 2026 Ali Taghipourfard
+https://github.com/athvin/duck-fleet  Apache-2.0  3598824f991e
+https://github.com/aytechz/ehr-medallion-pipeline  MIT  98b1d2233792
+    Copyright (c) 2026 Fatih Aytekin
+https://github.com/ayushgawai/blast-radius  MIT  20c4d850bec6
+    Copyright (c) 2026 Ayush Gawai and Manav Patel
+https://github.com/azabchk/raqm-wahid-data-platform  MIT  efa8fc36323d
+    Copyright (c) 2026 Ahmed Azab
+https://github.com/b-amit11/sellthrough  MIT  a9dc0b5ec685
+    Copyright (c) 2026 Amit Bhattarai
+https://github.com/baanu007/ecommerce-data-warehouse  MIT  0d5ce639ee60
+    Copyright (c) 2024 Baanu Sai Sankar Bojja
+https://github.com/bengodgart/dbt-slim-ci-kit  MIT  49f8f2ebc786
+    Copyright (c) 2026 Ben Godgart
+https://github.com/benmoustafa/business-analytics-pipeline  MIT  13770e7217f6
+    Copyright (c) 2026 Benabdelhadi Moustafa
+https://github.com/binoy-sasmal/orderledger  MIT  13a675635523
+    Copyright (c) 2026 Binoy Sasmal
+https://github.com/blackfoal/dbt-analytics-warehouse  MIT  f6eaaed51b70
+    Copyright (c) 2026 Murat Adil Can Yıldız
+https://github.com/blakeallard/instacart-ml-pipeline  MIT  1fe48e2253fe
+    Copyright (c) 2026 Blake Allard
+https://github.com/boxysean/dbt-webinar  Apache-2.0  5fb0f578ad18
+https://github.com/bsdgsmm/dataforge-end-to-end-data-pipeline  MIT  6f815b825583
+    Copyright (c) 2026 Görkem Bas
+https://github.com/bsidd20/smart-cart  MIT  ec788c8ff90a
+    Copyright (c) 2026 Bilal Siddiqui
+https://github.com/buchochelliq-labs/open-data-suite-ontology  Apache-2.0  a2c649d20000
+https://github.com/carlosdmv7/job-market-intelligence  MIT  a34df697e23c
+    Copyright (c) 2026 Carlos de Manuel
+https://github.com/centurioncassio/lumen  MIT  de1d80b0d8d6
+    Copyright (c) 2026 Cassio Centurion
+https://github.com/code-crusher/sqlfluff-trace  MIT  b963e6137f59
+    Copyright (c) 2018-2026 Alan Cruickshank
+https://github.com/codinnvrends/lakehouse-framework  Apache-2.0  68a9fd20b7db
+https://github.com/crithink-io/dataops-modernstack-blueprint  Apache-2.0  a36dd927da19
+    Copyright 2025 Crithink
+https://github.com/dadadance/dagster-dbt-asset-pipeline  MIT  22c4fe937194
+    Copyright (c) 2026 Levan Alibegashvili
+https://github.com/damanjz/saas-revenue-leak-bi  MIT  92cf6c78840c
+    Copyright (c) 2026 Daman Reddy
+https://github.com/daniel-yapp/dbt-ml-analytics-pipeline  MIT  7899f28d5d96
+    Copyright (c) 2026 Daniel Yapp
+https://github.com/danisaysskol/claimsight  MIT  9f7b1733b353
+    Copyright (c) 2026 ClaimSight contributors
+https://github.com/dansarmiento/ClinicalPrism  MIT  c2440e04d1fe
+    Copyright (c) 2026 Daniel Sarmiento
+https://github.com/data-adventurer/gilt-layers  MIT  9bef8f182cdc
+    Copyright (c) 2026 Lorraine Ferrusi
+https://github.com/dataprix/dbt-demo  MIT  db278de556b6
+    Copyright (c) 2025 Dataprix - dataprix.com
+https://github.com/davforson/RetailCo-dbt-Project  MIT  f85fa9ff80d4
+    Copyright (c) 2026 davforson
+https://github.com/davidhidsan-dev/saas-batch-pipeline  MIT  821f3ab02f60
+    Copyright (c) 2026 David Hidalgo
+https://github.com/dbt-labs/hamburg-dbt-workshop  Apache-2.0  3b616fdb50aa
+    Copyright 2021 dbt Labs, Inc.
+https://github.com/denaliwilson/DBT_Jaffle_Shop_Demo  MIT  2076489f452f
+    Copyright (c) 2026 Denali Wilson
+https://github.com/dev-sas002/revenue-intelligence-platform  MIT  004427314bca
+    Copyright (c) 2026 The project authors
+https://github.com/dfbustosus/snowpark_fundamentals  Apache-2.0  3552bc3b0f7b
+https://github.com/dhanvithnayak/stream-query  MIT  30e14af5904f
+    Copyright (c) 2026 Dhanvith Nayak
+https://github.com/dhruvalpatel/dhruval-capstone-project  Apache-2.0  9584b1fee036
+https://github.com/djrlj694/dbt-demo-jaffle  MIT  d8bc2d48832d
+    Copyright (c) 2023 Robert Jones
+https://github.com/dmc-eh/ecommerce-analytics-platform  MIT  6e0479566e32
+    Copyright (c) 2026 dmc-eh
+https://github.com/donovannevard/dbt-ecom-data-model  MIT  50620f1fd91b
+    Copyright (c) 2026 Donovan
+https://github.com/drealchux/dbtprojects  MIT  46994d2c982c
+    Copyright (c) 2025 Chukwudi Aboaja
+https://github.com/drzengineer/wbc-dashboard  MIT  305244bf7945
+    Copyright (c) 2026 David Rodriguez
+https://github.com/ds2204/Publisher-Growth-Experimentation-Marketing-Incrementality-Platform  MIT  6ea551e2d074
+    Copyright (c) 2026 Deepa Shenoy
+https://github.com/dtkhang05/gh-ai-radar  MIT  79c825456cbe
+    Copyright (c) 2026 Khang ShyK
+https://github.com/dumisanimagagula/dbt_fundamentals_medallion_architecture  MIT  c7a91bf055b1
+    Copyright (c) 2026 Dumisani Magagula
+https://github.com/dwlichacz/reading-list-dbt  MIT  fd113482777f
+    Copyright (c) 2026 David Lichacz
+https://github.com/dzumii/aef-project  MIT  06fa6449fa8e
+    Copyright (c) 2026 Analytics Engineering Fellowship
+https://github.com/edmondop/dbt-lsp.nvim  MIT  48a2307935ac
+    Copyright (c) 2025 Edmondo Porcu
+https://github.com/effectiveone/DE_Market  MIT  74d39758b5ca
+    Copyright (c) 2026 Konrad Gruca
+https://github.com/emanuel-luis/de-lakehouse-pipeline  MIT  9a49df5fd098
+    Copyright (c) 2026 Emanuel Luis
+https://github.com/emanuel-luis/palpilot  MIT  9fe5459a312a
+    Copyright (c) 2026 Emanuel Luis
+https://github.com/emersonferreira/dbtdemo  Apache-2.0  ed863e3a4e13
+https://github.com/emkwambe/finhealth-warehouse-dbt  MIT  20b5d95f8412
+    Copyright (c) 2025 Eddy Mkwambe
+https://github.com/enrichmeai/well-rounded-engineer-data  Apache-2.0  a7ccf7dfca7f
+https://github.com/enum-studio/metrics-book  Apache-2.0  8ce3e854179b
+https://github.com/enzoberreur/fashion-snowflake-etl  MIT  0a050da5a2ad
+    Copyright (c) 2026 Enzo Berreur and contributors
+https://github.com/ericcurtygiorno/operations-analytics-platform  MIT  5a7349823726
+    Copyright (c) 2026 Eric Curty Giorno
+https://github.com/estona815/LINEAGEPATCH  Apache-2.0  016fad453688
+https://github.com/etkaozer/blast-radius  Apache-2.0  4f3686569b5d
+    Copyright 2026 The blast-radius Authors
+https://github.com/evolalere/fennmark-analytics  MIT  54f83677b911
+    Copyright (c) 2026 Eniola Olalere
+https://github.com/ezhilarasanravi/dbtfunda  Apache-2.0  3f3fb4744f37
+https://github.com/faizanshabbir/dbt-id-stitching  MIT  475a1ff854bb
+    Copyright (c) 2022 RudderStack
+https://github.com/fivetran/dbt_jaffleverse  Apache-2.0  5fefa6cace01
+https://github.com/flexfengfeng/DSAI_M2_Project  MIT  4707b78f651a
+    Copyright (c) 2025 Feng Feng
+https://github.com/fornwall/bigquery-adbc  Apache-2.0  694a141e0e7a
+https://github.com/franciscosalaspla/data-engineering-portfolio  MIT  cd4a920f09d7
+    Copyright (c) 2026 Francisco Salas
+https://github.com/fullstack-nick/rider-360  MIT  067d2edead6a
+    Copyright (c) 2026 Rider 360 contributors
+https://github.com/gabeparra/usage-billing-dbt  MIT  a03e9e3f74c3
+    Copyright (c) 2026 Mariano Gabriel Parra
+https://github.com/getsatchel/satchel  Apache-2.0  816814bd2a51
+    Copyright 2026 The Satchel Authors
+https://github.com/goodmorning10/impactforge  Apache-2.0  93be38d238f3
+    Copyright 2026 ImpactForge Contributors
+https://github.com/gopikrishna120903/snowflake-dbt-ecommerce-analytics  MIT  c572e7ae410d
+    Copyright (c) 2026 Gopi Krishna
+https://github.com/gpradnyil-max/dbt-config-management  MIT  51e24b7c9b1e
+    Copyright (c) 2026 gpradnyil-max
+https://github.com/guiarpi/olist-data-platform  MIT  4d06b8dbc456
+    Copyright (c) 2026 Guilherme Arpi
+https://github.com/hajirufai/dbt-ecommerce-warehouse  MIT  736c289194eb
+    Copyright (c) 2026 Haji Mohamed Rufai
+https://github.com/haowu0802/hope-metrics-platform  MIT  872169abde16
+    Copyright (c) 2026 Hao Wu
+https://github.com/hatimelguebbass/AML-Compliance-Platform  MIT  e147a8e519a2
+    Copyright (c) Hatim El Guebbass
+https://github.com/heemaniar/olist-revenue-intelligence  MIT  2ab749837909
+    Copyright (c) 2026 Heema Maniar
+https://github.com/hellozaynabz-art/de-modern-data-stack  MIT  4774b5d2cf6c
+    Copyright (c) 2026 Zaynab Zennour
+https://github.com/hoedongkim/marketing-crm-analytics  MIT  bea071dd22b0
+    Copyright (c) 2026 Hoedong Kim
+https://github.com/hrithikda/data-trust  MIT  16b380be9d91
+    Copyright (c) 2026 Hrithik D.A
+https://github.com/hugomagee/aml-transaction-monitoring-dbt  MIT  176c12189144
+    Copyright (c) 2026 Hugo Magee
+https://github.com/hussam-arif/ar-credit-risk-demo  MIT  a57b34353228
+    Copyright (c) 2026 Mohammad Hussamuddin Arif
+https://github.com/iga64828/dbt-demo  Apache-2.0  1080a7c8aef3
+https://github.com/ilknurdenizozturk/football-player-performance-analysis  MIT  5c9871de086c
+    Copyright (c) 2026 ilknurdenizozturk
+https://github.com/imkhlst/Valorant-Esports-Data-Pipeline-for-Analytics-and-Machine-Learning  MIT  c31abbe31463
+    Copyright (c) 2026 Muhammad Khalish
+https://github.com/isinghabhishek/batch-elt-medallion  Apache-2.0  9cf5b1a0fc51
+https://github.com/isinghabhishek/data-lakehouse-scratch  Apache-2.0  906416275746
+https://github.com/jakegussler/hospital-price-transparency-analytics  Apache-2.0  e15531ac55a5
+    Copyright 2026 Jake Gussler
+https://github.com/james-finn-travers/Real-Time-Customer-Transaction-Analytics-Pipeline  BSD-3-Clause  5c7c20cf4c37
+    Copyright (c) 2026, James Travers
+https://github.com/jcabiles/openrct2-analytics  MIT  4b448e2768d6
+    Copyright (c) 2026 John Cabiles
+https://github.com/jeanmermozeffi/dbt_labs  MIT  be6d8ba317d4
+    Copyright (c) 2025 EFFI Jean Mermoz
+https://github.com/jensvanbellen/dbt-platform  Apache-2.0  231b9a94d617
+https://github.com/jfcrockett/dbt-fivetran-zendesk  Apache-2.0  997999c983c2
+https://github.com/jimmyfnc/security-data-copilot  MIT  5de3ad238ac2
+    Copyright (c) 2026 James
+https://github.com/jmnzcn/metricbench  Apache-2.0  d578221c1d85
+    Copyright 2026 Ney Fred Jiménez Campos
+https://github.com/joaofiorentin1/de-dbt-analytics-warehouse  MIT  72ad82f88506
+    Copyright (c) 2026 João Fiorentin
+https://github.com/joaoviana/jaffle-shop-demo  Apache-2.0  87e42bd4b41a
+https://github.com/joeljohn07/b2b-saas-dbt  MIT  192f681271d8
+    Copyright (c) 2026 Joel John
+https://github.com/jonatefrias/subscription-analytics-platform  MIT  8155f3f4075d
+    Copyright (c) 2026 José Oñate
+https://github.com/jordandakota/dbt-duckdb-iceberg-azure  MIT  124fb725df94
+    Copyright (c) 2025 dbt-duckdb-iceberg contributors
+https://github.com/jpatel0705/dbt_test  Apache-2.0  7cd8f23e831f
+https://github.com/jpjreyes/p2p-autopilot  MIT  313e0ec0a1be
+    Copyright (c) 2026 JP Reyes
+https://github.com/jstanous/jaffle-shop  MIT  1833dcf7cca2
+    Copyright (c) 2025 Justin Stewart Tanous
+https://github.com/jtouley/coffee-data-tracker  MIT  92a0b76eb7e9
+    Copyright (c) 2026 Jason Touleyrou
+https://github.com/juicewant/olist-ecommerce-pipeline  MIT  07a68fd66cba
+    Copyright (c) 2026 juicewant
+https://github.com/julian-passebecq/Contoso-Data-Generator-V2  MIT  4f73647318d3
+    Copyright (c) 2022 SQLBI
+https://github.com/justanesta/consumer-product-recalls  MIT  eb1f61c14400
+    Copyright (c) 2026 Adrian Nesta
+https://github.com/kajalhoskul/retail-analytics-warehouse  MIT  3122a1650c09
+    Copyright (c) 2026 Kajal Changappa
+https://github.com/kattakeerthnareddy/retail-analytics-pipeline  MIT  822c961fd284
+    Copyright (c) 2026 Keerthana Reddy Katta
+https://github.com/kcirtapfromspace/tributary  Apache-2.0  c4d6a1a8171c
+https://github.com/kevinWangSheng/data-agent  Apache-2.0  e7d98a6966ae
+https://github.com/kiwayu/e-commerce-analytics-pipeline  MIT  1c4c3487a4f1
+    Copyright (c) 2026 Henry
+https://github.com/kohadved/Youtube-Recommend-ETL-Pipeline  MIT  c4d09e5aef7b
+    Copyright (c) 2024 Long Nguyen
+https://github.com/kraeall/DBTSandbox  Apache-2.0  6e263244f3a0
+https://github.com/ksdisch/clinical-data-etl  MIT  ca7e4b370ff4
+    Copyright (c) 2026 ksdisch
+https://github.com/kspringfield13/ecommerce-dbt  MIT  bc96a19bde46
+    Copyright (c) 2025 Kyle Springfield
+https://github.com/kumarvaishnavi1217-cmd/snowflake-retail-analytics  MIT  7c51ff292154
+    Copyright (c) 2026 Vaishnavi Kumar
+https://github.com/lachupacabra/payments-risk-analytics  MIT  a1ef6c3fce69
+    Copyright (c) 2026 Dennis Anand
+https://github.com/lailarallc/cinderhaven-data-platform  MIT  16024307fb8b
+    Copyright (c) 2026 MsShawnP
+https://github.com/laldikmen/opspilot  MIT  10fee5dc084a
+    Copyright (c) 2026 İnci Lal Dikmen
+https://github.com/latagadoo/Week2-DWH-Repo  BSD-3-Clause  ef91d0013aec
+    Copyright (c) 2023, Pete Fein
+https://github.com/lehuubao2909/lineage-copilot  Apache-2.0  d33500c281fd
+https://github.com/leoebfolsom/vhol-demo  MIT  fdeec24852f4
+    Copyright (c) 2024 Datafold
+https://github.com/liam-machine/erd-studio-sample  Apache-2.0  02a55c5c26eb
+https://github.com/liudmilaz/snowflake-jaffle-shop-dbt  MIT  7779d2ed6844
+    Copyright (c) 2026 Liudmila Zolotukhina
+https://github.com/lizhi5753186/CryptoLake  MIT  f9baa253a13f
+    Copyright (c) 2026 lizhi5753186
+https://github.com/llevi95/dbt-snowflake-airlfow-ecommerce  MIT  bade3c466095
+    Copyright (c) 2025 Levente Lukács
+https://github.com/lugonesnicolas/retail-data-platform  MIT  152abe514b84
+    Copyright (c) 2026 Nicolas Lugones
+https://github.com/luisleon1990/dbt-omni-demo  Apache-2.0  827bb6a14680
+https://github.com/magalhaes-d/adventure_works_dbt  MIT  8e1ae8b8630f
+    Copyright (c) 2024 Daniel Magalhães
+https://github.com/mahamed7/retail-data-warehouse  MIT  e3e2ac02cff1
+    Copyright (c) 2026 Saabir Dahir Mahamud
+https://github.com/mahdisaemi-tech/dbt-banking-analytics  MIT  6b202e571b32
+    Copyright (c) 2026 Mahdi Saemi
+https://github.com/mahdiyoussef/finance-etl-gcp  MIT  9c842e8bd313
+    Copyright (c) 2026 Mahdi Youssef
+https://github.com/mahmoud-maged11/MATCHPOINT  Apache-2.0  0c7931922835
+https://github.com/maidkalstit/Cloud2  MIT  b11fc6ed5dde
+    Copyright (c) 2026 Dang Bui Thanh Tung
+https://github.com/maison-douce-bakery/data-transform  MIT  d096a4d17833
+    Copyright (c) 2026 tuankhoi25
+https://github.com/malikfm/airflow-elt-pipeline  MIT  0654a9bfa367
+    Copyright (c) 2025 Malik Fajar Mubarok
+https://github.com/malikfm/mage-elt-pipeline  MIT  48b9508b8cbd
+    Copyright (c) 2025 Malik Fajar Mubarok
+https://github.com/maniprabha20/OrderMetrics360  MIT  a2176a869353
+    Copyright (c) 2026 maniprabha20
+https://github.com/manishreddy998/renewal-review-pipeline  MIT  723fd9d0d7b0
+    Copyright (c) 2026 Manish Reddy
+https://github.com/marcodelph/ecommerce  MIT  f8a14433b3be
+    Copyright (c) 2025 Marco Filipe
+https://github.com/marianunez-data/procurement-intelligence-platform  MIT  250653b7dc27
+    Copyright (c) 2026 María Camila González Núñez
+https://github.com/markadams31/dbt-exploration  MIT  123322ce83e4
+    Copyright (c) 2026 Mark Adams
+https://github.com/martinsaa-24/DBTX  MIT  83170e477e66
+    Copyright (c) 2026 martinsaa-24
+https://github.com/mary010-sky/data-engineering-dbt  MIT  2cbc1060a52e
+    Copyright (c) 2026 Marymar Danytza Calloticona Chambilla
+https://github.com/mateosaguezperso/mentora-analytics  MIT  9cbcfc027e6d
+    Copyright (c) 2026 mateosaguezperso
+https://github.com/matsantos33/id_stitching_for_bq  MIT  16e7e85cc87d
+    Copyright (c) 2022 RudderStack
+https://github.com/matthieucan/dbt-code-intelligence  MIT  fdb75c571855
+    Copyright (c) 2026 dbt-code-intelligence contributors
+https://github.com/meet74/ecommerce-data-pipeline  MIT  39370f8c4ea6
+    Copyright (c) 2026 Sahajix
+https://github.com/mekala27-45/northstar  Apache-2.0  f54c80a79a9d
+https://github.com/mesanand/ledgerflow  MIT  37149980b9a6
+    Copyright (c) 2026 Mehr Anand
+https://github.com/mikeh-studio/nba-stats-desk  MIT  1dc2ad4f91f9
+    Copyright (c) 2026 Mike H
+https://github.com/minimalmerlin/dbt-ecommerce-analytics  MIT  7bd8bf08a768
+    Copyright (c) 2026 Merlin Mechler
+https://github.com/mmansikka/sdp_loves_dbt  Apache-2.0  6d8a93ad708e
+https://github.com/mohamed-12-tarek/nyc-taxi-modern-data-stack  Apache-2.0  c8b90abe0d3f
+https://github.com/mohammadazam7/cloud-support-bi  MIT  c50bf2fb6e16
+    Copyright (c) 2026 Mohammad Azam
+https://github.com/moussadiakite/dbt-analytics-engineering  MIT  5edfa19e9431
+    Copyright (c) 2025 Moussa Diakite
+https://github.com/mpandudc/dbt-clickhouse-marts  MIT  6f2fcfd006ea
+    Copyright (c) 2026 mpandudc
+https://github.com/munyingi/gdpr-deletion-workflow  MIT  9696a95b780f
+    Copyright (c) 2026 Samwel Kamau Munyingi
+https://github.com/murakumo-data/murakumo  Apache-2.0  9fd690e66850
+https://github.com/mvakh975-wq/olist-analytics  MIT  ad22183410db
+    Copyright (c) 2026 mvakh975-wq
+https://github.com/nagi-project/nagi  Apache-2.0  a72c3e2ed850
+    Copyright 2026 nagi-project contributors
+https://github.com/namvinhkhang/cs2-analytics  MIT  06c935e38c4a
+    Copyright (c) 2026 namvinhkhang
+https://github.com/ndrewwm/spotify-tracks  MIT  9442232b1f48
+    Copyright (c) 2024 Andrew Moore
+https://github.com/neeleshksingh/Banking-CDC-Pipeline  MIT  c1b71fc104ef
+    Copyright (c) 2026 Neelesh Kumar Singh
+https://github.com/negativexq/dbt-feature-lineage  MIT  669a73b51189
+    Copyright (c) 2026 negativexq
+https://github.com/nepalanurag/olist-warehouse-retention  MIT  4715ff4f6421
+    Copyright (c) 2026 Anurag Nepal
+https://github.com/nguyenngocthien0206/data-modeling-museum  MIT  8df0dbe6feb4
+    Copyright (c) 2026 NGUYEN NGOC THIEN
+https://github.com/nguyenngocthien0206/groundrules  Apache-2.0  a2407d68c35d
+https://github.com/nicholashidalgo/pharma-ops-analytics  MIT  b0b617e8d592
+    Copyright (c) 2026 Nicholas Hidalgo
+https://github.com/nitesht2/bigstar-data-pipeline  MIT  f6ac068b88a7
+    Copyright (c) 2026 Nitesh Thapa
+https://github.com/nkrimmel/dbt-project-lint  MIT  e37db814772b
+    Copyright (c) 2026 Nicholas Krimmel
+https://github.com/oscar-sinaga/data-storage-pacbook  MIT  51b6bab52cda
+    Copyright (c) 2024 oscar-sinaga
+https://github.com/ozzy2438/PropertyJourney-360  MIT  a4740293cfd9
+    Copyright (c) 2026 PropertyJourney 360 contributors
+https://github.com/parantr-org/sqlfluff  MIT  09ae68e9a10f
+    Copyright (c) 2023 Alan Cruickshank
+https://github.com/parttimegod/saas-revenue-warehouse  MIT  ca7a0f64a737
+    Copyright (c) 2026 Emirhan Bahçacı
+https://github.com/paul-spear/ecommerce-analytics-dbt  MIT  00d51adbdcfd
+    Copyright (c) 2025 Paul Spear
+https://github.com/paulakelo/dukastack  MIT  d21577523169
+    Copyright (c) 2026 Paul Akelo
+https://github.com/pdcthanh112/congthanh-app  MIT  d3fa6db815e6
+    Copyright (c) 2022 CongThanh
+https://github.com/peresramirez/FintechCheckAI  MIT  b2fd1507bcc9
+    Copyright (c) 2026 Javier Peres and Sebastian Russo
+https://github.com/petitoandrea-jpg/italy-energy-analytics-platform  MIT  ae6d96c20408
+    Copyright (c) 2026 Andrea Petito
+https://github.com/pgoell/brix  MIT  1383f1a861a4
+    Copyright (c) 2025 Pascal Kraus
+https://github.com/phanhoangtu/elt-project  MIT  ad70295069c9
+    Copyright (c) 2022 Data Engineer Camp
+https://github.com/phdah/sql-semantic-protocol  MIT  2f0e9ff5b689
+    Copyright (c) 2026 Philip Sjöberg
+https://github.com/philsalm/databricks-dbt-bundle  MIT  52d5b4ed264f
+    Copyright (c) 2026 Databricks Field Engineering
+https://github.com/piyutiwari/dbt_customers  MIT  9b48e09ddd44
+    Copyright (c) 2025 Piyu Tiwari
+https://github.com/pkamand1/game-telemetry-sql-analytics  MIT  0dfe21f390b7
+    Copyright (c) 2026 Patricia K. Kamanda
+https://github.com/pmecht/dbt_demo  MIT  311a83fe004d
+    Copyright (c) 2026 pmecht
+https://github.com/pmsrao/tw_dbt_dev  Apache-2.0  90de4c308e6e
+https://github.com/poornavenkatn08/Credit_Risk_Analytics  MIT  b0e26313f7af
+    Copyright (c) 2026 Poorna Venkat N
+https://github.com/powertunnel/snowflake-to-postgres-port  Apache-2.0  ea3d28bd6c41
+    Copyright 2026 Powertunnel Communications
+https://github.com/prabhathv07/nyc-taxi-pipeline  MIT  56b3b7dafff9
+    Copyright (c) 2026 Prabhath Vinay Vipparthi
+https://github.com/pradhan-pawan/ecommerce-dbt-pipeline  MIT  090c9a429a25
+    Copyright (c) 2026 Pawan Pradhan
+https://github.com/pratik305/saas_dbt_analytics  MIT  652eec204bb1
+    Copyright (c) 2026 Pratik Jadhav
+https://github.com/pratikmali1285/Data-Agents-Project  MIT  542be4c48e41
+    Copyright (c) 2026 Pratik Chandrakant Mali
+https://github.com/predkiewicz/marketing-measurement-lab  MIT  8361baece234
+    Copyright (c) 2026 Piotr Prędkiewicz
+https://github.com/prumihq/prumi  Apache-2.0  3609be4cb0fd
+https://github.com/punit-ee/github-activity-data-pipeline  MIT  bb4c5c1c01e7
+    Copyright (c) 2026 Punit
+https://github.com/punithKG7/dbt-snowflake  MIT  d08462be7361
+    Copyright (c) 2024
+https://github.com/puxti-labs/puxti-demo-project  MIT  05cf4471c841
+    Copyright (c) 2026 Okolico Ventures UG
+https://github.com/qiubite31/dbt-intro  MIT  29085f0ebff3
+    Copyright (c) 2026 Drake Lin
+https://github.com/quantameridian/analytics-engineering-service-mart  MIT  47b100a8929f
+    Copyright (c) 2026 Michael
+https://github.com/rabeur/VelibAvailability_DE_Project  MIT  87b264d20f7a
+    Copyright (c) 2025-2026 Adrien Rabier
+https://github.com/rafachan3/finflow  MIT  134003c1166b
+    Copyright (c) 2026 Rafael Chantres Garcia
+https://github.com/rafli-azhari44/netlift  MIT  76bce9afe531
+    Copyright (c) 2026 Rafli Azhari
+https://github.com/rammarapally/dbt-snowflake-starter  MIT  476c19fecfa4
+    Copyright (c) 2026 Ram Marapally
+https://github.com/realrme/GCP-E2E-DATA-PIPEPLINE  MIT  43830dd6429b
+    Copyright (c) 2026 NTT Internship Contributors
+https://github.com/redhat-data-and-ai/dbt-atomic-promotion  Apache-2.0  e816a41e80ee
+    Copyright 2026 The Atomic Promotion Contributors
+https://github.com/rehman04/dbt-databricks-retail  MIT  d131043a0c86
+    Copyright (c) 2026 rehman04
+https://github.com/renatoaragon/dbt-duckdb-analytics  MIT  59b3711f5858
+    Copyright (c) 2026 Renato Aragón
+https://github.com/rj1224/semantic-trust  MIT  3d7cd5f49a4e
+    Copyright (c) 2026 Ravish Jain
+https://github.com/rlancaster243/event-pipeline-starter  MIT  461bdec5330e
+    Copyright (c) 2026 Russell
+https://github.com/rodelBeronilla/fantasyscout  MIT  f3e61ae2534b
+    Copyright (c) 2026 Rodel Beronilla
+https://github.com/rohit91jacob/atlassian-dx-productivity-aws  MIT  f7a4ce298411
+    Copyright (c) 2026 rohit91jacob
+https://github.com/rohitchaurasia195-web/GRAINGUARD  MIT  4092ad2d3e84
+    Copyright (c) 2026 Rohit Chaurasia
+https://github.com/rohithay/ecomm-analysis  Apache-2.0  d463fd419ec5
+https://github.com/ryc0051/dbtLearn  MIT  c79a856449d0
+    Copyright (c) 2025 ryc0051
+https://github.com/s-layer/dbt-s-layer  Apache-2.0  f0de14599f40
+    Copyright 2026 The dbt-s-layer Contributors
+https://github.com/sagameko/Restaurant-Management  MIT  96f67bea6096
+    Copyright (c) 2026 Jack Nguyen
+https://github.com/sagnik1552003/E-Commerce-Data-Warehouse  MIT  1d0e4b5426ef
+    Copyright (c) 2026 Sagnik Ghosh
+https://github.com/salfil/SaaS-Customer-360-analytics-dbt  MIT  29e04dddb8a9
+    Copyright (c) 2026 Salman
+https://github.com/samad-zeeshan/Tarn  MIT  aa1d9cee78e7
+    Copyright (c) 2026 Abdul Samad Zeeshan
+https://github.com/santiagoerz98-gif/retail-store-project  MIT  9d5d7b86cb06
+    Copyright (c) 2026 Santiago
+https://github.com/satyamc-systech/coco_dbt_repo  Apache-2.0  4f051009d2d4
+https://github.com/saywurdson/txwc  MIT  9a5ab6464054
+    Copyright (c) 2024 saywurdson
+https://github.com/screamingweasel/dbt-demo  Apache-2.0  b459c0396a43
+https://github.com/sebasmazo/dbt-study-project  Apache-2.0  6d81c6272434
+https://github.com/seblum/data-transformations-dbt  MIT  54a7b67a1af6
+    Copyright (c) 2024 Sebastian Blum
+https://github.com/senanurcetin/nexus-commerce-intelligence  MIT  b04306d51d02
+    Copyright (c) 2026 Senanur Cetin
+https://github.com/shrutishree1/Databricks_dbt-Lakehouse_Data_Engineering_Project  MIT  c61af3fe6d38
+    Copyright (c) 2026 Shruti Shree
+https://github.com/sidgk/end-to-end-dbt-etl  MIT  981f3244e12b
+    Copyright (c) 2025 Siddu Kattimani
+https://github.com/significantlynour/saas-metrics-analytics-engineering  MIT  a2bae584986c
+    Copyright (c) 2026 Fatema N
+https://github.com/siljamardla/dbt  MIT  c587c1850bea
+    Copyright (c) 2024 Silja Märdla
+https://github.com/simonsangla/dbt-revenue-variance-demo  MIT  92dcad425a4f
+    Copyright (c) 2026 Simon Sangla
+https://github.com/smitimus/data-lab  MIT  56092a41fcdd
+    Copyright (c) 2026 smitimus
+https://github.com/smshde/NexusFlow-DataOps-Pipeline  MIT  5823029a7c8c
+    Copyright (c) 2026 Smit Shah
+https://github.com/sohflp/dbt-tutorial  Apache-2.0  7aab14eec9d3
+https://github.com/sooperD00/GameDay_Analytics  MIT  e9ce3a3db099
+    Copyright (c) 2025 sooperD00
+https://github.com/sousa-a/340b-duplicate-discount-engine  Apache-2.0  c79ad533965d
+    Copyright 2026 Alessandro Oliveira de Sousa
+https://github.com/spriyangi232-lab/ev-charging-analytics  MIT  6285bda0c1b2
+    Copyright (c) 2026 Priyangi Singh Chouhan
+https://github.com/sreemaanshivkirth05/creditlake-financial-data-platform  MIT  e37c4d769ea6
+    Copyright (c) 2026 CreditLake contributors
+https://github.com/sriharichepuri21/kairo-marketplace-intelligence  MIT  ee5fdc4f52d4
+    Copyright (c) 2026 Srihari Chepuri
+https://github.com/srn91/lakehouse-reliability-lab  MIT  a7cae5b9ad75
+    Copyright (c) 2026 Sathwik Rao Nadipelli
+https://github.com/ssGabriel/snowflake-dbt  Apache-2.0  f28474110746
+https://github.com/ssabenoit/ssa-case-study  MIT  7d49d66405f9
+    Copyright (c) 2024 ssabenoit
+https://github.com/stefanzhelev/data-lab  MIT  088f9964cca2
+    Copyright (c) 2026 Stefan Zhelev
+https://github.com/storm2121/Customer-Behavior-Analysis-and-prediction  MIT  8d7d44d334c9
+    Copyright (c) 2024-2026 Mohamed
+https://github.com/sudheer-chundru/b2b-saas-revops  MIT  eb351a311029
+    Copyright (c) 2026 Farrux
+https://github.com/sumaksharikaa/snowflake-dbt-insurance-warehouse  MIT  bf785a110e90
+    Copyright (c) 2026 Sumaksharika Nainavarapu
+https://github.com/sushmakl95/dbt-bigquery-analytics-platform  MIT  0a54e57d4b53
+    Copyright (c) 2026 Sushma K L
+https://github.com/sushmakl95/dbt-datavault-snowflake-bigquery-observability  MIT  75ea5e8eb851
+    Copyright (c) 2026 sushmakl95
+https://github.com/tamngm/dbt-labs  MIT  2fde136874a2
+    Copyright (c) 2025 tamngm
+https://github.com/tanishaj0804/Klarity  MIT  78c7cafc1177
+    Copyright (c) 2026 Tanisha J
+https://github.com/tanmaivan/hackernews-pipeline  MIT  1b26a07803ef
+    Copyright (c) 2025 Tan Mai Van
+https://github.com/thaenandarhtet-iris/saas-analytics-pipeline  MIT  ae4ac56c7f74
+    Copyright (c) 2026 Iris Htet
+https://github.com/thebottlerocket/medallion-architecture  MIT  9022f3c60625
+    Copyright (c) 2025 Bottlerocket
+https://github.com/thomasmaerz/slackquery  MIT  ac7e4253b128
+    Copyright (c) 2026 Slackquery contributors
+https://github.com/tlabedzki/Shop-Data-Warehouse  MIT  b969297112b1
+    Copyright (c) 2026 Tomasz Łabędzki
+https://github.com/tomSelles/local-bike-analytics  MIT  b90bc3dfe51c
+    Copyright (c) 2026 tomSelles
+https://github.com/trander-25/jobflow-data-pipeline  MIT  5a8869defafa
+    Copyright (c) 2026 Vu The Vinh
+https://github.com/tripleaceme/dbtattic  Apache-2.0  2a0da072d13e
+    Copyright 2026 Ayoade Adegbite
+https://github.com/tstrall/analytics  Apache-2.0  0d9889551120
+https://github.com/unsama/DataBuzzTech-Kit-A-Lean-Data-Stack  MIT  763e1335bb0d
+    Copyright (c) 2026 DataBuzzTech
+https://github.com/usamaattia/online-retail-analytics  MIT  e86b4c749e9d
+    Copyright (c) 2026 Osama Al-Attia
+https://github.com/v0rein/retailflow  MIT  b5b3a3900495
+    Copyright (c) 2026 v0rein
+https://github.com/vaibhavprinceshukla-spec/olist-ecommerce-analytics-engineering  MIT  34ff4d0b3337
+    Copyright (c) 2026 vaibhavprinceshukla-spec
+https://github.com/vaish725/shortagewatch  MIT  1b8cfebef620
+    Copyright (c) 2026 Vaishnavi Kamdi
+https://github.com/vamsikrishna-de/Warranty-lakehouse  MIT  630e1b26d402
+    Copyright (c) 2026 Vamsi Krishna
+https://github.com/viethatruong/localbike_dbt  MIT  524ef9e27c0d
+    Copyright (c) 2026 viethatruong
+https://github.com/vipuljad3/dbt-dagster-elt  Apache-2.0  a3b19d6f5456
+https://github.com/vishalmuralikumar/CloudScale-Data-Engineering  Apache-2.0  6c35f95b09f4
+https://github.com/vishavjit-singh/dbt-ecommerce-analytics  MIT  0ccd0c00cde5
+    Copyright (c) 2026 Vishavjit Singh Saini
+https://github.com/vitorchavernue/ecommerce-product-analytics-bigquery  MIT  a9558c1e7f0b
+    Copyright (c) 2026 Vitor Chavernue
+https://github.com/vknst96/dbtlabsfundamentals  Apache-2.0  613bf67693b9
+https://github.com/vlad12-k/membership-metrics-lab  MIT  87bc90a1487b
+    Copyright (c) 2026 Vladyslav Kononov
+https://github.com/weecici/project-x  MIT  adc50c26760b
+    Copyright (c) 2026 Cuong Chi Nguyen
+https://github.com/wei-Z/llm-cost-ledger  MIT  8e319a56fa9e
+    Copyright (c) 2026 Wei Zhang
+https://github.com/yahayuta/ec-analytics-platform  MIT  403608fd3886
+    Copyright (c) 2026 yahayuta
+https://github.com/yashnadkarni/dbt-model-agent  Apache-2.0  8a7cfd9b168e
+https://github.com/yjinheon/dbtflow  MIT  ea3a95714d9b
+    Copyright (c) 2025 JinHeon Yoon
+https://github.com/yohanan408/superstore-dbt-warehouse  MIT  f66d5931a944
+    Copyright (c) 2026 John Njuguna
+https://github.com/younessb2ta/ledgerline-batch  MIT  e8ae91744b9f
+    Copyright (c) 2026 younessb2ta
+https://github.com/ysapenov/dbt  MIT  bffb3437efd2
+    Copyright (c) 2026 Yerzhan Sapenov
+https://github.com/yu-iskw/dbt-helpers  Apache-2.0  49ef770a8c7b
+https://github.com/yuvaraj12-DS/Voyage_Data_Plateform  MIT  6b59f6f516e4
+    Copyright (c) 2026 YUVARAJ SINGH
+https://github.com/yxczt/dipterv  Apache-2.0  ad4721cc5a68
+https://github.com/zamimammadov/recommerce-analytics-platform  MIT  310369a1d780
+    Copyright (c) 2026 Zamin Mammadov

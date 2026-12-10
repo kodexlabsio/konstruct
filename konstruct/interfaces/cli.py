@@ -583,6 +583,24 @@ def cmd_metric(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def cmd_benchmark(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.atlas import AtlasError
+
+    project = _ready(_project(args), args, console)
+    name = ' '.join(args.name) if args.name else None
+    try:
+        result = _found(console, lambda: project.benchmark(name, atlas=args.atlas))
+    except AtlasError as error:
+        console.error(str(error))
+        return 1
+    if result is None:
+        return 3
+    _emit(console, result, args.json)
+    if name is not None and not result.metrics:
+        return 3
+    return 0
+
+
 def cmd_compile_metric(args: argparse.Namespace, console: Console) -> int:
     project = _ready(_project(args), args, console)
     result = _found(
@@ -1485,6 +1503,7 @@ GROUPS = (
             'ontology',
             'entity',
             'metric',
+            'benchmark',
             'relate',
             'joins',
             'compile-metric',
@@ -1591,6 +1610,11 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct metric', 'every metric, defined and proposed'),
         ('konstruct metric lifetime value', 'one metric: definition, formula, grain and trust'),
         ('konstruct metric orders.amount', 'the metric a column holds'),
+    ),
+    'benchmark': (
+        ('konstruct benchmark', 'every metric the public projects also define, and where yours stands'),
+        ('konstruct benchmark churn', 'one metric: the variants, how yours differs and the nearest projects'),
+        ('konstruct benchmark churn --json', 'the same as JSON'),
     ),
     'relate': (
         ('konstruct relate customer payment', 'the relationships between them and the joins'),
@@ -2296,6 +2320,18 @@ def parser() -> argparse.ArgumentParser:
     metric.add_argument('-n', '--limit', type=int, metavar='N', help='at most N metrics')
     _query_options(metric)
     metric.set_defaults(func=cmd_metric)
+
+    benchmarking = add(
+        'benchmark', "metrics against how the world's public dbt projects define the same metric"
+    )
+    benchmarking.add_argument(
+        'name', nargs='*', metavar='METRIC', help='a metric or a column holding one; all of them if left out'
+    )
+    benchmarking.add_argument(
+        '--atlas', metavar='FILE', help='a definition atlas to read instead of the one Konstruct ships'
+    )
+    _query_options(benchmarking)
+    benchmarking.set_defaults(func=cmd_benchmark)
 
     relating = add('relate', 'how two entities connect: relationships, cardinality and joins')
     relating.add_argument('start', metavar='FROM', help='an entity, such as customer')

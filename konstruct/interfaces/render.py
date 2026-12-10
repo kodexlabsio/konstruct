@@ -38,6 +38,7 @@ from konstruct.interfaces.layout import (
 )
 
 if TYPE_CHECKING:
+    from konstruct.analysis.atlas import Benchmark, Matched
     from konstruct.analysis.checksql import HistoryCheck, SqlCheck
     from konstruct.analysis.compile import Compiled
     from konstruct.analysis.conflict_data import ConflictsOnData
@@ -1810,6 +1811,127 @@ def metrics_lines(result: Metrics, style: Style) -> Lines:
         return [*lines, blank(), *table(style, rows, flex=4)]
     for metric in result.metrics:
         lines += [blank(), *metric_lines(metric, style)]
+    return lines
+
+
+def _share(share: float) -> str:
+    return f'{share * 100:.0f}%'
+
+
+def _matched_lines(found: Matched, style: Style) -> Lines:
+    yours = found.yours
+    named = '' if found.name.lower() == found.concept else f'as the concept {found.concept}, '
+    lines = [
+        Text(
+            (found.name, 'subject'),
+            '  ',
+            (
+                f'{named}defined by {_plural(found.projects, "public project")} in '
+                f'{_plural(found.variant_count, "variant")}'
+                + (f' (column {found.column})' if found.column else ''),
+                'dim',
+            ),
+        )
+    ]
+    where = (
+        f'variant {yours.variant}, which {_plural(yours.projects, "project")} '
+        f'({_share(yours.share)}) {"defines" if yours.projects == 1 else "define"} so'
+        if yours.variant
+        else 'unlike any variant (0%)'
+    )
+    facts: list[tuple[str, Cell]] = [
+        ('yours', yours.summary),
+        (
+            'where',
+            where
+            + (', and its formula is the same under the identity test' if yours.identical_formula else ''),
+        ),
+    ]
+    for condition in yours.unique_filters:
+        facts.append(('only yours', f'keeps rows only where {condition}; no public project does'))
+    for variant in found.variants[:3]:
+        facts.append(
+            (
+                'most common' if variant.id == 1 and not found.no_common else f'variant {variant.id}',
+                f'{variant.summary} ({_share(variant.share)} of projects)',
+            )
+        )
+    lines += pairs(style, facts, width=11)
+    if found.no_common:
+        lines += _note(
+            style,
+            'No variant is the definition of 40% of the projects: there is no common definition to '
+            'compare yours with.',
+        )
+    if found.differences:
+        rows: list[list[Cell]] = []
+        for d in found.differences:
+            counted = (
+                Text(
+                    (
+                        f'{d.projects_with} of {d.projects_of} projects ({_share(d.projects_with / d.projects_of)}) have it',
+                        'dim',
+                    )
+                )
+                if d.projects_with is not None and d.projects_of
+                else None
+            )
+            rows.append([Text((d.kind + (f' ({d.facet})' if d.facet else ''), 'strong')), d.detail, counted])
+        lines += [
+            blank(),
+            section('Differs from the most common definition', len(rows)),
+            *table(style, rows, flex=1),
+        ]
+    if found.nearest:
+        rows = [
+            [
+                Text((n.link, 'accent')),
+                Text((n.licence, 'dim')),
+                Text((f'{n.similarity:.2f}' + (' same formula' if n.same_formula else ''), 'dim')),
+                n.summary,
+            ]
+            for n in found.nearest
+        ]
+        lines += [blank(), section('Nearest public projects', len(rows)), *table(style, rows, flex=3)]
+    return lines
+
+
+def benchmark_lines(result: Benchmark, style: Style) -> Lines:
+    atlas = result.atlas
+    summary = (
+        f'{_plural(len(result.metrics), "metric")} matched against the atlas of '
+        f'{_plural(atlas["projects"], "public project")} and {_plural(atlas["definitions"], "definition")}'
+    )
+    if result.unmatched:
+        summary += f'; {_plural(len(result.unmatched), "metric")} it has no concept for'
+    lines = _summary(style, Text(('Benchmark:', 'title'), ' ', f'{summary}.'))
+    if not result.metrics:
+        lines += _note(
+            style,
+            'No metric of this project is one the atlas holds a concept for: it lists metrics at least '
+            f'{atlas["min_projects"]} public projects define.',
+        )
+        return lines
+    if result.query is None:
+        rows: list[list[Cell]] = []
+        for found in result.metrics:
+            where = f'variant {found.yours.variant}' if found.yours.variant else 'unlike any variant (0%)'
+            rows.append(
+                [
+                    Text((found.name + (f' ({found.column})' if found.column else ''), 'strong')),
+                    Text((found.concept, 'dim')),
+                    _plural(found.projects, 'project'),
+                    f'{where} ({_share(found.yours.share)})' if found.yours.variant else where,
+                    'no common definition'
+                    if found.no_common
+                    else _plural(len(found.differences), 'difference'),
+                ]
+            )
+        lines += [blank(), *table(style, rows, flex=1)]
+        lines += _note(style, 'See one metric in full with `konstruct benchmark NAME`.')
+        return lines
+    for found in result.metrics:
+        lines += [blank(), *_matched_lines(found, style)]
     return lines
 
 

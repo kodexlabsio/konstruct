@@ -1,0 +1,244 @@
+{
+ "format": 1,
+ "built": "2026-01-01",
+ "projects": [
+  {
+   "u": "https://github.com/example/shop-one",
+   "c": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "l": "MIT",
+   "d": ""
+  },
+  {
+   "u": "https://github.com/example/shop-two",
+   "c": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "l": "Apache-2.0",
+   "d": "dbt"
+  },
+  {
+   "u": "https://github.com/example/shop-three",
+   "c": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "l": "MIT",
+   "d": ""
+  },
+  {
+   "u": "https://github.com/example/shop-four",
+   "c": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "l": "BSD-3-Clause",
+   "d": ""
+  },
+  {
+   "u": "https://github.com/example/shop-five",
+   "c": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "l": "MIT",
+   "d": ""
+  }
+ ],
+ "concepts": [
+  {
+   "k": "order value",
+   "d": [
+    {
+     "p": 0,
+     "n": "order value",
+     "s": "aggregate",
+     "a": "sum",
+     "num": "sum",
+     "no": "amount",
+     "x": false,
+     "f": [],
+     "z": [],
+     "g": [
+      "order"
+     ],
+     "j": [],
+     "i": "sum0",
+     "v": "vsumamount"
+    },
+    {
+     "p": 1,
+     "n": "order value",
+     "s": "aggregate",
+     "a": "sum",
+     "num": "sum",
+     "no": "amount",
+     "x": false,
+     "f": [],
+     "z": [],
+     "g": [
+      "order"
+     ],
+     "j": [],
+     "i": "sum1",
+     "v": "vsumamount"
+    },
+    {
+     "p": 2,
+     "n": "order total",
+     "s": "aggregate",
+     "a": "sum",
+     "num": "sum",
+     "no": "amount",
+     "x": false,
+     "f": [],
+     "z": [],
+     "g": [
+      "order"
+     ],
+     "j": [],
+     "i": "sum2",
+     "v": "vsumamount"
+    },
+    {
+     "p": 3,
+     "n": "order value",
+     "s": "aggregate",
+     "a": "sum",
+     "num": "sum",
+     "no": "amount",
+     "x": false,
+     "f": [
+      "status not in (cancelled, returned)"
+     ],
+     "z": [],
+     "g": [
+      "order"
+     ],
+     "j": [],
+     "i": "sum3",
+     "v": "vsumamount"
+    },
+    {
+     "p": 4,
+     "n": "order value",
+     "s": "aggregate",
+     "a": "sum",
+     "num": "sum",
+     "no": "amount",
+     "x": false,
+     "f": [
+      "status not in (cancelled, returned)"
+     ],
+     "z": [],
+     "g": [
+      "order"
+     ],
+     "j": [],
+     "i": "sum4",
+     "v": "vsumamount"
+    }
+   ]
+  },
+  {
+   "k": "order count",
+   "d": [
+    {
+     "p": 0,
+     "n": "order count",
+     "s": "aggregate",
+     "a": "count_distinct",
+     "num": "count_distinct",
+     "no": "order",
+     "x": true,
+     "f": [],
+     "z": [],
+     "g": [],
+     "j": [],
+     "i": "count_distinct0",
+     "v": "vcount_distinctorder"
+    },
+    {
+     "p": 1,
+     "n": "orders",
+     "s": "aggregate",
+     "a": "count_distinct",
+     "num": "count_distinct",
+     "no": "order",
+     "x": true,
+     "f": [],
+     "z": [],
+     "g": [],
+     "j": [],
+     "i": "count_distinct1",
+     "v": "vcount_distinctorder"
+    },
+    {
+     "p": 2,
+     "n": "order count",
+     "s": "aggregate",
+     "a": "count",
+     "num": "count",
+     "no": "order",
+     "x": false,
+     "f": [],
+     "z": [],
+     "g": [],
+     "j": [],
+     "i": "count2",
+     "v": "vcountorder"
+    }
+   ]
+  },
+  {
+   "k": "churn",
+   "d": [
+    {
+     "p": 0,
+     "n": "churn rate",
+     "s": "aggregate",
+     "a": "ratio",
+     "num": "count_distinct",
+     "no": "customer",
+     "x": true,
+     "f": [],
+     "z": [
+      "safe_divide"
+     ],
+     "g": [],
+     "j": [],
+     "i": "ratio0",
+     "v": "vratiocustomer",
+     "den": "count_distinct",
+     "do": "customer"
+    },
+    {
+     "p": 1,
+     "n": "churn rate",
+     "s": "aggregate",
+     "a": "ratio",
+     "num": "count_distinct",
+     "no": "customer",
+     "x": true,
+     "f": [],
+     "z": [
+      "safe_divide"
+     ],
+     "g": [],
+     "j": [],
+     "i": "ratio1",
+     "v": "vratiocustomer",
+     "den": "count_distinct",
+     "do": "customer"
+    },
+    {
+     "p": 2,
+     "n": "churn",
+     "s": "aggregate",
+     "a": "ratio",
+     "num": "count_distinct",
+     "no": "customer",
+     "x": true,
+     "f": [
+      "num: status = paused"
+     ],
+     "z": [],
+     "g": [],
+     "j": [],
+     "i": "ratio2",
+     "v": "vratiocustomer",
+     "den": "count_distinct",
+     "do": "customer"
+    }
+   ]
+  }
+ ]
+}

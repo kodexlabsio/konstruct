@@ -65,6 +65,7 @@ guide/metric-queries
 guide/ontology-packs
 guide/ossie
 guide/conflicts
+guide/benchmark
 guide/conform
 guide/sensitivity
 guide/usage

@@ -25,6 +25,7 @@ macro_rules! routine {
 }
 
 pub mod airflow;
+pub mod atlas;
 pub mod brief;
 pub mod conform;
 pub mod dagster;

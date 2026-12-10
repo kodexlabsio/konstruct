@@ -26,6 +26,7 @@ from konstruct.core.formats import document
 from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
+    from konstruct.analysis.atlas import Benchmark
     from konstruct.analysis.checksql import HistoryCheck, SqlCheck
     from konstruct.analysis.compile import Compiled
     from konstruct.analysis.conflict_data import ConflictsOnData
@@ -1111,6 +1112,33 @@ class Project:
         from konstruct.semantics.world import metrics
 
         return metrics(self.graph, name, self._world(), limit)
+
+    def benchmark(self, name: str | None = None, *, atlas: str | Path | bytes | None = None) -> Benchmark:
+        """The project's metrics against how the public dbt projects in Konstruct's definition atlas
+        define the same metric: for each metric the atlas holds a concept for, the variants the
+        world uses and how many projects use each, which variant yours is, how it differs from the
+        most common one (a filter added or missing, another denominator, distinct or non-distinct
+        counting, NULL handling, grain) and the nearest public projects, with links.
+
+        Args:
+            name: A metric's name, or a column that holds it; every metric when left out.
+            atlas: Another atlas file, in place of the one shipped in the package.
+
+        Returns:
+            The metrics matched, and the names of those the atlas has no concept for.
+
+        Raises:
+            konstruct.QueryError: ``name`` finds no metric.
+            konstruct.analysis.atlas.AtlasError: The atlas cannot be read.
+
+        Example::
+
+            churn = project.benchmark('churn').metrics[0]
+            [d.detail for d in churn.differences]
+        """
+        from konstruct.analysis.atlas import benchmark
+
+        return benchmark(self, name, atlas=atlas)
 
     def brief(self, question: str, hide: Sequence[str] = ()) -> Brief:
         """What an answer to one business question needs: the business terms it names (by name,
