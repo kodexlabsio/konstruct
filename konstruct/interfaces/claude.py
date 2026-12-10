@@ -473,9 +473,12 @@ class Conversation:
         fallback: bool = True,
         notice: str = '',
         scrub: Callable[[str], str] | None = None,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         if effort not in EFFORTS:
             raise ValueError(f'effort must be one of {", ".join(EFFORTS)}')
+        self.clock = clock
+        """Where the loop reads the time, in seconds; a replayed run may fix it."""
         self.client = client
         self.system = system
         self.tools = {t.name: t for t in sorted(tools, key=lambda t: t.name)}
@@ -517,16 +520,16 @@ class Conversation:
     def run(self, prompt: str, check: Callable[[str], str | None]) -> Ending:
         """Ask ``prompt`` and go on until an answer passes ``check``, the model declines, or a
         limit is reached."""
-        self._started = time.perf_counter()
+        self._started = self.clock()
         self.messages.append({'role': 'user', 'content': prompt})
         while True:
             stop = self._over()
             if stop:
                 return Ending('stopped', reason=stop)
-            started = time.perf_counter()
+            started = self.clock()
             left = self.limits.seconds - (started - self._started)
             turn = self.client.send(self.request(), timeout=min(REQUEST_SECONDS, left))
-            self.usage.add(turn, self.model, time.perf_counter() - started)
+            self.usage.add(turn, self.model, self.clock() - started)
             if turn.stop_reason == 'refusal':
                 details = turn.stop_details or {}
                 why = details.get('explanation') or details.get('category') or 'no reason given'
@@ -595,7 +598,7 @@ class Conversation:
             return f'the run reached its limit of {limits.requests} requests'
         if usage.tokens >= limits.tokens:
             return f'the run reached its limit of {limits.tokens:,} tokens'
-        if time.perf_counter() - self._started >= limits.seconds:
+        if self.clock() - self._started >= limits.seconds:
             return f'the run reached its limit of {limits.seconds:g} seconds'
         return None
 
@@ -619,13 +622,13 @@ class Conversation:
         given = use.get('input')
         record: dict[str, Any] = {'tool': name, 'input': given, 'error': None}
         self.calls.append(record)
-        started = time.perf_counter()
+        started = self.clock()
         try:
             if len(self.calls) > self.limits.tool_calls:
                 raise ToolInputError(
                     f'the run reached its limit of {self.limits.tool_calls} tool calls: answer with what you have'
                 )
-            if time.perf_counter() - self._started >= self.limits.seconds:
+            if self.clock() - self._started >= self.limits.seconds:
                 raise ToolInputError('the run is out of time: answer with what you have')
             tool = self.tools.get(name)
             if tool is None:
@@ -646,6 +649,6 @@ class Conversation:
             message = record['error']
             return (f'{self.notice}\n{message}' if self.notice else message), True
         finally:
-            seconds = time.perf_counter() - started
+            seconds = self.clock() - started
             record['seconds'] = round(seconds, 4)
             self.usage.tool_seconds += seconds

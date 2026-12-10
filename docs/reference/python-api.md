@@ -32,9 +32,9 @@ and a `graph.json` written by a newer Konstruct raises {class}`konstruct.FormatE
 | `konstruct.inputs` | `dbt`, `dbt_commit` (a dbt manifest as a commit's files are), `jinja`, `airflow`, `dagster`, `spark`, `looker`, `powerbi`, `loaders`, `ingestion`, `hcl`, `warehouse`, `usage` |
 | `konstruct.engine` | `build`, `config`, `worker`, `snapshot` (a commit's files, and the user's private cache) |
 | `konstruct.semantics` | `definitions`, `vocabulary`, `ontology`, `world`, `world_facts` (the world as facts to compare), `ossie`, `rows` (whether a composed formula counts its column's rows), `registry` |
-| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `review`, `seeds`, `synthesis`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure`, `answers` (queries checked and run for an answer), `guard` (the answer guard) |
-| `konstruct.outputs` | `report`, `html`, `export`, `compiled` (the ontology as tables, relationships and metrics for the platform exports), `owl`, `semantic_view`, `metric_view`, `odcs` |
-| `konstruct.interfaces` | `cli`, `project`, `mcp_server`, `skill`, `console`, `status`, `claude` (the conversation with Claude), `ask`, `agent` |
+| `konstruct.analysis` | `query`, `semantic`, `explain`, `english`, `conflicts`, `diff`, `gate`, `verify`, `integrity`, `mutation`, `why`, `conflict_data`, `seedfiles`, `measures`, `findings`, `release_notes`, `effect`, `timeline`, `review`, `seeds`, `synthesis`, `laws`, `history`, `receipts`, `lock`, `contract`, `sensitivity`, `erasure`, `answers` (queries checked and run for an answer), `guard` (the answer guard), `memory` (the crew's memory) |
+| `konstruct.outputs` | `report`, `html`, `export`, `briefing` (the crew's briefing), `compiled` (the ontology as tables, relationships and metrics for the platform exports), `owl`, `semantic_view`, `metric_view`, `odcs` |
+| `konstruct.interfaces` | `cli`, `project`, `mcp_server`, `skill`, `console`, `status`, `claude` (the conversation with Claude), `ask`, `agent`, `crew`, `crew_bus` (the crew's messages, budget and tool loop) |
 | `konstruct.plugins` | `api` (the plugin API: protocols and types), `registry` (finding, enabling and loading plugins) |
 
 `konstruct.core.yamlio` has `load(text, loader=None, *, lines=False)`, `load_all` and `read(path, loader=None, *, lines=False)`. They read as PyYAML's safe loader reads, YAML 1.1: `loader` may be `yaml.SafeLoader`, `yaml.CSafeLoader` or None, and any other, a subclass of them too, raises `TypeError`; text that cannot be read, or a source that is not `str` or `bytes`, raises a `yaml.YAMLError`; with `lines` every mapping is a dict of string keys that holds its line as `__line__`.
@@ -196,6 +196,31 @@ if change.passed:
 .. automethod:: konstruct.Project.ask
 .. automethod:: konstruct.Project.agent
 .. automethod:: konstruct.Project.verify_answer
+```
+
+## The Crew
+
+{meth}`~konstruct.Project.crew_ask` runs the crew on a question, {meth}`~konstruct.Project.crew_watch`
+wakes it on what changed, and {meth}`~konstruct.Project.crew_memory` reads its memory (see
+[The Crew](../guide/crew.md)). `budget` is a `konstruct.interfaces.crew_bus.Budget`; the run is a
+`konstruct.interfaces.crew.CrewRun`, whose `to_dict()` is `crew.json`. As for `ask`, `client` may be
+any object with a `send(request)` method, such as `konstruct.interfaces.crew.replayed(path)`, which
+sends back the turns a crew.json recorded. {meth}`~konstruct.Project.crew_memory` needs no model.
+
+```python
+from konstruct.interfaces.crew_bus import Budget
+
+run = project.crew_ask('Why did revenue fall in March?', budget=Budget(requests=30, dollars=5))
+print(run.text())  # the briefing, as Markdown
+[(c.role, c.text) for c in run.briefing]  # each claim the Auditor passed, by the agent that made it
+[(c.text, c.reasons) for c in run.struck]  # each claim it struck, and why
+project.crew_memory(statuses=['stale'])['items']  # what went stale, with the change
+```
+
+```{eval-rst}
+.. automethod:: konstruct.Project.crew_ask
+.. automethod:: konstruct.Project.crew_watch
+.. automethod:: konstruct.Project.crew_memory
 ```
 
 ## Checking Semantic Layers

@@ -1062,6 +1062,112 @@ def cmd_agent(args: argparse.Namespace, console: Console) -> int:
     return 0 if change.passed else 1
 
 
+def _budget(args: argparse.Namespace) -> Any:
+    from konstruct.interfaces.crew_bus import Budget
+
+    if args.rounds < 0:
+        raise UsageError('--rounds must be at least 0')
+    for name in (
+        'max_requests',
+        'max_tool_calls',
+        'max_tokens',
+        'max_dollars',
+        'timeout',
+        'max_files',
+        'max_delegations',
+    ):
+        if getattr(args, name) <= 0:
+            raise UsageError(f'--{name.replace("_", "-")} must be positive')
+    return Budget(
+        requests=args.max_requests,
+        tool_calls=args.max_tool_calls,
+        tokens=args.max_tokens,
+        dollars=args.max_dollars,
+        seconds=args.timeout,
+        files=args.max_files,
+        delegations=args.max_delegations,
+        rounds=args.rounds,
+    )
+
+
+def cmd_crew(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.query import QueryError
+    from konstruct.interfaces.claude import ClaudeError, ClaudeUnavailable
+    from konstruct.interfaces.crew import crew_memory, replayed
+
+    if args.action == 'memory':
+        project = _ready(_project(args), args, console)
+        found = crew_memory(project, args.text or '', statuses=args.status or None, limit=args.limit)
+        if args.json:
+            console.print(json.dumps(found, indent=2, default=str))
+            return 0
+        counts = ', '.join(f'{n} {k}' for k, n in sorted(found['counts'].items())) or 'empty'
+        console.print(f'Memory: {counts}.')
+        for item in found['items']:
+            console.print(f'\n{item["id"][:8]} {item["kind"]}, {item["status"]}: {item["summary"]}')
+            for why in item.get('why_stale') or []:
+                console.print(f'  changed: {why}')
+        return 0
+    budget = _budget(args)
+    project = _ready(_project(args), args, console)
+    client = None
+    if getattr(args, 'replay', None):
+        try:
+            client = replayed(Path(args.replay))
+        except (OSError, ValueError, QueryError) as error:
+            console.error(f'cannot replay {args.replay}: {error}')
+            return 2
+    try:
+        if args.action == 'ask':
+            with console.progress(
+                'The crew is working; Konstruct computes every number and the Auditor checks every claim'
+            ):
+                run = project.crew_ask(
+                    args.question,
+                    client=client,
+                    model=args.model,
+                    effort=args.effort,
+                    budget=budget,
+                    warehouse=args.warehouse,
+                    fallback=not args.no_fallback,
+                    intend=args.intend,
+                )
+            if args.json:
+                console.print(json.dumps(run.to_dict(), indent=2, default=str))
+            else:
+                console.print(run.text())
+            return 0 if run.status == 'briefed' and all(c.status == 'passed' for c in run.briefing) else 1
+        if args.interval <= 0 or args.max_events <= 0:
+            raise UsageError('--interval and --max-events must be positive')
+        watch = project.crew_watch(
+            client=client,
+            model=args.model,
+            effort=args.effort,
+            budget=budget,
+            warehouse=args.warehouse,
+            fallback=not args.no_fallback,
+            once=args.once,
+            interval=args.interval,
+            max_events=args.max_events,
+            progress=console.info,
+        )
+    except ClaudeUnavailable as error:
+        console.error(str(error))
+        return 2
+    except ClaudeError as error:
+        console.error(str(error))
+        return 1
+    if args.json:
+        console.print(json.dumps(watch.to_dict(), indent=2, default=str))
+    else:
+        console.print(
+            f'{watch.passes} pass(es), {len(watch.events)} event(s), {len(watch.runs)} run(s): {watch.reason}.'
+        )
+        for run in watch.runs:
+            console.print(f'- {run.status}: {run.reason or run.request.splitlines()[0]}')
+    return 0
+
+
 def cmd_release_notes(args: argparse.Namespace, console: Console) -> int:
     # The notes read each version from git, so changed inputs since the build do not matter.
     project = _ready(_project(args), args, console, warn_stale=False)
@@ -1872,7 +1978,7 @@ GROUPS = (
     ('Test data', ('twin', 'simulate')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Proofs', ('prove', 'audit')),
-    ('Agents', ('ask', 'agent', 'install', 'mcp', 'receipts', 'hook')),
+    ('Agents', ('ask', 'agent', 'crew', 'install', 'mcp', 'receipts', 'hook')),
     ('Partners', ('handshake',)),
     ('Plugins', ('plugins',)),
 )
@@ -2041,6 +2147,30 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
             'konstruct agent "Add distinct orders per region" --apply',
             'write it to the working tree if it passes',
         ),
+    ),
+    'crew': (
+        ('konstruct crew ask "Why did revenue fall in March?"', 'run the team on a question'),
+        ('konstruct crew watch --once', 'brief on what changed since the last look'),
+        ('konstruct crew memory --status stale', 'what the crew remembered that has gone stale'),
+    ),
+    'crew ask': (
+        (
+            'konstruct crew ask "Why did revenue fall in March?"',
+            'a briefing whose every claim the Auditor checked',
+        ),
+        ('konstruct crew ask "What was revenue?" --replay konstruct-out/crew/crew.json', 'replay a run'),
+        (
+            'konstruct crew ask "Count only settled payments in order amount" --intend "Order amount"',
+            'a change the Engineer may make to order amount only',
+        ),
+    ),
+    'crew watch': (
+        ('konstruct crew watch --once', 'look once, and brief on what changed since the last look'),
+        ('konstruct crew watch --interval 600 --max-events 5', 'keep watching, every ten minutes'),
+    ),
+    'crew memory': (
+        ('konstruct crew memory', "the crew's memory, each item fresh or stale"),
+        ('konstruct crew memory revenue --status stale', 'the stale items about revenue, with the change'),
     ),
     'history': (
         ('konstruct history customers.lifetime_value', 'formula changes and approvals'),
@@ -2986,6 +3116,117 @@ def parser() -> argparse.ArgumentParser:
     _claude_options(agenting, 'a change')
     _query_options(agenting)
     agenting.set_defaults(func=cmd_agent)
+
+    crewing = add('crew', 'a team of Claude agents over the data: every number computed, every claim audited')
+    crew_actions = crewing.add_subparsers(
+        dest='action', metavar='<action>', title='actions', parser_class=_Parser, required=True
+    )
+
+    def crew_action(name: str, help_text: str) -> argparse.ArgumentParser:
+        key = f'crew {name}'
+        return crew_actions.add_parser(
+            name,
+            help=help_text,
+            description=help_text[:1].upper() + help_text[1:] + '.',
+            epilog=_examples(key) if key in EXAMPLES else None,
+            formatter_class=_Help,
+            parents=[common],
+        )
+
+    def crew_options(command: argparse.ArgumentParser) -> None:
+        from konstruct.interfaces.crew_bus import Budget
+
+        budget = Budget()
+        _claude_options(command, 'an answer')
+        command.set_defaults(
+            max_requests=budget.requests,
+            max_tool_calls=budget.tool_calls,
+            max_tokens=budget.tokens,
+            timeout=budget.seconds,
+            rounds=budget.rounds,
+        )
+        command.add_argument(
+            '--max-dollars',
+            type=float,
+            default=budget.dollars,
+            metavar='USD',
+            help='the estimated cost of a run, from the public list rates (default: %(default)s)',
+        )
+        command.add_argument(
+            '--max-files',
+            type=int,
+            default=budget.files,
+            metavar='N',
+            help='files a run writes: the briefing, crew.json, a patch, memory items (default: %(default)s)',
+        )
+        command.add_argument(
+            '--max-delegations',
+            type=int,
+            default=budget.delegations,
+            metavar='N',
+            help='tasks the Lead hands to the team in a run (default: %(default)s)',
+        )
+        command.add_argument(
+            '--warehouse',
+            metavar='TARGET',
+            help='a DuckDB file or Postgres URL to read instead of the one the build read',
+        )
+        command.add_argument(
+            '--replay',
+            metavar='FILE',
+            help="send back the model's turns a crew.json recorded, instead of Claude",
+        )
+        _query_options(command)
+
+    crew_asking = crew_action('ask', 'run the crew on a question and write its briefing')
+    crew_asking.add_argument(
+        'question', metavar='QUESTION', help='the question, such as "why did revenue fall?"'
+    )
+    crew_asking.add_argument(
+        '--intend',
+        action='append',
+        default=[],
+        metavar='METRIC',
+        help='a governed metric a change the Engineer proposes may move (repeatable); the gate refuses '
+        'a change that moves any other',
+    )
+    crew_options(crew_asking)
+    crew_watching = crew_action(
+        'watch', 'wake the crew on a new commit or build, a changed definition, or a metric out of range'
+    )
+    crew_watching.add_argument('--once', action='store_true', help='look once and stop')
+    crew_watching.add_argument(
+        '--interval',
+        type=float,
+        default=300.0,
+        metavar='SECONDS',
+        help='time between looks (default: %(default)s)',
+    )
+    crew_watching.add_argument(
+        '--max-events',
+        type=int,
+        default=10,
+        metavar='N',
+        help='runs of the crew before stopping (default: %(default)s)',
+    )
+    crew_options(crew_watching)
+    crew_remembering = crew_action(
+        'memory', "the crew's memory, compared with the graph: fresh and stale items"
+    )
+    crew_remembering.add_argument(
+        'text', nargs='?', metavar='TEXT', help='only the items that best match TEXT'
+    )
+    crew_remembering.add_argument(
+        '--status',
+        action='append',
+        choices=('fresh', 'stale', 'superseded', 'dropped'),
+        help='only items of this status (repeatable)',
+    )
+    crew_remembering.add_argument(
+        '--limit', type=int, default=50, metavar='N', help='at most N items (default: %(default)s)'
+    )
+    _query_options(crew_remembering)
+    crewing.set_defaults(func=cmd_crew)
 
     historical = add('history', "when a column's formula changed, and who approved the terms bound to it")
     historical.add_argument('ref', metavar='COLUMN', help='e.g. customers.lifetime_value')

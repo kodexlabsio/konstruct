@@ -29,6 +29,7 @@ SKILLS = (
     'define-terms',
     'onboard',
     'export-semantic-layer',
+    'crew',
 )
 WORKFLOWS = SKILLS[1:]
 COMMANDS = ('impact', 'review', 'gate', 'explain', 'define')

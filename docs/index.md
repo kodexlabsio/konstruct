@@ -76,6 +76,7 @@ guide/exporting
 guide/agents
 guide/ask
 guide/agent
+guide/crew
 guide/receipts
 guide/handshake
 guide/plugins
