@@ -646,7 +646,10 @@ def test_conflicts_and_the_gate_stay_fast(tmp_path: Path) -> None:
     gated = time.process_time() - started
     assert {f.rule for f in result.findings} == {'conflicting-definition'}
     assert len(result.findings) == tables - 1
-    assert gated < 1, f'the gate took {gated:.1f}s of CPU'
+    # Against the whole comparison on the same machine, not a fixed budget: the gate works out one
+    # column's pairs where find_conflicts works out every column's, so a slow or busy runner slows
+    # both alike.
+    assert gated < whole / 4, f'the gate took {gated:.2f}s of CPU, every conflict {whole:.2f}s'
     # The same findings as from every conflict, which is what the gate is given when a plugin's check runs.
     assert gate(graph, diff, find_conflicts(graph)).findings == result.findings
     print(f'\n{tables} tables: conflicts {whole:.2f}s of CPU, the gate after one edit {gated:.2f}s')
