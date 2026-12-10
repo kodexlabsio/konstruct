@@ -1,6 +1,6 @@
 //! The store: items, their pins and status, the key index, invalidation and observations.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -201,9 +201,9 @@ fn write_canonical(value: &Value, out: &mut String) {
     }
 }
 
-/// The id of an item: the SHA-256 of its kind, body and pins, written canonically, cut to 32
-/// digits (128 bits).
-fn item_id(kind: &str, body: &Value, pins: &[Pin]) -> String {
+/// The id of an item: the SHA-256 of its kind, body, pins and summary, written canonically, cut to
+/// 32 digits (128 bits). An object written before items held their summary has none.
+pub(super) fn item_id(kind: &str, body: &Value, pins: &[Pin], summary: Option<&str>) -> String {
     let pins: Vec<Value> = pins
         .iter()
         .map(|p| {
@@ -217,6 +217,9 @@ fn item_id(kind: &str, body: &Value, pins: &[Pin]) -> String {
     whole.insert("kind".into(), Value::String(kind.into()));
     whole.insert("body".into(), body.clone());
     whole.insert("pins".into(), Value::Array(pins));
+    if let Some(summary) = summary {
+        whole.insert("summary".into(), Value::String(summary.into()));
+    }
     let mut id = digest_hex(canonical(&Value::Object(whole)).as_bytes());
     id.truncate(32);
     id
@@ -241,12 +244,18 @@ pub struct Store {
     /// Each item's pins as indexes into `keys`.
     pinned: Vec<Vec<usize>>,
     observations: BTreeMap<String, Vec<f64>>,
+    /// The items this store added or changed the status of since it was opened or saved: what a
+    /// save writes over the index another store may have saved meanwhile.
+    touched: HashSet<String>,
+    /// The values observed since it was opened or saved, by metric.
+    observed_now: BTreeMap<String, Vec<f64>>,
 }
 
 impl Store {
     /// The store in `directory`, empty when it holds none yet. Nothing is written until
     /// [`Store::save`] or [`Store::add`].
     pub fn open(directory: &Path) -> Result<Self, StoreError> {
+        no_link(directory)?;
         let mut store = Self {
             directory: directory.to_path_buf(),
             seq: 0,
@@ -256,48 +265,39 @@ impl Store {
             key_index: HashMap::new(),
             pinned: Vec::new(),
             observations: BTreeMap::new(),
+            touched: HashSet::new(),
+            observed_now: BTreeMap::new(),
         };
-        let path = directory.join("index.json");
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(error) => return Err(StoreError::Io(error, path)),
-        };
-        if !meta.file_type().is_file() {
-            return invalid(format!("{} is not a regular file", path.display()));
+        if let Some(index) = read_index(directory)? {
+            store.load(index)?;
         }
-        if meta.len() > MAX_INDEX {
-            return invalid(format!(
-                "{} is larger than {MAX_INDEX} bytes",
-                path.display()
-            ));
-        }
-        let text = std::fs::read(&path).map_err(|e| StoreError::Io(e, path.clone()))?;
-        let index: IndexFile = serde_json::from_slice(&text)
-            .map_err(|e| StoreError::Invalid(format!("{} cannot be read: {e}", path.display())))?;
-        if index.format_version > FORMAT_VERSION {
-            return invalid(format!(
-                "{} is format {}, newer than this Konstruct reads ({FORMAT_VERSION})",
-                path.display(),
-                index.format_version
-            ));
-        }
+        Ok(store)
+    }
+
+    /// Hold `index` in place of what the store held.
+    fn load(&mut self, index: IndexFile) -> Result<(), StoreError> {
+        let path = self.directory.join("index.json");
         if index.items.len() > MAX_ITEMS {
             return invalid(format!(
                 "{} holds more than {MAX_ITEMS} items",
                 path.display()
             ));
         }
-        store.seq = index.seq;
-        store.observations = index.observations;
+        self.items.clear();
+        self.by_id.clear();
+        self.keys.clear();
+        self.key_index.clear();
+        self.pinned.clear();
+        self.seq = index.seq;
+        self.observations = index.observations;
         for entry in index.items {
-            if !is_id(&entry.id) || store.by_id.contains_key(&entry.id) {
+            if !is_id(&entry.id) || self.by_id.contains_key(&entry.id) {
                 return invalid(format!("{} holds a bad or repeated id", path.display()));
             }
             check_pins(&entry.pins)?;
-            store.insert(entry);
+            self.insert(entry);
         }
-        Ok(store)
+        Ok(())
     }
 
     fn insert(&mut self, entry: Entry) {
@@ -376,8 +376,19 @@ impl Store {
         let mut pins = pins;
         pins.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.digest.cmp(&b.digest)));
         pins.dedup();
-        let id = item_id(kind, &body, &pins);
+        let summary = cut(summary, MAX_SUMMARY);
+        let id = item_id(kind, &body, &pins, Some(&summary));
         if self.by_id.contains_key(&id) {
+            // The same content, pinned to the facts as they are now, was verified again: whatever
+            // happened to it since, it holds.
+            let entry = self.entry_mut(&id)?;
+            if entry.status != Status::Fresh {
+                entry.status = Status::Fresh;
+                entry.changes.clear();
+                entry.reason = None;
+                entry.replaced_by = None;
+                self.touched.insert(id.clone());
+            }
             return Ok((id, false));
         }
         if self.items.len() >= MAX_ITEMS {
@@ -394,14 +405,21 @@ impl Store {
             "pins".into(),
             serde_json::to_value(&pins).map_err(|e| StoreError::Invalid(e.to_string()))?,
         );
+        object.insert("summary".into(), Value::String(summary.clone()));
         let path = self.object_path(&id);
+        let objects = self.directory.join("objects");
+        no_link(&objects)?;
+        if let Some(parent) = path.parent() {
+            no_link(parent)?;
+        }
         write_private(&path, canonical(&Value::Object(object)).as_bytes())?;
         self.seq += 1;
+        self.touched.insert(id.clone());
         self.insert(Entry {
             id: id.clone(),
             kind: kind.into(),
             seq: self.seq,
-            summary: cut(summary, MAX_SUMMARY),
+            summary,
             pins,
             status: Status::Fresh,
             changes: Vec::new(),
@@ -421,9 +439,9 @@ impl Store {
 
     /// The body of an item, as JSON text, read from its object file.
     pub fn body(&self, id: &str) -> Result<String, StoreError> {
-        if !self.by_id.contains_key(id) {
+        let Some(entry) = self.entry(id) else {
             return invalid(format!("no item {id}"));
-        }
+        };
         let path = self.object_path(id);
         let meta = std::fs::symlink_metadata(&path).map_err(|e| StoreError::Io(e, path.clone()))?;
         if !meta.file_type().is_file() || meta.len() > (MAX_BODY as u64) * 8 {
@@ -448,9 +466,20 @@ impl Store {
             .transpose()
             .map_err(|e| StoreError::Invalid(format!("the object of {id} has bad pins: {e}")))?
             .unwrap_or_default();
-        // The object is the item's content: one that no longer hashes to its id was altered.
-        if item_id(kind, body, &pins) != id {
+        let summary = match object.get("summary") {
+            None => None,
+            Some(Value::String(summary)) => Some(summary.as_str()),
+            Some(_) => return invalid(format!("the object of {id} has a bad summary")),
+        };
+        // The object is the item's content: one that no longer hashes to its id was altered, and
+        // so was an index whose summary of it is not the object's.
+        if item_id(kind, body, &pins, summary) != id {
             return invalid(format!("the object of {id} does not match its id"));
+        }
+        if summary.is_some_and(|summary| summary != entry.summary) {
+            return invalid(format!(
+                "the summary of {id} in the index does not match its object"
+            ));
         }
         Ok(canonical(body))
     }
@@ -514,6 +543,7 @@ impl Store {
             if !changes.is_empty() {
                 entry.status = Status::Stale;
                 entry.changes = changes.clone();
+                self.touched.insert(entry.id.clone());
                 found.stale.push((at, changes));
             }
         }
@@ -542,6 +572,7 @@ impl Store {
         let entry = self.entry_mut(id)?;
         entry.status = Status::Dropped;
         entry.reason = Some(cut(reason, MAX_SUMMARY));
+        self.touched.insert(id.to_string());
         Ok(())
     }
 
@@ -550,9 +581,13 @@ impl Store {
         if !self.by_id.contains_key(new) {
             return invalid(format!("no item {new}"));
         }
+        if old == new {
+            return invalid("an item does not replace itself");
+        }
         let entry = self.entry_mut(old)?;
         entry.status = Status::Superseded;
         entry.replaced_by = Some(new.to_string());
+        self.touched.insert(old.to_string());
         Ok(())
     }
 
@@ -602,12 +637,8 @@ impl Store {
         if !self.observations.contains_key(metric) && self.observations.len() >= MAX_ITEMS {
             return invalid("the memory observes too many metrics");
         }
-        let values = self.observations.entry(metric.to_string()).or_default();
-        values.push(value);
-        if values.len() > MAX_OBSERVATIONS {
-            let extra = values.len() - MAX_OBSERVATIONS;
-            values.drain(..extra);
-        }
+        keep_observed(&mut self.observations, metric, &[value]);
+        keep_observed(&mut self.observed_now, metric, &[value]);
         Ok(())
     }
 
@@ -640,17 +671,162 @@ impl Store {
         self.observations.get(metric).map_or(&[], Vec::as_slice)
     }
 
-    /// Write `index.json` whole, readable by its owner alone.
-    pub fn save(&self) -> Result<(), StoreError> {
-        let index = IndexFile {
+    /// Write `index.json` whole, readable by its owner alone, over what another store saved since
+    /// this one read it: under a lock on the memory, the index as it is now, with each item this
+    /// store added or changed the status of as this store holds it, and the values it observed
+    /// added. A stale mark another store saved is kept unless this one changed that item since.
+    /// The store then holds what it wrote.
+    pub fn save(&mut self) -> Result<(), StoreError> {
+        no_link(&self.directory)?;
+        private_directory(&self.directory)?;
+        let _lock = Lock::take(&self.directory)?;
+        let mut index = read_index(&self.directory)?.unwrap_or(IndexFile {
             format_version: FORMAT_VERSION,
-            seq: self.seq,
-            items: self.items.clone(),
-            observations: self.observations.clone(),
-        };
+            seq: 0,
+            items: Vec::new(),
+            observations: BTreeMap::new(),
+        });
+        let on_disk: HashMap<String, usize> = index
+            .items
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| (entry.id.clone(), at))
+            .collect();
+        for entry in &self.items {
+            match on_disk.get(&entry.id) {
+                Some(&at) => {
+                    if self.touched.contains(&entry.id)
+                        && let Some(slot) = index.items.get_mut(at)
+                    {
+                        *slot = entry.clone();
+                    }
+                }
+                None => {
+                    index.seq += 1;
+                    index.items.push(Entry {
+                        seq: index.seq,
+                        ..entry.clone()
+                    });
+                }
+            }
+        }
+        for (metric, values) in &self.observed_now {
+            keep_observed(&mut index.observations, metric, values);
+        }
+        index.format_version = FORMAT_VERSION;
         let text =
             serde_json::to_vec_pretty(&index).map_err(|e| StoreError::Invalid(e.to_string()))?;
-        write_private(&self.directory.join("index.json"), &text)
+        self.load(index)?;
+        write_private(&self.directory.join("index.json"), &text)?;
+        self.touched.clear();
+        self.observed_now.clear();
+        Ok(())
+    }
+}
+
+/// Add `values` to those kept of `metric`, the latest last, at most [`MAX_OBSERVATIONS`].
+fn keep_observed(into: &mut BTreeMap<String, Vec<f64>>, metric: &str, values: &[f64]) {
+    let kept = into.entry(metric.to_string()).or_default();
+    kept.extend_from_slice(values);
+    if kept.len() > MAX_OBSERVATIONS {
+        let extra = kept.len() - MAX_OBSERVATIONS;
+        kept.drain(..extra);
+    }
+}
+
+/// The index in `directory`, None when there is none yet.
+fn read_index(directory: &Path) -> Result<Option<IndexFile>, StoreError> {
+    let path = directory.join("index.json");
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::Io(error, path)),
+    };
+    if !meta.file_type().is_file() {
+        return invalid(format!("{} is not a regular file", path.display()));
+    }
+    if meta.len() > MAX_INDEX {
+        return invalid(format!(
+            "{} is larger than {MAX_INDEX} bytes",
+            path.display()
+        ));
+    }
+    let text = std::fs::read(&path).map_err(|e| StoreError::Io(e, path.clone()))?;
+    let index: IndexFile = serde_json::from_slice(&text)
+        .map_err(|e| StoreError::Invalid(format!("{} cannot be read: {e}", path.display())))?;
+    if index.format_version > FORMAT_VERSION {
+        return invalid(format!(
+            "{} is format {}, newer than this Konstruct reads ({FORMAT_VERSION})",
+            path.display(),
+            index.format_version
+        ));
+    }
+    Ok(Some(index))
+}
+
+/// The lock a save holds on a memory, so that two saves read and write the index one at a time:
+/// an advisory lock on `.lock` in its directory, released when dropped.
+struct Lock {
+    #[cfg(unix)]
+    _file: std::fs::File,
+}
+
+impl Lock {
+    /// How long a save waits for another to finish, in steps of [`Lock::STEP`].
+    const TRIES: u32 = 1_000;
+    const STEP: std::time::Duration = std::time::Duration::from_millis(10);
+
+    #[cfg(unix)]
+    fn take(directory: &Path) -> Result<Self, StoreError> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let path = directory.join(".lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(|e| StoreError::Io(e, path.clone()))?;
+        for _ in 0..Self::TRIES {
+            // SAFETY: the descriptor is the open file's, which outlives the call.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Self { _file: file });
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::WouldBlock {
+                return Err(StoreError::Io(error, path));
+            }
+            std::thread::sleep(Self::STEP);
+        }
+        Err(StoreError::Io(
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "another process holds the memory's lock",
+            ),
+            path,
+        ))
+    }
+
+    #[cfg(not(unix))]
+    fn take(_directory: &Path) -> Result<Self, StoreError> {
+        Ok(Self {})
+    }
+}
+
+/// Refuse `path` when it is a link: what the store writes stays in its directory.
+fn no_link(path: &Path) -> Result<(), StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => invalid(format!(
+            "{} is a link: Konstruct does not write through one",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(StoreError::Io(error, path.to_path_buf())),
     }
 }
 

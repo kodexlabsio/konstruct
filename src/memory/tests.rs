@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::store::{Change, MAX_PINS, Pin, Status, Store, canonical};
+use super::store::{Change, MAX_PINS, Pin, Status, Store, canonical, item_id};
 
 struct Scratch(PathBuf);
 
@@ -256,4 +256,156 @@ fn canonical_json_sorts_keys() {
         canonical(&value),
         r#"{"a":"x","b":{"c":[true,null],"d":1}}"#
     );
+}
+
+#[test]
+fn two_stores_on_one_memory_keep_each_others_changes() {
+    // Two crews at once: B opens the memory, A marks an item stale and saves, then B remembers
+    // something else and saves. The stale mark is kept, and so is what each one added.
+    let scratch = Scratch::new("two");
+    let mut a = Store::open(&scratch.0).unwrap();
+    let (first, _) = a
+        .add("finding", "1", vec![pin("column:x", "d1")], "first")
+        .unwrap();
+    a.save().unwrap();
+    let mut b = Store::open(&scratch.0).unwrap();
+    let mut again = Store::open(&scratch.0).unwrap();
+    again.invalidate(&now(&[("column:x", Some("d2"))]));
+    let (from_a, _) = again
+        .add("finding", "2", vec![pin("column:y", "e1")], "from a")
+        .unwrap();
+    again.observe("metric:m", 1.0).unwrap();
+    again.save().unwrap();
+    let (from_b, _) = b
+        .add("answer", "3", vec![pin("column:z", "f1")], "from b")
+        .unwrap();
+    b.observe("metric:m", 2.0).unwrap();
+    b.save().unwrap();
+    // B holds what A saved as soon as it saved.
+    assert_eq!(b.entry(&first).unwrap().status, Status::Stale);
+    let whole = Store::open(&scratch.0).unwrap();
+    assert_eq!(whole.entry(&first).unwrap().status, Status::Stale);
+    assert_eq!(whole.entry(&first).unwrap().changes[0].key, "column:x");
+    assert!(whole.entry(&from_a).is_some() && whole.entry(&from_b).is_some());
+    assert_eq!(whole.observed("metric:m"), [1.0, 2.0]);
+    let mut seqs: Vec<u64> = whole.entries().iter().map(|e| e.seq).collect();
+    seqs.dedup();
+    assert_eq!(seqs, [1, 2, 3]);
+    // A change B makes to an item wins over what it read, as it is the later one.
+    b.drop_item(&first, "wrong").unwrap();
+    b.save().unwrap();
+    assert_eq!(
+        Store::open(&scratch.0)
+            .unwrap()
+            .entry(&first)
+            .unwrap()
+            .status,
+        Status::Dropped
+    );
+}
+
+#[test]
+fn the_same_content_stored_again_is_fresh_again() {
+    let scratch = Scratch::new("again");
+    let mut store = Store::open(&scratch.0).unwrap();
+    let (id, _) = store
+        .add("finding", "1", vec![pin("column:x", "d1")], "x")
+        .unwrap();
+    store.invalidate(&now(&[("column:x", Some("d2"))]));
+    assert_eq!(store.entry(&id).unwrap().status, Status::Stale);
+    // The fact is back as it was, and the same finding is verified again: it is fresh.
+    let (same, new) = store
+        .add("finding", "1", vec![pin("column:x", "d1")], "x")
+        .unwrap();
+    assert!(!new && same == id);
+    let entry = store.entry(&id).unwrap();
+    assert_eq!(entry.status, Status::Fresh);
+    assert!(entry.changes.is_empty() && entry.replaced_by.is_none());
+    // An item does not replace itself.
+    assert!(store.supersede(&id, &id).is_err());
+}
+
+#[test]
+fn the_summary_is_part_of_an_items_content() {
+    let scratch = Scratch::new("summary");
+    let mut store = Store::open(&scratch.0).unwrap();
+    let (one, _) = store
+        .add(
+            "finding",
+            "1",
+            vec![pin("column:x", "d1")],
+            "revenue was 10",
+        )
+        .unwrap();
+    let (other, new) = store
+        .add(
+            "finding",
+            "1",
+            vec![pin("column:x", "d1")],
+            "revenue was 99",
+        )
+        .unwrap();
+    assert!(new && one != other);
+    store.save().unwrap();
+    // A summary altered in the index no longer matches the item's content.
+    let path = scratch.0.join("index.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("revenue was 10", "revenue was 11");
+    std::fs::write(&path, text).unwrap();
+    let reopened = Store::open(&scratch.0).unwrap();
+    assert!(
+        reopened
+            .body(&one)
+            .unwrap_err()
+            .to_string()
+            .contains("does not match")
+    );
+}
+
+#[test]
+fn an_item_written_before_items_held_their_summary_is_read() {
+    let scratch = Scratch::new("legacy");
+    let pins = vec![pin("column:x", "d1")];
+    let body: serde_json::Value = serde_json::from_str(r#"{"text":"old"}"#).unwrap();
+    let id = item_id("finding", &body, &pins, None);
+    let object = serde_json::json!({
+        "format_version": 1, "id": id, "kind": "finding", "body": body, "pins": pins,
+    });
+    let objects = scratch.0.join("objects").join(&id[..2]);
+    std::fs::create_dir_all(&objects).unwrap();
+    std::fs::write(
+        objects.join(format!("{}.json", &id[2..])),
+        object.to_string(),
+    )
+    .unwrap();
+    let index = serde_json::json!({
+        "format_version": 1, "seq": 1, "items": [{
+            "id": id, "kind": "finding", "seq": 1, "summary": "old", "pins": pins,
+            "status": "fresh",
+        }],
+    });
+    std::fs::write(scratch.0.join("index.json"), index.to_string()).unwrap();
+    let store = Store::open(&scratch.0).unwrap();
+    assert_eq!(store.body(&id).unwrap(), r#"{"text":"old"}"#);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_store_never_writes_through_a_link() {
+    let scratch = Scratch::new("link");
+    let elsewhere = Scratch::new("link-elsewhere");
+    std::fs::create_dir_all(&elsewhere.0).unwrap();
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    std::os::unix::fs::symlink(&elsewhere.0, scratch.0.join("objects")).unwrap();
+    let mut store = Store::open(&scratch.0).unwrap();
+    let refused = store
+        .add("finding", "1", vec![pin("column:x", "d1")], "x")
+        .unwrap_err();
+    assert!(refused.to_string().contains("link"), "{refused}");
+    assert_eq!(std::fs::read_dir(&elsewhere.0).unwrap().count(), 0);
+    // Nor through a link in place of the memory itself.
+    let linked = Scratch::new("link-memory");
+    std::os::unix::fs::symlink(&elsewhere.0, &linked.0).unwrap();
+    assert!(Store::open(&linked.0).is_err());
 }
