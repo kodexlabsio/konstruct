@@ -59,8 +59,9 @@ ruff_text_size = "=0.0.10"
 curve25519-dalek = { version = "5.1.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
 getrandom = "0.4.3"
 zeroize = "1.9.2"
-# The XML of SSIS packages (src/ssis/), read as a tree that refuses a DTD, so no entity is ever
-# declared, expanded or fetched. MIT or Apache-2.0, no dependencies.
+# The XML of SSIS packages (src/ssis/), Alteryx workflows and Informatica PowerCenter exports
+# (src/xmlin.rs), read as a tree that refuses a DTD and never run, so no entity is ever declared,
+# expanded or fetched. MIT or Apache-2.0, with only memchr beneath it, already in the tree.
 roxmltree = "0.21.2"
 # Grows the stack on the heap where a template, a value or HCL nests deeply (src/stack.rs, used by
 # the Jinja renderer and the HCL reader), so none overflows the thread's stack, however small. The

@@ -3,6 +3,8 @@
  "adf.paths": "key",
  "airflow": "key",
  "airflow.dags": "key",
+ "alteryx": "key",
+ "alteryx.paths": "key",
  "categories": "key",
  "categories.columns": "key",
  "categories.max_rows": "key",

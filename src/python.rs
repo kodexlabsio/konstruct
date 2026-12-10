@@ -611,6 +611,8 @@ mod core_module {
     const WORLD_MAX_CONDITION: usize = crate::facts::text::MAX_CONDITION;
 
     #[pymodule_export]
+    use crate::alteryx::python::alteryx_read;
+    #[pymodule_export]
     use crate::answers::python::{answers_origins, answers_refusal, answers_yaml_refusal};
     #[pymodule_export]
     use crate::atlas::python::{atlas_benchmark, atlas_key};
