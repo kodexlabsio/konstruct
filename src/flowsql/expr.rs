@@ -198,6 +198,9 @@ struct Parser {
     tokens: Vec<Tok>,
     at: usize,
     lang: Lang,
+    /// How deep the descent is now: counted on the way down, so a text nested past
+    /// [`MAX_DEPTH`] is refused before it is recursed into, on any stack.
+    nest: u32,
 }
 
 /// One more than the deepest of `children`, or a refusal past [`MAX_DEPTH`].
@@ -222,6 +225,20 @@ fn leaf(kind: Kind) -> Expr {
 }
 
 impl Parser {
+    /// Descends one level through `step`, or refuses past [`MAX_DEPTH`] without descending.
+    fn descend<T>(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.nest >= MAX_DEPTH {
+            return Err(format!("the expression nests more than {MAX_DEPTH} levels"));
+        }
+        self.nest += 1;
+        let result = step(self);
+        self.nest -= 1;
+        result
+    }
+
     fn peek(&self) -> Option<&Tok> {
         self.tokens.get(self.at)
     }
@@ -253,6 +270,10 @@ impl Parser {
     }
 
     fn or(&mut self) -> Result<Expr, String> {
+        self.descend(|this| this.or_inner())
+    }
+
+    fn or_inner(&mut self) -> Result<Expr, String> {
         crate::stack::deeper(|| {
             let mut left = self.and()?;
             loop {
@@ -283,7 +304,7 @@ impl Parser {
             || self.sym("!")
         {
             self.at += 1;
-            let inner = self.not()?;
+            let inner = self.descend(Self::not)?;
             let depth = depth_over([&inner])?;
             return Ok(Expr {
                 kind: Kind::Not(Box::new(inner)),
@@ -370,7 +391,7 @@ impl Parser {
     fn unary(&mut self) -> Result<Expr, String> {
         if self.sym("-") {
             self.at += 1;
-            let inner = self.unary()?;
+            let inner = self.descend(Self::unary)?;
             let depth = depth_over([&inner])?;
             return Ok(Expr {
                 kind: Kind::Neg(Box::new(inner)),
@@ -379,7 +400,7 @@ impl Parser {
         }
         if self.sym("+") {
             self.at += 1;
-            return self.unary();
+            return self.descend(Self::unary);
         }
         self.primary()
     }
@@ -522,6 +543,7 @@ pub fn parse(text: &str, lang: Lang) -> Result<Expr, String> {
         tokens,
         at: 0,
         lang,
+        nest: 0,
     };
     let expr = parser.or()?;
     if parser.at < parser.tokens.len() {
