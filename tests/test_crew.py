@@ -249,9 +249,23 @@ def test_the_engineer_edits_only_sql_and_property_files(crew_shop: Path) -> None
     assert not (crew_shop / 'dbt_project.yml').exists()
 
 
-def test_secrets_never_reach_the_outputs_or_the_memory(crew_shop: Path) -> None:
+@pytest.mark.parametrize(
+    'leaked',
+    [
+        'password=hunter2hunter2',
+        'DB_PASSWORD=hunter2hunter2',
+        'PGPASSWORD=hunter2hunter2',
+        'SNOWFLAKE_PASSWORD: "hunter2hunter2-4815162342"',
+        'AWS_SECRET_ACCESS_KEY=hunter2hunter2/4815162342',
+        'aws_secret_access_key = hunter2hunter2',
+        'Authorization: Basic aHVudGVyMmh1bnRlcjI=',
+    ],
+)
+def test_secrets_never_reach_the_outputs_or_the_memory(crew_shop: Path, leaked: str) -> None:
     secret = 'AKIAABCDEFGHIJKLMNOP'
-    script = investigation(f'The key {secret} and password=hunter2hunter2 were in the logs.')
+    # A secret holding digits is taken out before the guard marks the numbers of a claim, so no
+    # mark repeats any of it.
+    script = investigation(f'The key {secret} and {leaked} were in the logs.')
     run = crew_ask(
         Project(crew_shop),
         f'What was revenue? My key is {secret}',
@@ -266,7 +280,9 @@ def test_secrets_never_reach_the_outputs_or_the_memory(crew_shop: Path) -> None:
     for path in written:
         if path.is_file():
             data = path.read_text(encoding='utf-8', errors='replace')
-            assert secret not in data and 'hunter2hunter2' not in data, path
+            assert secret not in data, path
+            for part in ('hunter2hunter2', '4815162342', 'aHVudGVyMmh1bnRlcjI'):
+                assert part not in data, (path, part)
     assert '[REDACTED]' in outputs(crew_shop)['crew.json']
 
 

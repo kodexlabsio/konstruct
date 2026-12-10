@@ -10,7 +10,7 @@ pub const REDACTED: &str = "[REDACTED]";
 /// The longest text read; a longer one is cut there first.
 pub const MAX_TEXT: usize = 64 * 1024 * 1024;
 
-/// One pattern, its alternatives each a kind of secret. A group named `keep1` to `keep3` is
+/// One pattern, its alternatives each a kind of secret. A group named `keep1` to `keep4` is
 /// written back and the rest of the match replaced, so an assignment keeps its name and a URL its
 /// user. None only if the patterns do not compile, which the tests rule out.
 static SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -27,10 +27,22 @@ static SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"\bAIza[0-9A-Za-z_\-]{35}",
         r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}",
         r"(?P<keep1>(?i:bearer)\s+)[A-Za-z0-9._~+/\-]{16,}=*",
+        // Basic credentials, which are only encoded: after the header's name, as "basic" is a word.
+        r#"(?P<keep4>(?i:authorization)["']?\s*[:=]\s*["']?(?i:basic)\s+)[A-Za-z0-9+/]{8,}=*"#,
         // The password of a URL: scheme://user:password@host.
         r"(?P<keep2>\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]+:)[^\s@/]+@",
-        // An assignment to a name that says it is secret: password = ..., "api_key": "...".
-        r#"(?P<keep3>(?i:\b(?:password|passwd|pwd|secret|client_secret|secret_key|access_key|api_key|apikey|auth_token|access_token|refresh_token|private_key|token)\b)["']?\s*[:=]\s*["']?)[^\s"',;}]{4,}"#,
+        // An assignment to a name that says it is secret: password = ..., "api_key": "...". The
+        // word may sit inside a longer name: a password anywhere in it (PGPASSWORD, DB_PASSWORD),
+        // the others as one of its parts (AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN), so that a name such
+        // as secretary_count or token_count is not one.
+        concat!(
+            r#"(?P<keep3>(?i:\b(?:[A-Za-z0-9_]*(?:password|passwd)[A-Za-z0-9_]*"#,
+            r"|(?:[A-Za-z0-9]+_)*(?:secret|access_key|api_key|apikey|private_key|credentials?)",
+            r"(?:_[A-Za-z0-9]+)*|(?:[A-Za-z0-9]+_)*(?:pwd|token))\b)",
+            // A quote may be escaped, as in JSON text; the value ends before a backslash, so an
+            // escaped quote after it is left whole.
+            r#"(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^\s"',;}\\]{4,}"#,
+        ),
     ];
     Regex::new(&patterns.join("|")).ok()
 });
@@ -53,7 +65,7 @@ pub fn redact(text: &str) -> Result<(String, usize), String> {
     let mut count = 0usize;
     let out = secrets.replace_all(text, |captures: &Captures<'_>| {
         count += 1;
-        let keep = ["keep1", "keep2", "keep3"]
+        let keep = ["keep1", "keep2", "keep3", "keep4"]
             .iter()
             .find_map(|name| captures.name(name))
             .map_or("", |m| m.as_str());
