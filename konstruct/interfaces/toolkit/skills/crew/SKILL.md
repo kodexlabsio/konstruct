@@ -26,7 +26,9 @@ Engineer (who proposes a change in a private copy, which must pass the gate) and
 checks the governed definitions for drift). The Auditor checks every claim before the
 briefing is written. The command prints the briefing and writes `konstruct-out/crew/briefing.md`,
 `briefing.html` and `crew.json`; a proposed change is in `change.patch` with its description in
-`pr.md`. It exits 1 when a claim was struck or the run stopped before a briefing.
+`pr.md`. It exits 1 when the run ended without a briefing or the Auditor struck a claim of the
+briefing (a claim struck in an agent's report alone does not), and 2 when the SDK or credentials
+are missing.
 
 Bound a run of `konstruct crew ask "<question>"` with `--max-requests`, `--max-tokens`, `--max-dollars`, `--timeout`, `--max-files`
 and `--max-delegations`; `--replay konstruct-out/crew/crew.json` replays a run without calling the
