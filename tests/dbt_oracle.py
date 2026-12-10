@@ -70,7 +70,10 @@ def _seed(config: dict[str, Any]) -> dict[str, Any]:
     """A seed's delimiter and column types, which say how its CSV file is read."""
     if config.get('materialized') != 'seed':
         return {}
-    return {k: config[k] for k in ('delimiter', 'column_types') if config.get(k)}
+    found = {k: config[k] for k in ('delimiter', 'column_types') if config.get(k)}
+    if isinstance(config.get('quote_columns'), bool):
+        found['quote_columns'] = config['quote_columns']
+    return found
 
 
 def _description(value: Any) -> str | None:
@@ -118,8 +121,10 @@ def _add_columns(graph: Graph, parent: Node, item: dict[str, Any], catalog: dict
         name.lower(): col for name, col in (item.get('columns') or {}).items() if isinstance(col, dict)
     }
     seen: set[str] = set()
+    listing: list[dict[str, Any]] = []
     for name, dtype, comment in _catalog_columns(catalog, item['unique_id']):
         doc = documented.get(name.lower(), {})
+        listing.append({'name': name, 'type': dtype or None, 'source': 'catalog'})
         graph.add_column(
             parent,
             name,
@@ -128,6 +133,8 @@ def _add_columns(graph: Graph, parent: Node, item: dict[str, Any], catalog: dict
             origin='dbt',
         )
         seen.add(name.lower())
+    if seen:
+        parent.attrs['listing'] = listing
     for name, doc in documented.items():
         if name in seen:
             continue

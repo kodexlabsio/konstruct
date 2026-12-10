@@ -76,7 +76,7 @@ _KONSTRUCT_ATTRS = frozenset(
         'documented_only', 'entities', 'error_if', 'exceptions', 'expression', 'fail_calc', 'fields',
         'filters', 'foreign_keys', 'foreign_table', 'format', 'formula', 'formula_dialect', 'fqn', 'grain',
         'hooks', 'identifier_fields', 'in_warehouse', 'incremental_strategy', 'inferred', 'iri', 'joins',
-        'keyed_joins', 'kind', 'label', 'lacking_columns', 'limit', 'line', 'lineage', 'lineage_warning',
+        'keyed_joins', 'kind', 'label', 'lacking_columns', 'limit', 'line', 'lineage', 'lineage_warning', 'listing', 'quote_columns',
         'loaded', 'loaded_by', 'loader', 'loader_role', 'makes_rows', 'masking_policy', 'materialized',
         'materialized_view', 'maturity', 'measure_filters', 'measures', 'metric_expression', 'metric_rows',
         'model', 'namespace', 'nested', 'nullable', 'operator', 'orchestrator', 'ossie_authored',

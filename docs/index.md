@@ -75,6 +75,7 @@ guide/conform
 guide/sensitivity
 guide/twin
 guide/simulate
+guide/heal
 guide/usage
 guide/exporting
 guide/agents

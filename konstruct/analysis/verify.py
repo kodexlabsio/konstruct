@@ -29,7 +29,7 @@ import random
 import re
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -257,10 +257,14 @@ class Candidate:
     default_schema: str | None
 
 
-def candidates(graph: Graph, root: Path) -> list[Candidate]:
+def candidates(graph: Graph, root: Path, *, tick: Callable[[], object] | None = None) -> list[Candidate]:
     """Nodes whose defining SELECT Konstruct can rerun: dbt models from the manifest, and tables
-    built by a SQL file or an Airflow SQL task."""
+    built by a SQL file or an Airflow SQL task. ``tick`` is called before each relation, so that a
+    caller with a clock can stop the walk; a file is read and parsed once, whatever number of
+    relations it builds."""
     found: list[Candidate] = []
+    texts: dict[Path, str] = {}
+    parsed: dict[str, list[Any]] = {}
     manifests: dict[str, dict[str, Any]] = {}
     for path in sorted(root.rglob('target/manifest.json')):
         if 'dbt_packages' in path.parts:
@@ -276,6 +280,8 @@ def candidates(graph: Graph, root: Path) -> list[Candidate]:
     # once, when a table a SQL file builds first needs them.
     resolved: tuple[str | None, str | None] | None = None
     for node in sorted(graph.relations(), key=lambda n: n.id):
+        if tick is not None:
+            tick()
         item = manifests.get(node.id)
         if item and item.get('compiled_code') and node.kind == 'model':
             found.append(Candidate(node, item['compiled_code'], item.get('database'), item.get('schema')))
@@ -286,7 +292,9 @@ def candidates(graph: Graph, root: Path) -> list[Candidate]:
         if sql_file is None:
             continue
         resolved = resolved or defaults(graph)
-        query = query_for(sql_file.read_text(encoding='utf-8'), node.relation, graph, resolved)
+        if sql_file not in texts:
+            texts[sql_file] = sql_file.read_text(encoding='utf-8', errors='replace')
+        query = query_for(texts[sql_file], node.relation, graph, resolved, parsed)
         if query is not None:
             found.append(Candidate(node, query, *resolved))
     return found
@@ -327,21 +335,30 @@ def defining_sql_file(graph: Graph, node: Node, root: Path) -> Path | None:
 
 
 def query_for(
-    text: str, relation: str, graph: Graph, resolved: tuple[str | None, str | None] | None = None
+    text: str,
+    relation: str,
+    graph: Graph,
+    resolved: tuple[str | None, str | None] | None = None,
+    parsed: dict[str, list[Any]] | None = None,
 ) -> str | None:
     """The query of the statement in the SQL file ``text`` that builds ``relation``, if one does;
     ``resolved`` is the catalog and schema its unqualified names resolve to, :func:`defaults` of
-    ``graph`` when not given."""
+    ``graph`` when not given. ``parsed`` keeps the parse of each text, for a caller that asks of the
+    same file once for each relation it builds."""
     import sqlglot
     from sqlglot import exp
 
     from konstruct.core.sql import PARSE_ERRORS, strip_templating, table_key
 
     catalog, schema = resolved or defaults(graph)
-    try:
-        statements = sqlglot.parse(strip_templating(text), dialect='duckdb')
-    except PARSE_ERRORS:
-        return None
+    statements = parsed.get(text) if parsed is not None else None
+    if statements is None:
+        try:
+            statements = sqlglot.parse(strip_templating(text), dialect='duckdb')
+        except PARSE_ERRORS:
+            return None
+        if parsed is not None:
+            parsed[text] = statements
     for statement in statements:
         if isinstance(statement, (exp.Create, exp.Insert)) and isinstance(statement.expression, exp.Query):
             this = statement.this

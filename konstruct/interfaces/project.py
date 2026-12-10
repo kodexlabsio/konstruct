@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.findings import TopFindings
     from konstruct.analysis.gate import Gate
     from konstruct.analysis.handshake import HandshakeAnswer, HandshakeOffer, HandshakeResult
+    from konstruct.analysis.heal import Heal
     from konstruct.analysis.history import History
     from konstruct.analysis.joins import Joins
     from konstruct.analysis.laws import Laws
@@ -2919,7 +2920,7 @@ class Project:
             runs: Independent twins to run on, 1 to 50.
             targets: With no ``twin``, the targets the twin is calibrated to, as in :meth:`twin`.
             out: The simulation's own directory (default ``simulate`` in the output directory).
-            seed: The seed of the first twin; run ``n`` uses ``seed + n``.
+            seed: The seed of the first twin, 0 to 2**62; run ``n`` uses ``seed + n``.
             rows: Rows of a table that refers to no other, for a twin made here.
             row_counts: Rows of the tables named.
             like_warehouse: Shape the twin by aggregates of the warehouse, as in :meth:`twin`.
@@ -2985,6 +2986,84 @@ class Project:
         finally:
             if engine is not None:
                 engine.close()
+
+    def heal(
+        self,
+        change: str,
+        *,
+        runs: int = 3,
+        seed: int = 1,
+        rows: int = 300,
+        out: str | Path | None = None,
+        seconds: float | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> Heal:
+        """Rewrite the SQL that reads a source table whose shape changed, and prove nothing moved.
+
+        The change is written in a small grammar: ``rename raw.orders.amount to total``,
+        ``raw.orders.amount = amount_cents / 100`` (the column is replaced by others),
+        ``move raw.orders.email to raw.customers.email via customer_id`` (the column moved to a
+        table the rows join) and ``recode raw.orders.status 'completed' -> 'done'``; several may
+        be joined with ``;``. The graph says which models, SQL files and Airflow SQL tasks read the
+        columns, and their files are rewritten so that every relation keeps its columns and what
+        they hold. The rewrite is then proved: the old project runs over synthetic twins of the old
+        shape and the healed project over the same twins in the new shape, in a locked DuckDB that
+        can read nothing but the twin, and every output column of every relation the project builds
+        is compared, row for row, on each of ``runs`` independent twins, under the assumptions the
+        receipt lists (what each twin is made to satisfy, such as a new value that no row held
+        before). A patch (``heal.patch``)
+        and the proof (``heal.json``) are written to ``out``, the patch holding only what the proof
+        cleared; what could not be rewritten, or was not cleared, is reported with why, and never
+        patched. Nothing outside ``out`` is written, and no user code runs.
+
+        Args:
+            change: The change, in the grammar above.
+            runs: Independent twins to prove it on, 1 to 20.
+            seed: The seed of the first twin; run ``n`` uses ``seed + n``.
+            rows: Rows of a table that refers to no other, in each twin.
+            out: The heal's own directory (default ``heal`` in the output directory).
+            seconds: The longest the whole heal may take (default 1800).
+            progress: Called with a line on each step.
+
+        Returns:
+            The heal: the relations healed and proved, those that could not be, the unified diff
+            and the proof.
+
+        Raises:
+            konstruct.QueryError: The change is not the grammar, names something that is not a
+                column of a source table, cannot be shown on a twin, ``out`` is not a heal's own
+                directory, or inputs changed since the graph was built.
+
+        Example::
+
+            result = project.heal("rename raw.orders.amount to total")
+            result.proved, [r.relation for r in result.unhealed]
+        """
+        from konstruct.analysis.heal import heal
+        from konstruct.analysis.sensitivity import sensitive_columns
+
+        changed = self.changed_inputs()
+        if changed:
+            # The graph says which relations read a column and what a table holds: a heal over one
+            # built from other files would rewrite and prove something the project no longer is.
+            more = f' and {len(changed) - 1} more' if len(changed) > 1 else ''
+            raise query.QueryError(
+                f'the graph is out of date: {changed[0]}{more} changed since it was built; '
+                'run `konstruct build` first'
+            )
+        return heal(
+            self.graph,
+            self.root,
+            self.ontology(),
+            change,
+            Path(out) if out else self.out_dir / 'heal',
+            runs=runs,
+            seed=seed,
+            rows=rows,
+            sensitive=sensitive_columns(self.graph, self._sensitivity_settings()),
+            progress=progress,
+            **({} if seconds is None else {'seconds': seconds}),
+        )
 
     def _target(self, warehouse: str | Path | None) -> str | Engine:
         """The warehouse verify's modes run in: a named remote one sampled, a DuckDB file or

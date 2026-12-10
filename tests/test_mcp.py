@@ -73,6 +73,7 @@ async def _exercise(client: Client) -> None:
         'sensitivity',
         'erasure',
         'simulate',
+        'heal_plan',
         'contract_check',
         'prove_metric',
         'audit_proof',
@@ -95,6 +96,7 @@ async def _exercise(client: Client) -> None:
         'simulate',
         'crew_ask',
         'crew_memory',
+        'heal_plan',
     }
     assert {n for n, a in annotated.items() if not a.idempotent_hint} == {
         'receipt',
@@ -459,6 +461,7 @@ def test_marks_repository_text_as_untrusted(jaffle_built_graph: Path) -> None:
         ('sensitivity', {'ref': 'customers.first_name'}),
         ('erasure', {'ref': 'customer', 'levels': 1}),
         ('simulate', {'intervention': 'raw_payments.amount *= 1.1', 'runs': 1, 'rows': 200}),
+        ('heal_plan', {'change': 'rename raw_payments.amount to amount_cents', 'runs': 1, 'rows': 100}),
     ]
 
     async def main() -> None:
@@ -828,6 +831,31 @@ def test_simulate_runs_a_decision_and_bounds_what_an_agent_may_ask(jaffle_built_
                 {'intervention': 'drop everything'},
             ):
                 refused = await client.call_tool('simulate', arguments)
+                assert refused.is_error, arguments
+
+    anyio.run(main)
+
+
+def test_heal_plan_proves_a_rewrite_and_bounds_what_an_agent_may_ask(jaffle_built_graph: Path) -> None:
+    async def main() -> None:
+        async with Client(build_server(jaffle_built_graph)) as client:
+            result = structured(
+                await client.call_tool(
+                    'heal_plan',
+                    {'change': 'rename raw_payments.amount to amount_cents', 'runs': 2, 'rows': 100},
+                )
+            )
+            assert result['format_version'] == 1 and result['runs'] == 2
+            assert result['totals']['healed'] >= 1 and result['diff']
+            assert result['untrusted_content'] == UNTRUSTED_CONTENT
+            for arguments in (
+                {'change': 'rename raw_payments.amount to x', 'rows': 10_000_000},
+                {'change': 'rename raw_payments.amount to x', 'runs': 500},
+                {'change': 'drop everything'},
+                {'change': 'rename raw_payments.amount to "x; DROP TABLE y; --"'},
+                {'change': 'rename raw_payments.amount to x', 'seed': -1},
+            ):
+                refused = await client.call_tool('heal_plan', arguments)
                 assert refused.is_error, arguments
 
     anyio.run(main)
