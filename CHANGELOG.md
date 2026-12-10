@@ -1,3 +1,14 @@
+## v0.13.57 (2026-12-10)
+
+### Refactor
+
+- **sql**: Print the dialect evidence with the core's printable
+
+### Perf
+
+- **build**: Move the reading of a commit's file listing into the Rust core
+- **cli**: Move the terminal layout into the Rust core
+
 ## v0.13.56 (2026-12-10)
 
 ### Perf
