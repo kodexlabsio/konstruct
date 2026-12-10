@@ -17,12 +17,13 @@ import functools
 import os
 import re
 import stat
-import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from konstruct import _core
 
 if TYPE_CHECKING:
     from konstruct.core.graph import Graph, Node
@@ -61,12 +62,10 @@ def described(meta: Mapping[str, Any], shown: Callable[[str], str] | None = None
     return describe(
         meta.get('dialect'),
         meta.get('dialect_source'),
-        [(shown or _plain)(e) for e in evidence if isinstance(e, str)] if isinstance(evidence, list) else (),
+        [(shown or _core.layout_printable)(e) for e in evidence if isinstance(e, str)]
+        if isinstance(evidence, list)
+        else (),
     )
-
-
-def _plain(text: str) -> str:
-    return ''.join(' ' if unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') else c for c in text)
 
 
 def describe(dialect: str | None, source: str | None, evidence: Sequence[str] = ()) -> str:
