@@ -77,6 +77,7 @@ FORMAT_VERSION = 1
 """The version of crew.json."""
 MAX_QUESTION = 4000
 MAX_CLAIMS = 60
+OMITTED = f'[not shown: beyond the first {MAX_CLAIMS} claims of one text, so not checked]'
 """The most claims of one text the Auditor reads; the rest are struck."""
 ROLES = ('lead', 'analyst', 'engineer', 'steward', 'auditor')
 TITLES = {r: r.capitalize() for r in ROLES}
@@ -301,17 +302,21 @@ class Audit:
         values, constants = runner.ledger.values(), runner.ledger.constants()
         for index, claim in enumerate(claims):
             if index >= MAX_CLAIMS:
+                # Not checked, so not shown: what it says may hold a number written by hand.
+                claim.template = claim.text = OMITTED
                 claim.status, claim.reasons = 'struck', [f'more than {MAX_CLAIMS} claims in one text']
                 continue
             reasons: list[str] = []
             checked = guard.check(claim.template, crew.question, values, constants)
             for refusal in checked.refused:
-                reasons.append(f'"{refusal.text}" is not a number Konstruct computed: {refusal.reason}')
-            shown = (
-                checked
-                if checked.passed
-                else _marked(claim.template, checked, crew.question, values, constants)
-            )
+                # The reason repeats the number only as marked.
+                number = refusal.text.replace('{', '').replace('}', '').strip()
+                why = refusal.reason.replace(refusal.text, 'it').replace(number, 'it')
+                reasons.append(f'[not verified: {number}] is not a number Konstruct computed: {why}')
+            shown = checked
+            if not checked.passed:
+                # The template is kept as marked, so no output repeats a number written by hand.
+                claim.template, shown = _marked(claim.template, checked, crew.question, values, constants)
             claim.text = shown.rendered
             claim.numbers = [
                 {
@@ -403,9 +408,9 @@ class Audit:
                 why = ending.reason if ending.status != 'answered' else 'the Auditor gave it no verdict'
                 claim.status, claim.reasons = 'struck', [f'not verified: {why}']
             elif given[0] == 'pass':
-                claim.status, claim.reasons = 'passed', [given[1]]
+                claim.status, claim.reasons = 'passed', [crew.shown(given[1])]
             else:
-                claim.status, claim.reasons = 'struck', [given[1]]
+                claim.status, claim.reasons = 'struck', [crew.shown(given[1])]
         crew.bus.send(
             'audit',
             'auditor',
@@ -418,12 +423,13 @@ class Audit:
 
 def _marked(
     template: str, checked: guard.Checked, question: str, values: Any, constants: Sequence[str]
-) -> guard.Checked:
+) -> tuple[str, guard.Checked]:
+    """``template`` with each number the guard refused marked as not verified, and its check."""
     marked = template
     for refusal in sorted(checked.refused, key=lambda r: r.start, reverse=True):
         shown = refusal.text.replace('{', '').replace('}', '').strip()
         marked = marked[: refusal.start] + f'[not verified: {shown}]' + marked[refusal.end :]
-    return guard.check(marked, question, values, constants)
+    return marked, guard.check(marked, question, values, constants)
 
 
 def _receipt(result: Result, runner: CrewRunner) -> dict[str, Any]:
@@ -495,15 +501,25 @@ class CrewRun:
     def struck(self) -> list[Claim]:
         return [c for c in self.claims if c.status == 'struck']
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, transcript: bool = True) -> dict[str, Any]:
+        """The run as crew.json holds it. Without ``transcript``, as it is shared: without the
+        turns and tool calls the model sent, and each claim without its template, which is what
+        the briefing shows of every claim and holds nothing the Auditor did not check."""
+
+        def claim(c: Claim) -> dict[str, Any]:
+            whole = c.to_dict()
+            if not transcript:
+                whole.pop('template')
+            return whole
+
+        found = {
             'format_version': FORMAT_VERSION,
             'kind': self.kind,
             'request': self.request,
             'status': self.status,
             'reason': self.reason,
-            'briefing': [c.to_dict() for c in self.briefing],
-            'reports': [{**r, 'claims': [c.to_dict() for c in r['claims']]} for r in self.reports],
+            'briefing': [claim(c) for c in self.briefing],
+            'reports': [{**r, 'claims': [claim(c) for c in r['claims']]} for r in self.reports],
             'summary': {
                 'claims': len(self.claims),
                 'passed': sum(c.status == 'passed' for c in self.claims),
@@ -523,6 +539,9 @@ class CrewRun:
             'spend': self.spend,
             'files': self.files,
         }
+        if not transcript:
+            del found['turns'], found['tool_calls']
+        return found
 
     def text(self) -> str:
         from konstruct.outputs.briefing import markdown
@@ -586,6 +605,18 @@ class Crew:
         self.reading = self._reading()
 
     # Shared pieces
+
+    def shown(self, text: str) -> str:
+        """Free text an agent wrote, as an output may hold it: its secrets taken out first, then each
+        number the guard refuses marked as not verified, as in a claim."""
+        cleaned = self.scrub(text)
+        ledger = self.runner.ledger
+        values, constants = ledger.values(), ledger.constants()
+        checked = guard.check(cleaned, self.question, values, constants)
+        if checked.passed:
+            return cleaned
+        _, marked = _marked(cleaned, checked, self.question, values, constants)
+        return str(marked.rendered)
 
     def record(self, role: str, turn: Turn) -> None:
         self.turns.append({'agent': role, 'turn': turn.to_dict()})
@@ -666,7 +697,7 @@ class Crew:
                     raise QueryError('give the results of this run that state it again')
             self.settled[match[0]] = {
                 'action': given['action'],
-                'reason': given['reason'],
+                'reason': self.shown(given['reason']),
                 'results': list(given.get('results') or []),
             }
             return {'settled': match[0][:8], 'action': given['action']}
@@ -803,7 +834,8 @@ class Crew:
 
     def delegate(self, role: str, task: str) -> dict[str, Any]:
         self.spend.delegate()
-        self.bus.send('task', 'lead', role, task)
+        # The task goes to the agent as written, and to every output as checked.
+        self.bus.send('task', 'lead', role, self.shown(task))
         previous, self.current = self.current, role
         try:
             if role == 'engineer':
@@ -835,7 +867,7 @@ class Crew:
         Audit(self).run(claims, f'the report of the {TITLES[role]} on: {task}')
         report = {
             'role': role,
-            'task': task,
+            'task': self.shown(task),
             'status': ending.status,
             'reason': ending.reason,
             'claims': claims,
@@ -899,12 +931,18 @@ class Crew:
             'problems': checked.problems,
             'verification': json.loads(scrub(jsonio.dumps(checked.to_dict()).replace(after, '.'))),
             'patch': scrub(workspace.patch(files)) if passed else '',
-            'summary': ending.text,
+            'summary': self.shown(ending.text),
         }
         if passed:
             from konstruct.interfaces.agent import Change
 
-            made = Change(task=task, status='passed', summary=ending.text, verification=checked, files=files)
+            made = Change(
+                task=self.shown(task),
+                status='passed',
+                summary=change['summary'],
+                verification=checked,
+                files=files,
+            )
             change['description'] = scrub(made.description())
         self.change = change
         shown = {k: change[k] for k in ('status', 'files', 'intended', 'problems')}
@@ -1078,7 +1116,8 @@ def _run(
             and kind == 'event'
             and ending.text.strip().lower().startswith(NOT_MATERIAL)
         ):
-            run.status, run.reason = 'not_material', ending.text.strip()[len(NOT_MATERIAL) :].strip()
+            run.status = 'not_material'
+            run.reason = crew.shown(ending.text.strip()[len(NOT_MATERIAL) :].strip())
         else:
             if ending.text:
                 crew.current = 'lead'

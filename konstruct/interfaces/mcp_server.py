@@ -471,10 +471,10 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
 
         def asked() -> dict[str, Any]:
             try:
-                found: dict[str, Any] = project.crew_ask(question, budget=budget).to_dict()
+                # Without the transcript: every text it holds was checked by the Auditor or marked.
+                found: dict[str, Any] = project.crew_ask(question, budget=budget).to_dict(transcript=False)
             except ClaudeError as error:
                 raise QueryError(str(error)) from error
-            found.pop('turns', None)
             return found
 
         return run(asked)
