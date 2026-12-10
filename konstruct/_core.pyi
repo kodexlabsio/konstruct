@@ -1432,3 +1432,26 @@ def usage_history(
 ) -> tuple[list[tuple[str, str | None, int]], int, list[str]]:
     """The queries shown, the runs withheld (texts equal to ``redacted`` once stripped) and the notes
     on them, from ``(text, user, runs)`` rows; rows with no text are dropped."""
+
+SEEDFILES_DATABASE: str
+
+def seedfiles_find(graph: Graph, root: str | PathLike[str]) -> list[tuple[str, str, str, dict[str, str]]]:
+    """The dbt seeds of the graph that are regular CSV files inside ``root``, as ``(relation,
+    path, delimiter, column types)``."""
+
+def seedfiles_read(root: str | PathLike[str], relative: str, max_bytes: int) -> bytes:
+    """The bytes of a file inside ``root`` opened without following a link; ``OSError`` for one
+    that is not a regular file there or is larger than ``max_bytes``."""
+
+def seedfiles_load(
+    con: Any,
+    root: str | PathLike[str],
+    seeds: Mapping[str, Any],
+    schema: str,
+    memory_limit: str | None,
+    directory: str | PathLike[str] | None,
+    max_bytes: int,
+    max_total: int,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The seeds read into tables of ``schema`` in a DuckDB connection, and the reason each seed
+    left out was."""

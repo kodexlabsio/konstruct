@@ -200,10 +200,9 @@ def test_a_seeds_dbt_config_reaches_the_graph(tmp_path: Path, monkeypatch: pytes
 @pytest.mark.parametrize(
     'path', ['.git./config', '.GIT::$DATA/config', 'GIT~1/config', 'seeds/.git /config', 'seeds/... /x.csv']
 )
-def test_a_spelling_of_git_windows_reads_as_git_is_refused(path: str) -> None:
-    from konstruct.analysis.seedfiles import _parts
-
-    assert _parts(path) is None
+def test_a_spelling_of_git_windows_reads_as_git_is_refused(tmp_path: Path, path: str) -> None:
+    with pytest.raises(OSError, match='not a path inside the project'):
+        read_seed(tmp_path, path)
 
 
 @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='no FIFOs')
@@ -225,17 +224,6 @@ def test_a_file_with_another_hard_link_is_refused(tmp_path: Path) -> None:
     os.link(tmp_path / 'secret', tmp_path / 'seeds' / 'orders.csv')
     with pytest.raises(OSError, match='another hard link'):
         read_seed(tmp_path, 'seeds/orders.csv')
-
-
-def test_a_file_swapped_between_the_check_and_the_open_is_refused(tmp_path: Path) -> None:
-    from konstruct.analysis.seedfiles import _same
-
-    (tmp_path / 'a.csv').write_text('x\n')
-    (tmp_path / 'b.csv').write_text('y\n')
-    before = (tmp_path / 'a.csv').stat()
-    descriptor = os.open(tmp_path / 'b.csv', os.O_RDONLY)
-    with pytest.raises(OSError, match='changed while it was opened'):
-        _same(descriptor, before, ['b.csv'])
 
 
 def test_duckdb_reaches_no_other_file_while_the_warehouse_is_attached(tmp_path: Path) -> None:
@@ -260,11 +248,10 @@ def test_duckdb_reaches_no_other_file_while_the_warehouse_is_attached(tmp_path: 
 
 
 @pytest.mark.parametrize('path', ['.g‌it/config', 'seeds/.GI﻿T/config', '‎.git/hooks/x.csv'])
-def test_a_spelling_of_git_hfs_reads_as_git_is_refused(path: str) -> None:
+def test_a_spelling_of_git_hfs_reads_as_git_is_refused(tmp_path: Path, path: str) -> None:
     """HFS+ leaves some code points out when it compares names, so ``.g\\u200cit`` is ``.git``."""
-    from konstruct.analysis.seedfiles import _parts
-
-    assert _parts(path) is None
+    with pytest.raises(OSError, match='not a path inside the project'):
+        read_seed(tmp_path, path)
 
 
 def test_the_seeds_together_are_capped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -278,3 +265,80 @@ def test_the_seeds_together_are_capped(tmp_path: Path, monkeypatch: pytest.Monke
     tables, skipped = load_seeds(con, tmp_path, seeds)
     assert set(tables) == {'db.main.a', 'db.main.b'}
     assert skipped == {'db.main.c': 'the seeds together are larger than 0 MB'}
+
+
+def test_an_empty_directory_name_is_no_directory_and_the_working_directory_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``directory=''`` is as good as none: a private temporary directory is made and removed, and
+    the working directory, which an empty path names, is neither worked in nor removed."""
+    project = tmp_path / 'project'
+    (project / 'seeds').mkdir(parents=True)
+    (project / 'seeds' / 'a.csv').write_text('id\n1\n')
+    cwd = tmp_path / 'cwd'
+    cwd.mkdir()
+    (cwd / 'keep.txt').write_text('mine')
+    monkeypatch.chdir(cwd)
+    con = duckdb.connect()
+    tables, skipped = load_seeds(
+        con,
+        project,
+        {'db.main.a': SeedFile('db.main.a', 'seeds/a.csv')},
+        directory='',  # type: ignore[arg-type]
+    )
+    assert skipped == {} and set(tables) == {'db.main.a'}
+    assert [p.name for p in cwd.iterdir()] == ['keep.txt'] and (cwd / 'keep.txt').read_text() == 'mine'
+
+
+def test_a_directory_with_something_in_it_is_refused_and_left_as_it_is(tmp_path: Path) -> None:
+    (tmp_path / 'a.csv').write_text('id\n1\n')
+    work = tmp_path / 'work'
+    work.mkdir()
+    (work / 'precious.txt').write_text('mine')
+    (work / 'seeds.duckdb').write_text('not a database')
+    with pytest.raises(OSError, match='not empty'):
+        load_seeds(duckdb.connect(), tmp_path, {'db.main.a': SeedFile('db.main.a', 'a.csv')}, directory=work)
+    assert sorted(p.name for p in work.iterdir()) == ['precious.txt', 'seeds.duckdb']
+    assert (work / 'precious.txt').read_text() == 'mine'
+
+
+def test_an_empty_given_directory_is_used_and_only_what_was_made_in_it_is_removed(tmp_path: Path) -> None:
+    (tmp_path / 'a.csv').write_text('id\n1\n')
+    work = tmp_path / 'work'
+    work.mkdir()
+    tables, skipped = load_seeds(
+        duckdb.connect(), tmp_path, {'db.main.a': SeedFile('db.main.a', 'a.csv')}, directory=work
+    )
+    assert set(tables) == {'db.main.a'} and skipped == {}
+    assert not work.exists() or list(work.iterdir()) == []
+
+
+@pytest.mark.skipif(not Path('/proc/self/mem').exists(), reason='needs /proc')
+def test_a_seed_that_cannot_be_read_is_left_out_with_the_reason() -> None:
+    """Reading ``/proc/self/mem`` from offset 0 fails with EIO once the file is open, as a disk
+    that fails would: the seed goes to ``skipped`` as ``os.read``'s error reads."""
+    with pytest.raises(OSError, match=r'\[Errno 5\] Input/output error') as raised:
+        read_seed(Path('/proc/self'), 'mem')
+    assert raised.value.errno == 5
+    con = duckdb.connect()
+    tables, skipped = load_seeds(con, Path('/proc/self'), {'db.main.mem': SeedFile('db.main.mem', 'mem')})
+    assert tables == {} and skipped == {'db.main.mem': '[Errno 5] Input/output error'}
+
+
+@pytest.mark.parametrize(
+    'path', ['seeds/CON.csv', 'seeds/nul.tar.gz', 'aux', 'COM1.csv', 'seeds/lpt9 .csv', 'CON/x.csv']
+)
+def test_a_name_windows_reads_as_a_device_is_refused_on_every_system(tmp_path: Path, path: str) -> None:
+    """Opening ``CON`` or ``COM1`` on Windows reaches the console or a port, so no system reads such
+    a name, whether or not a file of it exists there."""
+    (tmp_path / 'seeds').mkdir()
+    with pytest.raises(OSError, match='is not a regular file'):
+        read_seed(tmp_path, path)
+    assert seed_files(graph_of(('x', path)), tmp_path) == {}
+    tables, skipped = load_seeds(duckdb.connect(), tmp_path, {'db.main.x': SeedFile('db.main.x', path)})
+    assert tables == {} and skipped['db.main.x'].endswith('is not a regular file')
+
+
+def test_a_name_that_only_starts_like_a_device_is_read(tmp_path: Path) -> None:
+    (tmp_path / 'console.csv').write_text('id\n1\n')
+    assert read_seed(tmp_path, 'console.csv') == b'id\n1\n'
