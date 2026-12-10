@@ -1,3 +1,22 @@
+## v0.13.62 (2026-12-10)
+
+### Feat
+
+- **cli**: Heal a project after a source changes shape and prove nothing moved
+- **informatica**: Read Informatica PowerCenter exports as column lineage
+- **alteryx**: Read Alteryx workflows, apps and macros as column lineage
+- **build**: Read Spark DataFrame code, notebooks, pipelines and bundles
+- **lineage**: Read Data Factory pipelines and SSIS packages in the Rust core
+- **cli**: Add konstruct crew, a data team whose every number is computed and audited
+- **query**: Add the crew's memory store and redaction to the core
+- **cli**: Add konstruct ask, konstruct agent and the verify_answer tool
+- **query**: Add the answer guard to the core
+
+### Fix
+
+- **alteryx**: Refuse a deeply nested expression before descending into it
+- **build**: Skip a SQL file that is not valid UTF-8 with a warning
+
 ## v0.13.61 (2026-12-10)
 
 ### Feat
