@@ -1,0 +1,179 @@
+<?xml version="1.0"?>
+<AlteryxDocument yxmdVer="2023.2">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileInput.DbFileInput">
+        <Position x="54" y="66" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Passwords />
+          <File OutputFileName="" RecordLimit="" SearchSubDirs="False" FileFormat="0">odbc:DRIVER={SQL Server};SERVER=dw01;DATABASE=sales;UID=svc_alteryx;PWD=hunter2-not-for-the-graph|||dbo.orders</File>
+        </Configuration>
+        <MetaInfo connection="Output">
+          <RecordInfo>
+            <Field name="order_id" size="4" source="Table" type="Int32" />
+            <Field name="customer_id" size="4" source="Table" type="Int32" />
+            <Field name="status" size="20" source="Table" type="V_String" />
+            <Field name="amount" size="8" source="Table" type="Double" />
+            <Field name="discount" size="8" source="Table" type="Double" />
+            <Field name="ordered_at" source="Table" type="DateTime" />
+          </RecordInfo>
+        </MetaInfo>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileInput" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileInput.DbFileInput">
+        <Position x="54" y="162" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File OutputFileName="" RecordLimit="" SearchSubDirs="False" FileFormat="0">data\customers.csv</File>
+        </Configuration>
+        <MetaInfo connection="Output">
+          <RecordInfo>
+            <Field name="customer_id" size="4" source="File" type="Int32" />
+            <Field name="customer_name" size="254" source="File" type="V_String" />
+            <Field name="region" size="30" source="File" type="V_String" />
+          </RecordInfo>
+        </MetaInfo>
+      </Properties>
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter">
+        <Position x="162" y="66" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Mode>Custom</Mode>
+          <Expression>[status] != "cancelled"</Expression>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="4">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula">
+        <Position x="270" y="66" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <FormulaFields>
+            <FormulaField expression="[amount] - [discount]" field="net_amount" size="8" type="Double" />
+            <FormulaField expression="IF [net_amount] &gt; 1000 THEN &quot;large&quot; ELSEIF [net_amount] &gt; 100 THEN &quot;medium&quot; ELSE &quot;small&quot; ENDIF" field="size_band" size="10" type="V_String" />
+          </FormulaFields>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="5">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.AlteryxSelect.AlteryxSelect">
+        <Position x="378" y="66" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <OrderChanged value="False" />
+          <SelectFields>
+            <SelectField field="order_id" selected="True" />
+            <SelectField field="customer_id" selected="True" rename="cust_id" />
+            <SelectField field="net_amount" selected="True" />
+            <SelectField field="size_band" selected="True" />
+            <SelectField field="ordered_at" selected="False" />
+            <SelectField field="*Unknown" selected="False" />
+          </SelectFields>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="6">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Join.Join">
+        <Position x="486" y="114" />
+      </GuiSettings>
+      <Properties>
+        <Configuration joinByRecordPos="False">
+          <JoinInfo connection="Left"><Field field="cust_id" /></JoinInfo>
+          <JoinInfo connection="Right"><Field field="customer_id" /></JoinInfo>
+          <SelectConfiguration>
+            <Configuration outputConnection="Join">
+              <OrderChanged value="False" />
+              <SelectFields>
+                <SelectField field="Left_order_id" selected="True" rename="order_id" />
+                <SelectField field="Left_cust_id" selected="True" rename="customer_id" />
+                <SelectField field="Left_net_amount" selected="True" rename="net_amount" />
+                <SelectField field="Left_size_band" selected="True" rename="size_band" />
+                <SelectField field="Right_customer_id" selected="False" />
+                <SelectField field="Right_customer_name" selected="True" rename="customer_name" />
+                <SelectField field="Right_region" selected="True" rename="region" />
+                <SelectField field="*Unknown" selected="False" />
+              </SelectFields>
+            </Configuration>
+          </SelectConfiguration>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="7">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Summarize.Summarize">
+        <Position x="594" y="114" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <SummarizeFields>
+            <SummarizeField field="region" action="GroupBy" rename="region" />
+            <SummarizeField field="net_amount" action="Sum" rename="revenue" />
+            <SummarizeField field="order_id" action="Count" rename="orders" />
+            <SummarizeField field="customer_id" action="CountDistinct" rename="customers" />
+            <SummarizeField field="net_amount" action="Avg" rename="avg_order" />
+          </SummarizeFields>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="8">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="702" y="114" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">odbc:DRIVER={SQL Server};SERVER=dw01;DATABASE=sales;UID=svc_alteryx;PWD=hunter2-not-for-the-graph|||analytics.revenue_by_region</File>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="9">
+      <GuiSettings Plugin="JupyterCode.JupyterCode">
+        <Position x="594" y="258" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <JupyterNotebook>{"cells": []}</JupyterNotebook>
+        </Configuration>
+        <MetaInfo connection="Output">
+          <RecordInfo>
+            <Field name="region" type="V_String" />
+            <Field name="churn_score" type="Double" />
+          </RecordInfo>
+        </MetaInfo>
+      </Properties>
+    </Node>
+    <Node ToolID="10">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="702" y="258" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">exports\churn_scores.csv</File>
+        </Configuration>
+      </Properties>
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection><Origin ToolID="1" Connection="Output" /><Destination ToolID="3" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="3" Connection="True" /><Destination ToolID="4" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="4" Connection="Output" /><Destination ToolID="5" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="5" Connection="Output" /><Destination ToolID="6" Connection="Left" /></Connection>
+    <Connection><Origin ToolID="2" Connection="Output" /><Destination ToolID="6" Connection="Right" /></Connection>
+    <Connection><Origin ToolID="6" Connection="Join" /><Destination ToolID="7" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="7" Connection="Output" /><Destination ToolID="8" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="7" Connection="Output" /><Destination ToolID="9" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="9" Connection="Output" /><Destination ToolID="10" Connection="Input" /></Connection>
+  </Connections>
+  <Properties>
+    <Memory default="True" />
+    <MetaInfo><Name>Revenue by region</Name><Description>Net revenue per customer region</Description></MetaInfo>
+  </Properties>
+</AlteryxDocument>

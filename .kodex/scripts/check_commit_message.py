@@ -32,6 +32,7 @@ TYPES = {'build', 'chore', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'rev
 SCOPES = {
     # Inputs
     'airflow',
+    'alteryx',
     'dagster',
     'dbt',
     'definitions',

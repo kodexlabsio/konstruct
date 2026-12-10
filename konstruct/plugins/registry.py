@@ -38,7 +38,10 @@ GROUPS: tuple[str, ...] = ('inputs', 'exports', 'checks', 'packs', 'mcp_tools')
 SINGULAR = {'inputs': 'input', 'exports': 'export', 'checks': 'check', 'packs': 'pack', 'mcp_tools': 'tools'}
 
 BUILTINS: dict[str, tuple[tuple[str, str], ...]] = {
-    'inputs': (('looker', 'konstruct.inputs.looker:INPUT'),),
+    'inputs': (
+        ('alteryx', 'konstruct.inputs.alteryx:INPUT'),
+        ('looker', 'konstruct.inputs.looker:INPUT'),
+    ),
     'exports': (
         ('openlineage', 'konstruct.outputs.export:OPENLINEAGE'),
         ('mermaid', 'konstruct.outputs.export:MERMAID'),
@@ -70,8 +73,8 @@ directory) that provides it."""
 # not take one of these.
 RESERVED = frozenset(
     {
-        'adf', 'airbyte', 'airflow', 'analysis', 'column', 'dag', 'dagster', 'dbt', 'definitions', 'exposure',
-        'fivetran', 'looker', 'metric', 'model', 'ontologies', 'operation', 'ossie', 'plugins',
+        'adf', 'airbyte', 'airflow', 'alteryx', 'analysis', 'column', 'dag', 'dagster', 'dbt', 'definitions',
+        'exposure', 'fivetran', 'looker', 'metric', 'model', 'ontologies', 'operation', 'ossie', 'plugins',
         'powerbi', 'query', 'repositories', 'saved_query', 'seed', 'semantic_model', 'sensitivity', 'snapshot',
         'source', 'spark', 'sql', 'ssis', 'table', 'task', 'term', 'test', 'usage', 'vocabularies', 'vocabulary',
         'warehouse',

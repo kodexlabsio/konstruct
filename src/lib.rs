@@ -26,6 +26,7 @@ macro_rules! routine {
 
 pub mod adf;
 pub mod airflow;
+pub mod alteryx;
 pub mod answers;
 pub mod atlas;
 pub mod brief;
@@ -37,6 +38,7 @@ pub mod dbt;
 pub mod difflib;
 pub mod discover;
 pub mod facts;
+pub mod flowsql;
 pub mod fnv;
 pub mod glossary;
 pub mod graph;
@@ -77,6 +79,7 @@ pub mod vector;
 pub mod whymoved;
 pub mod words;
 pub mod write;
+pub mod xmlin;
 pub mod yaml;
 
 #[cfg(test)]
