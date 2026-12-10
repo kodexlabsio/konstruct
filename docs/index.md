@@ -47,6 +47,8 @@ performance
 guide/inputs
 guide/data-factory
 guide/ssis
+guide/alteryx
+guide/informatica
 guide/viewer
 guide/explain
 guide/search
