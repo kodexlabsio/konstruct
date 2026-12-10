@@ -1496,7 +1496,7 @@ wheels = [
 
 [[package]]
 name = "konstruct"
-version = "0.13.59"
+version = "0.13.60"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
