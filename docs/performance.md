@@ -159,6 +159,19 @@ CPU time counts Konstruct's process and the worker processes the builds start; t
 
 `uv run .kodex/scripts/world_facts_benchmark.py --models 2000 --old FILE` measures them on your machine, with `FILE` the module as an earlier commit has it, and `--example` times `examples/jaffle_shop`.
 
+## The Definition Atlas
+
+`konstruct benchmark` reads the features of each metric's definition (a Python read of its SQL's syntax tree) and the native core matches, clusters and compares them against the atlas of 769 projects, 380 concepts and 3747 definitions (166 KiB, gzipped). On `examples/jaffle_shop` (12 metrics), as the median of fifteen runs on a four-core machine that other work shared:
+
+| Run | Time |
+|---|---:|
+| The features of every metric | 11.1 ms |
+| `atlas_benchmark` of its metrics, reading the atlas | 11.5 ms |
+| `atlas_benchmark` of 1,000 metrics, reading the atlas | 203 ms |
+| `atlas_benchmark` of 10,000 metrics, reading the atlas | 2.03 s |
+
+`uv run .kodex/scripts/atlas_benchmark.py` produced these and measures them on your machine.
+
 ## The Pull Request Review
 
 `konstruct review` builds the project at the base and at the head, as the timeline builds a commit, and compares their worlds; `konstruct verify --effect --base REF --seeds` then builds, at both sides, the measured model and every model on its way from the project's seeds. On the 2,000-model project, with the tables its first ten models read as seeds of 500 rows each and a change to the formula of a model three quarters of the way down, run once each with no cache, as in CI, on a four-core Intel Xeon cloud machine shared with other work:

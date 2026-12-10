@@ -200,6 +200,16 @@ def concept(word: str) -> str | None:
     """The concept a word from :func:`terms` belongs to (``sale`` and ``turnover`` to
     ``revenue``), or None."""
 
+def atlas_key(name: str) -> str:
+    """The key a metric's name is a concept of the definition atlas by: its words as search by
+    meaning reads them, each folded to its concept, without the words that only qualify a measure
+    (``total``, ``rate``), and a count last; empty for a name that is only generic (``amount``)."""
+
+def atlas_benchmark(atlas: bytes, request: str) -> str:
+    """The benchmark, in JSON, of the metrics in ``request`` (JSON: each with its name, other
+    names and the features of its definitions) against ``atlas`` (JSON, gzipped or not); raises
+    ValueError when either cannot be read."""
+
 @final
 class Server:
     """``konstruct serve``: the viewer and a read-only JSON API over the graph in ``out_dir``."""

@@ -609,6 +609,8 @@ mod core_module {
     const WORLD_MAX_CONDITION: usize = crate::facts::text::MAX_CONDITION;
 
     #[pymodule_export]
+    use crate::atlas::python::{atlas_benchmark, atlas_key};
+    #[pymodule_export]
     use crate::facts::python::{
         Formulas, bounded_condition, condition_id, unique_keys, world_diff, world_evidence,
         world_of, world_resolved,
