@@ -122,6 +122,24 @@ A build writes `graph.json` once, and every command that changes the graph (`kon
 
 `uv run .kodex/scripts/benchmark.py 2000` times both ways of writing the 30.1 MB `graph.json` of the 2,000-model project, in the second table: writing the graph takes about 0.07 s, and converting it to plain data and encoding that (how it was written before) about 0.16 s. A build writes the file once, so it saves under 0.1 s of a cold build of 14 to 30 s; the viewer's data is still made from the graph's plain data, so a build gains no more than that. `tests/test_scale.py` writes the graph of a 2,000-model project with 15 columns per model (23 MB) and fails if that takes more than 0.6 s.
 
+## Private Data Handshake
+
+`.kodex/scripts/handshake_benchmark.py` runs the whole handshake through the native core on two sides of the same number of email addresses, half of them shared, and checks that the count (and with `--sum`, the total) is the overlap. Measured on a four-core Intel Xeon cloud machine at 2.3 GHz with two worker threads (`KONSTRUCT_HANDSHAKE_THREADS=2`), with a bucket of one so that no padding is added.
+
+| Per side | Start | Answer | Finish | Offer | Answer file | SHA-256 sets, for comparison |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000, count only | 2.5 s | 4.8 s | 2.6 s | 4.3 MB | 8.5 MB | 0.08 s |
+| 1,000,000, count only | 20.2 s | 37.9 s | 20.1 s | 42.7 MB | 85.3 MB | 0.94 s |
+| 100,000, with a sum | 2.0 s | 6.2 s | 2.5 s | 4.3 MB | 17.1 MB | 0.08 s |
+| 1,000,000, with a sum | 20.1 s | 63.6 s | 27.4 s | 42.7 MB | 170.7 MB | 0.89 s |
+
+With a sum, the answerer reads the total from the receipt in about a second at either size. The last column is the time to intersect two sets of SHA-256 digests of the same addresses in Python, which is what a handshake would be if each side sent hashes: it is faster and it is not private, because a digest can be tested against any guessed address. Blinding costs about 40 microseconds of a core for each identifier at each step, from a single run of each.
+
+```bash
+KONSTRUCT_HANDSHAKE_THREADS=2 uv run .kodex/scripts/handshake_benchmark.py 100000 1000000
+KONSTRUCT_HANDSHAKE_THREADS=2 uv run .kodex/scripts/handshake_benchmark.py 100000 1000000 --sum
+```
+
 ## Comparing Versions
 
 `konstruct diff` and `konstruct release-notes` analyse each changed model's SQL before and after a change. On the 2,000-model project, with a commit that changes 100 models:

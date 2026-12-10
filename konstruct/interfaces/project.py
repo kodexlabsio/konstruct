@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.explain import Explanation
     from konstruct.analysis.findings import TopFindings
     from konstruct.analysis.gate import Gate
+    from konstruct.analysis.handshake import HandshakeAnswer, HandshakeOffer, HandshakeResult
     from konstruct.analysis.history import History
     from konstruct.analysis.joins import Joins
     from konstruct.analysis.laws import Laws
@@ -1142,6 +1143,129 @@ class Project:
         from konstruct.analysis.atlas import benchmark
 
         return benchmark(self, name, atlas=atlas)
+
+    def handshake_start(
+        self,
+        entity: str,
+        key: str,
+        output: str | Path = 'offer.kh',
+        *,
+        sum: str | None = None,
+        table: str | None = None,
+        column: str | None = None,
+        file: str | Path | None = None,
+        warehouse: str | None = None,
+        state: str | Path = 'konstruct-handshake.state',
+        normaliser: str | None = None,
+        pad: int = 1000,
+        min_overlap: int = 10,
+        valid_for: int = 7 * 24 * 3600,
+    ) -> HandshakeOffer:
+        """Make an offer for a private data handshake: this side's identifiers, blinded by a secret
+        only it holds, in a file to send to the other side.
+
+        The entity's key column comes from the ontology unless ``table`` and ``column`` (or
+        ``file``) name the data. The secret is kept in ``state`` (created new, mode 0600) until
+        :meth:`handshake_finish`. See ``docs/guide/handshake.md`` for what each file reveals.
+
+        Args:
+            entity: What the identifiers identify (``customer``).
+            key: The entity's column that identifies one instance (``email``).
+            output: The offer file to write.
+            sum: A metric to ask the other side to total over the overlap.
+            table: A relation to read instead of the ontology's.
+            column: Its identifier column.
+            file: A ``.csv``, ``.tsv`` or ``.parquet`` file to read instead.
+            warehouse: A DuckDB file or ``postgresql://`` URL (default: the project's).
+            state: Where the secret is kept.
+            normaliser: How identifiers are written (``email``, ``email+plus+dots``, ``phone:44``,
+                ``text`` or ``exact``); inferred from the key's name when left out.
+            pad: Round the list up to a multiple of this.
+            min_overlap: The smallest overlap shown.
+            valid_for: Seconds the offer can be answered for.
+
+        Raises:
+            konstruct.analysis.handshake.HandshakeError: The data cannot be read or the core
+                refused the request.
+        """
+        from konstruct.analysis import handshake
+
+        source = handshake.Source(table, column, None, str(file) if file else None, warehouse)
+        return handshake.start(
+            source,
+            entity=entity,
+            key=key,
+            output=output,
+            state=state,
+            sum=sum,
+            normaliser=normaliser,
+            pad=pad,
+            min_overlap=min_overlap,
+            valid_for=valid_for,
+            project=self,
+        )
+
+    def handshake_answer(
+        self,
+        offer: str | Path,
+        output: str | Path = 'answer.kh',
+        *,
+        key: str | None = None,
+        table: str | None = None,
+        column: str | None = None,
+        sum_column: str | None = None,
+        file: str | Path | None = None,
+        warehouse: str | None = None,
+        state: str | Path = 'konstruct-handshake.state',
+        no_sum: bool = False,
+        scale: int = 2,
+        normaliser: str | None = None,
+        pad: int | None = None,
+        min_overlap: int = 10,
+    ) -> HandshakeAnswer:
+        """Answer an offer of a private data handshake.
+
+        With a sum asked for, the values come from the ontology's metric of the offer's name, or
+        from ``sum_column``, and are encrypted so that only this side can read their total.
+
+        Raises:
+            konstruct.analysis.handshake.HandshakeError: The offer is expired, too small, hostile
+                or disagrees with the settings, or the data cannot be read.
+        """
+        from konstruct.analysis import handshake
+
+        source = handshake.Source(table, column, sum_column, str(file) if file else None, warehouse)
+        return handshake.answer(
+            offer,
+            source,
+            output=output,
+            key=key,
+            state=state,
+            no_sum=no_sum,
+            scale=scale,
+            normaliser=normaliser,
+            pad=pad,
+            min_overlap=min_overlap,
+            project=self,
+        )
+
+    def handshake_finish(
+        self,
+        file: str | Path,
+        *,
+        state: str | Path = 'konstruct-handshake.state',
+        receipt: str | Path | None = None,
+    ) -> HandshakeResult:
+        """Finish a private data handshake with an answer (the side that made the offer) or a
+        receipt (the side that answered), and delete the secret.
+
+        Raises:
+            konstruct.analysis.handshake.HandshakeError: The file is hostile, expired or for another
+                handshake, or the state file is missing.
+        """
+        from konstruct.analysis import handshake
+
+        return handshake.finish(file, state=state, receipt=receipt)
 
     def brief(self, question: str, hide: Sequence[str] = ()) -> Brief:
         """What an answer to one business question needs: the business terms it names (by name,

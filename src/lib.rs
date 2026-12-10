@@ -37,6 +37,7 @@ pub mod facts;
 pub mod fnv;
 pub mod glossary;
 pub mod graph;
+pub mod handshake;
 pub mod hcl;
 pub mod identity;
 pub mod jinja;

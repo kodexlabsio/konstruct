@@ -642,8 +642,10 @@ version = "0.0.0"
 dependencies = [
  "brotli",
  "bytes",
+ "curve25519-dalek",
  "ed25519-dalek",
  "flate2",
+ "getrandom 0.4.3",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -662,6 +664,7 @@ dependencies = [
  "stacker",
  "tokio",
  "windows-sys",
+ "zeroize",
 ]
 
 [[package]]

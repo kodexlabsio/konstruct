@@ -49,6 +49,16 @@ regex-syntax = "0.8.11"
 ruff_python_ast = "=0.0.10"
 ruff_python_parser = "=0.0.10"
 ruff_text_size = "=0.0.10"
+# `konstruct handshake` (src/handshake/): ristretto255 for the private set intersection, the
+# operating system's randomness for the secret scalars, and of curve25519-dalek's default features
+# only its tables and zeroizing. zeroize clears, when they are dropped, the secret scalars (the
+# starter's, the ElGamal key, and the half of the starter's that the batch encoding multiplies by),
+# the state's text and bytes, and the hex and the parsed text of its secret. It does not clear what
+# the JSON parser copied while reading the state before the secret was taken out of it, nor
+# registers and stack slots the compiler used. It is already in the tree through curve25519-dalek.
+curve25519-dalek = { version = "5.1.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
+getrandom = "0.4.3"
+zeroize = "1.9.2"
 # Grows the stack on the heap where a template, a value or HCL nests deeply (src/stack.rs, used by
 # the Jinja renderer and the HCL reader), so none overflows the thread's stack, however small. The
 # parser above already needs it.
@@ -77,3 +87,8 @@ proptest = "1.12.0"
 [[bench]]
 name = "core"
 harness = false
+
+# The ristretto255 arithmetic of `konstruct handshake` costs tens of microseconds a point; built
+# unoptimised it is ten times that, and the tests of the protocol would run for minutes.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
