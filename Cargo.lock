@@ -591,6 +591,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "proptest",
  "pyo3",
  "regex",
@@ -603,6 +604,7 @@ dependencies = [
  "sha2",
  "stacker",
  "tokio",
+ "windows-sys",
 ]
 
 [[package]]

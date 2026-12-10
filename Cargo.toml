@@ -48,6 +48,17 @@ ruff_text_size = "=0.0.10"
 # parser above already needs it.
 stacker = "0.1.25"
 
+# openat, fstatat and the O_NOFOLLOW flags of each platform, for the seed files a project names
+# (src/seedfiles/), which are opened one directory at a time without following a link. Already in
+# the tree through tokio and stacker.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+# The links, identity and attributes of a seed file on Windows (src/seedfiles/windows.rs), where
+# nothing opens a file relative to a directory. Already in the tree through tokio and mio.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
 [features]
 # The Python extension module, built by maturin. abi3 makes one wheel per platform serve every
 # Python from 3.11.

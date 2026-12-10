@@ -308,6 +308,18 @@ The counts of `[usage]` (runs and distinct users per column) and the query texts
 
 Splitting history rows is no faster: almost all of its time is building one `HistoryQuery` per row in Python, in both versions, and a history holds at most `--limit` rows (5,000 by default). In a build the counting is dominated by sqlglot parsing each distinct BigQuery text, which is not part of these numbers.
 
+## Seed Files
+
+The seeds `konstruct verify --conflicts` and `--why` read from their CSV files are found, opened and copied to a private directory in the Rust core: each path is checked, each directory on the way is opened without following a link, and a file is copied in chunks, so a seed costs a buffer and not its size. `uv run .kodex/scripts/seedfiles_benchmark.py --ref v0.13.53` times the core against the Python it replaced (`konstruct/analysis/seedfiles.py` at that tag, loaded from a temporary file) on 3,000 seeds, and on four CSV files of 64 MB each read into DuckDB, the best of five runs (the best of three, each in its own process, for loading), and the answers are checked equal before they are timed:
+
+| Job | Python | Core | Speedup |
+|---|---:|---:|---:|
+| Finding 3,000 seeds in a graph | 33 ms | 13 ms | 2.6x |
+| Reading one 64 MB seed file | 60 ms | 57 ms | 1.0x |
+| Loading four 64 MB seeds into DuckDB | 0.96 s | 0.72 s | 1.3x |
+
+Reading one file whole is no faster: it is the cost of the disk and of the `bytes` it returns, in both versions. Loading is mostly DuckDB parsing the CSV; the core saves the copy of each file through Python's memory, and the process peaks at about 350 MB where it peaked at about 405 MB.
+
 ## Finding Files
 
 A build walks the repository once, on every CPU, and each input finds its files in that walk: the directories are read by a pool of threads, put in name order afterwards so the answer does not depend on which thread was first, and matched against suffixes, name patterns and `exclude` patterns as they are found. The record a build keeps of each file it read (size, times, device and inode) and of the folders beside it is made in the same native code. On the 2,000-model project of `tests/test_scale.py` (four cores, a release build), the time spent finding files in an `--update` build fell from about 0.22 s to 0.016 s, the median of three builds, and the whole build from about 3.3 s to 2.8 s; on the 500-model project discovery fell from about 55 ms to 6 ms. `.kodex/scripts/benchmark.py` prints the time to discover every input of each size it builds. The rest of an `--update` build is spent reading dbt's selectors for each Airflow task, building nodes and edges and writing graph.json, and the viewer's formulas.
