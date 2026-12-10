@@ -1402,13 +1402,21 @@ def simulate_lines(result: Simulation, style: Style) -> Lines:
 def heal_lines(result: Heal, style: Style) -> Lines:
     """A heal: what was rewritten and proved, what could not be and why, and where the patch is."""
     lines = [header('Heal', result.change, _plural(result.runs, 'twin'))]
-    healed, unhealed = result.healed, result.unhealed
+    healed, unhealed, refused = result.healed, result.unhealed, result.refused
     lines += _summary(
         style,
         f'{_plural(len(healed), "relation")} rewritten and proved identical'
         + (f', {len(unhealed)} not healed' if unhealed else '')
+        + (f', {_plural(len(refused), "statement")} refused' if refused else '')
         + f'; {result.identical} of {_plural(result.checked, "relation")} compared came out the same on every twin.',
     )
+    if refused:
+        lines += [blank(), section('Refused', len(refused))]
+        lines += table(
+            style,
+            [[str(s.get('subject', '')), str(s['refused'])] for s in refused],
+            headers=['statement', 'why not'],
+        )
     if healed:
         lines += [blank(), section('Healed', len(healed))]
         lines += table(

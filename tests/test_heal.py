@@ -1055,7 +1055,7 @@ def test_a_recode_to_a_value_the_project_names_is_refused_alone_and_the_rest_is_
     assert status(result)['analytics.done_orders'] == 'refused'
     assert not result.proved
     code = main(['-C', str(project.root), 'heal', RECODE, '--runs', '1', '-o', str(tmp_path / 'h2')])
-    assert code == 1
+    assert code == 2
 
 
 def test_a_statement_that_touches_no_row_of_the_twin_clears_nothing(tmp_path: Path) -> None:
@@ -1590,3 +1590,29 @@ def test_a_seed_header_that_disagrees_with_the_catalog_leaves_no_listing(tmp_pat
     found = dbt.find_projects(root)[0]
     dbt.headed_seeds(graph, found)
     assert seed.attrs['listing'] == []
+
+
+# Round 6: a refused statement is a change nothing was proved for, and its readers are searched.
+
+
+def test_a_refused_statement_is_not_proved_is_reported_and_its_readers_are_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from konstruct.interfaces.cli import main
+
+    project = small_project(
+        tmp_path,
+        {
+            'sql/models/m.sql': 'CREATE TABLE analytics.m AS SELECT order_id, email FROM raw.orders;\n',
+            'sql/models/c.sql': 'CREATE TABLE analytics.c AS SELECT customer_id, segment FROM raw.customers;\n',
+            'sql/reports/emails.sql': 'SELECT email, count(*) FROM raw.orders GROUP BY email;\n',
+        },
+        listed=MOVE_TYPES,
+    )
+    change = 'move raw.orders.email to raw.customers.email via customer_id = segment'
+    result = project.heal(change, runs=1, out=tmp_path / 'heal')
+    assert not result.proved and result.to_dict()['proved'] is False
+    assert any('emails.sql' in r.relation and r.status == 'missed' for r in result.relations), status(result)
+    code = main(['-C', str(project.root), 'heal', change, '--runs', '1', '-o', str(tmp_path / 'h2')])
+    shown = capsys.readouterr().out
+    assert code == 2 and 'different types' in shown and 'refused' in shown.lower()
