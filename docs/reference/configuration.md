@@ -31,6 +31,12 @@ paths = ["lookml/"]               # LookML; default: every *.lkml file
 [powerbi]
 paths = ["reports/Sales.SemanticModel"]  # TMDL; default: every *.tmdl file
 
+[alteryx]
+paths = ["workflows/"]            # workflows, apps and macros; default: every *.yxmd, *.yxwz and *.yxmc file
+
+[informatica]
+paths = ["informatica/"]          # PowerCenter exports; default: every XML file that starts with POWERMART
+
 [sql]
 paths = ["sql/**/*.sql"]          # default: .sql files outside dbt folders and not used by DAGs
 

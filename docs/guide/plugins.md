@@ -43,7 +43,7 @@ konstruct-yaml-pipelines 0.1.0: enabled
   packs      pipelines                API 1.0
   mcp_tools  pipelines                API 1.3
 
-Built in: inputs looker; exports openlineage, mermaid, dot, csv, ossie, owl, semantic-view, metric-view, odcs; checks breaking, approved-definition-changed, conflicting-definition, data-law-broken, consumer-pin-changed, platform-definition-differs; packs konstruct.
+Built in: inputs alteryx, informatica, looker; exports openlineage, mermaid, dot, csv, ossie, owl, semantic-view, metric-view, odcs; checks breaking, approved-definition-changed, conflicting-definition, data-law-broken, consumer-pin-changed, platform-definition-differs; packs konstruct.
 ```
 
 ## The Security Model
@@ -142,7 +142,10 @@ match, as it does its own inputs (skipping `exclude` patterns, `konstruct-out` a
 `target/` and `.venv/`), or reads the files and directories `[<name>] paths` lists in
 `konstruct.toml`. It passes each file's path and bytes, and a context with the project root, the
 SQL dialect, the input's own `konstruct.toml` table and a cache. An input with no patterns is
-called once with no files, for one that reads from elsewhere.
+called once with no files, for one that reads from elsewhere. An input with a common pattern such as
+`*.xml` may define `sniff(head: bytes) -> bool`, given the first 4 KiB of each file found: a file it
+returns false for is neither read nor watched. The names `alteryx`, `informatica` and `looker` belong to
+Konstruct's own inputs, and a plugin cannot use them.
 
 `read` returns a {class}`~konstruct.plugins.Fragment`:
 
