@@ -255,6 +255,10 @@ def test_the_licence_texts_are_named_for_what_they_cover() -> None:
     assert (licences / 'konstruct.txt').is_symlink()
     assert (licences / 'konstruct.txt').readlink() == Path('..') / 'LICENSE'
     assert sorted(p.name for p in licences.iterdir()) == [
+        'atlas-sources-apache-2.0.txt',
+        'atlas-sources-licences.txt',
+        'atlas-sources-notices.txt',
+        'atlas-sources.txt',
         'jetbrains-mono.txt',
         'konstruct.txt',
         'manrope.txt',

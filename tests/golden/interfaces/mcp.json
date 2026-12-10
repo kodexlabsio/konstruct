@@ -3,6 +3,8 @@
  "mcp audit_proof code": "boolean|null = None",
  "mcp audit_proof proof": "string, required",
  "mcp audit_proof public_key": "null|string = None",
+ "mcp benchmark_metric": "tool",
+ "mcp benchmark_metric name": "null|string = None",
  "mcp brief": "tool",
  "mcp brief hide": "array of string|null = None",
  "mcp brief question": "string, required",

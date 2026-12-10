@@ -2719,3 +2719,48 @@ def measure_conflicts(graph: Graph, term: str, columns: list[Node]) -> list[Conf
                 finder.conflict(term, f'are bound to the business term {term!r}', a, b, differences, term)
             )
     return found
+
+
+@dataclass(frozen=True)
+class Route:
+    """What shapes the rows of a column, read as structure: the conditions on its route back to
+    source and the kinds of the joins on it."""
+
+    side: Side
+    filters: tuple[tuple[str, exp.Expr], ...]
+    """Each condition that can change what the column counts, as its clause (``WHERE``, ``HAVING``
+    or ``QUALIFY``) and its syntax tree."""
+    joins: tuple[str, ...]
+    """The kind of each join (``inner``, ``left``, ``right``, ``full`` or ``cross``), in order."""
+
+
+def routes(graph: Graph) -> Callable[[Node], Route]:
+    """The :class:`Route` of any column of ``graph``, worked out once per column, for what
+    compares a column's definition with others'."""
+    finder = _Finder(graph)
+    parsed: dict[str, tuple[str, exp.Expr] | None] = {}
+
+    def condition(text: str) -> tuple[str, exp.Expr] | None:
+        if text not in parsed:
+            clause, _, body = text.partition(': ')
+            head = clause.split()[0].upper() if clause.split() else ''
+            found: tuple[str, exp.Expr] | None = None
+            if body and head in FILTER_HEADS:
+                with contextlib.suppress(*PARSE_ERRORS):
+                    found = (head, sqlglot.parse_one(body, read=finder.dialect))
+            parsed[text] = found
+        return parsed[text]
+
+    def route(column: Node) -> Route:
+        side = finder.side(column)
+        filters = [c for _, text, _ in side.counted if (c := condition(text)) is not None]
+        kinds = []
+        for _, text, _ in side.joins:
+            head = text.split(':', 1)[0].upper()
+            if 'JOIN' in head:
+                kinds.append(
+                    next((k for k in ('LEFT', 'RIGHT', 'FULL', 'CROSS') if k in head), 'INNER').lower()
+                )
+        return Route(side, tuple(filters), tuple(sorted(kinds)))
+
+    return route

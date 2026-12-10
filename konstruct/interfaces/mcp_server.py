@@ -25,6 +25,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 
 from konstruct import __version__
+from konstruct.analysis.atlas import AtlasError
 from konstruct.analysis.proofs import code_state
 from konstruct.analysis.query import QueryError, SearchMode
 from konstruct.core.formats import FormatError, document
@@ -79,7 +80,7 @@ PROMPT_PREFACE = """\
 Konstruct's MCP tools take the names and main arguments of the commands below (`impact`, `trace`,
 `describe`, `explain`, `define`, `brief`, `ontology`, `entity`, `metric`, `relate`, `conflicts`,
 `sensitivity`, `erasure`, `history`, `compile_metric` for `konstruct compile-metric`,
-`joins` for `konstruct joins`, `path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
+`joins` for `konstruct joins`, `benchmark_metric` for `konstruct benchmark`, `path`, `search`, `diff`, `gate`, `query`, `check_sql` for `konstruct check-sql`, `conform`, `check_history`
 for `konstruct check-sql --history`, `release_notes`, `timeline`, `mutation_test` for `konstruct verify
 --mutate`, `why` for `konstruct verify --why`, `why_moved` for `konstruct whymoved`, `definition_effect` for `konstruct verify
 --effect`, `receipt` for `konstruct receipts issue`, `laws` for `konstruct verify --laws` and
@@ -231,7 +232,7 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
             )
         try:
             result: dict[str, Any] = document(func(*args))
-        except (QueryError, FormatError) as error:
+        except (QueryError, FormatError, AtlasError) as error:
             raise _untrusted_error(str(error)) from error
         return {'untrusted_content': UNTRUSTED_CONTENT, **result}
 
@@ -441,6 +442,18 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         aggregate column, a column named as a measure, an entity count): no one has defined or
         approved them, so say so when an answer relies on one, and prefer an approved metric."""
         return run(lambda: project.metric(name, limit=limit))
+
+    @server.tool(annotations=READS)
+    def benchmark_metric(name: str | None = None) -> dict[str, Any]:
+        """A metric against how the world's public dbt projects define the same metric (the
+        definition atlas), by name or by a column holding it; every metric the atlas has a concept
+        for when `name` is left out. For each: `projects` that define the concept, its `variants`
+        with the share of projects using each, which variant `yours` is, the `differences` from the
+        most common definition (a filter added or missing, another denominator, distinct or
+        non-distinct counting, NULL handling, grain) with how many projects have each condition,
+        and the `nearest` public projects with links and licences. Use to answer whether a
+        definition is usual, or why a number differs from what others report."""
+        return run(project.benchmark, name)
 
     @server.tool(annotations=READS)
     def brief(question: str, hide: list[str] | None = None) -> dict[str, Any]:
