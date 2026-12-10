@@ -57,6 +57,17 @@ Then it puts that knowledge in front of the people reviewing changes and the AI 
 
 <table>
 <tr>
+<td colspan="2" valign="top">
+
+### KPIs a counterparty checks without your data
+
+Turn your own code and warehouse into a pack of KPIs (recurring revenue, net and gross retention, churn, gross margin, revenue and its concentration, or any list a counterparty asks for), each mapped to your governed definition or reported missing, computed for each month or quarter, proven over the rows behind it and signed. The counterparty checks every proof and signature without the data, samples rows you must open, and sees where each definition departs from the standard one, such as recurring revenue that counts one-off fees, under a single line that says what is proved.
+
+<sub><code>konstruct diligence</code> &middot; <a href="https://kodexlabsio.github.io/konstruct/guide/diligence.html">diligence packs</a></sub>
+
+</td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 
 ### Answers in which every number is computed
@@ -380,7 +391,7 @@ The full list, with a link to the guide for each. Try the [live demo](https://ko
 
 The full documentation is at **[kodexlabsio.github.io/konstruct](https://kodexlabsio.github.io/konstruct/)**:
 
-- **Guide:** [inputs and how lineage works](https://kodexlabsio.github.io/konstruct/guide/inputs.html), [the viewer](https://kodexlabsio.github.io/konstruct/guide/viewer.html), [explain](https://kodexlabsio.github.io/konstruct/guide/explain.html), [verify](https://kodexlabsio.github.io/konstruct/guide/verify.html), [reviewing changes](https://kodexlabsio.github.io/konstruct/guide/reviewing-changes.html), [business definitions](https://kodexlabsio.github.io/konstruct/guide/definitions.html), [the ontology](https://kodexlabsio.github.io/konstruct/guide/ontology.html), [joins found in the data](https://kodexlabsio.github.io/konstruct/guide/joins.html), [Apache Ossie models](https://kodexlabsio.github.io/konstruct/guide/ossie.html), [conflicts](https://kodexlabsio.github.io/konstruct/guide/conflicts.html), [usage](https://kodexlabsio.github.io/konstruct/guide/usage.html), [coding agents](https://kodexlabsio.github.io/konstruct/guide/agents.html), [asking questions](https://kodexlabsio.github.io/konstruct/guide/ask.html), [changes by Claude](https://kodexlabsio.github.io/konstruct/guide/agent.html)
+- **Guide:** [inputs and how lineage works](https://kodexlabsio.github.io/konstruct/guide/inputs.html), [the viewer](https://kodexlabsio.github.io/konstruct/guide/viewer.html), [explain](https://kodexlabsio.github.io/konstruct/guide/explain.html), [verify](https://kodexlabsio.github.io/konstruct/guide/verify.html), [diligence packs](https://kodexlabsio.github.io/konstruct/guide/diligence.html), [reviewing changes](https://kodexlabsio.github.io/konstruct/guide/reviewing-changes.html), [business definitions](https://kodexlabsio.github.io/konstruct/guide/definitions.html), [the ontology](https://kodexlabsio.github.io/konstruct/guide/ontology.html), [joins found in the data](https://kodexlabsio.github.io/konstruct/guide/joins.html), [Apache Ossie models](https://kodexlabsio.github.io/konstruct/guide/ossie.html), [conflicts](https://kodexlabsio.github.io/konstruct/guide/conflicts.html), [usage](https://kodexlabsio.github.io/konstruct/guide/usage.html), [coding agents](https://kodexlabsio.github.io/konstruct/guide/agents.html), [asking questions](https://kodexlabsio.github.io/konstruct/guide/ask.html), [changes by Claude](https://kodexlabsio.github.io/konstruct/guide/agent.html)
 - **Reference:** [commands](https://kodexlabsio.github.io/konstruct/reference/cli.html), [Python API](https://kodexlabsio.github.io/konstruct/reference/python-api.html), [MCP server](https://kodexlabsio.github.io/konstruct/reference/mcp.html), [configuration](https://kodexlabsio.github.io/konstruct/reference/configuration.html), [outputs](https://kodexlabsio.github.io/konstruct/reference/outputs.html), [limitations](https://kodexlabsio.github.io/konstruct/reference/limitations.html)
 - **Project:** [development](https://kodexlabsio.github.io/konstruct/development.html), [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md)
 - **Paper:** [Konstruct: Column-Level Lineage Checked Against the Data](https://kodexlabsio.github.io/konstruct/paper/konstruct.pdf), the design, the verification method and its soundness, and the evaluation, with every measurement of Konstruct regenerated from the code
