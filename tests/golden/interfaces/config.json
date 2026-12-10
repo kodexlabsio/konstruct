@@ -1,4 +1,6 @@
 {
+ "adf": "key",
+ "adf.paths": "key",
  "airflow": "key",
  "airflow.dags": "key",
  "categories": "key",
@@ -52,6 +54,8 @@
  "spark.paths": "key",
  "sql": "key",
  "sql.paths": "key",
+ "ssis": "key",
+ "ssis.paths": "key",
  "usage": "key",
  "usage.days": "key",
  "usage.enabled": "key",

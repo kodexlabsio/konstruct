@@ -1,0 +1,20 @@
+{
+    "name": "OrdersLandingCsv",
+    "properties": {
+        "linkedServiceName": {
+            "referenceName": "LandingLake",
+            "type": "LinkedServiceReference"
+        },
+        "type": "DelimitedText",
+        "typeProperties": {
+            "location": {
+                "type": "AzureBlobFSLocation",
+                "fileName": "orders.csv",
+                "folderPath": "orders/daily",
+                "fileSystem": "landing"
+            },
+            "columnDelimiter": ",",
+            "firstRowAsHeader": true
+        }
+    }
+}

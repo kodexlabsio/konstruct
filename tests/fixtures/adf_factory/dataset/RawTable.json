@@ -1,0 +1,22 @@
+{
+    "name": "RawTable",
+    "properties": {
+        "linkedServiceName": {
+            "referenceName": "WarehouseSql",
+            "type": "LinkedServiceReference"
+        },
+        "parameters": {
+            "table": {
+                "type": "string"
+            }
+        },
+        "type": "AzureSqlTable",
+        "typeProperties": {
+            "schema": "raw",
+            "table": {
+                "value": "@dataset().table",
+                "type": "Expression"
+            }
+        }
+    }
+}

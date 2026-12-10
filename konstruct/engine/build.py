@@ -47,6 +47,7 @@ from konstruct.engine.config import (
     Found,
     UntrustedConfig,
     dbt_projects,
+    discover_adf_files,
     discover_dag_files,
     discover_dagster_files,
     discover_definitions_files,
@@ -56,6 +57,7 @@ from konstruct.engine.config import (
     discover_powerbi_files,
     discover_spark_files,
     discover_sql_files,
+    discover_ssis_files,
     discover_warehouses,
     how_found,
     load_config,
@@ -84,15 +86,26 @@ progress = logging.getLogger('konstruct.progress')
 
 CACHE_VERSION = 7
 
+MAX_PIPELINE_BYTES = 64 << 20
+"""The largest Data Factory or SSIS file read."""
+
 BUILTIN_COUNTS = frozenset(
     {
-        'airflow_dags', 'dagster_assets', 'dagster_ops', 'dbt_models', 'dbt_projects', 'definitions',
+        'adf_activities', 'adf_pipelines', 'airflow_dags', 'dagster_assets', 'dagster_ops', 'dbt_models', 'dbt_projects', 'definitions',
         'fivetran_source_tables', 'glossary_terms', 'landed_tables', 'loader_source_tables', 'ontology_pack_terms', 'ossie_metrics',
-        'powerbi_tables', 'semantic_layer_terms', 'spark_jobs', 'spark_statements', 'sql_files', 'warehouses',
+        'powerbi_tables', 'semantic_layer_terms', 'spark_jobs', 'spark_statements', 'sql_files', 'ssis_packages', 'ssis_tasks',
+        'warehouses',
     }
 )  # fmt: skip
 """The counts the build itself gives in :attr:`BuildResult.inputs`, which an input's counts
 (``<input>_<key>``) may not take, whether or not this build gives them."""
+
+
+def _decode_xml_or_json(content: bytes) -> str:
+    """Text of a file that may be UTF-16, as SQL Server Data Tools saves packages, by its byte order mark."""
+    if content[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return content.decode('utf-16', errors='replace')
+    return content.decode('utf-8-sig', errors='replace')
 
 
 def _small_file(path: Path, limit: int) -> bool:
@@ -901,6 +914,8 @@ class Builder:
         log.info('reading DAGs, jobs and SQL files')
         used_sql = self.load_airflow()
         self.load_dagster()
+        self.load_data_factory()
+        self.load_ssis()
         self.load_spark()
         self.load_sql_files(projects, used_sql)
         log.info('reading BI models, definitions and usage')
@@ -2607,6 +2622,73 @@ class Builder:
                 continue
             self.inputs[joined] = count
 
+    def load_data_factory(self) -> None:
+        """Azure Data Factory, Synapse and Fabric pipelines: tasks, the tables they write and the
+        lineage of each column, from files read and never run."""
+        from konstruct.engine.pipelines import PlanApplier
+        from konstruct.inputs import adf
+
+        files = discover_adf_files(self.config)
+        if files:
+            pipelines, activities = self.load_plan('adf', files, adf.read, PlanApplier)
+            if pipelines:
+                self.inputs['adf_pipelines'] = pipelines
+                self.inputs['adf_activities'] = activities
+
+    def load_ssis(self) -> None:
+        """SSIS packages: tasks, and the lineage of each column of the tables a data flow writes."""
+        from konstruct.engine.pipelines import PlanApplier
+        from konstruct.inputs import ssis
+
+        files = discover_ssis_files(self.config)
+        if files:
+            packages, tasks = self.load_plan('ssis', files, ssis.read, PlanApplier)
+            if packages:
+                self.inputs['ssis_packages'] = packages
+                self.inputs['ssis_tasks'] = tasks
+
+    def load_plan(
+        self,
+        kind: str,
+        files: list[Path],
+        read: Callable[[list[tuple[str, str]]], dict[str, Any]],
+        applier: Any,
+    ) -> tuple[int, int]:
+        """Read the files with ``read``, apply the plan, and give the pipelines and tasks made."""
+        texts: list[tuple[str, str]] = []
+        read_from: dict[str, Path] = {}
+        for path in files:
+            rel = self.rel_path(path).replace(os.sep, '/')
+            read_from[rel] = path
+            try:
+                if path.stat().st_size > MAX_PIPELINE_BYTES:
+                    # A walked JSON file too large to be a factory resource is not one.
+                    if kind == 'ssis':
+                        self.graph.warn(
+                            f'{kind}: {rel}: larger than {MAX_PIPELINE_BYTES >> 20} MiB, not read'
+                        )
+                    continue
+                texts.append((rel, _decode_xml_or_json(path.read_bytes())))
+            except OSError as error:
+                self.graph.warn(f'{kind}: cannot read {rel}: {error}')
+        key = Cache.key(kind, hashlib.sha256('\0'.join(f'{p}\0{t}' for p, t in texts).encode()).hexdigest())
+        plan = self.cache.get_or_compute(key, lambda: read(texts))
+        # A JSON file in a folder named for a resource may be another tool's: only the files a
+        # resource was read from make the graph stale when they change.
+        used = set(plan.get('used', [])) if kind == 'adf' else set(read_from)
+        for rel, path in read_from.items():
+            if rel in used:
+                self.watch(path, found=how_found(self.config, kind, path))
+        pipelines, tasks = applier(self, plan).apply()
+        by_path: dict[str, list[str]] = {}
+        for pipeline in plan.get('pipelines', []):
+            by_path.setdefault(pipeline['path'], []).append(pipeline['name'])
+        for rel, _ in texts:
+            found = by_path.get(rel, [])
+            if found:
+                self.sources.append({'input': kind, 'path': rel, 'detail': ', '.join(found)})
+        return pipelines, tasks
+
     def load_powerbi(self) -> None:
         """Power BI semantic models (TMDL) as exposures: each table reads the warehouse tables its
         partitions read, and each of its columns and measures the warehouse columns it reads,
@@ -3164,16 +3246,18 @@ class Builder:
                     f'{" ".join(invocation.selectors)}` matched no dbt nodes'
                 )
 
-    def task_statement(self, statement: StatementLineage, task: Node, label: str) -> None:
+    def task_statement(
+        self, statement: StatementLineage, task: Node, label: str, origin: str = 'airflow'
+    ) -> None:
         for error in statement.errors:
             self.graph.warn(f'{label}: {error}')
         statement.errors = []
         if statement.target:
-            target = self.relation(statement.target, 'airflow')
-            self.graph.add_edge(task.id, target.id, 'feeds', origin='airflow')
-            self.apply(statement, target=target, origin='airflow', label=label, via=task.id)
+            target = self.relation(statement.target, origin)
+            self.graph.add_edge(task.id, target.id, 'feeds', origin=origin)
+            self.apply(statement, target=target, origin=origin, label=label, via=task.id)
         for read in statement.reads:
-            self.graph.add_edge(self.relation(read, 'airflow').id, task.id, 'feeds', origin='airflow')
+            self.graph.add_edge(self.relation(read, origin).id, task.id, 'feeds', origin=origin)
 
     def asset(self, uri: str) -> Node:
         """An Airflow asset: a known relation if the URI names one, otherwise a table node for it."""

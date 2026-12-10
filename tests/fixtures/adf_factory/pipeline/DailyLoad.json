@@ -1,0 +1,219 @@
+{
+    "name": "DailyLoad",
+    "properties": {
+        "description": "Lands the daily orders file and builds the sales mart",
+        "folder": {
+            "name": "daily"
+        },
+        "parameters": {
+            "tables": {
+                "type": "array",
+                "defaultValue": [
+                    {
+                        "name": "customers"
+                    },
+                    {
+                        "name": "products"
+                    }
+                ]
+            }
+        },
+        "activities": [
+            {
+                "name": "CopyOrders",
+                "type": "Copy",
+                "dependsOn": [],
+                "typeProperties": {
+                    "source": {
+                        "type": "DelimitedTextSource"
+                    },
+                    "sink": {
+                        "type": "AzureSqlSink"
+                    },
+                    "translator": {
+                        "type": "TabularTranslator",
+                        "mappings": [
+                            {
+                                "source": {
+                                    "name": "OrderId",
+                                    "type": "String",
+                                    "physicalType": "String"
+                                },
+                                "sink": {
+                                    "name": "id",
+                                    "type": "Int32",
+                                    "physicalType": "int"
+                                }
+                            },
+                            {
+                                "source": {
+                                    "name": "CustomerId",
+                                    "type": "String"
+                                },
+                                "sink": {
+                                    "name": "customer_id",
+                                    "type": "Int32"
+                                }
+                            },
+                            {
+                                "source": {
+                                    "name": "Price",
+                                    "type": "String"
+                                },
+                                "sink": {
+                                    "name": "price",
+                                    "type": "Decimal"
+                                }
+                            },
+                            {
+                                "source": {
+                                    "name": "Qty",
+                                    "type": "String"
+                                },
+                                "sink": {
+                                    "name": "qty",
+                                    "type": "Int32"
+                                }
+                            }
+                        ],
+                        "typeConversion": true
+                    }
+                },
+                "inputs": [
+                    {
+                        "referenceName": "OrdersLandingCsv",
+                        "type": "DatasetReference"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "referenceName": "StagingOrders",
+                        "type": "DatasetReference"
+                    }
+                ]
+            },
+            {
+                "name": "BuildSales",
+                "type": "ExecuteDataFlow",
+                "dependsOn": [
+                    {
+                        "activity": "CopyOrders",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "typeProperties": {
+                    "dataflow": {
+                        "referenceName": "SalesFlow",
+                        "type": "DataFlowReference"
+                    },
+                    "compute": {
+                        "coreCount": 8,
+                        "computeType": "General"
+                    }
+                }
+            },
+            {
+                "name": "RefreshMart",
+                "type": "SqlServerStoredProcedure",
+                "dependsOn": [
+                    {
+                        "activity": "BuildSales",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "linkedServiceName": {
+                    "referenceName": "WarehouseSql",
+                    "type": "LinkedServiceReference"
+                },
+                "typeProperties": {
+                    "storedProcedureName": "[mart].[usp_refresh_summary]"
+                }
+            },
+            {
+                "name": "Archive",
+                "type": "Script",
+                "dependsOn": [
+                    {
+                        "activity": "RefreshMart",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "linkedServiceName": {
+                    "referenceName": "WarehouseSql",
+                    "type": "LinkedServiceReference"
+                },
+                "typeProperties": {
+                    "scripts": [
+                        {
+                            "type": "NonQuery",
+                            "text": "INSERT INTO mart.sales_history (country, revenue) SELECT country, revenue FROM mart.sales"
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "CopyReference",
+                "type": "ForEach",
+                "dependsOn": [
+                    {
+                        "activity": "Archive",
+                        "dependencyConditions": [
+                            "Completed"
+                        ]
+                    }
+                ],
+                "typeProperties": {
+                    "items": {
+                        "value": "@pipeline().parameters.tables",
+                        "type": "Expression"
+                    },
+                    "isSequential": false,
+                    "activities": [
+                        {
+                            "name": "CopyOne",
+                            "type": "Copy",
+                            "typeProperties": {
+                                "source": {
+                                    "type": "AzureSqlSource"
+                                },
+                                "sink": {
+                                    "type": "AzureSqlSink"
+                                }
+                            },
+                            "inputs": [
+                                {
+                                    "referenceName": "RawTable",
+                                    "type": "DatasetReference",
+                                    "parameters": {
+                                        "table": {
+                                            "value": "@item().name",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                }
+                            ],
+                            "outputs": [
+                                {
+                                    "referenceName": "StagingTable",
+                                    "type": "DatasetReference",
+                                    "parameters": {
+                                        "table": {
+                                            "value": "@item().name",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+}

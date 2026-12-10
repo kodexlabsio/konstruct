@@ -1,0 +1,14 @@
+{
+    "name": "StagingOrders",
+    "properties": {
+        "linkedServiceName": {
+            "referenceName": "WarehouseSql",
+            "type": "LinkedServiceReference"
+        },
+        "type": "AzureSqlTable",
+        "typeProperties": {
+            "schema": "stg",
+            "table": "orders"
+        }
+    }
+}

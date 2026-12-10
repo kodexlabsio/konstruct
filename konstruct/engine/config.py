@@ -305,6 +305,8 @@ class Config:
     dagster_paths: list[Path] | None = None
     spark_paths: list[Path] | None = None
     powerbi_paths: list[Path] | None = None
+    adf_paths: list[Path] | None = None
+    ssis_paths: list[Path] | None = None
     spark_dialect: str = 'spark'
     ontology_packs: list[str] | None = None
     """The ontology packs to bind: None for every pack Konstruct ships, [] for none."""
@@ -665,6 +667,8 @@ PATH_SETTINGS: tuple[tuple[str | None, str, str], ...] = (
     ('spark', 'paths', 'spark_paths'),
     ('looker', 'paths', 'looker_paths'),
     ('powerbi', 'paths', 'powerbi_paths'),
+    ('adf', 'paths', 'adf_paths'),
+    ('ssis', 'paths', 'ssis_paths'),
     ('definitions', 'paths', 'definitions_paths'),
     ('vocabularies', 'paths', 'vocabulary_paths'),
     ('glossary', 'paths', 'glossary_paths'),
@@ -858,6 +862,8 @@ def _read(root: Path, out_dir: Path | None) -> tuple[Config, dict[str, Any]]:
         spark_dialect=_spark_dialect(data.get('spark', {}).get('dialect')),
         looker_paths=_listed(data, root, 'looker', 'paths'),
         powerbi_paths=_listed(data, root, 'powerbi', 'paths'),
+        adf_paths=_listed(data, root, 'adf', 'paths'),
+        ssis_paths=_listed(data, root, 'ssis', 'paths'),
         ontology_packs=_packs(data.get('ontologies', {}), plugins),
         sql_paths=list(sql['paths']) if 'paths' in sql else None,
         usage=_usage_settings(data.get('usage', {})),
@@ -1092,6 +1098,18 @@ def _glob_match(parts: list[str], names: list[str]) -> bool:
     return bool(names) and fnmatch(names[0], parts[0]) and _glob_match(parts[1:], names[1:])
 
 
+def _is_adf(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
+    from konstruct._core import adf_is_factory_file
+
+    return adf_is_factory_file(relative)
+
+
+def _is_ssis(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
+    from konstruct._core import ssis_is_ssis_file
+
+    return ssis_is_ssis_file(relative)
+
+
 def _loader_kind(path: Path, relative: str) -> str | None:
     """The format of a loader configuration file, None when it is not one: larger files are not
     configuration and are not read."""
@@ -1118,6 +1136,8 @@ def _is_loader(path: Path, relative: str, patterns: tuple[str, ...]) -> bool:
 FINDS: dict[str, Callable[[Path, str, tuple[str, ...]], bool]] = {
     'any': lambda path, relative, patterns: True,
     'airflow': _is_dag,
+    'adf': _is_adf,
+    'ssis': _is_ssis,
     'dagster': _is_dagster,
     'spark': _is_spark,
     'definitions': _is_definitions,
@@ -1165,6 +1185,8 @@ def how_found(config: Config, kind: str, path: Path, patterns: Iterable[str] = (
         'dagster': ('dagster', 'any'),
         'spark': ('spark', 'any'),
         'powerbi': ('any', 'any'),
+        'adf': ('adf', 'any'),
+        'ssis': ('ssis', 'any'),
         'definitions': ('definitions', 'definitions'),
         'glossary': ('glossary', 'glossary'),
         'ossie': ('ossie', 'ossie'),
@@ -1175,6 +1197,8 @@ def how_found(config: Config, kind: str, path: Path, patterns: Iterable[str] = (
         'dagster': config.dagster_paths,
         'spark': config.spark_paths,
         'powerbi': config.powerbi_paths,
+        'adf': config.adf_paths,
+        'ssis': config.ssis_paths,
         'definitions': config.definitions_paths,
         'glossary': config.glossary_paths,
         'ossie': config.ossie_paths,
@@ -1317,6 +1341,43 @@ def discover_powerbi_files(config: Config) -> list[Path]:
                 files.append(path)
         return config.inside(files)
     return list(iter_files(config, '.tmdl'))
+
+
+def discover_adf_files(config: Config) -> list[Path]:
+    """Azure Data Factory, Synapse and Fabric files: the configured paths, or the JSON of a factory's
+    resource folders, ARM templates and Fabric pipelines anywhere in the repository."""
+    from konstruct._core import adf_is_factory_file
+
+    if config.adf_paths is not None:
+        files: list[Path] = []
+        for path in config.adf_paths:
+            if path.is_dir():
+                files.extend(_under(path, suffixes=['.json', '.platform'], fold=FOLD_PATHS))
+            elif path.is_file():
+                files.append(path)
+        return config.inside(files)
+    walked = config.inside_walked(_walk(config, suffixes=['.json', '.platform'], fold=FOLD_PATHS))
+    return [p for p in walked if adf_is_factory_file(relative_text(p, config.root))]
+
+
+def discover_ssis_files(config: Config) -> list[Path]:
+    """SSIS packages, connection managers and projects: the configured paths, or every one in the
+    repository."""
+    suffixes = ['.dtsx', '.conmgr', '.dtproj', '.params']
+    if config.ssis_paths is not None:
+        files: list[Path] = []
+        for path in config.ssis_paths:
+            if path.is_dir():
+                files.extend(_under(path, suffixes=suffixes, fold=True))
+            elif path.is_file():
+                files.append(path)
+        return [p for p in config.inside(files) if _ssis_kind(p)]
+    return [p for p in config.inside_walked(_walk(config, suffixes=suffixes, fold=True)) if _ssis_kind(p)]
+
+
+def _ssis_kind(path: Path) -> bool:
+    """Whether a file is an SSIS file: ``.params`` is only ``Project.params``."""
+    return path.suffix.lower() != '.params' or path.name.lower() == 'project.params'
 
 
 def discover_definitions_files(config: Config) -> list[Path]:

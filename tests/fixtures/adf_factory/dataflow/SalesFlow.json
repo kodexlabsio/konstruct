@@ -1,0 +1,84 @@
+{
+    "name": "SalesFlow",
+    "properties": {
+        "type": "MappingDataFlow",
+        "typeProperties": {
+            "sources": [
+                {
+                    "dataset": {
+                        "referenceName": "StagingOrders",
+                        "type": "DatasetReference"
+                    },
+                    "name": "Orders"
+                },
+                {
+                    "dataset": {
+                        "referenceName": "RawCustomers",
+                        "type": "DatasetReference"
+                    },
+                    "name": "Customers"
+                }
+            ],
+            "sinks": [
+                {
+                    "dataset": {
+                        "referenceName": "MartSales",
+                        "type": "DatasetReference"
+                    },
+                    "name": "SalesByCountry"
+                }
+            ],
+            "transformations": [
+                {
+                    "name": "LineTotal"
+                },
+                {
+                    "name": "WithCustomer"
+                },
+                {
+                    "name": "ByCountry"
+                }
+            ],
+            "scriptLines": [
+                "source(output(",
+                "\t\tid as integer,",
+                "\t\tcustomer_id as integer,",
+                "\t\tprice as decimal(10,2),",
+                "\t\tqty as integer",
+                "\t),",
+                "\tallowSchemaDrift: false,",
+                "\tvalidateSchema: false,",
+                "\tformat: 'table') ~> Orders",
+                "source(output(",
+                "\t\tid as integer,",
+                "\t\tname as string,",
+                "\t\tcountry as string",
+                "\t),",
+                "\tallowSchemaDrift: false,",
+                "\tvalidateSchema: false,",
+                "\tformat: 'table') ~> Customers",
+                "Orders derive(total = price * qty) ~> LineTotal",
+                "LineTotal, Customers join(LineTotal@customer_id == Customers@id,",
+                "\tjoinType:'inner',",
+                "\tmatchType:'exact',",
+                "\tignoreSpaces: false,",
+                "\tbroadcast: 'auto')~> WithCustomer",
+                "WithCustomer aggregate(groupBy(country),",
+                "\trevenue = sum(total),",
+                "\torders = count()) ~> ByCountry",
+                "ByCountry sink(allowSchemaDrift: false,",
+                "\tvalidateSchema: false,",
+                "\tinput(",
+                "\t\tcountry as string,",
+                "\t\trevenue as decimal(18,2),",
+                "\t\torders as long",
+                "\t),",
+                "\tdeletable:false,",
+                "\tinsertable:true,",
+                "\tformat: 'table',",
+                "\tskipDuplicateMapInputs: true,",
+                "\tskipDuplicateMapOutputs: true) ~> SalesByCountry"
+            ]
+        }
+    }
+}
