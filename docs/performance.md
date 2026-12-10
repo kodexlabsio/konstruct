@@ -444,3 +444,25 @@ uv run .kodex/scripts/benchmark.py --yaml 2000 --old-yamlio /tmp/old_yamlio.py
 | `konstruct audit --data` for those openings | 0.02 s |
 
 The proof file is 3.0 kB at any size. The data file the holder keeps, with every committed row and its salt, is 213 MB at this size. An audit reads only the proof, so it takes the same time at any size; opening a sample reads the data file once, and checking it reads the opened rows and their paths, about 20 hashes each.
+
+## A Synthetic Twin
+
+`konstruct twin` draws its tables in the Rust core, one thread for each column or slice of rows (at most four) from a counter-based generator, so the same seed gives the same twin whatever the number of threads. `uv run .kodex/scripts/twin_benchmark.py 10000000` makes a twin of 10,000,000 rows (a tenth customers, three tenths orders and six tenths order lines of the plain SQL and Airflow example) into DuckDB, first with no target and then with two targets, a sum over orders and the customers counted, and then draws tables of the same shapes with two generators anyone can write: a loop over rows with Python's `random` (run on a tenth of the rows), and numpy drawing whole columns, which the script also loads into DuckDB. It is a release build on four shared cores. The phases are in the report's `seconds`:
+
+| Phase | No target | Two targets |
+|---|---:|---:|
+| Calibrate (solver, with its pilot draws and SQL) | 0 | 4.6 s |
+| Generate | 0.89 s | 0.57 s |
+| Check keys, foreign keys and ranges | 0.64 s | 0.55 s |
+| Write to DuckDB | 4.6 s | 2.6 s |
+| Whole twin | 6.3 s | 9.5 s |
+
+| Generator, 10,000,000 rows | Rows per second |
+|---|---:|
+| Konstruct, drawn | 11,200,000 |
+| Konstruct, from the plan to the DuckDB file, checked | 1,590,000 |
+| numpy, drawn (no key, foreign key or target enforced) | 30,600,000 |
+| numpy, drawn and loaded into DuckDB | 11,900,000 |
+| Python loop over rows with `random` | 1,110,000 |
+
+Konstruct is faster than a loop over rows, and slower than numpy drawing bare columns: it writes the twin through CSV into DuckDB and checks every key, foreign key and range, which numpy does not. The solver draws pilots of at most 40,000 rows, whatever the size of the twin or the parameters it tries, and scales what it measures (a twin of at most 2,000,000 rows that is still short of a target is measured once more on the whole twin); the two targets, 30,000,000 asked and 29,894,476 achieved (0.35% under) and 1,000,000 customers (999,942 achieved), were reached within the default tolerance of 0.5%. The times vary between runs on a shared machine.

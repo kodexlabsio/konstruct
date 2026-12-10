@@ -387,6 +387,9 @@ least $k$ distinct values of a foreign key to the people it is about (a count of
 input's own key, bounds rows, not people), and
 \cmd{konstruct erasure} lists the relations that hold one person's rows by following a key
 through copies, hashed copies, foreign keys and joins;
+\cmd{konstruct twin} draws a synthetic copy of the raw tables the project reads, with keys,
+foreign keys, ranges and date orders that hold by construction, and solves its row counts, means and
+category weights so that the numbers the project's own SQL makes of it reach values given;
 \cmd{konstruct export} writes OpenLineage events (\cmd{openlineage}), Mermaid (\cmd{mermaid}),
 Graphviz (\cmd{dot}), CSV (\cmd{csv}), Apache Ossie (\cmd{ossie}), and the ontology as OWL in
 Turtle (\cmd{owl}), a Snowflake semantic view (\cmd{semantic-view}) and Databricks metric views

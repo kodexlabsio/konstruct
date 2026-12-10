@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.semantic import SimilarResult
     from konstruct.analysis.sensitivity import Sensitivity
     from konstruct.analysis.timeline import Timeline
+    from konstruct.analysis.twin import Twin
     from konstruct.analysis.verify import Verification
     from konstruct.analysis.why import Why
     from konstruct.analysis.whymoved import WhyMoved
@@ -1197,6 +1198,98 @@ def receipt_check_lines(result: ReceiptCheck, style: Style) -> Lines:
 
 
 _LAW_ROLES = {'holds': 'ok', 'broken': 'error', 'unchecked': 'warn', 'proposed': 'dim'}
+
+
+def _quantity(value: float | None) -> str:
+    if value is None:
+        return 'not measured'
+    return f'{value:,.0f}' if abs(value) >= 1000 or value == int(value) else f'{value:,.2f}'
+
+
+def twin_lines(result: Twin, style: Style) -> Lines:
+    """The twin: where it is, each target against what the project's own SQL made of it, the
+    checks, and what was built."""
+    lines = [header('Twin', result.path, result.format, f'seed {result.seed}')]
+    lines += _summary(
+        style,
+        f'{_plural(result.total_rows, "row")} in {_plural(len(result.rows), "table")}, '
+        + (
+            'shaped by aggregates of a warehouse, see Privacy.'
+            if result.privacy
+            else 'no row copied from any source.'
+        ),
+    )
+    if result.targets:
+        lines += [blank(), section('Targets', len(result.targets))]
+        rows: list[list[Cell]] = []
+        for item in result.targets:
+            error = item.error
+            shown = '' if error is None else f'{error:+.2%}'
+            rows.append(
+                [
+                    item.label,
+                    _quantity(item.requested),
+                    _quantity(item.achieved),
+                    shown,
+                    Text(('met', 'ok') if item.met else ('missed', 'error')),
+                ]
+            )
+        lines += table(style, rows, right=(1, 2, 3), headers=['target', 'requested', 'achieved', 'error', ''])
+    lines += [blank(), section('Tables', len(result.rows))]
+    lines += table(style, [[name, f'{count:,}'] for name, count in result.rows.items()], right=(1,))
+    held = sum(1 for c in result.checks if c.holds)
+    unchecked = len(result.unchecked)
+    origins = {o: sum(1 for c in result.checks if c.origin == o) for o in ('generator', 'test', 'law')}
+    lines += [blank(), section('Checks', len(result.checks))]
+    lines += _summary(
+        style,
+        Text(
+            (
+                f'{held} held, {len(result.failed)} broken, {unchecked} not checked',
+                'bad' if result.failed else 'good' if not unchecked else 'dim',
+            ),
+            (
+                f' ({origins["generator"]} on the drawn tables, {origins["test"]} dbt tests, '
+                f'{origins["law"]} data laws)',
+                'dim',
+            ),
+        ),
+    )
+    for broken in result.failed[:20]:
+        lines.append(
+            Text('  ', ('broken', 'error'), ' ', (broken.where, 'subject'), ' ', (broken.detail, 'dim'))
+        )
+    for noted in [c for c in result.checks if c.note][:10]:
+        lines.append(
+            Text('  ', ('note', 'dim'), ' ', (noted.where, 'subject'), ' ', (noted.note or '', 'dim'))
+        )
+    if result.models:
+        lines += [blank(), section('Models built over the twin', len(result.models))]
+        lines += table(
+            style, [[name, f'{count:,}'] for name, count in sorted(result.models.items())], right=(1,)
+        )
+        if result.built:
+            lines.append(Text(('  in ', 'dim'), (result.built, 'dim')))
+    cal = result.calibration
+    if cal:
+        lines += [blank(), section('Calibration')]
+        lines += pairs(
+            style,
+            [
+                ('solved', f'{cal["evaluations"]} measurements of the models, {cal["iterations"]} steps'),
+                ('moved', ', '.join(cal.get('parameters', [])[:6])),
+                ('converged', 'yes' if cal.get('converged') else 'no'),
+            ],
+        )
+    if result.privacy:
+        lines += [blank(), section('Privacy')]
+        lines += pairs(style, [(k, str(v)) for k, v in result.privacy.items() if v not in (None, '', [])])
+    for note in result.notes:
+        lines.append(Text(('note:', 'dim'), ' ', note))
+    taken = result.seconds.get('total')
+    if taken is not None:
+        lines.append(Text((f'{taken:.1f}s', 'dim')))
+    return lines
 
 
 def laws_lines(result: Laws, style: Style) -> Lines:
