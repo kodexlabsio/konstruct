@@ -19,7 +19,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
-import posixpath
 import re
 import stat
 import subprocess
@@ -30,17 +29,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, cast
 
-from konstruct import __version__
+from konstruct import __version__, _core
 
-_REGULAR = (b'100644', b'100755')
-_LINK = b'120000'
-_HOPS = 40
-"""The most links followed to reach a file, as the kernel allows."""
-LFS_POINTER = b'version https://git-lfs.github.com/spec/v1'
+LFS_POINTER: bytes = _core.SNAPSHOT_LFS_POINTER
 """What a Git LFS pointer starts with: the file's text is a pointer to the data, not the data."""
-_DATA_SUFFIXES = ('.csv', '.tsv', '.parquet')
-_POINTER_SIZE = 1024
-"""The most bytes of a Git LFS pointer, which is a few lines."""
 
 
 class Held(frozenset[str]):
@@ -95,51 +87,20 @@ def write_tree(
     if listing.returncode != 0:
         raise DiffError(f'git cannot list {ref}: {listing.stderr.decode(errors="replace").strip()}')
     scope = '' if str(prefix) == '.' else prefix.as_posix().rstrip('/') + '/'
-    files: dict[str, bytes] = {}
-    sizes: dict[str, int] = {}
-    links: dict[str, bytes] = {}
-    for record in listing.stdout.split(b'\0'):
-        info, _, raw = record.partition(b'\t')
-        fields = info.split()
-        if len(fields) != 4 or fields[1] != b'blob':
-            continue
-        try:
-            # A name that is not UTF-8 is left out, as every name Konstruct writes or prints is.
-            name = raw.decode('utf-8')
-        except UnicodeDecodeError:
-            continue
-        if not _safe(name) or not name.startswith(scope):
-            continue
-        if fields[0] in _REGULAR:
-            files[name] = fields[2]
-            sizes[name] = int(fields[3])
-        elif fields[0] == _LINK:
-            links[name] = fields[2]
-
-    def chosen(name: str) -> bool:
-        return only is None or only(name[len(scope) :])
-
-    kept = {name: blob for name, blob in files.items() if chosen(name)}
-    data = [n for n in kept if n.lower().endswith(_DATA_SUFFIXES) and _is_text(n)]
-    changed = filtered(top, ref, data)
-    small = {n: kept[n] for n in data if sizes[n] <= _POINTER_SIZE and n not in changed}
-    pointed = _read(git, sorted(set(small.values())))
-    unread = {n for n in data if n in changed or (n in small and pointed[small[n]].startswith(LFS_POINTER))}
-    held = Held(name[len(scope) :] for name in kept if _is_text(name) and name not in unread)
-    held.unread = frozenset(name[len(scope) :] for name in unread)
-    links = {name: blob for name, blob in links.items() if chosen(name)}
-    read = _read(git, list(links.values()))
-    targets = {name: read[blob].decode('utf-8', 'surrogateescape') for name, blob in links.items()}
-    for name in links:
-        found = _follow(name, targets, files, scope)
-        if found is not None:
-            kept[name] = files[found]
-    files = kept
+    # A directory whose name is not text holds no file that is: nothing is under it.
+    commit = _core.SnapshotListing(listing.stdout if _is_text(scope) else b'', scope)
+    changed = filtered(top, ref, commit.keep(only))
+    pointed = _read(git, commit.pointers(changed))
+    held_names, unread = commit.settle(changed, pointed)
+    held = Held(held_names)
+    held.unread = frozenset(unread)
+    commit.follow(_read(git, commit.links(only)))
     if present is None:
         # A new directory, so nothing in it is a link that could lead elsewhere.
         tree.mkdir(parents=True)
         present = {}
-    for name in sorted(set(present) - set(files)):
+    removed, planned = commit.plan(present)
+    for name in removed:
         gone = tree.joinpath(*name.split('/'))
         gone.unlink(missing_ok=True)
         del present[name]
@@ -148,12 +109,9 @@ def write_tree(
             if folder == tree or not folder.is_relative_to(tree) or any(folder.iterdir()):
                 break
             folder.rmdir()
-    wanted: dict[bytes, list[str]] = {}
-    for name, blob in sorted(files.items()):
-        if present.get(name) != blob:
-            wanted.setdefault(blob, []).append(name)
+    wanted = dict(planned)
     # Each blob is written as it is read, so no more than one file is held at a time.
-    for blob, content in _stream(git, sorted(wanted)):
+    for blob, content in _stream(git, list(wanted)):
         for name in wanted[blob]:
             target = tree.joinpath(*name.split('/'))
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -191,12 +149,7 @@ def filtered(top: Path, ref: str, names: list[str]) -> set[str]:
         )
     if loaded.returncode != 0 or listing.returncode != 0:
         return set(names)
-    fields = listing.stdout.split(b'\0')
-    return {
-        fields[i].decode('utf-8', 'replace')
-        for i in range(0, len(fields) - 2, 3)
-        if fields[i + 2] not in (b'unspecified', b'unset')
-    }
+    return _core.snapshot_attributes(listing.stdout)
 
 
 def _is_text(name: str) -> bool:
@@ -206,28 +159,6 @@ def _is_text(name: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
-
-
-def _safe(name: str) -> bool:
-    return bool(name) and not any(part in ('', '.', '..') or '\\' in part for part in name.split('/'))
-
-
-def _follow(name: str, targets: dict[str, str], files: dict[str, bytes], scope: str) -> str | None:
-    """The regular file under ``scope`` that the link ``name`` leads to through the commit's own
-    links, or None when it leads outside, to a directory, nowhere, or round in a loop."""
-    for _ in range(_HOPS):
-        target = targets[name]
-        if target.startswith('/'):
-            return None
-        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
-        if not _safe(resolved) or not resolved.startswith(scope):
-            return None
-        if resolved in files:
-            return resolved
-        if resolved not in targets:
-            return None
-        name = resolved
-    return None
 
 
 def _read(git: list[str], blobs: list[bytes]) -> dict[bytes, bytes]:

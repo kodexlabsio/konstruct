@@ -55,6 +55,7 @@ pub mod scan;
 pub mod search;
 pub mod seedfiles;
 pub mod serve;
+pub mod snapshot;
 pub(crate) mod stack;
 pub mod substring;
 pub mod usage;
