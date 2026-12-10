@@ -54,6 +54,7 @@ guide/review-gallery
 guide/public-projects
 guide/release-notes
 guide/timeline
+guide/whymoved
 guide/github-action
 guide/definitions
 guide/glossary

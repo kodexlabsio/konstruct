@@ -50,6 +50,17 @@ The findings a build ends with read only the graph: on the 2,000-model project a
 
 `--checkout` measures other checkouts of Konstruct on the same project, run by run in turn, to compare two versions.
 
+## Why a Metric Moved
+
+`.kodex/scripts/whymoved_benchmark.py` measures `konstruct whymoved` on plain SQL (no dbt): `raw.orders` and `raw.payments` of the sizes below, and `reporting.order_revenue`, one row per order with the money received for it, a left join and a `GROUP BY`. The metric is `order_revenue.revenue` from one week to the next, with five source columns as dimensions (400 cells), the gift card payments stopped after the Tuesday and the web coupon payments halved in the second week. The time is the whole command in wall-clock time, the median of three runs, on a four-core cloud machine with Python 3.12: copying each source into the sandbox (the orders for the two weeks alone, since their date is the metric's time column), profiling its columns, the query that sums the metric by cell and period, the split of the change, the search over the segments and each segment's path. The Rust core's part, the arithmetic and the search over the cells, is listed apart. For comparison, one slice, the sum by payment method for the two weeks, is a single DuckDB query on the warehouse and answers none of what the decomposition does.
+
+| Payments | Orders | `konstruct whymoved` | of it, the Rust core | One slice by method |
+|---:|---:|---:|---:|---:|
+| 1,000,000 | 500,000 | 0.79 s | 6.9 ms | 0.06 s |
+| 10,000,000 | 5,000,000 | 5.55 s | 9.2 ms | 0.65 s |
+
+Both find the gift card method first and the halved web coupon orders second, and the segments carry 90% and 97% of the movement of the cells. The time is in reading the sources and summing the rows, which grow with them; the cells, and with them the search, do not. `uv run .kodex/scripts/whymoved_benchmark.py --work DIR 1000000 10000000` measures it on your machine.
+
 ## The Coding Agent Hook
 
 `konstruct hook post-edit`, which the Claude Code plugin runs after an agent edits SQL or YAML, runs `konstruct build --update` into a copy of the graph, from files alone, and then the gate, so it takes about as long as an `--update` build of the project. An edit to a file the plugin does not watch starts no process, and an edit to a YAML file outside the dbt project's resource paths starts no build. `.kodex/scripts/benchmark.py` reports the hook's time beside the other measurements.

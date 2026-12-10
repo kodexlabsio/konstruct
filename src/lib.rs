@@ -60,6 +60,7 @@ pub(crate) mod stack;
 pub mod substring;
 pub mod usage;
 pub mod vector;
+pub mod whymoved;
 pub mod words;
 pub mod write;
 pub mod yaml;

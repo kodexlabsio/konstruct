@@ -142,5 +142,14 @@
  "mcp why": "tool",
  "mcp why column": "string, required",
  "mcp why limit": "integer = 50",
- "mcp why where": "object, required"
+ "mcp why where": "object, required",
+ "mcp why_moved": "tool",
+ "mcp why_moved agg": "string = 'sum'",
+ "mcp why_moved base": "null|string = None",
+ "mcp why_moved metric": "string, required",
+ "mcp why_moved period_a": "null|string = None",
+ "mcp why_moved period_b": "null|string = None",
+ "mcp why_moved rows": "integer = 1000000",
+ "mcp why_moved segments": "integer = 5",
+ "mcp why_moved time": "null|string = None"
 }
