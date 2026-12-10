@@ -77,6 +77,8 @@ async def _exercise(client: Client) -> None:
         'contract_check',
         'prove_metric',
         'audit_proof',
+        'diligence_pack',
+        'diligence_verify',
     }
     assert all(t.description and t.input_schema for t in tools.tools)
     # Every tool states all four hints as booleans, as hosts and directories require.
@@ -93,6 +95,7 @@ async def _exercise(client: Client) -> None:
         'gate',
         'receipt',
         'prove_metric',
+        'diligence_pack',
         'simulate',
         'crew_ask',
         'crew_memory',
@@ -101,6 +104,7 @@ async def _exercise(client: Client) -> None:
     assert {n for n, a in annotated.items() if not a.idempotent_hint} == {
         'receipt',
         'prove_metric',
+        'diligence_pack',
         'crew_ask',
     }
     assert not any(a.destructive_hint for a in annotated.values())
@@ -116,6 +120,7 @@ async def _exercise(client: Client) -> None:
         'definition_effect',
         'laws',
         'prove_metric',
+        'diligence_pack',
         'crew_ask',
     }
     exposed = structured(await client.call_tool('sensitivity', {}))

@@ -1991,6 +1991,113 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
     return 0 if result.passed else 1
 
 
+def cmd_diligence(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis import diligence
+    from konstruct.analysis.handshake import HandshakeError, Source
+    from konstruct.interfaces.claude import ClaudeError, ClaudeUnavailable
+
+    if args.action == 'verify':
+        result: Any = diligence.verify(
+            args.pack,
+            public_key=args.public_key,
+            sample=args.sample,
+            method=args.method,
+            seed=args.seed,
+            data=args.data,
+            accept=[c for c in (args.accept or '').split(',') if c.strip()],
+            allow_unsigned=args.allow_unsigned,
+            allow_key_file=True,
+        )
+        _emit(console, result, args.json)
+        return 0 if result.passed else 1
+    if args.action == 'open':
+        project = _project(args)
+        opened = project.diligence_open(args.requests, args.private)
+        if args.json:
+            console.print(json.dumps([o.to_dict() for o in opened], indent=2))
+        else:
+            for one in opened:
+                console.print(f'Opened {len(one.leaves)} row(s) for {one.request}: {one.openings}')
+            console.print('Send the .kopen files back to the counterparty.')
+        return 0
+    if args.action == 'match':
+        try:
+            if args.step == 'offer':
+                source = Source(args.table, args.column, None, args.file, args.warehouse)
+                needs = not (args.file or args.warehouse)
+                starter = _ready(_project(args), args, console, warn_stale=False) if needs else None
+                result = handshake_start(source, args, starter)
+            elif args.step == 'answer':
+                source = Source(args.table, args.column, args.sum_column, args.file, args.warehouse)
+                needs = not (args.file or args.warehouse)
+                answerer = _ready(_project(args), args, console, warn_stale=False) if needs else None
+                from konstruct.analysis import handshake
+
+                result = handshake.answer(
+                    args.offer,
+                    source,
+                    output=args.output,
+                    key=args.column,
+                    state=args.state,
+                    no_sum=args.sum_column is None,
+                    min_overlap=args.min_overlap,
+                    project=answerer,
+                )
+            else:
+                from konstruct.analysis import handshake
+
+                finished = handshake.finish(args.file, state=args.state, receipt=args.output)
+                result = (
+                    diligence.compare_match(finished, args.pack) if finished.role == 'answerer' else finished
+                )
+        except HandshakeError as error:
+            console.error(str(error))
+            return 2 if error.code == 'input' else 1
+        _emit(console, result, args.json)
+        return 0
+    project = _ready(_project(args), args, console)
+    try:
+        with console.progress('Computing and proving each KPI'):
+            result = project.diligence_pack(
+                request=args.request,
+                as_of=args.as_of,
+                periods=args.periods,
+                count=args.count,
+                sign_key=args.sign_key,
+                out=args.output,
+                private=args.private,
+                warehouse=args.warehouse,
+                model=not args.no_model,
+                claude_model=args.model,
+                limits=_limits(args),
+            )
+    except ClaudeUnavailable as error:
+        console.error(str(error))
+        return 2
+    except ClaudeError as error:
+        console.error(str(error))
+        return 1
+    _emit(console, result, args.json)
+    return 0
+
+
+def handshake_start(source: Any, args: argparse.Namespace, project: Any) -> Any:
+    """The company's offer of its customers, for the counterparty to match against its records."""
+    from konstruct.analysis import handshake
+
+    return handshake.start(
+        source,
+        entity='customer',
+        key=args.column,
+        output=args.output,
+        state=args.state,
+        sum=args.sum,
+        min_overlap=args.min_overlap,
+        pad=args.pad,
+        project=project,
+    )
+
+
 def cmd_install(args: argparse.Namespace, console: Console) -> int:
     from konstruct.interfaces.skill import DEFAULT_AGENTS, install
 
@@ -2072,7 +2179,7 @@ GROUPS = (
     ('Sensitive data', ('sensitivity', 'erasure')),
     ('Test data', ('twin', 'simulate', 'heal')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
-    ('Proofs', ('prove', 'audit')),
+    ('Proofs', ('diligence', 'prove', 'audit')),
     ('Agents', ('ask', 'agent', 'crew', 'install', 'mcp', 'receipts', 'hook')),
     ('Partners', ('handshake',)),
     ('Plugins', ('plugins',)),
@@ -2404,6 +2511,26 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct lock --check', 'exit 1 when a pinned column means something else, and say what'),
         ('konstruct lock --update main.ltv.total', 'accept a reviewed change to one pinned column'),
         ('konstruct lock --check --format markdown', 'the check for a pull request comment'),
+    ),
+    'diligence': (
+        (
+            'konstruct diligence pack --as-of 2026-09-30 --sign-key company.key',
+            'the company: a pack of proven KPIs',
+        ),
+        (
+            'konstruct diligence pack --no-model --request request.yml',
+            'the KPIs a counterparty asked for, no model',
+        ),
+        (
+            'konstruct diligence verify pack/ --public-key KEY --sample 20',
+            'the counterparty: check every number',
+        ),
+        ('konstruct diligence open pack/proofs', "the company: answer the counterparty's sample requests"),
+        ('konstruct diligence verify pack/ --data pack/proofs', 'the counterparty: check the rows opened'),
+        (
+            'konstruct diligence match offer --table top_customers --column email',
+            'the company: offer customers',
+        ),
     ),
     'prove': (
         ('konstruct prove revenue.total_revenue', 'prove a metric over the rows it is computed from'),
@@ -4183,6 +4310,189 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(proving)
     proving.set_defaults(func=cmd_prove)
+
+    diligencing = add(
+        'diligence',
+        "a pack of KPIs computed from the company's own code and proven, and the counterparty's check of it",
+    )
+    diligence_actions = diligencing.add_subparsers(
+        dest='action', metavar='<action>', title='actions', parser_class=_Parser, required=True
+    )
+
+    def diligence_action(name: str, help_text: str) -> argparse.ArgumentParser:
+        return diligence_actions.add_parser(
+            name,
+            help=help_text,
+            description=help_text[:1].upper() + help_text[1:] + '.',
+            formatter_class=_Help,
+            parents=[common],
+        )
+
+    packing = diligence_action(
+        'pack',
+        'the company: map, compute, prove and sign each requested KPI, and write the pack (a directory)',
+    )
+    packing.add_argument(
+        '--request',
+        metavar='FILE',
+        help="the counterparty's request: JSON or YAML listing `kpis` (default: the standard list)",
+    )
+    packing.add_argument(
+        '--as-of', metavar='DATE', help='the reporting date; the last period holds it (default: today)'
+    )
+    packing.add_argument(
+        '--periods',
+        choices=('monthly', 'quarterly'),
+        default='monthly',
+        help='monthly or quarterly (default: monthly)',
+    )
+    packing.add_argument(
+        '--count', type=int, metavar='N', help='how many periods (default: 12 months or 4 quarters)'
+    )
+    packing.add_argument(
+        '--sign-key',
+        metavar='FILE',
+        help='sign the proofs and the pack with the ed25519 key in FILE; no key is generated or kept',
+    )
+    packing.add_argument(
+        '-o', '--output', metavar='DIR', help='the pack directory (default konstruct-out/diligence/pack)'
+    )
+    packing.add_argument(
+        '--private',
+        metavar='DIR',
+        help='where the committed rows are kept, never inside the pack (default: beside it, <pack>-private)',
+    )
+    packing.add_argument(
+        '--warehouse',
+        metavar='WAREHOUSE',
+        help='DuckDB file or postgresql:// URL, read only (default: discovered)',
+    )
+    packing.add_argument(
+        '--no-model',
+        action='store_true',
+        help='map each KPI by its names, with no model: the deterministic pack, for CI',
+    )
+    _claude_options(packing, 'a summary')
+    _query_options(packing)
+
+    opening = diligence_action(
+        'open', "the company: answer the counterparty's sample requests with the rows they ask for"
+    )
+    opening.add_argument(
+        'requests', metavar='DIR', help='the folder holding the .krequest files the counterparty sent'
+    )
+    opening.add_argument(
+        '--private', metavar='DIR', help='the committed rows (default konstruct-out/diligence/pack-private)'
+    )
+    opening.add_argument('--json', action='store_true', help='print JSON instead of text')
+
+    checking_pack = diligence_action(
+        'verify',
+        'the counterparty: check every number of a pack without the data (exits 1 unless every KPI is proved)',
+    )
+    checking_pack.add_argument('pack', metavar='PACK', help='the pack directory, or its pack.json')
+    checking_pack.add_argument(
+        '--public-key',
+        metavar='KEY',
+        help='fail unless signed by this ed25519 public key (64 hexadecimal digits or a PEM file)',
+    )
+    checking_pack.add_argument(
+        '--sample',
+        type=int,
+        metavar='N',
+        help='write a request for N random rows of each proof, beside it, to send to the company',
+    )
+    checking_pack.add_argument(
+        '--method', choices=('both', 'leaves'), default='both', help='with --sample: what is drawn'
+    )
+    checking_pack.add_argument('--seed', metavar='HEX', help='with --sample: the seed (default: random)')
+    checking_pack.add_argument(
+        '--data', metavar='DIR', help="the folder of the company's answers (.kopen files) to check"
+    )
+    checking_pack.add_argument(
+        '--accept',
+        metavar='CATEGORIES',
+        help='accept these categories of what a proof cannot recompute, comma separated (nested, having, ...)',
+    )
+    checking_pack.add_argument(
+        '--allow-unsigned', action='store_true', help='check an unsigned pack instead of failing it'
+    )
+    checking_pack.add_argument('--json', action='store_true', help='print JSON instead of text')
+
+    matching = diligence_action(
+        'match',
+        "check the company's customers against the counterparty's own records, by private set intersection",
+    )
+    match_steps = matching.add_subparsers(
+        dest='step', metavar='<step>', title='steps', parser_class=_Parser, required=True
+    )
+
+    def match_step(name: str, help_text: str) -> argparse.ArgumentParser:
+        step_parser = match_steps.add_parser(
+            name,
+            help=help_text,
+            description=help_text[:1].upper() + help_text[1:] + '.',
+            formatter_class=_Help,
+            parents=[common],
+        )
+        step_parser.add_argument(
+            '--state',
+            default='konstruct-handshake.state',
+            metavar='FILE',
+            help='where the secret is kept until finish',
+        )
+        return step_parser
+
+    offering = match_step('offer', 'the company: offer its customers (such as its largest ten), blinded')
+    offering.add_argument('--table', metavar='RELATION', help='the relation that lists them')
+    offering.add_argument(
+        '--column', required=True, metavar='COLUMN', help='the column that identifies a customer'
+    )
+    offering.add_argument('--file', metavar='FILE', help='a .csv, .tsv or .parquet file instead of a table')
+    offering.add_argument('--warehouse', metavar='WAREHOUSE', help='DuckDB file or postgresql:// URL')
+    offering.add_argument(
+        '--sum', default='revenue', metavar='METRIC', help='what the counterparty totals over the overlap'
+    )
+    offering.add_argument(
+        '--min-overlap', type=int, default=5, metavar='N', help='the smallest overlap shown (default 5)'
+    )
+    offering.add_argument(
+        '--pad', type=int, default=1000, metavar='N', help='round the list up to a multiple of N'
+    )
+    offering.add_argument('-o', '--output', default='offer.kh', metavar='FILE', help='the offer file')
+    _query_options(offering)
+
+    answering = match_step(
+        'answer', 'the counterparty: answer with its own records, and the values it totals'
+    )
+    answering.add_argument('offer', metavar='OFFER', help='the offer file')
+    answering.add_argument('--table', metavar='RELATION', help='the relation of your records')
+    answering.add_argument(
+        '--column', required=True, metavar='COLUMN', help='the column that identifies a customer'
+    )
+    answering.add_argument(
+        '--sum-column', metavar='COLUMN', help='the column of your values to total over the overlap'
+    )
+    answering.add_argument('--file', metavar='FILE', help='a .csv, .tsv or .parquet file instead of a table')
+    answering.add_argument('--warehouse', metavar='WAREHOUSE', help='DuckDB file or postgresql:// URL')
+    answering.add_argument(
+        '--min-overlap', type=int, default=5, metavar='N', help='the smallest overlap shown (default 5)'
+    )
+    answering.add_argument('-o', '--output', default='answer.kh', metavar='FILE', help='the answer file')
+    _query_options(answering)
+
+    finishing = match_step(
+        'finish', 'finish: the company with the answer (writes a receipt), the counterparty with the receipt'
+    )
+    finishing.add_argument(
+        'file', metavar='FILE', help='the answer (the company) or the receipt (the counterparty)'
+    )
+    finishing.add_argument('-o', '--output', metavar='FILE', help='the company: the receipt to send back')
+    finishing.add_argument(
+        '--pack', metavar='PACK', help="the counterparty: set the total beside the pack's proven revenue"
+    )
+    finishing.add_argument('--json', action='store_true', help='print JSON instead of text')
+    diligencing.set_defaults(func=cmd_diligence)
 
     auditing = add('audit', 'check a proof of a metric, without the warehouse (exits 1 when it fails)')
     auditing.add_argument('proof', metavar='PROOF', help='a .kproof file')
