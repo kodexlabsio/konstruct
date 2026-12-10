@@ -1,0 +1,5 @@
+name: redefine_stack
+version: '1.0'
+profile: redefine_stack
+model-paths: [models]
+seed-paths: [seeds]
