@@ -512,9 +512,10 @@ refuses, a cited result \cmd{check\_sql} did not pass, a value its query wrote a
 name the graph does not hold, before the model judges what is left; a claim without a verdict is
 struck. The Engineer may move only the governed metrics the person names when asking, as with
 \cmd{konstruct agent}, so a change that moves any other is refused by the checks above. What passes is kept
-as memory, each item pinned to the composed-formula digests of the columns it read, the facts of
-the metrics over them (definition, filters, formula and the conditions on their rows), the
-definitions it followed and the bytes of the data files it read. Before each run the pinned keys
+as memory, each item pinned to the composed-formula digests of the columns it read, the rows and
+columns of the relations it read or named, the facts of the metrics over them (definition,
+filters, formula and the conditions on their rows), the definitions it followed and the bytes of
+the data files it read; an item that would rest on no fact is not kept. Before each run the pinned keys
 are compared with the graph as built, visiting each key and each pin once, and every item one of
 whose facts changed is marked stale with the change; a stale item is shown to the agents without
 its numbers, never as a fact. \cmd{konstruct crew watch} compares the same facts between looks and

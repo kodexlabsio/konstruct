@@ -525,6 +525,147 @@ def test_a_stale_memory_is_never_recalled_as_fact(crew_shop: Path) -> None:
     assert all(i['status'].startswith('STALE') and 'claim' not in i for i in recalled['items'])
 
 
+def remembered(root: Path, sql: str | None, claim: str) -> list[str]:
+    """The Analyst states ``claim``, after running ``sql`` when given; the Auditor passes it."""
+    script = [turn(use('l1', 'delegate', {'role': 'analyst', 'task': 'Investigate.'}))]
+    if sql is not None:
+        script.append(turn(use('a1', 'run_metric_query', {'sql': sql, 'purpose': 'count'})))
+    script += [
+        said(claim),
+        turn(use('v1', 'verdict', {'claim': 'c1', 'verdict': 'pass', 'reason': 'ok'})),
+        said('Checked.'),
+        said('Done.'),
+        turn(use('v2', 'verdict', {'claim': 'c2', 'verdict': 'pass', 'reason': 'ok'})),
+        said('Checked.'),
+    ]
+    run = crew_ask(
+        Project(root), 'Tell me about orders.', client=Replay(script), budget=STRICT, clock=clock()
+    )
+    assert run.status == 'briefed'
+    return list(run.memory['remembered'])
+
+
+def edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    ('sql', 'claim', 'change', 'goes_stale'),
+    [
+        # A count reads no column, but rests on the rows of the relation it counts.
+        (
+            'select count(*) as n from main.orders',
+            'There are {{r1}} orders.',
+            ('orders.sql', 'group by o.id', "where o.status <> 'returned'\ngroup by o.id"),
+            True,
+        ),
+        (
+            'select * from main.region_customers',
+            'The first region has {{r1.customers[1]}} customers.',
+            ('region_customers.sql', 'count(distinct c.id)', 'count(c.id)'),
+            True,
+        ),
+        # A claim with no number rests on the nodes it names, and on the rows of their relations.
+        (
+            None,
+            '`monthly_revenue.revenue` is the sum of `orders.amount` over orders not cancelled.',
+            ('monthly_revenue.sql', "where status <> 'cancelled'", "where status not in ('cancelled', 'x')"),
+            True,
+        ),
+        (
+            None,
+            '`monthly_revenue.revenue` is the sum of `orders.amount` over orders not cancelled.',
+            ('monthly_revenue.sql', '-- Revenue by month', '-- Revenue (in pounds) by month'),
+            False,
+        ),
+        # A model deleted takes what was said of it with it.
+        (
+            'select sum(customers) as customers from main.region_customers',
+            'There are {{r1}} customers, from `region_customers.customers`.',
+            ('region_customers.sql', None, None),
+            True,
+        ),
+    ],
+)
+def test_a_memory_item_rests_on_every_relation_and_node_it_names(
+    crew_shop: Path, sql: str | None, claim: str, change: tuple[str, str | None, str | None], goes_stale: bool
+) -> None:
+    ids = remembered(crew_shop, sql, claim)
+    memory = Memory(Project(crew_shop))
+    finding = next(i for i in memory.items() if i.kind == 'finding')
+    assert finding.id[:8] in ids and memory.get(finding.id).pins
+    name, old, new = change
+    path = crew_shop / 'dags' / 'sql' / name
+    if old is None:
+        path.unlink()
+    else:
+        assert new is not None
+        edit(path, old, new)
+    # crew watch brings the graph up to date with the files, a deleted one included.
+    crew_watch(Project(crew_shop), client=Replay([]), once=True)
+    memory = Memory(Project(crew_shop))
+    memory.refresh()
+    assert memory.get(finding.id).status == ('stale' if goes_stale else 'fresh')
+
+
+def test_an_item_that_rests_on_nothing_is_not_remembered(crew_shop: Path) -> None:
+    ids = remembered(crew_shop, None, 'Orders are placed by customers.')
+    run = json.loads(outputs(crew_shop)['crew.json'])
+    assert ids == [] and Memory(Project(crew_shop)).items() == []
+    assert sorted(run['memory']['unpinned']) == ['c1', 'c2']
+    with pytest.raises(ValueError, match='rests on no fact'):
+        Memory(Project(crew_shop)).remember('finding', {'text': 'x'}, [], 'x')
+
+
+def test_a_reverified_item_is_replaced_by_the_item_that_holds_its_result(crew_shop: Path) -> None:
+    crew_ask(
+        Project(crew_shop), 'What was revenue?', client=Replay(investigation()), budget=STRICT, clock=clock()
+    )
+    old = next(i for i in Memory(Project(crew_shop)).items() if i.kind == 'finding')
+    edit(crew_shop / 'dags' / 'sql' / 'stg_payments.sql', '/ 100 as amount', '/ 1000 as amount')
+    Project(crew_shop).build(run_dbt=False, warehouses=False)
+    settle = {'item': old.id[:8], 'action': 'reverified', 'reason': 'r1 states it again', 'results': ['r1']}
+    script = [
+        turn(use('l1', 'delegate', {'role': 'analyst', 'task': 'Compute revenue again.'})),
+        turn(REVENUE),
+        said('Revenue was {{r1}} in total, read from `monthly_revenue.revenue`.'),
+        turn(use('v1', 'verdict', {'claim': 'c1', 'verdict': 'pass', 'reason': 'r1'})),
+        said('Checked.'),
+        turn(use('l2', 'settle_memory', settle)),
+        said('Revenue was {{r1}} in total, by its governed definition.'),
+        turn(use('v2', 'verdict', {'claim': 'c2', 'verdict': 'pass', 'reason': 'r1'})),
+        said('Checked.'),
+    ]
+    run = crew_ask(
+        Project(crew_shop), 'What was revenue?', client=Replay(script), budget=STRICT, clock=clock()
+    )
+    memory = Memory(Project(crew_shop))
+    replaced = memory.get(old.id)
+    assert replaced.status == 'superseded' and replaced.replaced_by is not None
+    again = memory.get(replaced.replaced_by)
+    assert again.kind == 'finding' and again.body is not None and again.body['results'] == ['r1']
+    assert run.memory['settled'][0]['action'] == 'reverified'
+
+
+def test_two_crews_at_once_keep_a_stale_mark(crew_shop: Path) -> None:
+    from konstruct._core import MemoryStore
+
+    at = crew_shop / 'konstruct-out' / 'memory'
+    first = MemoryStore(at)
+    item, _ = first.add('finding', '{}', [('column:x', 'd1')], 'x')
+    first.save()
+    running = MemoryStore(at)
+    marking = MemoryStore(at)
+    marking.invalidate({'column:x': 'd2'})
+    marking.save()
+    running.add('answer', '{}', [('column:y', 'e1')], 'y')
+    running.save()
+    entry = MemoryStore(at).entry(item)
+    assert entry is not None and entry['status'] == 'stale'
+
+
 def test_the_steward_sees_definition_drift(crew_shop: Path) -> None:
     crew_watch(Project(crew_shop), client=Replay([]), once=True, build=False)
     definitions = crew_shop / 'definitions.yml'
