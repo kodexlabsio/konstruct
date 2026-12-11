@@ -330,14 +330,40 @@ def test_composed_text_is_the_composed_tree_printed(tmp_path: Path) -> None:
     con.close()
     (tmp_path / 'big').mkdir()
     make_project(tmp_path / 'big', 60, 6)
-    for root in (tmp_path, tmp_path / 'big'):
+    (tmp_path / 'quoted').mkdir()
+    make_project(tmp_path / 'quoted', 40, 6, database='wh-1')
+    # Readings of a model joined to itself, over a database whose name needs quotes and over a
+    # table function with a lambda in a formula.
+    pairs = tmp_path / 'pairs'
+    pairs.mkdir()
+    (pairs / 'stg.sql').write_text(
+        'create table main.stg as select price * 2 as price, id, '
+        'list_transform(tags, x -> x || \'a\') as tags from "ds6-module-2".ingestion.items'
+    )
+    (pairs / 'fn.sql').write_text(
+        "create table main.fn as select id, amount * 2 as amount from read_parquet(getvariable('x'))"
+    )
+    (pairs / 'pairs.sql').write_text(
+        'create table main.pairs as select a.id, sum(a.price - b.price) as gap, a.tags, '
+        'max(f.amount - g.amount) as spread from main.stg a join main.stg b on b.id = a.id '
+        'join main.fn f on f.id = a.id join main.fn g on g.id = b.id group by a.id, a.tags'
+    )
+    (pairs / 'top.sql').write_text(
+        'create table main.top as select p.gap + q.gap as total, p.tags, p.spread from main.pairs p '
+        'join main.pairs q on q.id = p.id'
+    )
+    for root in (tmp_path, tmp_path / 'big', tmp_path / 'quoted', pairs):
         project = Project(root)
-        project.build(run_dbt=False)
-        explainer = Explainer(project.graph)
+        project.build(run_dbt=False, warehouses=False, dialect='duckdb')
         columns = [n for n in project.graph.nodes.values() if n.kind == 'column']
         assert columns
-        for column in columns:
-            assert explainer.composed_text(column) == _tree_text(Explainer(project.graph), column), column.id
+        for qualified in (False, True):
+            explainer = Explainer(project.graph, qualified=qualified)
+            for column in columns:
+                expected = _tree_text(Explainer(project.graph, qualified=qualified), column)
+                assert explainer.composed_text(column) == expected, column.id
+    texts = [Explainer(project.graph).composed_text(c) for c in columns]
+    assert any(t is not None and '#(stg#1)(pairs#2)' in t for t in texts), texts
 
 
 TEXT_INPUTS = {
