@@ -20,10 +20,10 @@ from typing import Any
 import pytest
 
 from konstruct import Project, _core
-from konstruct.analysis import assure, handshake
+from konstruct.analysis import assure, handshake, proofs
 from konstruct.interfaces.claude import Replay
 from konstruct.interfaces.cli import main
-from tests.assure_company import FIXTURE, load
+from tests.assure_company import FIXTURE, ORDER, load
 
 KEY = '07' * 32
 FORGER = '0b' * 32
@@ -229,9 +229,9 @@ def test_the_report_leads_with_the_opinion_and_links_each_finding(
     assert 'Opinion: qualified.' in page and '<script src=' not in page
 
 
-def test_a_clean_company_with_exact_confirmations_gets_an_unmodified_opinion(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> None:
+@pytest.fixture(scope='module')
+def clean(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, assure.Assured]]:
+    """The same company with nothing planted and exact confirmations, signed by the same key."""
     base = tmp_path_factory.mktemp('clean')
     root, held = company(base, plant=False)
     folder = base / 'confirmations'
@@ -243,13 +243,22 @@ def test_a_clean_company_with_exact_confirmations_gets_an_unmodified_opinion(
             root, folder, 'receivables', held['balances'], 'raw.ar_ledger', 'customer_id', 'open_amount'
         ),
     }
-    clean = Project(root).assure_run(period='FY2026', materiality=100_000, confirmations=confirmations)
-    assert clean.opinion['kind'] == 'unmodified', clean.opinion['line']
-    assert clean.opinion['line'].startswith('Opinion: unmodified.')
-    assert all(r['result']['unreconciled'] == '0.00' for r in clean.reconciliations)
-    checked = assure.verify(root / clean.directory, allow_unsigned=True)
-    assert checked.ok, failed(checked)
+    audit = Project(root).assure_run(
+        period='FY2026', materiality=100_000, sign_key=base / 'audit.key', confirmations=confirmations
+    )
+    yield root / audit.directory, audit
     shutil.rmtree(base, ignore_errors=True)
+
+
+def test_a_clean_company_with_exact_confirmations_gets_an_unmodified_opinion(
+    clean: tuple[Path, assure.Assured],
+) -> None:
+    directory, audit = clean
+    assert audit.opinion['kind'] == 'unmodified', audit.opinion['line']
+    assert audit.opinion['line'].startswith('Opinion: unmodified.')
+    assert all(r['result']['unreconciled'] == '0.00' for r in audit.reconciliations)
+    checked = assure.verify(directory, public_key=audit.public_key)
+    assert checked.ok, failed(checked)
 
 
 def test_without_reconciliations_the_audit_is_incomplete(planted: tuple[Path, Any], tmp_path: Path) -> None:
@@ -311,25 +320,30 @@ def test_the_draw_is_reproducible_from_the_root_and_the_auditor_s_seed(
 def test_the_checker_finds_every_conclusion_holds(received: Path, audited: assure.Assured) -> None:
     result = assure.verify(received, public_key=audited.public_key)
     assert result.ok, failed(result)
+    assert result.complete
     assert result.headline == f'Every conclusion holds: {audited.opinion["line"]}'
     statuses = {c['name']: c['status'] for c in result.checks}
-    assert statuses == dict.fromkeys(
-        [
-            'structure',
-            'id',
-            'signature',
-            'proofs',
-            'sample size',
-            'sample draw',
-            'sample openings',
-            'sample evidence',
-            'projection',
-            'journal tests',
-            'reconciliations',
-            'opinion',
-        ],
-        'pass',
-    )
+    assert statuses == {
+        **dict.fromkeys(
+            [
+                'structure',
+                'id',
+                'signature',
+                'proofs',
+                'journal tests',
+                'sample',
+                'sample size',
+                'sample draw',
+                'sample openings',
+                'sample evidence',
+                'projection',
+                'reconciliations',
+                'opinion',
+            ],
+            'pass',
+        ),
+        'seed': 'skip',
+    }
 
 
 def test_a_changed_row_fails(received: Path) -> None:
@@ -350,15 +364,36 @@ def test_a_changed_journal_row_fails(received: Path) -> None:
     assert 'does not lead to the committed root' in failed(assure.verify(received))['journal tests']
 
 
-def test_a_changed_sample_seed_fails(received: Path) -> None:
+def test_a_changed_file_is_refused_before_anything_it_names_is_read(
+    received: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     edit(received / 'assure.json', lambda d: d['sampling'].update(auditor_seed='ff'))
-    found = failed(assure.verify(received))
-    assert 'the seed or the points were changed' in found['sample draw']
-    assert set(found) >= {'id', 'signature', 'sample draw'}
+    read: list[Path] = []
+    reader = proofs._read_text
+
+    def counted(path: Path, limit: int, what: str) -> str:
+        read.append(path)
+        return reader(path, limit, what)
+
+    monkeypatch.setattr(proofs, '_read_text', counted)
+    result = assure.verify(received)
+    assert set(failed(result)) == {'id', 'signature'}
+    assert [c['name'] for c in result.checks] == ['structure', 'id', 'signature']
+    assert read == [received / 'assure.json']
 
 
-def test_a_changed_projection_fails(received: Path) -> None:
+def test_a_changed_sample_seed_fails(received: Path) -> None:
+    # Signed again, the request is drawn afresh from the new seed, so the openings no longer answer it.
+    forge(received, lambda d: d['sampling'].update(auditor_seed='ff'))
+    found = failed(pinned(received))
+    assert found == {'sample openings': 'the openings answer another request than the one issued'}
+
+
+def test_a_changed_projection_fails(received: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Assembling recomputes the projection, so this edit cannot be signed again; the checks behind
+    # the id are reached by passing the identity checks by hand.
     edit(received / 'assure.json', lambda d: d['sampling']['evaluation'].update(upper_limit='1000.00'))
+    monkeypatch.setattr(_core, 'assure_identity', lambda *_: json.dumps({'ok': True}))
     found = failed(assure.verify(received))
     assert 'the projection is not what the sample' in found['projection']
     assert 'opinion' in found
@@ -397,6 +432,332 @@ def test_a_changed_reconciliation_receipt_fails(received: Path) -> None:
     receipt = received / 'confirmations' / 'cash_receipts.kh'
     receipt.write_text(receipt.read_text() + ' ')
     assert 'reconciliations' in failed(assure.verify(received))
+
+
+# Forgeries: the company edits the audit's inputs and assembles and signs it again with its key, so
+# the id, the signature and every derived figure are self-consistent. Each must fail on what it
+# changed, with the reason.
+
+
+def forge(directory: Path, change: Callable[[Any], None], key: str = KEY) -> None:
+    document = json.loads((directory / 'assure.json').read_text())
+    change(document)
+    files = {
+        str(p.relative_to(directory)): p.read_text()
+        for p in directory.rglob('*')
+        if p.is_file() and p.name not in ('assure.json', 'report.md', 'report.html')
+    }
+    text = _core.assure_assemble(json.dumps(document), json.dumps(files), bytes.fromhex(key))
+    (directory / 'assure.json').write_text(text)
+
+
+def pinned(directory: Path) -> assure.Verified:
+    """The check of a reader who holds the auditor's key."""
+    public = json.loads((directory / 'assure.json').read_text())['signature']['public_key']
+    return assure.verify(directory, public_key=public)
+
+
+def unsupported(document: Any) -> list[dict[str, Any]]:
+    return [i for i in document['sampling']['items'] if i['book'] != i['audited'] and not i['known']]
+
+
+def test_a_forgery_with_no_change_holds(received: Path) -> None:
+    forge(received, lambda d: None)
+    result = pinned(received)
+    assert result.ok, failed(result)
+
+
+def test_a_forged_sample_that_repeats_a_slot_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        items = document['sampling']['items']
+        assert unsupported(document)
+        for at, item in enumerate(items):
+            if item['book'] != item['audited'] and not item['known']:
+                items[at] = dict(items[0])
+
+    forge(received, change)
+    document = json.loads((received / 'assure.json').read_text())
+    assert not unsupported(document) and document['sampling']['evaluation']['projected'] == '0.00'
+    found = failed(pinned(received))
+    assert 'each slot from 0' in found['sample evidence']
+
+
+def test_a_forged_known_misstatement_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        for item in unsupported(document):
+            item['known'] = True
+            document['journal']['result']['known_lines'].append([item['entry'], item['line']])
+
+    forge(received, change)
+    found = failed(pinned(received))
+    assert 'known lines are not the misstatements the journal tests flag' in found['journal tests']
+    assert 'counted as known' in found['sample evidence']
+
+
+def transplant(received: Path, other: Path, names: dict[str, str]) -> None:
+    for source, target in names.items():
+        shutil.copyfile(other / source, received / target)
+
+
+def test_a_sample_drawn_from_another_population_fails(received: Path, clean: tuple[Path, Any]) -> None:
+    other = clean[0]
+    transplant(
+        received,
+        other,
+        {
+            'proofs/revenue.kproof': 'proofs/other.kproof',
+            'samples/revenue.kopen': 'samples/other.kopen',
+            'samples/customers.kopen': 'samples/other_customers.kopen',
+            'proofs/customer_master.kproof': 'proofs/other_customers.kproof',
+        },
+    )
+    sampling = json.loads((other / 'assure.json').read_text())['sampling']
+    sampling['proof'] = 'proofs/other.kproof'
+    sampling['openings'] = 'samples/other.kopen'
+    sampling['evidence']['proof'] = 'proofs/other_customers.kproof'
+    sampling['evidence']['openings'] = 'samples/other_customers.kopen'
+    forge(received, lambda d: d.update(sampling=sampling))
+    found = failed(pinned(received))
+    assert "is not the revenue line's proof" in found['sample']
+
+
+def test_a_sample_of_another_line_fails(received: Path) -> None:
+    forge(received, lambda d: d['sampling'].update(line='cost of sales'))
+    assert 'the sample is of revenue' in failed(pinned(received))['sample']
+
+
+def test_a_journal_from_another_commitment_fails(received: Path, clean: tuple[Path, Any]) -> None:
+    other = clean[0]
+    transplant(
+        received,
+        other,
+        {
+            'proofs/journal.kproof': 'proofs/other_journal.kproof',
+            'samples/journal.kopen': 'samples/other.kopen',
+        },
+    )
+    journal = json.loads((other / 'assure.json').read_text())['journal']
+    journal['proof'] = 'proofs/other_journal.kproof'
+    journal['openings'] = 'samples/other.kopen'
+
+    def change(document: Any) -> None:
+        document['journal'] = journal
+        for item in document['sampling']['items']:
+            item['known'] = False
+
+    forge(received, change)
+    found = failed(pinned(received))
+    assert "is not the journal's proof in the evidence" in found['journal tests']
+
+
+def test_a_line_that_lost_its_proof_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        line = next(x for x in document['lines'] if x['key'] == 'deferred_revenue')
+        del line['proof'], line['figure']
+
+    forge(received, change)
+    assert 'Deferred revenue: proved, but no proof is named' in failed(pinned(received))['proofs']
+
+
+def test_a_line_dropped_from_the_request_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        document['lines'] = [x for x in document['lines'] if x['key'] != 'deferred_revenue']
+
+    forge(received, change)
+    assert 'deferred_revenue was asked for and is not in the audit' in failed(pinned(received))['proofs']
+
+
+def test_a_reconciliation_without_its_line_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        rec = next(r for r in document['reconciliations'] if r['line'] == 'receivables')
+        rec['line'] = None
+        del rec['ledger_total']
+
+    forge(received, change)
+    assert 'names no statement line' in failed(pinned(received))['reconciliations']
+
+
+def test_a_confidence_below_one_half_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        population = float(document['sampling']['plan']['population'])
+        size = document['sampling']['plan']['size']
+        # The same size, so the same draw and openings, at a confidence run refuses.
+        document['confidence'] = 0.3
+        document['materiality'] = f'{population * -math.log(0.7) / (size - 0.5):.2f}'
+
+    size = json.loads((received / 'assure.json').read_text())['sampling']['plan']['size']
+    forge(received, change)
+    assert json.loads((received / 'assure.json').read_text())['sampling']['plan']['size'] == size
+    found = failed(pinned(received))
+    assert 'confidence of at least 0.5' in found['structure']
+
+
+def test_a_flag_count_that_is_not_its_list_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        test = next(t for t in document['journal']['result']['tests'] if t['name'] == 'weekend')
+        test['count'] = 0
+
+    forge(received, change)
+    assert 'weekend: a count of 0 for 2 flagged line(s)' in failed(pinned(received))['journal tests']
+
+
+def test_an_unknown_journal_test_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        tests = document['journal']['result']['tests']
+        weekend = next(t for t in tests if t['name'] == 'weekend')
+        tests.append({**weekend, 'name': 'bogus', 'title': 'Bogus'})
+
+    forge(received, change)
+    assert 'no journal test is named bogus' in failed(pinned(received))['journal tests']
+
+
+def test_a_disabled_or_reclassified_journal_test_makes_the_audit_incomplete(received: Path) -> None:
+    def change(document: Any) -> None:
+        journal = document['journal']
+        journal['config']['rare_user']['enabled'] = False
+        journal['config']['duplicate']['kind'] = 'exception'
+        result = journal['result']
+        for test in result['tests']:
+            if test['name'] == 'rare_user':
+                test.update(enabled=False, flagged=[], count=0, revenue_amount='0.00')
+            if test['name'] == 'duplicate':
+                test['kind'] = 'exception'
+        result['known_misstatement'] = '74900.00'
+        result['known_lines'] = [k for k in result['known_lines'] if k[0] != 'JE-INV-0100-D']
+
+    forge(received, change)
+    result = pinned(received)
+    assert result.ok, failed(result)
+    scope = result.opinion or ''
+    assert 'the journal test rare_user was turned off' in scope
+    assert 'the journal test duplicate was reclassified as exception' in scope
+
+
+def test_without_the_auditor_s_key_a_result_is_never_complete(received: Path) -> None:
+    unpinned = assure.verify(received)
+    assert unpinned.ok and not unpinned.complete
+    assert unpinned.headline.startswith('The computations hold, but nothing pins who made the file')
+    assert unpinned.to_dict()['complete'] is False
+    assert pinned(received).complete
+
+
+def test_a_forgery_signed_by_another_key_fails_against_the_auditor_s(received: Path) -> None:
+    forge(received, lambda d: None, key=FORGER)
+    assert 'signature' in failed(assure.verify(received, public_key=_public(KEY)))
+
+
+def _public(seed: str) -> str:
+    text = _core.assure_assemble(json.dumps({'lines': [], 'reconciliations': []}), '{}', bytes.fromhex(seed))
+    return str(json.loads(text)['signature']['public_key'])
+
+
+def test_the_seed_the_auditor_holds_is_checked(received: Path) -> None:
+    # The run used no seed of the auditor's; a reader who holds one sees the draw is not theirs.
+    assert json.loads((received / 'assure.json').read_text())['sampling']['auditor_seed'] == ''
+    without = {c['name']: c for c in assure.verify(received).checks}
+    assert without['seed']['status'] == 'skip' and '--seed' in without['seed']['message']
+    found = failed(assure.verify(received, seed='a1b2'))
+    assert 'is not the seed you hold' in found['seed']
+
+
+# What verify reads, and what a run refuses
+
+
+def test_a_file_named_twice_is_read_once(received: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def change(document: Any) -> None:
+        line = next(x for x in document['lines'] if x['key'] == 'cost_of_sales')
+        line['proof'] = 'proofs/../proofs/revenue.kproof'
+
+    edit(received / 'assure.json', change)
+    monkeypatch.setattr(_core, 'assure_identity', lambda *_: json.dumps({'ok': True}))
+    read: list[Path] = []
+    reader = proofs._read_text
+
+    def counted(path: Path, limit: int, what: str) -> str:
+        if what == 'a file the audit names':
+            read.append(path.resolve())
+        return reader(path, limit, what)
+
+    monkeypatch.setattr(proofs, '_read_text', counted)
+    found = failed(assure.verify(received))
+    assert len(read) == len(set(read))
+    assert 'the file proofs/../proofs/revenue.kproof was not given' in found['proofs']
+
+
+def test_the_files_an_audit_names_are_capped_together(
+    received: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    total = sum(p.stat().st_size for p in (received / 'proofs').iterdir())
+    monkeypatch.setattr(assure, 'VERIFY_MAX_BYTES', total // 2)
+    with pytest.raises(assure.AssureError, match='hold more than'):
+        pinned(received)
+
+
+def test_a_journal_test_that_could_not_run_says_why_and_leaves_the_audit_incomplete(
+    clean: tuple[Path, assure.Assured], tmp_path: Path
+) -> None:
+    root = clean[0].parents[2]
+    audit = Project(root).assure_run(
+        period='FY2026',
+        materiality=100_000,
+        journal={'support': [['raw.missing', 'invoice_id']]},
+        out=tmp_path / 'audit',
+    )
+    assert audit.opinion['kind'] != 'unmodified'
+    scope = ' '.join(audit.opinion['scope'])
+    assert (
+        'the journal test unsupported_revenue was not run: raw.missing.invoice_id could not be read' in scope
+    )
+
+
+def test_a_journal_with_two_lines_under_one_entry_and_line_number_is_refused(tmp_path: Path) -> None:
+    import duckdb
+
+    root, _ = company(tmp_path, plant=False)
+    con = duckdb.connect(str(root / 'company.duckdb'))
+    try:
+        con.execute(
+            'insert into raw.journal_entries select * replace (amount + 1 as amount) '
+            'from raw.journal_entries order by entry_id, line_no limit 1'
+        )
+        for name in ORDER:
+            con.execute(f'drop table main.{name}')
+            con.execute((FIXTURE / 'dags' / 'sql' / f'{name}.sql').read_text())
+    finally:
+        con.close()
+    with pytest.raises(assure.AssureError, match='more than one line for entry'):
+        Project(root).assure_run(period='FY2026', materiality=100_000, out=tmp_path / 'audit')
+
+
+def test_a_confirmation_s_state_is_kept_until_the_audit_is_written(
+    planted: tuple[Path, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, held = planted
+    confirmation = confirm(
+        root, tmp_path / 'confirm', 'cash_receipts', held['bank'], 'raw.cash_receipts', 'bank_ref', 'amount'
+    )
+    assemble = _core.assure_assemble
+
+    def refused(*_: Any) -> str:
+        raise ValueError('refused')
+
+    monkeypatch.setattr(_core, 'assure_assemble', refused)
+    with pytest.raises(assure.AssureError, match='cannot be assembled'):
+        Project(root).assure_run(
+            period='FY2026',
+            materiality=100_000,
+            confirmations={'cash_receipts': confirmation},
+            out=tmp_path / 'a',
+        )
+    assert confirmation.state.exists()
+    monkeypatch.setattr(_core, 'assure_assemble', assemble)
+    audit = Project(root).assure_run(
+        period='FY2026',
+        materiality=100_000,
+        confirmations={'cash_receipts': confirmation},
+        out=tmp_path / 'a',
+    )
+    assert audit.reconciliations and not confirmation.state.exists()
 
 
 # The interfaces

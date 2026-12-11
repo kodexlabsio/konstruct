@@ -2505,6 +2505,7 @@ class Project:
         accept: Sequence[str] = (),
         allow_unsigned: bool = False,
         key_file: bool = False,
+        seed: str | bytes | None = None,
     ) -> AssureVerified:
         """Check an audit without the company's data: every proof, the signature, the sample's
         size and draw (reproduced from the commitment's root), its openings, evidence and
@@ -2518,9 +2519,15 @@ class Project:
             accept: The categories of what a proof cannot recompute that you accept.
             allow_unsigned: Check an unsigned audit instead of failing it.
             key_file: Read ``public_key`` from a file.
+            seed: The seed the auditor gave the run (hexadecimal or bytes): the check fails unless
+                the sample was drawn with it.
+
+        Without ``public_key`` the result shows only that the file is self-consistent and is never
+        ``complete``: anyone with a key could have made and signed it.
 
         Raises:
-            konstruct.analysis.assure.AssureError: The directory holds no audit.
+            konstruct.analysis.assure.AssureError: The directory holds no audit, or the files it
+                names are too large together.
         """
         from konstruct.analysis import assure
 
@@ -2530,6 +2537,7 @@ class Project:
             accept=accept,
             allow_unsigned=allow_unsigned,
             allow_key_file=key_file,
+            seed=seed,
         )
 
     def diligence_pack(

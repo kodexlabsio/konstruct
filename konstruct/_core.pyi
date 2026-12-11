@@ -249,9 +249,19 @@ def assure_verify(
     audits: str,
     expected_key: str | None = None,
     allow_unsigned: bool = False,
+    seed: bytes | None = None,
 ) -> str:
     """The checks of an audit file against the files it names and each proof's audit, as JSON with
-    ``ok``, ``headline``, ``checks`` and ``failed``."""
+    ``ok``, ``complete``, ``headline``, ``checks`` and ``failed``; with ``seed``, the draw is checked
+    to have used it."""
+
+def assure_identity(text: str, expected_key: str | None = None, allow_unsigned: bool = False) -> str:
+    """The checks of an audit file's structure, id and signature alone, as :func:`assure_verify`
+    gives them, so a file that fails them is refused before anything it names is read."""
+
+ASSURE_STANDARD_REQUEST: str
+"""The request source of an audit of the standard statement lines; a file that states it must
+ask for exactly those lines."""
 
 def assure_digest(text: str) -> str:
     """The digest of a file an audit names, as ``blake2b-256:`` and hexadecimal digits."""

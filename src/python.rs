@@ -616,8 +616,8 @@ mod core_module {
     use crate::answers::python::{answers_origins, answers_refusal, answers_yaml_refusal};
     #[pymodule_export]
     use crate::assure::python::{
-        assure_assemble, assure_digest, assure_journal, assure_lines, assure_open_where,
-        assure_plan, assure_population, assure_request, assure_verify,
+        assure_assemble, assure_digest, assure_identity, assure_journal, assure_lines,
+        assure_open_where, assure_plan, assure_population, assure_request, assure_verify,
     };
     #[pymodule_export]
     use crate::atlas::python::{atlas_benchmark, atlas_key};
@@ -749,6 +749,7 @@ mod core_module {
         crate::layout::python::install(module)?;
         crate::snapshot::python::add_constants(module)?;
         crate::usage::python::add_constants(module)?;
+        crate::assure::python::add_constants(module)?;
         crate::yaml::python::add_exceptions(module)
     }
 }

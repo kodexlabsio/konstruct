@@ -311,6 +311,7 @@
  "python konstruct.Project.assure_verify audit": "#0 str | Path, required",
  "python konstruct.Project.assure_verify key_file": "keyword bool = False",
  "python konstruct.Project.assure_verify public_key": "keyword str | None = None",
+ "python konstruct.Project.assure_verify seed": "keyword str | bytes | None = None",
  "python konstruct.Project.audit": "method",
  "python konstruct.Project.audit ->": "Audited",
  "python konstruct.Project.audit accept": "keyword Sequence[str] = ()",
