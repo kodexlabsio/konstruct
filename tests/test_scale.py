@@ -15,6 +15,7 @@ from konstruct.core.graph import Graph, Node
 
 from .conftest import cpu_seconds
 from .test_gate import git
+from .test_microsoft_review import best_of_both
 
 pytestmark = pytest.mark.scale
 
@@ -842,3 +843,31 @@ def test_the_manifest_at_a_commit_resolves_dependencies_in_linear_time(tmp_path:
     print(f'\n1,000 models: {small:.2f}s, 8,000 models: {large:.2f}s of CPU, {large / small:.1f} times')
     assert large / small < 20, f'eight times the models took {large / small:.1f} times the CPU time'
     assert large < 15, f'the manifest at the commit took {large:.1f}s of CPU'
+
+
+def test_composing_every_formula_grows_with_the_project(tmp_path: Path) -> None:
+    """Every column's formula composed by one explainer, at two sizes four times apart, in a
+    database whose name needs quotes, as .kodex/scripts/benchmark.py composes them. Every model
+    reads two models whose sources overlap, so each input is read through the model it comes from
+    and its formula renamed for it. Renaming the columns of the text already composed keeps the
+    cost in step with the project, where composing each such formula again as a tree took about
+    eight times as long for four times the models. A ratio, so that a slow machine does not fail
+    it; the fastest of alternating runs, so that a busy one does not either."""
+    from konstruct.analysis.explain import Explainer
+
+    graphs = []
+    for models in (100, 400):
+        root = tmp_path / str(models)
+        make_project(root, models=models, columns_per_model=20, database='wh-1')
+        graph = Project(root).build(run_dbt=False, warehouses=False).graph
+        graphs.append((graph, [n for n in graph.nodes.values() if n.kind == 'column']))
+
+    def compose(graph: Graph, columns: list[Node]) -> list[str | None]:
+        explainer = Explainer(graph, qualified=True)
+        return [explainer.composed_text(column) for column in columns]
+
+    small, large = best_of_both(lambda: compose(*graphs[0]), lambda: compose(*graphs[1]), runs=5)
+    texts = compose(*graphs[1])
+    assert sum(1 for t in texts if t is not None and '#(' in t) > len(texts) / 4
+    print(f'\n100 models: {small:.2f}s, 400 models: {large:.2f}s, {large / small:.1f} times')
+    assert large / small < 6, f'four times the models took {large / small:.1f} times as long'
