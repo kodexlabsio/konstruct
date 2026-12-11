@@ -13,10 +13,10 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
-use super::compact::{utf8, write};
 use super::text::{is_bare, sha256_hex};
 use crate::model::{Graph, Node};
 use crate::python::{key, string};
+use crate::write::encode::{append_compact, utf8};
 use crate::write::string as json_string;
 
 /// The edges a column is derived from.
@@ -218,7 +218,7 @@ impl Formulas {
             None => out.extend_from_slice(b"null"),
         }
         out.push(b',');
-        write(&mut out, expression, false, 0)?;
+        append_compact(&mut out, expression, false, 0)?;
         out.extend_from_slice(b",[");
         for (at, edge) in edges.iter().enumerate() {
             if at > 0 {
@@ -243,7 +243,7 @@ impl Formulas {
                 if at > 0 {
                     out.push(b',');
                 }
-                write(&mut out, &pair, false, 2)?;
+                append_compact(&mut out, &pair, false, 2)?;
             }
             out.extend_from_slice(b"]]");
         }
@@ -262,9 +262,9 @@ impl Formulas {
                 }
                 None => PyString::new(py, "").into_any(),
             };
-            write(&mut out, &relation, false, 1)?;
+            append_compact(&mut out, &relation, false, 1)?;
             out.push(b',');
-            write(&mut out, this.name.bind(py), false, 1)?;
+            append_compact(&mut out, this.name.bind(py), false, 1)?;
         }
         out.push(b']');
         Ok(sha256_hex(&out))

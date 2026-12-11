@@ -10,11 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import orjson
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from konstruct.core import jsonio
 from konstruct.core.formats import FormatError
 from konstruct.core.graph import Edge, Graph, Node
 from tests.test_scale import make_project
@@ -229,7 +229,7 @@ def write_variants(document: Any, tmp_path: Path) -> list[Path]:
     to ASCII, with odd whitespace."""
     paths = []
     texts = [
-        orjson.dumps(document, option=orjson.OPT_INDENT_2),
+        jsonio.dumps(document, indent=True).encode(),
         json.dumps(document).encode(),
         json.dumps(document, ensure_ascii=True, indent='\t').encode(),
         json.dumps(document, ensure_ascii=False, separators=(',', ':')).encode(),
@@ -263,14 +263,25 @@ def test_duplicate_keys_keep_the_last_value_where_the_first_was(tmp_path: Path) 
 
 def test_numbers_read_as_they_were(tmp_path: Path) -> None:
     """Integers outside 64 bits became floats, as orjson read them; the json module would keep
-    them as integers, so the reference here is orjson."""
+    them as integers, so the reference here is the values orjson gave."""
     path = tmp_path / 'graph.json'
     path.write_text(
         '{"meta": {"big": 18446744073709551616, "max": 18446744073709551615, "min": -9223372036854775808,'
         ' "small": -9223372036854775809, "e": 1E5, "z": -0, "f": -0.0, "tiny": 1e-400}}'
     )
     read = Graph.read(path)
-    assert typed(read.meta) == typed(orjson.loads(path.read_bytes())['meta'])
+    expected = {
+        'big': 1.8446744073709552e19,
+        'max': 18446744073709551615,
+        'min': -9223372036854775808,
+        'small': -9.223372036854776e18,
+        'e': 100000.0,
+        'z': 0,
+        'f': -0.0,
+        'tiny': 0.0,
+    }
+    assert typed(read.meta) == typed(expected)
+    assert typed(jsonio.loads(path.read_bytes())['meta']) == typed(expected)
 
 
 def test_the_edges_stay_in_the_file_until_read(tmp_path: Path) -> None:

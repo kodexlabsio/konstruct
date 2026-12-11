@@ -7,9 +7,9 @@ use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyMapping, PyString, PyTuple};
 
-use super::compact;
 use super::text::words;
 use crate::python::key;
+use crate::write::encode::compact;
 
 /// What a world holds, in the order changes are listed: the kind and the name of its dict.
 const KINDS: [(&str, &str); 4] = [
@@ -172,7 +172,7 @@ fn signature(kind: &str, facts: &Bound<'_, PyDict>) -> PyResult<Option<Vec<u8>>>
         }
         _ => return Ok(None),
     };
-    Ok(Some(compact::dumps(&found, true)?))
+    Ok(Some(compact(&found, true)?))
 }
 
 /// Each fact that differs between `before` and `after`, with its value in each, but not the one
@@ -297,7 +297,7 @@ fn renamed_in_place<'py>(
                 }
                 texts.sort_by(|a, b| a.order.cmp(&b.order));
                 let listed = PyList::new(own.py(), texts.into_iter().map(|n| n.text))?;
-                let columns = compact::dumps(listed.as_any(), false)?;
+                let columns = compact(listed.as_any(), false)?;
                 let at = match held.iter().position(|(c, _)| *c == columns) {
                     Some(at) => at,
                     None => {

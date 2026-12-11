@@ -31,6 +31,7 @@ on:
       - 'tests/fuzz_targets/fuzz_datafile.py'
       - 'tests/fuzz_targets/fuzz_ingestion.py'
       - 'tests/fuzz_targets/fuzz_jinja.py'
+      - 'tests/fuzz_targets/fuzz_json.py'
       - 'tests/fuzz_targets/fuzz_manifest.py'
       - 'tests/fuzz_targets/fuzz_python.py'
       - 'tests/fuzz_targets/fuzz_sql.py'
@@ -81,7 +82,7 @@ jobs:
             if grep -qx "fuzz_${target}=true" <<< "$areas"; then
               targets+=("{\"target\": \"${target}\", \"seeds\": \"${seeds}\"}")
             fi
-          done <<< $'sql=*.sql\npython=*.py\nyaml=*.y*ml\ningestion=*.json\njinja=*.sql\nmanifest=*.json\ndatafile=*.csv'
+          done <<< $'sql=*.sql\npython=*.py\nyaml=*.y*ml\ningestion=*.json\njinja=*.sql\nmanifest=*.json\ndatafile=*.csv\njson=*.json'
           echo "targets=[$(IFS=,; echo "${targets[*]}")]" | tee -a "$GITHUB_OUTPUT"
 
   fuzz:

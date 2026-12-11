@@ -903,6 +903,23 @@ def real_directory(base: Path, *parts: str) -> Path:
     """``base`` joined with ``parts``, made as real directories: a symbolic link in the way is
     removed first, so one committed inside the output directory cannot send outputs elsewhere."""
 
+def json_loads(data: str | bytes | bytearray | memoryview) -> Any:
+    """Parse JSON text, as a str or as UTF-8 bytes; raises ``json.JSONDecodeError`` saying where
+    and why when it is not JSON."""
+
+def json_read_lines(path: Path) -> list[Any]:
+    """The values of a JSON Lines file, one for each line that is not blank."""
+
+def json_dumps(
+    value: Any,
+    *,
+    indent: bool = False,
+    sort_keys: bool = False,
+    default: Callable[[Any], Any] | None = None,
+) -> str:
+    """``value`` as JSON text, compact or indented two spaces, as ``konstruct.core.jsonio.dumps``
+    describes."""
+
 RELATION_KINDS: frozenset[str]
 """The node kinds that are relations: ``source``, ``table``, ``model``, ``seed`` and ``snapshot``."""
 RELATION_PRIORITY: dict[str, int]

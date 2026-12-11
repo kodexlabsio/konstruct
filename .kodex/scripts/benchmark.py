@@ -91,8 +91,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
@@ -373,11 +371,11 @@ def measure(models: int) -> dict[str, Any]:
         load, loaded = timed(Graph.read, project.graph_path)
         # The built graph, written again to a file beside the real one.
         write = median_time(graph.write, root / 'rewritten.json')
-        # The way graph.json was written before the graph wrote itself: to_dict, then orjson.
-        options = orjson.OPT_NON_STR_KEYS | orjson.OPT_INDENT_2
+        # The way graph.json was written before the graph wrote itself: to_dict, then the text
+        # of the plain data.
         baseline = median_time(
             lambda: jsonio.write_text(
-                root / 'baseline.json', orjson.dumps(graph.to_dict(), option=options).decode() + '\n'
+                root / 'baseline.json', jsonio.dumps(graph.to_dict(), indent=True) + '\n'
             )
         )
         first_impact, _ = timed(loaded.impact, loaded.resolve('m010.c01')[0])
@@ -418,7 +416,7 @@ def measure(models: int) -> dict[str, Any]:
             'graph_html_mb': round((project.out_dir / 'graph.html').stat().st_size / 1e6, 1),
             'load_s': round(load, 3),
             'write_s': round(write, 3),
-            'write_orjson_s': round(baseline, 3),
+            'write_to_dict_s': round(baseline, 3),
             'first_impact_ms': round(1000 * first_impact, 1),
             'first_search_ms': round(1000 * first_search, 1),
             'search_ms': round(1000 * median_time(project.search, 'm010 c01'), 1),
@@ -837,14 +835,14 @@ def markdown(rows: list[dict[str, Any]]) -> str:
         )
     lines += [
         '',
-        '| Models | Load graph.json | Write graph.json | Write, to_dict and orjson | First impact '
+        '| Models | Load graph.json | Write graph.json | Write, to_dict and dumps | First impact '
         '| First search | search | query | path '
         '| describe | conflicts |',
         '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
     ]
     for r in rows:
         lines.append(
-            f'| {r["models"]:,} | {r["load_s"]} s | {r["write_s"]} s | {r["write_orjson_s"]} s '
+            f'| {r["models"]:,} | {r["load_s"]} s | {r["write_s"]} s | {r["write_to_dict_s"]} s '
             f'| {r["first_impact_ms"]} ms '
             f'| {r["first_search_ms"]} ms '
             f'| {r["search_ms"]} ms | {r["query_ms"]} ms | {r["path_ms"]} ms | {r["describe_ms"]} ms '

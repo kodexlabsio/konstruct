@@ -3849,8 +3849,6 @@ class _Workers:
         import tempfile
         from concurrent.futures import ThreadPoolExecutor
 
-        import orjson
-
         if self.failed:
             return None
         try:
@@ -3874,12 +3872,12 @@ class _Workers:
 
             def run(index: int) -> list[Any]:
                 process = self.processes[index]
-                process.stdin.write(orjson.dumps(chunks[index]) + b'\n')
+                process.stdin.write(jsonio.dumps(chunks[index]).encode() + b'\n')
                 process.stdin.flush()
                 line = process.stdout.readline()
                 if not line:
                     raise OSError('a worker stopped')
-                result: list[Any] = orjson.loads(line)
+                result: list[Any] = jsonio.loads(line)
                 return result
 
             with ThreadPoolExecutor(max_workers=count) as threads:

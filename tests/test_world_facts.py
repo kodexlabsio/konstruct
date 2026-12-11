@@ -163,7 +163,7 @@ def test_keys_keep_a_lone_surrogate_and_read_any_sequence_of_metrics() -> None:
     assert unique_keys('\ud800', (metric,)) == ['\ud800']
 
 
-def test_keys_made_of_all_the_facts_write_them_as_orjson_does() -> None:
+def test_keys_made_of_all_the_facts_write_them_as_orjson_did() -> None:
     first = {'source': 's', 'entity': 'e', 'columns': ['a']}
     keys = unique_keys('Rev', [{**first, 'at': datetime.datetime(2024, 1, 2, 3, 4, 5)}, {**first, 'at': 1}])
     assert keys[0] == 'Rev {"at":"2024-01-02T03:04:05","columns":["a"],"entity":"e","source":"s"}'
@@ -249,11 +249,11 @@ def _key_with(value: Any) -> str:
     return unique_keys('m', [{**first, 'x': value}, {**first, 'x': 'o'}])[0]
 
 
-def test_a_dataclass_field_with_a_leading_underscore_is_left_out_as_orjson_leaves_it() -> None:
+def test_a_dataclass_field_with_a_leading_underscore_is_left_out_as_orjson_left_it() -> None:
     assert _key_with(_Hidden()) == 'm {"columns":["a"],"entity":null,"source":"s","x":{"shown":1}}'
 
 
-def test_a_float_or_tuple_subclass_is_written_as_its_text_as_orjson_writes_it() -> None:
+def test_a_float_or_tuple_subclass_is_written_as_its_text_as_orjson_wrote_it() -> None:
     assert _key_with(_Float(1.5)) == 'm {"columns":["a"],"entity":null,"source":"s","x":"1.5"}'
     assert _key_with(P(1, 2)) == 'm {"columns":["a"],"entity":null,"source":"s","x":"P(a=1, b=2)"}'
     assert _key_with((1, 2)) == 'm {"columns":["a"],"entity":null,"source":"s","x":[1,2]}'

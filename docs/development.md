@@ -191,6 +191,7 @@ uv run --with atheris==3.1.0 python tests/fuzz_targets/fuzz_sql.py -max_total_ti
 | `fuzz_jinja.py` | The dbt Jinja renderer |
 | `fuzz_manifest.py` | The dbt manifest and catalogue reader |
 | `fuzz_datafile.py` | The Parquet footers and CSV headers of the data files a project ships |
+| `fuzz_json.py` | The JSON reader and encoder (`konstruct.core.jsonio`): any bytes read or refused, and what is read written and read back the same |
 
 The Fuzz workflow runs each harness for two minutes on a pull request that changes its readers,
 the core modules or the Rust core, and for twenty minutes weekly. Fix a crash with a test for the
@@ -206,7 +207,7 @@ of cases.
 | Kind | Where | What it checks |
 |------|-------|----------------|
 | Unit | `test_graph`, `test_sql`, `test_dbt`, `test_airflow`, `test_report`, `test_skill` and the other module tests | Each module, including lineage through CTEs, joins, aliases, `SELECT *`, unions and window functions |
-| Writing graph.json | `test_jsonio` | The written graph against orjson's text of its plain data (`to_dict`): generated attributes and `meta`, floats, strings with every escape, 64-bit integer limits, dates, times with offsets, UUIDs, enums and dataclasses; values JSON has no form for refused; files written whole, with the file name and errno in their errors |
+| JSON and writing graph.json | `test_jsonio`, `tests/fixtures/jsonio/` | `jsonio.dumps` and `loads` against the text and values orjson gave for a fixed corpus (JSON's own types at random, non-string keys, floats, strings with every escape, 64-bit integer limits, dates, times with offsets, UUIDs, enums, dataclasses, subclasses, `default`, the nesting limits and what is refused) and against Python's `json`; deep nesting on a small thread stack; JSON Lines; the written graph against the text of its plain data (`to_dict`); files written whole, with the file name and errno in their errors |
 | Native graph classes | `test_model_compat` | `Node`, `Edge`, `Step` and `Graph` behave as the dataclasses and class they replaced: fields, `asdict`, `replace`, pattern matching, weak references, subclasses (including ones that override `add_node`, `add_edge` or `to_dict`), copies and pickles, old pickles (protocol 2 or later), and the stub's parameters against the live methods |
 | Reading graph.json | `test_graph_read` | `Graph.read` against the standard library's `json` read into `Graph.from_dict`, for every graph in the compatibility corpus, the example, generated projects of 100 and 2,000 models, a hand-edited graph and generated documents; values no Konstruct writes; edges made when first read, shared safely between threads; old pickles (protocols 0 and 1 fail loudly); integers outside 64 bits; newer formats, documents that are not graphs, and invalid JSON or UTF-8 reported with line and column |
 | Interfaces | `test_interfaces`, `test_formats`, `tests/golden/interfaces/` | A snapshot of the command line and its exit statuses, every `--json` document and `graph.json` with their format versions, the MCP tools' inputs, the Python API, the `konstruct.toml` keys, the Action's inputs and outputs and the CSV columns; a newer `graph.json` refused with an upgrade message and reported by `status`. See [Update golden files and interface snapshots](#update-golden-files-and-interface-snapshots) |
@@ -401,9 +402,9 @@ AGENTS.md lists every module of the crate. These are the ones most changes touch
 |------|----------|
 | `src/graph.rs` | The graph's edges in compressed sparse row form: impact and trace walks, the neighbours `describe` lists, and shortest paths (`konstruct.core.graph`) |
 | `src/model/` | The graph model: `Graph`, `Node`, `Edge` and `Step` (re-exported by `konstruct.core.graph`). A file's nodes become Python objects at once and each edge when first read (`file.rs`); `write.rs` writes `graph.json` |
-| `src/json/` | The JSON reader `Graph.read` uses: a scan for where each token starts, in assembly for each architecture (`src/json/<arch>.asm`), then the grammar over those positions into a tape (`tape.rs`) |
+| `src/json/` | The JSON reader `Graph.read` and `konstruct.core.jsonio` use: a scan for where each token starts, in assembly for each architecture (`src/json/<arch>.asm`), then the grammar over those positions into a tape (`tape.rs`) |
 | `src/load/` | The shape of a `graph.json` on the tape, and the index walks use |
-| `src/write/` | `graph.json` written: strings escaped and integers turned into digits in assembly (`src/write/<arch>.asm`, `src/write/digits/`), floats as the shortest digits that read back, and files put on disk whole through a renamed temporary file (`files.rs`). `src/model/encode.rs` walks the Python values a node or edge holds; every other JSON file goes through orjson (`konstruct.core.jsonio`) |
+| `src/write/` | `graph.json` written: strings escaped and integers turned into digits in assembly (`src/write/<arch>.asm`, `src/write/digits/`), floats as the shortest digits that read back, and files put on disk whole through a renamed temporary file (`files.rs`). `encode.rs` writes Python values as JSON text, the values a node or edge holds and every other JSON document (`konstruct.core.jsonio`), which `src/json/python.rs` reads back into Python |
 | `src/names.rs` | Relations by every name they answer to (`Graph.resolve`) |
 | `src/search.rs` | Ranked word search (`search`, `query` and the hints for names that match nothing) |
 | `src/discover/` | The walk of a repository's files on every CPU, in the order `os.walk` gives, with name, pattern and exclude matching as `fnmatch` reads them, and the identity of each file a build reads and the digest of each folder beside it |
