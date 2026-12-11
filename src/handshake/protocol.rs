@@ -48,9 +48,9 @@ pub struct Prepared {
 }
 
 fn clean(text: &str, what: &str) -> Result<(), Error> {
-    if text.is_empty() || text.len() > 128 || text.chars().any(char::is_control) {
+    if text.is_empty() || text.len() > 128 || !crate::handshake::wire::shown_as_written(text) {
         return Err(Error::Input(format!(
-            "{what} must be 1 to 128 characters with no control characters"
+            "{what} must be 1 to 128 characters with no control or invisible formatting characters"
         )));
     }
     Ok(())
@@ -681,6 +681,17 @@ mod tests {
     use curve25519_dalek::ristretto::RistrettoPoint;
     use sha2::{Digest, Sha256, Sha512};
     use std::collections::HashMap;
+
+    #[test]
+    fn a_label_that_could_reorder_or_hide_what_a_terminal_shows_is_refused() {
+        for bad in ["rev\u{202e}enue", "zero\u{200b}width", "line\u{2028}break"] {
+            assert!(
+                matches!(clean(bad, "--sum"), Err(Error::Input(_))),
+                "{bad:?}"
+            );
+        }
+        assert!(clean("revenue \u{e9}", "--sum").is_ok());
+    }
 
     const NOW: u64 = 1_800_000_000;
 

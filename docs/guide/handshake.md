@@ -235,7 +235,8 @@ Files read from the other side are untrusted.
 - A file is read with a size cap: 640 MiB, and at most 4,194,304 identifiers in a list, padding
   included.
 - Every field is checked before use.
-- Text from a file is shown only if it is short and holds no control characters.
+- Text from a file is shown only if it is short and holds no control characters, no line or paragraph
+  separator and no invisible format character (a bidirectional override, a zero-width character).
 - A step has a deadline (`--deadline`).
 - A refusal is an error message and a non-zero exit status, never a crash.
 
