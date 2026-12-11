@@ -809,14 +809,14 @@ fn a_sample_opens_the_measured_part_and_the_whole_record_only_when_asked() {
     let text = build(&dir, None).to_text();
     let measured_only = sample_of(&text, &dir, Selection::Uniform, 4, SEED, false).to_text();
     // No SQL, no question, no patch, no row that no number cites.
-    for secret in [
+    for withheld in [
         "select revenue",
         "select count",
         "What was revenue?",
         "+++ b/x.sql",
         "\\\"rows\\\"",
     ] {
-        assert!(!measured_only.contains(secret), "{secret}");
+        assert!(!measured_only.contains(withheld), "{withheld}");
     }
     let full = sample_of(&text, &dir, Selection::Uniform, 4, SEED, true);
     assert!(full.items.iter().all(|i| i.record.is_some()));
