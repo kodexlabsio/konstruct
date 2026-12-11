@@ -1,3 +1,56 @@
+## v0.13.64 (2026-12-11)
+
+### Feat
+
+- **cli**: Add konstruct assure, an audit anyone can check without the data
+
+### Fix
+
+- **cli**: Name every journal setting and the covered lines in an assure opinion
+- **cli**: Refuse a forged audit file in konstruct assure verify
+
+## v0.13.63 (2026-12-11)
+
+### Feat
+
+- **cli**: Add konstruct diligence, a KPI pack a counterparty checks without the data
+
+### Fix
+
+- **cli**: Keep the simulate help from opening emphasis in the CLI reference
+- **skill**: Say when konstruct crew ask exits 1 and 2
+- **cli**: Keep the crew's watch, budget and files whole when a run fails or ends
+- **cli**: Mark every number an agent wrote outside a claim in the crew's outputs
+- **cli**: Pin each crew memory item to the relations and nodes it rests on
+- **query**: Keep a stale mark another crew saved when the memory is saved
+- **query**: Redact a secret named inside a longer name or sent as Basic credentials
+- **alteryx**: Never keep a credential and bound the SQL a flow makes
+- **cli**: Refuse or leave unproved every heal the twins cannot prove
+- **cli**: Never call a heal proved when a statement is refused
+
+### Perf
+
+- **lineage**: Compose a formula read through another model as text, not again as a tree
+
+## v0.13.62 (2026-12-10)
+
+### Feat
+
+- **cli**: Heal a project after a source changes shape and prove nothing moved
+- **informatica**: Read Informatica PowerCenter exports as column lineage
+- **alteryx**: Read Alteryx workflows, apps and macros as column lineage
+- **build**: Read Spark DataFrame code, notebooks, pipelines and bundles
+- **lineage**: Read Data Factory pipelines and SSIS packages in the Rust core
+- **cli**: Add konstruct crew, a data team whose every number is computed and audited
+- **query**: Add the crew's memory store and redaction to the core
+- **cli**: Add konstruct ask, konstruct agent and the verify_answer tool
+- **query**: Add the answer guard to the core
+
+### Fix
+
+- **alteryx**: Refuse a deeply nested expression before descending into it
+- **build**: Skip a SQL file that is not valid UTF-8 with a warning
+
 ## v0.13.61 (2026-12-10)
 
 ### Feat
