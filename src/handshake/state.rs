@@ -188,6 +188,12 @@ fn open(path: &Path, write: bool) -> Result<std::fs::File, Error> {
 /// The bytes of a state file, read through one descriptor that was checked: a regular file, not
 /// readable by anyone but its owner, and small.
 pub fn read_bytes(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
+    read_bytes_capped(path, MAX_STATE_BYTES)
+}
+
+/// As [`read_bytes`], for a state file of at most `cap` bytes (a pledge's state holds the order of
+/// its offer, so it can be larger).
+pub fn read_bytes_capped(path: &Path, cap: u64) -> Result<Zeroizing<Vec<u8>>, Error> {
     use std::io::Read as _;
     let file = open(path, false)?;
     let meta = file
@@ -210,17 +216,17 @@ pub fn read_bytes(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
             )));
         }
     }
-    if meta.len() > MAX_STATE_BYTES {
+    if meta.len() > cap {
         return Err(Error::TooLarge(format!(
             "{} is larger than a state file",
             path.display()
         )));
     }
     let mut bytes = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
-    file.take(MAX_STATE_BYTES + 1)
+    file.take(cap + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
-    if bytes.len() as u64 > MAX_STATE_BYTES {
+    if bytes.len() as u64 > cap {
         return Err(Error::TooLarge(format!(
             "{} is larger than a state file",
             path.display()

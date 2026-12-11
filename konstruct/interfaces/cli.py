@@ -608,6 +608,97 @@ def cmd_handshake(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def cmd_pledge(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis import pledge
+    from konstruct.analysis.handshake import HandshakeError
+
+    def schedule(file: str | None = None) -> pledge.Schedule:
+        return pledge.Schedule(
+            file or args.schedule,
+            args.key or [],
+            advanced=args.advanced,
+            kind=args.kind,
+            kind_column=args.kind_column,
+            scale=args.scale,
+        )
+
+    status = 0
+    try:
+        if args.action == 'check':
+            result: Any = pledge.check(schedule())
+            status = 0 if result.clean else 1
+        elif args.action == 'offer':
+            options: dict[str, Any] = {
+                'borrower': args.borrower,
+                'facility': args.facility,
+                'sum': not args.no_sum,
+                'reveal_matches': args.reveal_matches,
+                'pad': args.pad,
+                'min_overlap': args.min_overlap,
+                'valid_for': pledge.duration(args.valid_for),
+                'deadline': args.deadline,
+                'sign_key': args.sign_key,
+            }
+            if args.counterparty:
+                result = pledge.round_offer(schedule(), args.counterparty, directory=args.round, **options)
+            elif args.round != pledge.DEFAULT_ROUND:
+                raise pledge.PledgeError('--round goes with --counterparty, once for each lender', 'input')
+            else:
+                result = pledge.offer(schedule(), output=args.output, state=args.state, **options)
+        elif args.action == 'answer':
+            result = pledge.answer(
+                args.offer,
+                schedule(),
+                output=args.output,
+                state=args.state,
+                facility=args.facility,
+                no_sum=args.no_sum,
+                reveal_matches=args.reveal_matches,
+                pad=args.pad,
+                min_overlap=args.min_overlap,
+                deadline=args.deadline,
+            )
+        elif args.action == 'finish':
+            if args.round:
+                if args.file or args.output:
+                    raise pledge.PledgeError(
+                        '--round finishes every answer in the round: name no FILE or -o', 'input'
+                    )
+                if not args.sign_key:
+                    raise pledge.PledgeError(
+                        'a round signs each receipt: name your key with --sign-key', 'input'
+                    )
+                result = pledge.round_finish(args.round, sign_key=args.sign_key, deadline=args.deadline)
+            elif not args.file:
+                raise pledge.PledgeError(
+                    'name the answer or receipt to finish, or a --round directory', 'input'
+                )
+            else:
+                result = pledge.finish(
+                    args.file,
+                    state=args.state,
+                    receipt=args.output,
+                    sign_key=args.sign_key,
+                    deadline=args.deadline,
+                )
+        else:
+            result = pledge.verify(
+                args.receipt,
+                starter_key=args.starter_key,
+                answerer_key=args.answerer_key,
+                schedule=schedule(args.with_schedule) if args.with_schedule else None,
+                opening=args.opening,
+                allow_key_file=True,
+            )
+            status = 0 if result.ok else 1
+    except (pledge.PledgeError, HandshakeError) as error:
+        console.error(str(error))
+        # A usage or input error is 2; anything that fails while the step runs is 1.
+        return 2 if error.code == 'input' else 1
+    _emit(console, result, args.json)
+    return status
+
+
 def _found(console: Console, question: Any) -> Any:
     """``question()``'s answer, or None after saying what it did not find: like ``define``, a
     name that matches nothing exits with status 3."""
@@ -2284,7 +2375,7 @@ GROUPS = (
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
     ('Proofs', ('assure', 'diligence', 'prove', 'audit')),
     ('Agents', ('ask', 'agent', 'crew', 'install', 'mcp', 'receipts', 'hook')),
-    ('Partners', ('handshake',)),
+    ('Partners', ('handshake', 'pledge')),
     ('Plugins', ('plugins',)),
 )
 """The commands in ``konstruct --help``, grouped by what they are for."""
@@ -2702,6 +2793,58 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct handshake start --entity customer --key email -o offer.kh', 'make an offer to send'),
         ('konstruct handshake answer offer.kh -o answer.kh', 'answer an offer you received'),
         ('konstruct handshake finish answer.kh', 'learn how many customers are shared'),
+    ),
+    'pledge': (
+        (
+            'konstruct pledge check book.csv --key vin --kind vehicle',
+            'which keys of a schedule can be matched',
+        ),
+        (
+            'konstruct pledge offer book.csv --key vin --advanced advanced --borrower "Borrower Ltd" '
+            '--sign-key lender.key -o offer.kp',
+            'make an offer to send to another lender',
+        ),
+        ('konstruct pledge answer offer.kp book.csv --key vin --advanced advanced', 'answer an offer'),
+        ('konstruct pledge finish answer.kp --sign-key lender.key -o receipt.kp', 'learn the shared count'),
+        ('konstruct pledge verify receipt.kp --starter-key KEY', 'anyone: check a receipt'),
+    ),
+    'pledge offer': (
+        (
+            'konstruct pledge offer book.csv --key vin --advanced advanced --sign-key lender.key -o offer.kp',
+            'one kind of key',
+        ),
+        (
+            'konstruct pledge offer ledger.parquet --key invoice=debtor,number,face,issued --kind invoice '
+            '--sign-key lender.key',
+            'invoices by a fingerprint of their fields',
+        ),
+        (
+            'konstruct pledge offer book.csv --key vin --reveal-matches --sign-key lender.key '
+            '--counterparty "Lender B" --counterparty "Lender C" --round round/',
+            'several lenders, one pair at a time',
+        ),
+    ),
+    'pledge answer': (
+        ('konstruct pledge answer offer.kp book.csv --key vin --advanced advanced', 'count and sum'),
+        (
+            'konstruct pledge answer offer.kp book.csv --key vin --reveal-matches',
+            'consent to them learning which of their assets you hold',
+        ),
+    ),
+    'pledge finish': (
+        ('konstruct pledge finish answer.kp --sign-key lender.key -o receipt.kp', 'the lender that offered'),
+        ('konstruct pledge finish receipt.kp --sign-key lender.key -o receipt.kp', 'the other: countersign'),
+        ('konstruct pledge finish --round round/ --sign-key lender.key', 'every answer of a round'),
+    ),
+    'pledge verify': (
+        (
+            'konstruct pledge verify receipt.kp --starter-key KEY --answerer-key KEY',
+            'each signer pinned to its role',
+        ),
+        (
+            'konstruct pledge verify receipt.kp --schedule book.csv --key vin --advanced advanced --opening HEX',
+            'and the schedule used, read as it was',
+        ),
     ),
     'handshake start': (
         ('konstruct handshake start --entity customer --key email -o offer.kh', 'by the ontology'),
@@ -5022,6 +5165,192 @@ def parser() -> argparse.ArgumentParser:
     )
     finishing.add_argument('--json', action='store_true', help='print JSON instead of text')
     handshaking.set_defaults(func=cmd_handshake)
+
+    pledging = add(
+        'pledge',
+        'learn whether two lenders hold the same collateral, and how much, without either showing its schedule',
+    )
+    pledge_steps = pledging.add_subparsers(
+        dest='action', metavar='<step>', title='steps', parser_class=_Parser, required=True
+    )
+
+    def pledge_step(name: str, help_text: str) -> argparse.ArgumentParser:
+        key = f'pledge {name}'
+        command = pledge_steps.add_parser(
+            name,
+            help=help_text,
+            description=help_text[:1].upper() + help_text[1:] + '.',
+            epilog=_examples(key) if key in EXAMPLES else None,
+            formatter_class=_Help,
+            parents=[common],
+        )
+        command.add_argument('--json', action='store_true', help='print JSON instead of text')
+        return command
+
+    def collateral(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            'schedule', metavar='SCHEDULE', help='the schedule: a .csv, .tsv or .parquet file'
+        )
+        schedule_reading(command)
+
+    def schedule_reading(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            '--key',
+            action='append',
+            metavar='KIND[=COLUMNS]',
+            help='a key each asset is known by: vin, invoice, invoice-number, invoice-amount, equipment or '
+            'generic, read from the columns of its fields or those named (vin=vehicle_id, '
+            'invoice=debtor,number,amount,date, equipment=make,serial); repeat for several',
+        )
+        command.add_argument('--advanced', metavar='COLUMN', help='the amount advanced against each asset')
+        kinds = command.add_mutually_exclusive_group()
+        kinds.add_argument(
+            '--kind', choices=('vehicle', 'invoice', 'equipment', 'other'), help='the kind of every asset'
+        )
+        kinds.add_argument('--kind-column', metavar='COLUMN', help="the column that gives each asset's kind")
+        command.add_argument(
+            '--scale',
+            type=_whole(0),
+            metavar='N',
+            default=2,
+            help='decimal places kept of each amount (default: 2)',
+        )
+
+    def signing(command: argparse.ArgumentParser, help_text: str, required: bool = False) -> None:
+        command.add_argument(
+            '--sign-key',
+            metavar='FILE',
+            required=required,
+            help=help_text + ' (64 hexadecimal digits, a PKCS#8 PEM or 32 raw bytes); no key is '
+            'generated or kept',
+        )
+
+    def secret(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            '--state',
+            metavar='FILE',
+            default='konstruct-pledge.state',
+            help='where this lender keeps its secret until it finishes (default: konstruct-pledge.state)',
+        )
+        command.add_argument(
+            '--deadline', type=_whole(1), metavar='SECONDS', default=3600, help='most a step may take'
+        )
+
+    def bounds(command: argparse.ArgumentParser, pad: int | None) -> None:
+        command.add_argument(
+            '--pad',
+            type=_whole(1),
+            metavar='N',
+            default=pad,
+            help='round the number of assets up to a multiple of N (default: '
+            + (str(pad) if pad else "the offer's")
+            + ')',
+        )
+        command.add_argument(
+            '--min-overlap',
+            type=_whole(1),
+            metavar='N',
+            default=1,
+            help='withhold a count smaller than N (default: 1)',
+        )
+        command.add_argument('--facility', metavar='NAME', help='your facility, written into the receipt')
+        command.add_argument(
+            '--reveal-matches',
+            action='store_true',
+            help='the lender that offers learns which of its own assets are shared, '
+            'only if both lenders give this option; recorded in the signed receipt',
+        )
+
+    pledge_checking = pledge_step(
+        'check', 'read a schedule locally: its keys, those refused and those repeated'
+    )
+    collateral(pledge_checking)
+    offering = pledge_step('offer', 'make an offer: your keys blinded by a secret, in a file to send')
+    collateral(offering)
+    offering.add_argument('--borrower', metavar='NAME', help='the borrower, as both lenders name it')
+    offering.add_argument('--no-sum', action='store_true', help="do not ask for the other lender's amounts")
+    offering.add_argument(
+        '--valid-for',
+        metavar='DURATION',
+        default='7d',
+        help='how long it can be answered: 7d, 12h, 30m (default: 7d)',
+    )
+    offering.add_argument(
+        '-o', '--output', metavar='FILE', default='offer.kp', help='the offer file (default: offer.kp)'
+    )
+    offering.add_argument(
+        '--counterparty',
+        action='append',
+        metavar='NAME',
+        help='make one offer for each lender named, into --round (repeat for each)',
+    )
+    offering.add_argument(
+        '--round',
+        metavar='DIR',
+        default='pledge-round',
+        help='with --counterparty: the directory of the offers, secrets and index (default: pledge-round)',
+    )
+    signing(
+        offering,
+        'the ed25519 key the receipt will be signed with: the offer names its public key, and the '
+        'other lender countersigns only a receipt it signed',
+        required=True,
+    )
+    secret(offering)
+    bounds(offering, 100)
+    pledge_answering = pledge_step(
+        'answer', 'answer an offer: your assets blinded, and their keys blinded again'
+    )
+    pledge_answering.add_argument('offer', metavar='OFFER', help='the offer file')
+    collateral(pledge_answering)
+    pledge_answering.add_argument('--no-sum', action='store_true', help='send no amounts, even if asked')
+    pledge_answering.add_argument(
+        '-o', '--output', metavar='FILE', default='answer.kp', help='the answer file (default: answer.kp)'
+    )
+    secret(pledge_answering)
+    bounds(pledge_answering, None)
+    pledge_finishing = pledge_step(
+        'finish', 'read an answer or a receipt, learn the result and delete the secret'
+    )
+    pledge_finishing.add_argument('file', metavar='FILE', nargs='?', help='an answer, or a receipt')
+    pledge_finishing.add_argument(
+        '-o',
+        '--output',
+        metavar='FILE',
+        help='write the receipt, signed, or the receipt received, countersigned',
+    )
+    signing(pledge_finishing, 'sign with the ed25519 key in FILE, the one the offer was made with')
+    pledge_finishing.add_argument(
+        '--round', metavar='DIR', help='finish every answer that has come back in a round made by offer'
+    )
+    secret(pledge_finishing)
+    pledge_verifying = pledge_step(
+        'verify', 'check a receipt: its id, its signatures and, with --schedule, the schedule'
+    )
+    pledge_verifying.add_argument('receipt', metavar='RECEIPT', help='the receipt file')
+    pledge_verifying.add_argument(
+        '--starter-key',
+        metavar='KEY',
+        help='fail unless the lender that offered signed with this ed25519 public key (64 hexadecimal '
+        'digits or a PEM file)',
+    )
+    pledge_verifying.add_argument(
+        '--answerer-key',
+        metavar='KEY',
+        help='fail unless the lender that answered countersigned with this ed25519 public key',
+    )
+    pledge_verifying.add_argument(
+        '--schedule',
+        dest='with_schedule',
+        metavar='FILE',
+        help='a schedule to check against a commitment, read with the --key, --advanced, --kind or '
+        '--kind-column and --scale it was offered or answered with',
+    )
+    pledge_verifying.add_argument(
+        '--opening', metavar='HEX', help="with --schedule: the offer's or answer's opening"
+    )
+    schedule_reading(pledge_verifying)
+    pledging.set_defaults(func=cmd_pledge)
 
     mcp = add('mcp', 'run the MCP server on stdio (for agent configuration, not interactive use)')
     mcp.add_argument(

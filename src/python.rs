@@ -682,6 +682,11 @@ mod core_module {
     #[pymodule_export]
     use crate::odcs::python::{odcs_check, odcs_export};
     #[pymodule_export]
+    use crate::pledge::python::{
+        pledge_answer, pledge_check, pledge_finish, pledge_kind, pledge_normalise, pledge_offer,
+        pledge_opens, pledge_peek, pledge_read, pledge_verify,
+    };
+    #[pymodule_export]
     use crate::proof::python::{
         proof_audit, proof_check_openings, proof_commit, proof_miss_probability, proof_open,
         proof_request, proof_sample_size, proof_seed,
@@ -743,6 +748,7 @@ mod core_module {
         crate::airflow::python::add_tables(module)?;
         crate::dagster::python::add_tables(module)?;
         crate::handshake::python::add_constants(module)?;
+        crate::pledge::python::add_constants(module)?;
         crate::hcl::python::install(module)?;
         crate::glossary::python::add_constants(module)?;
         crate::seedfiles::python::add_constants(module)?;

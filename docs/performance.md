@@ -22,6 +22,7 @@ Every figure comes with the command that reproduces it, so you can measure it on
 | `konstruct assure run` of 100,000 invoices and 358,574 journal lines, and its verify | 50.5 s, and 0.07 s | `uv run .kodex/scripts/assure_benchmark.py 1000 10000 100000` |
 | A synthetic twin of 10,000,000 rows, no target | 6.3 s | `uv run .kodex/scripts/twin_benchmark.py 10000000` |
 | Handshake answer for 1,000,000 identifiers per side, count only | 37.9 s | `KONSTRUCT_HANDSHAKE_THREADS=2 uv run .kodex/scripts/handshake_benchmark.py 100000 1000000` |
+| Pledge check of two books of 70,000 vehicles, every step | 5.14 s | `uv run .kodex/scripts/pledge_benchmark.py 1000 10000 70000` |
 
 Each section below says what was measured, on what machine, and how.
 
@@ -936,6 +937,34 @@ Measured on a four-core Intel Xeon cloud machine at 2.3 GHz with two worker thre
 ```bash
 KONSTRUCT_HANDSHAKE_THREADS=2 uv run .kodex/scripts/handshake_benchmark.py 100000 1000000
 KONSTRUCT_HANDSHAKE_THREADS=2 uv run .kodex/scripts/handshake_benchmark.py 100000 1000000 --sum
+```
+
+## Collateral pledge check
+
+`.kodex/scripts/pledge_benchmark.py` runs `konstruct pledge` end to end, as the CLI does, on two
+synthetic auto-loan books of the same number of vehicles, with 40% of the first book's VINs also in the
+second. Each step reads its CSV file, and both lenders sign the receipt. The script checks the count,
+the answerer's total and, with `--reveal-matches`, the starter's rows against a plain computation over
+both books, and that no VIN is in a file sent.
+
+Measured on a four-core Intel Xeon cloud machine at 2.3 GHz with the default threads (four), with a
+bucket of 100 and the amounts advanced sent.
+
+| Per lender | Shared | Offer | Answer | Finish | Countersign | Total | Offer file | Answer file |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 400 | 0.23 s | 0.07 s | 0.02 s | 0.48 s | 0.80 s | 43 kB | 171 kB |
+| 10,000 | 4,000 | 0.14 s | 0.37 s | 0.14 s | 0.47 s | 1.12 s | 427 kB | 1,707 kB |
+| 70,000 | 28,000 | 0.88 s | 2.53 s | 1.02 s | 0.49 s | 4.92 s | 2,987 kB | 11,947 kB |
+| 70,000, with consent to reveal matches | 28,000 | 1.08 s | 2.53 s | 1.04 s | 0.51 s | 5.16 s | 2,987 kB | 11,947 kB |
+
+- The countersign step is mostly reading the total back from its encryption, which costs the same at
+  every size.
+- Verifying the receipt takes under a millisecond.
+
+```bash
+uv run .kodex/scripts/pledge_benchmark.py 1000 10000 70000
+uv run .kodex/scripts/pledge_benchmark.py 1000 10000 70000 --reveal-matches
+uv run .kodex/scripts/pledge_benchmark.py 1000 --demo
 ```
 
 ## Verifiable metrics
