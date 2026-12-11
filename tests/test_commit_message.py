@@ -25,6 +25,14 @@ def _load() -> ModuleType:
 ccm = _load()
 
 
+@pytest.fixture(autouse=True)
+def person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Commits checked here are made by a person, whatever identity the machine's git has."""
+    for role in ('AUTHOR', 'COMMITTER'):
+        monkeypatch.setenv(f'GIT_{role}_NAME', 'Ada')
+        monkeypatch.setenv(f'GIT_{role}_EMAIL', 'ada@example.com')
+
+
 @pytest.mark.parametrize(
     'message',
     [
@@ -108,6 +116,43 @@ def test_main_reads_a_message_file(
     assert ccm.main([str(good)]) == 0
     assert ccm.main([str(bad)]) == 1
     assert 'sentence case' in capsys.readouterr().err
+
+
+def test_a_commit_made_as_an_ai_tool_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(tmp_path, 'init', '-q', '-b', 'main')
+    monkeypatch.chdir(tmp_path)
+    _commit(tmp_path, 'test: Record the interfaces', SNAPSHOT)
+    assert ccm.main(['--rev-range', 'HEAD']) == 0
+    message = tmp_path / 'message'
+    message.write_text('feat(cli): Add the build command\n')
+    assert ccm.main([str(message)]) == 0
+    for variable in ('GIT_AUTHOR_NAME', 'GIT_COMMITTER_NAME'):
+        with monkeypatch.context() as patched:
+            patched.setenv(variable, 'Claude')
+            assert ccm.main([str(message)]) == 1
+        assert 'Claude' in capsys.readouterr().err
+    claude = ['-c', 'user.name=Claude', '-c', 'user.email=noreply@anthropic.com']
+    subprocess.run(
+        [
+            'git',
+            '-C',
+            str(tmp_path),
+            '-c',
+            'commit.gpgsign=false',
+            *claude,
+            'commit',
+            '-q',
+            '--allow-empty',
+            '-m',
+            'test: Add nothing',
+        ],
+        env={'PATH': os.environ['PATH'], 'HOME': str(tmp_path)},
+        check=True,
+    )
+    assert ccm.main(['--rev-range', 'HEAD~1..HEAD']) == 1
+    assert 'noreply@anthropic.com' in capsys.readouterr().err
 
 
 # Interface snapshots

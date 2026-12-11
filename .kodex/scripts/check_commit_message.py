@@ -350,6 +350,19 @@ BREAKS = (
 )
 
 
+def identities(sha: str | None) -> list[str]:
+    """The author and committer of ``sha``, or of the commit being made when it is None."""
+    if sha is None:
+        idents = [_git('var', f'GIT_{role}_IDENT').stdout for role in ('AUTHOR', 'COMMITTER')]
+        return [ident.rsplit('>', 1)[0] + '>' for ident in idents if ident.strip()]
+    return _git('log', '-1', '--format=%an <%ae>%n%cn <%ce>', sha).stdout.splitlines()
+
+
+def made_as_a_tool(sha: str | None) -> list[str]:
+    """The identities of a commit that name an AI tool: the author and committer are the person."""
+    return [ident for ident in identities(sha) if AI_TOOL.search(ident)]
+
+
 def _merging() -> bool:
     return Path(_git('rev-parse', '--git-path', 'MERGE_HEAD').stdout.strip()).is_file()
 
@@ -431,6 +444,9 @@ def main(argv: list[str] | None = None) -> int:
         subject, _, body = raw.strip().partition('\n')
         both = all(breaking_marks(subject, body))
         marked |= both
+        tools = made_as_a_tool(name if args.rev_range else None)
+        if tools:
+            errors.append(f'commit as the person, not as an AI tool: {" | ".join(dict.fromkeys(tools))}')
         merge = is_merge(name) if args.rev_range else _merging()
         if merge:
             errors.append(MERGES)
