@@ -6273,6 +6273,7 @@ def test_a_relation_joined_twice_is_said_by_the_join_that_changed(tmp_path: Path
     assert 'the join on `payments.order_id = orders.id` is now an inner join (was a left join)' in text, text
 
 
+@pytest.mark.timing
 def test_a_long_name_in_a_note_is_renamed_in_linear_time() -> None:
     import time
 
@@ -6510,6 +6511,7 @@ def test_a_name_holds_no_character_that_reorders_the_text_around_it() -> None:
         assert not set(controls) & set(text) and 'netrevenue' in text, text
 
 
+@pytest.mark.timing
 def test_a_long_name_is_shown_without_its_reading_in_linear_time() -> None:
     import time
 
@@ -6677,6 +6679,7 @@ def test_distinct_over_several_columns_is_one_change() -> None:
     assert '- **revenue** (`orders`): what its rows are made distinct on changes.' in text, text
 
 
+@pytest.mark.timing
 def test_a_long_word_is_read_for_a_reading_in_linear_time() -> None:
     import time
 

@@ -115,6 +115,7 @@ def test_a_syntax_error_below_the_depth_limit_is_a_syntax_error() -> None:
     assert str(caught.value) == "line 1: expected '{', found '}'"
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize(
     'unit',
     [

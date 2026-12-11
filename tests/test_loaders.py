@@ -524,6 +524,7 @@ def test_a_dbt_source_names_its_loader(tmp_path: Path) -> None:
     assert graph.nodes['source.shop.crm.accounts'].attrs['declared_loader'] == 'Fivetran'
 
 
+@pytest.mark.timing
 def test_detection_over_fifty_thousand_relations_stays_fast(tmp_path: Path) -> None:
     """The landing step on 50,000 warehouse relations of twelve columns, one in ten landed."""
     graph = Graph()

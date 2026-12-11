@@ -546,6 +546,7 @@ def test_hostile_text_is_shown_as_text(tmp_path: Path, open_page: Any) -> None:
     assert page.locator('#page img').count() == 0
 
 
+@pytest.mark.timing
 def test_a_large_graph_stays_responsive(tmp_path: Path, open_page: Any) -> None:
     graph = Graph()
     for i in range(1200):

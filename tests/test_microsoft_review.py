@@ -10,6 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from konstruct import Project
 from konstruct.core.graph import Graph
 from konstruct.inputs.adf import adf_is_factory_file
@@ -380,6 +382,7 @@ def test_formulas_that_sql_cannot_say_exactly_are_not_claimed() -> None:
     assert found['j'] == 'LN(src.price)'
 
 
+@pytest.mark.timing
 def test_a_wide_data_flow_costs_in_step_with_its_size() -> None:
     def seconds(columns: int, statements: int) -> float:
         out = ', '.join(f'c{i} as integer' for i in range(columns))
@@ -834,6 +837,7 @@ def best_of_both(
     return t_small, t_large
 
 
+@pytest.mark.timing
 def test_long_chains_and_many_constraints_cost_in_step_with_their_size() -> None:
     def chain(n: int) -> str:
         comps, paths, prev = [], [], SOURCE_OUTPUT
@@ -1466,6 +1470,7 @@ def test_formulas_copied_across_many_columns_are_bounded_not_proportional(tmp_pa
     assert large < small + 250, (base, small, large)
 
 
+@pytest.mark.timing
 def test_many_parameters_and_items_do_not_copy_the_parameters(tmp_path: Path) -> None:
     dataset_body = {
         'name': 'D',

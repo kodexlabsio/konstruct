@@ -457,6 +457,7 @@ def test_a_node_whose_id_is_not_text_is_refused(tmp_path: Path) -> None:
         dbt.load(project, graph, dialect=None)
 
 
+@pytest.mark.timing
 def test_a_catalog_of_many_nodes_is_read_in_a_bounded_time(tmp_path: Path) -> None:
     count = 3000
     nodes = {f'model.p.m{i}': model(f'm{i}') for i in range(count)}

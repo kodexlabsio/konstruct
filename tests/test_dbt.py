@@ -1719,6 +1719,7 @@ def test_a_snapshot_block_is_found_as_dbt_finds_it(text: str, expected: list[tup
     assert _snapshots(text) == expected
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize(
     ('unit', 'nested'),
     [

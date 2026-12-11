@@ -869,6 +869,7 @@ def test_the_certificate_names_every_input_it_searched(tmp_path: Path) -> None:
     assert 'not searched:' in text
 
 
+@pytest.mark.timing
 def test_the_sites_of_a_large_file_are_found_in_one_pass() -> None:
     import time
 
@@ -1266,6 +1267,7 @@ def test_a_file_the_build_could_not_read_is_listed_as_not_read(tmp_path: Path) -
     )
 
 
+@pytest.mark.timing
 def test_text_nested_deeply_is_scanned_in_time_proportional_to_its_size() -> None:
     import time
 

@@ -160,6 +160,7 @@ GROWING: dict[str, Callable[[int], str]] = {
 }
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize('name', GROWING)
 @pytest.mark.parametrize('lines', [False, True])
 def test_sixteen_times_the_text_takes_about_sixteen_times_as_long(name: str, lines: bool) -> None:

@@ -715,6 +715,7 @@ def test_the_rates_are_each_model_s_own() -> None:
     assert cost('claude-opus-5-5-preview', input_tokens=million) is None
 
 
+@pytest.mark.timing
 def test_marking_the_refused_numbers_takes_time_linear_in_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 
