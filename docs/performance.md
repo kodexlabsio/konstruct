@@ -19,6 +19,7 @@ Every figure comes with the command that reproduces it, so you can measure it on
 | `konstruct conform` of 2,000 metrics | 1.6 s | `uv run .kodex/scripts/benchmark.py 2000` |
 | Reading 13.5 MB of dbt schema YAML | 0.21 s | `uv run .kodex/scripts/benchmark.py --yaml 2000` |
 | `konstruct prove` over 1,000,000 payments, and its audit | 41.8 s, and under 0.01 s | `uv run .kodex/scripts/proof_benchmark.py 1000000 100` |
+| `konstruct assure run` of 100,000 invoices and 358,574 journal lines, and its verify | 50.5 s, and 0.07 s | `uv run .kodex/scripts/assure_benchmark.py 1000 10000 100000` |
 | A synthetic twin of 10,000,000 rows, no target | 6.3 s | `uv run .kodex/scripts/twin_benchmark.py 10000000` |
 | Handshake answer for 1,000,000 identifiers per side, count only | 37.9 s | `KONSTRUCT_HANDSHAKE_THREADS=2 uv run .kodex/scripts/handshake_benchmark.py 100000 1000000` |
 
@@ -990,6 +991,38 @@ months before.
   size.
 - The pack is 225 kB at every size, so the counterparty's verify takes the same time at any size.
 - The committed rows the company keeps are 4.8 MB, 46.6 MB and 467.7 MB.
+
+## Assurance
+
+`uv run .kodex/scripts/assure_benchmark.py 1000 10000 100000` builds the company of the tests for
+1,000, 10,000 and 100,000 invoices: plain SQL files and an Airflow DAG over a DuckDB file of a
+customer master, invoices, the journal, cash receipts, the receivables ledger and deferred revenue.
+
+- The bank and the customers confirm cash receipts and receivables through the handshake.
+- It runs `assure run --no-model` at a materiality of 1% of revenue, signed: five lines and two
+  evidence populations proved, a sample of 300 items drawn and vouched, the journal tested and both
+  lines reconciled.
+- It verifies the audit without the data.
+- One run of each size on 4 shared cores of a 2.3 GHz Xeon.
+
+| Invoices | Journal lines | Rows in the five lines | `assure run` | of which proving | of which journal tests | of which sampling | of which reconciling | `assure verify` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 3,616 | 2,042 | 1.88 s | 0.67 s | 0.13 s | 0.03 s | 1.02 s | 0.05 s |
+| 10,000 | 35,942 | 20,042 | 6.09 s | 3.63 s | 1.31 s | 0.10 s | 1.01 s | 0.06 s |
+| 100,000 | 358,574 | 200,042 | 50.5 s | 36.8 s | 11.5 s | 0.79 s | 1.34 s | 0.07 s |
+
+- The run is mostly proving, which grows with the committed rows, as `konstruct prove` does. The
+  journal's lines are committed too.
+- The journal tests read and open the committed journal once.
+- Reconciling is mostly the handshake reading back the two matched totals, each a discrete
+  logarithm, which costs the same at every size.
+- The sample has the same size at every size, since materiality is a share of revenue. So the audit
+  directory grows only with the flagged lines: 1.46 MB, 1.77 MB and 2.05 MB. The checker's verify
+  takes the same time at any size.
+- The committed rows the company keeps are 2.7 MB, 26.4 MB and 264.1 MB.
+- The two confirmations, both sides of both handshakes, take 0.30 s, 0.84 s and 5.56 s.
+- `cargo test assure::scale` checks that the sample's selection and projection and the journal tests
+  are linear: ten times the items or lines take less than forty times as long.
 
 ## A synthetic twin
 

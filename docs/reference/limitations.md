@@ -280,6 +280,38 @@ These apply to `verify --effect --synthesise`:
   `varchar` key holding `'1'` and `'01'` and an integer does, can match several rows of a key shown
   unique, and is not reported as a fan-out.
 
+## Assurance
+
+- An audit by `konstruct assure` is not a statutory audit opinion by a licensed firm.
+- Each line is proved over the rows the company committed to. The audit does not prove they are all
+  the rows that should have counted.
+- The revenue sample is vouched to an invoice reference and the committed customer master. Contracts,
+  deliveries and payments are not examined.
+- Cost of sales, deferred revenue, and receivables other than the confirmed balances are proved but
+  not sampled.
+- A checker sees every journal line a test flagged, opened from the commitment. Without the rows, a
+  checker cannot see a line the tests should have flagged and did not.
+- The company's run states the support set of `unsupported_revenue`, whether that test could run, and
+  the entry counts of `rare_user`.
+- The company's run also states the journal's columns, revenue accounts and support relations. The
+  opinion names those that are not the defaults.
+- The run states which column each line was mapped to. A checker sees the mapping, and judges whether
+  it is the company's definition.
+- The lines an audit was asked for are what the audit states.
+- Procedures the audit does not run, such as the cut-off of costs, valuation, disclosures and the
+  controls around the systems, are not covered.
+- A reconciliation's matched total is decrypted by the auditor. A checker verifies the receipt's
+  digest and the arithmetic, and cannot repeat the decryption.
+- The auditor's state file is erased once the run writes the audit, so each confirmation serves one
+  run.
+- Who made an audit rests on its signature. Without the auditor's `--public-key`, `assure verify`
+  shows only that the audit is self-consistent, which anyone with a key of their own can make.
+- Without `--seed`, the sample's draw is computable from the commitment's root, so a company that
+  commits to many sets of rows could choose among them. The auditor's seed removes that, for a reader
+  who holds it (`verify --seed`).
+- A misstatement two procedures find is counted by each in the opinion's total.
+- `--no-model` maps a line only by its names.
+
 ## Diligence packs
 
 - A diligence pack proves each figure over the rows the company committed to. It does not prove they

@@ -341,6 +341,9 @@ print(verdict.passed, [c['status'] for c in verdict.checks])
 packed = project.diligence_pack(as_of='2026-09-30', sign_key='company.key')  # the KPI pack
 checked = project.diligence_verify(packed.directory, public_key=packed.public_key)  # the counterparty
 print(checked.headline, [(k['key'], k['verdict']) for k in checked.kpis])
+
+audit = project.assure_run(period='FY2026', materiality=100_000, sign_key='audit.key')  # the audit
+print(audit.opinion['line'], project.assure_verify(audit.directory, public_key=audit.public_key).complete)
 ```
 
 ```{eval-rst}
@@ -350,6 +353,9 @@ print(checked.headline, [(k['key'], k['verdict']) for k in checked.kpis])
 .. automethod:: konstruct.Project.prove
 .. automethod:: konstruct.Project.audit
 .. automethod:: konstruct.Project.open_proof
+.. automethod:: konstruct.Project.assure_run
+.. automethod:: konstruct.Project.assure_confirm
+.. automethod:: konstruct.Project.assure_verify
 .. automethod:: konstruct.Project.diligence_pack
 .. automethod:: konstruct.Project.diligence_open
 .. automethod:: konstruct.Project.diligence_verify
@@ -815,6 +821,19 @@ tables, skipped = load_seeds(con, project.root, seeds)  # into a DuckDB connecti
    :members:
 
 .. autoclass:: konstruct.analysis.proofs.Opened
+   :members:
+```
+
+### Assurance
+
+```{eval-rst}
+.. autoclass:: konstruct.analysis.assure.Assured
+   :members:
+
+.. autoclass:: konstruct.analysis.assure.Verified
+   :members:
+
+.. autoclass:: konstruct.analysis.assure.Confirmation
    :members:
 ```
 

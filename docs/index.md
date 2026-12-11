@@ -17,7 +17,7 @@ It checks the lineage against the data, checks each change before it merges, and
 | Find a column, see how it is calculated, or open the graph | [Exploring the lineage](guide/explore.md) |
 | Define business terms and see the ontology | [Business meaning](guide/meaning.md) |
 | Review a pull request or see how a metric changed over time | [Changes and history](guide/changes.md) |
-| Check the lineage against the data, or prove a figure to someone else | [Proof and trust](guide/trust.md) |
+| Check the lineage against the data, prove a figure to someone else, or audit financial statements | [Proof and trust](guide/trust.md) |
 | Use it from Claude Code or another coding agent, or ask Claude questions about the data | [AI agents](guide/ai.md) |
 | Look up a command, setting, MCP tool or output file | [Reference](reference/index.md) |
 
@@ -33,7 +33,7 @@ It checks the lineage against the data, checks each change before it merges, and
 
 **Reviews changes column by column.** The GitHub Action comments on each pull request with what the change does to each column, and fails when a removed column is still read downstream.
 
-**Proves figures without sharing the data.** `konstruct prove` writes a signed proof of a metric that `konstruct audit` checks without the warehouse. `konstruct diligence` builds a pack of KPIs that a lender, acquirer or board checks the same way.
+**Proves figures without sharing the data.** `konstruct assure` audits a company's financial statement lines from its own code and warehouse, and writes a signed audit that a regulator, an investor or a board checks with `konstruct assure verify`, without the data. It is not a statutory audit by a licensed firm. `konstruct prove` writes a signed proof of a metric that `konstruct audit` checks without the warehouse. `konstruct diligence` builds a pack of KPIs that a lender, acquirer or board checks the same way.
 
 **Works with Claude.** `konstruct ask` answers questions and refuses any number Konstruct did not compute. `konstruct agent` makes changes that must build and pass the gate before you see them. `konstruct crew` runs a team of agents whose claims an Auditor checks.
 
