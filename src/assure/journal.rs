@@ -20,7 +20,7 @@
 //! `exception` test; the lines a misstatement test flags on a revenue account are a known
 //! misstatement of revenue, counted once however many tests flag them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Map, Value as Json, json};
 
@@ -127,9 +127,11 @@ pub fn text(cell: &Json) -> Option<String> {
     }
 }
 
-/// A cell as a number.
+/// A cell as a number; None for one that is not finite, so `NaN` and `inf` count as nothing.
 pub fn number(cell: &Json) -> Option<f64> {
-    text(cell).and_then(|t| t.trim().parse::<f64>().ok())
+    text(cell)
+        .and_then(|t| t.trim().parse::<f64>().ok())
+        .filter(|n| n.is_finite())
 }
 
 /// Days since 1970-01-01 of a date or timestamp written as `YYYY-MM-DD...`.
@@ -282,7 +284,8 @@ fn row_rule(test: &str, row: &Json, config: &Json, c: &Columns) -> Option<String
                 .then(|| format!("a line on the revenue account {account}"))
         }
         "rare_user" => text(cell(row, &c.user)).map(|u| format!("posted by {u}")),
-        _ => Some(String::new()),
+        "duplicate" => Some(String::new()),
+        _ => None,
     }
 }
 
@@ -326,8 +329,16 @@ pub fn run(rows: &[Json], config: &Json, support: Option<&HashSet<String>>) -> J
     // A user's entries in the period: one pass.
     let mut entries_by_user: HashMap<String, HashSet<String>> = HashMap::new();
     let mut entries: HashSet<String> = HashSet::new();
+    // A flag names its line by entry and line number, so two lines that share both cannot be told
+    // apart by whoever checks the flag.
+    let mut named: HashSet<(String, String)> = HashSet::new();
+    let mut ambiguous: BTreeSet<(String, String)> = BTreeSet::new();
     for row in rows {
         let entry = text(cell(row, &c.entry)).unwrap_or_default();
+        let line = text(cell(row, &c.line)).unwrap_or_default();
+        if !named.insert((entry.clone(), line.clone())) {
+            ambiguous.insert((entry.clone(), line));
+        }
         entries.insert(entry.clone());
         if let Some(user) = text(cell(row, &c.user)) {
             entries_by_user.entry(user).or_default().insert(entry);
@@ -453,6 +464,7 @@ pub fn run(rows: &[Json], config: &Json, support: Option<&HashSet<String>>) -> J
         "tests": tests,
         "known_misstatement": plain(total),
         "known_lines": known.keys().map(|(e, l)| json!([e, l])).collect::<Vec<_>>(),
+        "ambiguous": ambiguous.iter().take(10).map(|(e, l)| json!([e, l])).collect::<Vec<_>>(),
     })
 }
 
@@ -460,6 +472,9 @@ pub fn run(rows: &[Json], config: &Json, support: Option<&HashSet<String>>) -> J
 /// rule on the row's own values. What only the population shows (a user's number of entries, the
 /// references with support) is the stated value, which this cannot see.
 pub fn recheck(test: &str, item: &Json, row: &Json, config: &Json) -> Result<(), String> {
+    if !TESTS.contains(&test) {
+        return Err(format!("no journal test is named {test}"));
+    }
     let c = Columns::of(config);
     let entry = text(cell(row, &c.entry)).unwrap_or_default();
     let line = text(cell(row, &c.line)).unwrap_or_default();
@@ -612,6 +627,41 @@ mod tests {
         assert!(recheck("after_period_end", late, &changed, &config).is_err());
         assert!(recheck_pair(&rows[22], &rows[1], &config).is_ok());
         assert!(recheck_pair(&rows[22], &rows[2], &config).is_err());
+    }
+
+    #[test]
+    fn an_unknown_test_and_a_number_that_is_not_finite_are_refused() {
+        let config = config(None, "2026-12-31").unwrap();
+        let rows = fixture();
+        let flag = json!({"entry": rows[0]["entry_id"], "line": "1",
+                          "amount": text(&rows[0]["amount"]).unwrap()});
+        assert_eq!(
+            recheck("bogus", &flag, &rows[0], &config),
+            Err("no journal test is named bogus".to_string())
+        );
+        for written in ["NaN", "inf", "-inf", "1e999"] {
+            assert_eq!(
+                number(&json!({"t": "dec", "v": written})),
+                None,
+                "{written}"
+            );
+        }
+        assert_eq!(number(&json!("12.5")), Some(12.5));
+    }
+
+    #[test]
+    fn lines_that_share_an_entry_and_line_number_are_reported() {
+        let config = config(None, "2026-12-31").unwrap();
+        let mut rows = fixture();
+        assert!(
+            run(&rows, &config, None)["ambiguous"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        rows.push(rows[0].clone());
+        let report = run(&rows, &config, None);
+        assert_eq!(report["ambiguous"], json!([[rows[0]["entry_id"], "1"]]));
     }
 
     #[test]

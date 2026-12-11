@@ -5,7 +5,7 @@
 //! computations made again from the proofs, the openings and the receipts the file names, and
 //! each conclusion said to hold or not, with the reason.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Map, Value as Json, json};
 
@@ -127,6 +127,15 @@ fn derive(body: &mut Json, files: &Map<String, Json>) -> Result<(), Error> {
             if let Some(path) = line["proof"].as_str().map(str::to_string) {
                 let proof = parsed(files, &path)?;
                 line["figure"] = facts(&proof);
+            }
+        }
+    }
+    // Each evidence population's figure, so the signed body records its proof's id and root.
+    if let Some(items) = body["evidence"].as_array_mut() {
+        for item in items {
+            if let Some(path) = item["proof"].as_str().map(str::to_string) {
+                let proof = parsed(files, &path)?;
+                item["figure"] = facts(&proof);
             }
         }
     }
@@ -254,6 +263,32 @@ fn findings(body: &Json) -> Json {
     Json::Array(found)
 }
 
+/// What makes the journal tests incomplete: a standard test that is missing, did not run, was
+/// turned off or was given another kind than its standard one.
+fn journal_scope(result: &Json) -> Vec<String> {
+    let standard = journal::defaults();
+    let tests: Vec<&Json> = result["tests"].as_array().into_iter().flatten().collect();
+    let mut scope = Vec::new();
+    for name in journal::TESTS {
+        let Some(test) = tests.iter().find(|t| t["name"].as_str() == Some(name)) else {
+            scope.push(format!("the journal test {name} was not run"));
+            continue;
+        };
+        if test["enabled"].as_bool() != Some(true) {
+            scope.push(format!("the journal test {name} was turned off"));
+        } else if let Some(note) = test["note"].as_str() {
+            scope.push(format!("the journal test {name} was {note}"));
+        }
+        if test["kind"] != standard[name]["kind"] {
+            scope.push(format!(
+                "the journal test {name} was reclassified as {}",
+                test["kind"].as_str().unwrap_or("something else")
+            ));
+        }
+    }
+    scope
+}
+
 /// The opinion: unmodified when every required procedure was done and the misstatement the
 /// statements may hold (the sample's upper limit, the known misstatements and the unreconciled
 /// differences, added) is within materiality; otherwise qualified, with each reason.
@@ -291,6 +326,7 @@ fn opinion(body: &Json) -> Json {
             components.push(json!({"name": "journal", "amount": plain(known),
                 "text": format!("known misstatements of {} the journal tests found", money(known))}));
         }
+        scope.extend(journal_scope(&body["journal"]["result"]));
     } else {
         scope.push("the journal entry tests were not run".to_string());
     }
@@ -465,26 +501,320 @@ fn signature(
     }
 }
 
-fn openings_by_index(text: &str) -> Result<HashMap<u64, Json>, Error> {
+/// The openings of a file, by leaf index in order, refused when there are more than any audit opens.
+fn openings_by_index(text: &str) -> Result<BTreeMap<u64, Json>, Error> {
     let json: Json = serde_json::from_str(text)
         .map_err(|e| Error::new(format!("the openings are not JSON: {e}")))?;
-    let mut map = HashMap::new();
+    let given = json["openings"].as_array().map_or(0, Vec::len);
+    if given > open::MAX_OPEN {
+        return Err(Error::new(format!(
+            "the file opens {given} rows, more than the {} an audit opens",
+            open::MAX_OPEN
+        )));
+    }
+    let mut map = BTreeMap::new();
     for entry in json["openings"].as_array().into_iter().flatten() {
-        if let Some(index) = entry["index"].as_u64() {
-            map.insert(index, entry.clone());
+        if let Some(index) = entry["index"].as_u64()
+            && map.insert(index, entry.clone()).is_some()
+        {
+            // Which of two openings of one leaf counts must not depend on their order.
+            return Err(Error::new(format!("leaf {index} is opened twice")));
         }
     }
     Ok(map)
 }
 
-fn sample_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) -> Result<(), Error> {
+/// The path of the evidence population `key`, as the file's `evidence` names it.
+fn evidence_path<'a>(body: &'a Json, key: &str) -> Option<&'a str> {
+    body["evidence"]
+        .as_array()?
+        .iter()
+        .find(|e| e["key"].as_str() == Some(key))
+        .and_then(|e| e["proof"].as_str())
+}
+
+/// The proofs the file names, each parsed once.
+struct Proofs {
+    parsed: HashMap<String, Result<Json, String>>,
+}
+
+impl Proofs {
+    fn of(files: &Map<String, Json>) -> Proofs {
+        let parsed = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".kproof"))
+            .map(|(path, text)| {
+                let json = text
+                    .as_str()
+                    .ok_or_else(|| format!("the file {path} is not text"))
+                    .and_then(|t| {
+                        serde_json::from_str(t)
+                            .map_err(|e| format!("the file {path} is not JSON: {e}"))
+                    });
+                (path.clone(), json)
+            })
+            .collect();
+        Proofs { parsed }
+    }
+
+    fn get(&self, path: &str) -> Result<&Json, Error> {
+        match self.parsed.get(path) {
+            Some(Ok(json)) => Ok(json),
+            Some(Err(why)) => Err(Error::new(why.clone())),
+            None => Err(Error::new(format!("the file {path} was not given"))),
+        }
+    }
+}
+
+/// The journal's opened rows by entry and line, and what is wrong with them: a row that does not
+/// open under the journal's root, or two rows that share an entry and line and so cannot be told
+/// apart.
+struct Journal {
+    rows: BTreeMap<(String, String), Json>,
+    known: BTreeSet<(String, String)>,
+}
+
+fn journal_rows(
+    body: &Json,
+    files: &Map<String, Json>,
+    problems: &mut Vec<String>,
+) -> Result<BTreeMap<(String, String), Json>, Error> {
+    let journal = &body["journal"];
+    let proof = open::proof(file(files, journal["proof"].as_str().unwrap_or(""))?)?;
+    let openings = openings_by_index(file(files, journal["openings"].as_str().unwrap_or(""))?)?;
+    let columns = &journal["config"]["columns"];
+    let col = |k: &str| columns[k].as_str().unwrap_or(k).to_string();
+    let mut rows: BTreeMap<(String, String), Json> = BTreeMap::new();
+    for (index, opening) in &openings {
+        match open::checked(&proof, opening, None) {
+            Ok((found, _)) => {
+                for row in found {
+                    let key = (
+                        text(&row[col("entry")]).unwrap_or_default(),
+                        text(&row[col("line")]).unwrap_or_default(),
+                    );
+                    if rows.contains_key(&key) {
+                        problems.push(format!(
+                            "entry {} line {} is opened twice, so its lines cannot be told apart",
+                            key.0, key.1
+                        ));
+                        continue;
+                    }
+                    rows.insert(key, row);
+                }
+            }
+            Err(error) => problems.push(format!("leaf {index}: {}", error.0)),
+        }
+    }
+    Ok(rows)
+}
+
+fn journal_checks(
+    body: &Json,
+    files: &Map<String, Json>,
+    checks: &mut Checks,
+) -> Result<Journal, Error> {
+    let journal = &body["journal"];
+    let named = journal["proof"].as_str().unwrap_or("");
+    if evidence_path(body, "journal") != Some(named) {
+        checks.add(
+            "journal tests",
+            false,
+            format!("the journal's proof {named} is not the journal's proof in the evidence"),
+        );
+        return Ok(Journal {
+            rows: BTreeMap::new(),
+            known: BTreeSet::new(),
+        });
+    }
+    let mut problems = Vec::new();
+    let rows = journal_rows(body, files, &mut problems)?;
+    let mut by_entry: HashMap<&str, Vec<&Json>> = HashMap::new();
+    for ((entry, _), row) in &rows {
+        by_entry.entry(entry.as_str()).or_default().push(row);
+    }
+    let config = &journal["config"];
+    let columns = &config["columns"];
+    let col = |k: &str| columns[k].as_str().unwrap_or(k).to_string();
+    let mut checked = 0usize;
+    let mut known = 0.0f64;
+    let mut counted = BTreeSet::new();
+    let revenue: HashSet<String> = config["revenue_accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_lowercase)
+        .collect();
+    let mut seen = HashSet::new();
+    for test in journal["result"]["tests"].as_array().into_iter().flatten() {
+        let name = test["name"].as_str().unwrap_or("");
+        if !journal::TESTS.contains(&name) {
+            problems.push(format!("no journal test is named {name}"));
+            continue;
+        }
+        if !seen.insert(name) {
+            problems.push(format!("the journal test {name} appears twice"));
+            continue;
+        }
+        let enabled = config[name]["enabled"].as_bool().unwrap_or(true);
+        if test["kind"] != config[name]["kind"] || test["enabled"].as_bool() != Some(enabled) {
+            problems.push(format!(
+                "{name}: its kind or whether it ran is not what the configuration states"
+            ));
+        }
+        let flagged = test["flagged"].as_array().map_or(&[][..], Vec::as_slice);
+        if test["count"].as_u64() != Some(flagged.len() as u64) {
+            problems.push(format!(
+                "{name}: a count of {} for {} flagged line(s)",
+                test["count"],
+                flagged.len()
+            ));
+        }
+        if !enabled && !flagged.is_empty() {
+            problems.push(format!("{name}: turned off, but it flags lines"));
+        }
+        let mut amount_on_revenue = 0.0;
+        for item in flagged {
+            let key = (
+                item["entry"].as_str().unwrap_or("").to_string(),
+                item["line"].as_str().unwrap_or("").to_string(),
+            );
+            let Some(row) = rows.get(&key) else {
+                problems.push(format!(
+                    "{name}: entry {} line {} is not opened from the journal's commitment",
+                    key.0, key.1
+                ));
+                continue;
+            };
+            if let Err(why) = journal::recheck(name, item, row, config) {
+                problems.push(format!("{name}: entry {} line {}: {why}", key.0, key.1));
+                continue;
+            }
+            if name == "duplicate" {
+                let earlier = item["duplicate_of"].as_str().unwrap_or("");
+                let original = by_entry
+                    .get(earlier)
+                    .into_iter()
+                    .flatten()
+                    .any(|r| journal::recheck_pair(row, r, config).is_ok());
+                if !original {
+                    problems.push(format!(
+                        "duplicate: entry {} has no opened original in entry {earlier} with the same key",
+                        key.0
+                    ));
+                    continue;
+                }
+            }
+            checked += 1;
+            let value = amount(&item["amount"]);
+            if text(&row[col("account")]).is_some_and(|a| revenue.contains(&a.to_lowercase())) {
+                amount_on_revenue += value;
+                if test["kind"] == "misstatement" && counted.insert(key) {
+                    known += value;
+                }
+            }
+        }
+        if plain(amount_on_revenue) != test["revenue_amount"].as_str().unwrap_or("") {
+            problems.push(format!(
+                "{name}: the flagged lines on revenue add to {}, not the {} stated",
+                money(amount_on_revenue),
+                test["revenue_amount"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    let stated = journal["result"]["known_misstatement"]
+        .as_str()
+        .unwrap_or("");
+    if plain(known) != stated {
+        problems.push(format!(
+            "the known misstatement is {} by the flags, not the {stated} stated",
+            money(known)
+        ));
+    }
+    let listed: BTreeSet<(String, String)> = journal["result"]["known_lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            (
+                p[0].as_str().unwrap_or("").to_string(),
+                p[1].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    if listed != counted {
+        problems.push(
+            "the known lines are not the misstatements the journal tests flag on revenue"
+                .to_string(),
+        );
+    }
+    let ok = problems.is_empty();
+    checks.add(
+        "journal tests",
+        ok,
+        if ok {
+            format!(
+                "{checked} flagged line(s) are opened from the journal's commitment and meet their \
+                 test's rule; the known misstatement {} is what the flags add to",
+                money(known)
+            )
+        } else {
+            problems.into_iter().take(8).collect::<Vec<_>>().join("; ")
+        },
+    );
+    Ok(Journal {
+        rows,
+        known: counted,
+    })
+}
+
+fn sample_checks(
+    body: &Json,
+    files: &Map<String, Json>,
+    proofs: &Proofs,
+    journal: Option<&Journal>,
+    seed: Option<&[u8]>,
+    checks: &mut Checks,
+) -> Result<(), Error> {
     let sampling = &body["sampling"];
     let path = sampling["proof"].as_str().unwrap_or("");
+    // The sample is of the revenue line's own proof, vouched to the customer master's own proof.
+    let mut bound = Vec::new();
+    if sampling["line"].as_str() != Some("revenue") {
+        bound.push(format!(
+            "the sample is of revenue, not {}",
+            sampling["line"].as_str().unwrap_or("an unnamed line")
+        ));
+    }
+    let revenue = line_by_key(body, "revenue")
+        .filter(|l| l["status"].as_str() == Some("proved"))
+        .and_then(|l| l["proof"].as_str());
+    if revenue != Some(path) {
+        bound.push(format!(
+            "the sample's proof {path} is not the revenue line's proof"
+        ));
+    }
+    let customers = sampling["evidence"]["proof"].as_str().unwrap_or("");
+    if evidence_path(body, "customer_master") != Some(customers) {
+        bound.push(format!(
+            "the sample is vouched to {customers}, not the customer master's proof in the evidence"
+        ));
+    }
+    if !bound.is_empty() {
+        checks.add("sample", false, bound.join("; "));
+        return Ok(());
+    }
+    checks.add(
+        "sample",
+        true,
+        "the sample is of the revenue line's proof, vouched to the customer master's",
+    );
     let proof_text = file(files, path)?;
-    let proof = parsed(files, path)?;
+    let proof = proofs.get(path)?;
     let confidence = body["confidence"].as_f64().unwrap_or(0.95);
     let plan = mus::plan(
-        population(&proof),
+        population(proof),
         amount(&body["materiality"]),
         amount(&body["expected"]),
         confidence,
@@ -503,20 +833,40 @@ fn sample_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) ->
         },
     );
     let size = plan["size"].as_u64().unwrap_or(0);
-    let extra = unhex(sampling["auditor_seed"].as_str().unwrap_or("")).unwrap_or_default();
+    let stated_seed = sampling["auditor_seed"].as_str().unwrap_or("");
+    let extra = unhex(stated_seed).unwrap_or_default();
     let request = mus::request(proof_text, size, &extra)?;
     let drawn = same(&request, &sampling["request"]);
     checks.add(
         "sample draw",
         drawn,
         if drawn {
-            "the points are reproduced from the commitment's root and the seed".to_string()
+            "the points are reproduced from the commitment's root and the file's seed".to_string()
         } else {
             "the sample request is not the one the commitment's root and seed give: the seed or the \
              points were changed"
                 .to_string()
         },
     );
+    match seed {
+        Some(held) if held == extra.as_slice() => {
+            checks.add("seed", true, "the draw used the seed you hold");
+        }
+        Some(_) => {
+            checks.add(
+                "seed",
+                false,
+                format!(
+                    "the file's seed '{stated_seed}' is not the seed you hold: the draw is not the one \
+                     you fixed"
+                ),
+            );
+        }
+        None => checks.skip(
+            "seed",
+            "the draw is reproduced from the file's own seed; give --seed to check the seed you hold",
+        ),
+    }
     let openings_path = sampling["openings"].as_str().unwrap_or("");
     let openings_text = file(files, openings_path)?;
     let report = check_openings(
@@ -559,31 +909,27 @@ fn sample_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) ->
     let columns = &body["journal"]["config"]["columns"];
     let col = |k: &str| columns[k].as_str().unwrap_or(k).to_string();
     let evidence = &sampling["evidence"];
-    let customer_proof = evidence["proof"]
-        .as_str()
-        .map(|p| file(files, p).and_then(open::proof))
-        .transpose()?;
+    let customer_proof = open::proof(file(files, customers)?)?;
     let customer_openings = evidence["openings"]
         .as_str()
         .map(|p| file(files, p).and_then(openings_by_index))
         .transpose()?
         .unwrap_or_default();
-    let known: HashSet<(String, String)> = body["journal"]["result"]["known_lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|p| {
-            (
-                p[0].as_str().unwrap_or("").to_string(),
-                p[1].as_str().unwrap_or("").to_string(),
-            )
-        })
-        .collect();
     let read = read_proof(proof_text)?;
     let mut problems = Vec::new();
     let items = sampling["items"].as_array().cloned().unwrap_or_default();
-    if items.len() as u64 != size {
-        problems.push(format!("{} items for {size} points", items.len()));
+    // One item for each slot of the request, each once: an item repeated in another's place would
+    // drop the other from the evaluation.
+    let mut slots: Vec<u64> = items
+        .iter()
+        .map(|i| i["slot"].as_u64().unwrap_or(u64::MAX))
+        .collect();
+    slots.sort_unstable();
+    if !slots.iter().copied().eq(0..size) {
+        problems.push(format!(
+            "the items must cover each slot from 0 to {} once",
+            size.saturating_sub(1)
+        ));
     }
     for item in &items {
         let slot = item["slot"].as_u64().unwrap_or(u64::MAX);
@@ -616,9 +962,15 @@ fn sample_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) ->
         {
             problems.push(format!("{label}: names another entry than the opened row"));
         }
-        if item["known"].as_bool().unwrap_or(false) != known.contains(&(entry, line)) {
+        // Known only when the journal tests flag this very row: the same entry and line, opened
+        // from the journal's commitment with the same values.
+        let key = (entry, line);
+        let is_known = journal.is_some_and(|j| {
+            j.known.contains(&key) && j.rows.get(&key).is_some_and(|flagged| same(flagged, &row))
+        });
+        if item["known"].as_bool().unwrap_or(false) != is_known {
             problems.push(format!(
-                "{label}: counted as known where the journal tests do not, or the reverse"
+                "{label}: counted as known where the journal tests do not flag this row, or the reverse"
             ));
         }
         let supported = item["supported"].as_bool().unwrap_or(false);
@@ -639,8 +991,7 @@ fn sample_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) ->
                 && item["evidence_index"]
                     .as_u64()
                     .and_then(|i| customer_openings.get(&i))
-                    .zip(customer_proof.as_ref())
-                    .and_then(|(opening, proof)| open::checked(proof, opening, None).ok())
+                    .and_then(|opening| open::checked(&customer_proof, opening, None).ok())
                     .is_some_and(|(rows, _)| {
                         rows.iter().any(|r| {
                             text(&r[evidence["column"].as_str().unwrap_or("customer_id")])
@@ -667,7 +1018,7 @@ fn sample_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) ->
             problems.into_iter().take(8).collect::<Vec<_>>().join("; ")
         },
     );
-    let evaluation = mus::evaluate(&items_of(sampling), population(&proof), size, confidence)?;
+    let evaluation = mus::evaluate(&items_of(sampling), population(proof), size, confidence)?;
     let held = same(&evaluation, &sampling["evaluation"]);
     checks.add(
         "projection",
@@ -687,131 +1038,13 @@ fn sample_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) ->
     Ok(())
 }
 
-fn journal_checks(
-    body: &Json,
-    files: &Map<String, Json>,
-    checks: &mut Checks,
-) -> Result<(), Error> {
-    let journal = &body["journal"];
-    let proof = open::proof(file(files, journal["proof"].as_str().unwrap_or(""))?)?;
-    let openings = openings_by_index(file(files, journal["openings"].as_str().unwrap_or(""))?)?;
-    let config = &journal["config"];
-    let columns = &config["columns"];
-    let col = |k: &str| columns[k].as_str().unwrap_or(k).to_string();
-    let mut rows: BTreeMap<(String, String), Json> = BTreeMap::new();
-    let mut problems = Vec::new();
-    for (index, opening) in &openings {
-        match open::checked(&proof, opening, None) {
-            Ok((found, _)) => {
-                for row in found {
-                    let key = (
-                        text(&row[col("entry")]).unwrap_or_default(),
-                        text(&row[col("line")]).unwrap_or_default(),
-                    );
-                    rows.insert(key, row);
-                }
-            }
-            Err(error) => problems.push(format!("leaf {index}: {}", error.0)),
-        }
-    }
-    let mut checked = 0usize;
-    let mut known = 0.0f64;
-    let mut counted = HashSet::new();
-    let revenue: HashSet<String> = config["revenue_accounts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Json::as_str)
-        .map(str::to_lowercase)
-        .collect();
-    for test in journal["result"]["tests"].as_array().into_iter().flatten() {
-        let name = test["name"].as_str().unwrap_or("");
-        let mut amount_on_revenue = 0.0;
-        for item in test["flagged"].as_array().into_iter().flatten() {
-            let key = (
-                item["entry"].as_str().unwrap_or("").to_string(),
-                item["line"].as_str().unwrap_or("").to_string(),
-            );
-            let Some(row) = rows.get(&key) else {
-                problems.push(format!(
-                    "{name}: entry {} line {} is not opened from the journal's commitment",
-                    key.0, key.1
-                ));
-                continue;
-            };
-            if let Err(why) = journal::recheck(name, item, row, config) {
-                problems.push(format!("{name}: entry {} line {}: {why}", key.0, key.1));
-                continue;
-            }
-            if name == "duplicate" {
-                let earlier = item["duplicate_of"].as_str().unwrap_or("");
-                let original = rows
-                    .iter()
-                    .find(|((e, _), r)| {
-                        e == earlier && journal::recheck_pair(row, r, config).is_ok()
-                    })
-                    .map(|(_, r)| r);
-                if original.is_none() {
-                    problems.push(format!(
-                        "duplicate: entry {} has no opened original in entry {earlier} with the same key",
-                        key.0
-                    ));
-                    continue;
-                }
-            }
-            checked += 1;
-            let value = amount(&item["amount"]);
-            if text(&row[col("account")]).is_some_and(|a| revenue.contains(&a.to_lowercase())) {
-                amount_on_revenue += value;
-                if test["kind"] == "misstatement" && counted.insert(key) {
-                    known += value;
-                }
-            }
-        }
-        if plain(amount_on_revenue) != test["revenue_amount"].as_str().unwrap_or("") {
-            problems.push(format!(
-                "{name}: the flagged lines on revenue add to {}, not the {} stated",
-                money(amount_on_revenue),
-                test["revenue_amount"].as_str().unwrap_or("")
-            ));
-        }
-    }
-    let stated = journal["result"]["known_misstatement"]
-        .as_str()
-        .unwrap_or("");
-    if plain(known) != stated {
-        problems.push(format!(
-            "the known misstatement is {} by the flags, not the {stated} stated",
-            money(known)
-        ));
-    }
-    let ok = problems.is_empty();
-    checks.add(
-        "journal tests",
-        ok,
-        if ok {
-            format!(
-                "{checked} flagged line(s) are opened from the journal's commitment and meet their \
-                 test's rule; the known misstatement {} is what the flags add to",
-                money(known)
-            )
-        } else {
-            problems.into_iter().take(8).collect::<Vec<_>>().join("; ")
-        },
-    );
-    Ok(())
-}
-
-/// The third party's report on an audit file, as JSON: its text, each file it names (`{path:
-/// text}`), each proof's audit report by its path, the key it must be signed by, and whether an
-/// unsigned file is checked at all.
-pub fn verify(
+/// The checks that need nothing but the file: its structure, its id and its signature. A reader
+/// stops here, before reading any file it names, when one fails.
+fn identity_checks(
     text: &str,
-    files: &Map<String, Json>,
-    audits: &Map<String, Json>,
     expected: Option<&str>,
     allow_unsigned: bool,
-) -> Json {
+) -> (Checks, Option<Json>) {
     let mut checks = Checks { list: Vec::new() };
     if text.len() > MAX_FILE {
         checks.add(
@@ -819,13 +1052,13 @@ pub fn verify(
             false,
             "the file is larger than an audit file may be",
         );
-        return finish(checks, None);
+        return (checks, None);
     }
     let body: Json = match serde_json::from_str(text) {
         Ok(body @ Json::Object(_)) => body,
         _ => {
             checks.add("structure", false, "the file is not a JSON object");
-            return finish(checks, None);
+            return (checks, None);
         }
     };
     let version = body["format_version"].as_u64().unwrap_or(0);
@@ -835,9 +1068,28 @@ pub fn verify(
             false,
             format!("this is not an audit file this Konstruct reads (format {FORMAT}, versions 1 to {FORMAT_VERSION})"),
         );
-        return finish(checks, Some(&body));
+        return (checks, Some(body));
     }
-    checks.add("structure", true, format!("{FORMAT}, version {version}"));
+    let confidence = body["confidence"].as_f64().unwrap_or(f64::NAN);
+    let materiality = number(&body["materiality"]).unwrap_or(f64::NAN);
+    if !(0.5..1.0).contains(&confidence) {
+        checks.add(
+            "structure",
+            false,
+            format!(
+                "the sample's confidence is {}: an audit needs a confidence of at least 0.5 and below 1",
+                body["confidence"]
+            ),
+        );
+    } else if materiality.is_nan() || materiality <= 0.0 {
+        checks.add(
+            "structure",
+            false,
+            "the materiality is not an amount above 0",
+        );
+    } else {
+        checks.add("structure", true, format!("{FORMAT}, version {version}"));
+    }
     let id = id_of(&body);
     let id_ok = body["id"].as_str() == Some(hex(&id).as_str());
     checks.add(
@@ -850,120 +1102,186 @@ pub fn verify(
         },
     );
     signature(&body, &id, expected, allow_unsigned, &mut checks);
-    // Each line against its proof and the proof's own audit.
-    let mut line_problems = Vec::new();
+    (checks, Some(body))
+}
+
+/// The structure, id and signature of an audit file alone, as [`verify`] reports them: what a
+/// reader checks before reading any file the audit names.
+pub fn identity(text: &str, expected: Option<&str>, allow_unsigned: bool) -> Json {
+    let (checks, body) = identity_checks(text, expected, allow_unsigned);
+    finish(checks, body.as_ref(), expected.is_some())
+}
+
+fn proof_problems(
+    body: &Json,
+    proofs: &Proofs,
+    audits: &Map<String, Json>,
+) -> (usize, Vec<String>) {
+    let mut problems = Vec::new();
     let mut proved = 0;
-    for line in body["lines"].as_array().into_iter().flatten() {
+    let audit_failure = |path: &str| -> Option<String> {
+        let audit = audits.get(path);
+        if audit.and_then(|a| a["ok"].as_bool()).unwrap_or(false) {
+            return None;
+        }
+        Some(
+            audit
+                .map(|a| {
+                    a["checks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| c["status"] == "fail")
+                        .filter_map(|c| c["message"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .unwrap_or_else(|| "it was not audited".into()),
+        )
+    };
+    let signer = &body["signature"]["public_key"];
+    let lines: Vec<&Json> = body["lines"].as_array().into_iter().flatten().collect();
+    let mut keys = HashSet::new();
+    for line in &lines {
+        let key = line["key"].as_str().unwrap_or("");
+        if !keys.insert(key) {
+            problems.push(format!("the line {key} appears twice"));
+        }
+    }
+    let asked: Vec<&str> = body["request"]["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .collect();
+    for key in &asked {
+        if !keys.contains(key) {
+            problems.push(format!("{key} was asked for and is not in the audit"));
+        }
+    }
+    if body["request"]["source"].as_str() == Some(STANDARD_REQUEST) {
+        let standard: Vec<String> = super::lines::catalogue()
+            .iter()
+            .filter_map(|l| l["key"].as_str().map(str::to_string))
+            .collect();
+        if asked.iter().map(|k| k.to_string()).collect::<Vec<_>>() != standard {
+            problems.push(format!(
+                "the standard request names {}, not {}",
+                standard.join(", "),
+                asked.join(", ")
+            ));
+        }
+    }
+    for line in &lines {
         let title = line["title"].as_str().unwrap_or("");
+        let proved_status = line["status"].as_str() == Some("proved");
         let Some(path) = line["proof"].as_str() else {
+            if proved_status {
+                problems.push(format!("{title}: proved, but no proof is named"));
+            }
             continue;
         };
-        match parsed(files, path) {
+        if !proved_status {
+            continue;
+        }
+        match proofs.get(path) {
             Ok(proof) => {
-                if !same(&facts(&proof), &line["figure"]) {
-                    line_problems.push(format!("{title}: the figure is not what its proof states"));
-                } else if !audits
-                    .get(path)
-                    .and_then(|a| a["ok"].as_bool())
-                    .unwrap_or(false)
-                {
-                    let why = audits
-                        .get(path)
-                        .map(|a| {
-                            a["checks"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter(|c| c["status"] == "fail")
-                                .filter_map(|c| c["message"].as_str())
-                                .collect::<Vec<_>>()
-                                .join("; ")
-                        })
-                        .unwrap_or_else(|| "it was not audited".into());
-                    line_problems.push(format!("{title}: its proof fails its audit: {why}"));
-                } else if body["signature"]["public_key"].is_string()
-                    && proof["signature"]["public_key"] != body["signature"]["public_key"]
-                {
-                    line_problems.push(format!("{title}: its proof is signed by another key"));
+                if !same(&facts(proof), &line["figure"]) {
+                    problems.push(format!("{title}: the figure is not what its proof states"));
+                } else if let Some(why) = audit_failure(path) {
+                    problems.push(format!("{title}: its proof fails its audit: {why}"));
+                } else if signer.is_string() && proof["signature"]["public_key"] != *signer {
+                    problems.push(format!("{title}: its proof is signed by another key"));
                 } else {
                     proved += 1;
                 }
             }
-            Err(error) => line_problems.push(format!("{title}: {}", error.0)),
+            Err(error) => problems.push(format!("{title}: {}", error.0)),
         }
     }
+    let mut evidence = HashSet::new();
     for item in body["evidence"].as_array().into_iter().flatten() {
         let key = item["key"].as_str().unwrap_or("");
+        if !matches!(key, "customer_master" | "journal") || !evidence.insert(key) {
+            problems.push(format!("the evidence names {key} where it names the customer master and the journal once each"));
+            continue;
+        }
         let path = item["proof"].as_str().unwrap_or("");
-        if audits
-            .get(path)
-            .and_then(|a| a["ok"].as_bool())
-            .unwrap_or(false)
-        {
-            proved += 1;
-        } else {
-            line_problems.push(format!(
-                "the proof of the {key} fails its audit or is missing"
-            ));
+        match proofs.get(path) {
+            Ok(proof) => {
+                if !same(&facts(proof), &item["figure"]) {
+                    problems.push(format!("the {key}'s figure is not what its proof states"));
+                } else if let Some(why) = audit_failure(path) {
+                    problems.push(format!("the proof of the {key} fails its audit: {why}"));
+                } else if signer.is_string() && proof["signature"]["public_key"] != *signer {
+                    problems.push(format!("the proof of the {key} is signed by another key"));
+                } else {
+                    proved += 1;
+                }
+            }
+            Err(error) => problems.push(format!("the {key}: {}", error.0)),
         }
     }
-    let ok = line_problems.is_empty();
-    checks.add(
-        "proofs",
-        ok,
-        if ok {
-            format!("{proved} proof(s) hold, and each figure is the one its proof proves")
-        } else {
-            line_problems.join("; ")
-        },
-    );
-    if body["sampling"].is_object() {
-        if let Err(error) = sample_checks(&body, files, &mut checks) {
-            checks.add("sample", false, error.0);
-        }
-    } else {
-        checks.skip("sample", "no sample was drawn");
-    }
-    if body["journal"]["result"].is_object() {
-        if let Err(error) = journal_checks(&body, files, &mut checks) {
-            checks.add("journal tests", false, error.0);
-        }
-    } else {
-        checks.skip("journal tests", "the journal entry tests were not run");
-    }
-    // The reconciliations: the ledger's side is a proven figure, the receipt is the one named.
-    let mut rec_problems = Vec::new();
+    (proved, problems)
+}
+
+/// What the run writes as a request's source when no request was given.
+pub const STANDARD_REQUEST: &str = "the standard statement lines";
+
+fn reconciliation_checks(body: &Json, files: &Map<String, Json>, checks: &mut Checks) {
+    let mut problems = Vec::new();
     let mut recs = 0;
+    let mut lines = HashSet::new();
     for rec in body["reconciliations"].as_array().into_iter().flatten() {
+        recs += 1;
         let name = rec["name"].as_str().unwrap_or("");
-        let proven = line_by_key(&body, rec["line"].as_str().unwrap_or(""))
-            .map(|l| l["figure"]["value"].clone());
-        if proven.as_ref().and_then(number).map(plain).as_deref() != rec["ledger_total"].as_str() {
-            rec_problems.push(format!(
-                "{name}: the ledger's total is not its line's proven figure"
+        let Some(line) = rec["line"]
+            .as_str()
+            .filter(|l| matches!(*l, "cash_receipts" | "receivables"))
+        else {
+            problems.push(format!(
+                "{name} names no statement line it reconciles (cash_receipts or receivables)"
             ));
+            continue;
+        };
+        if !lines.insert(line) {
+            problems.push(format!("{line} is reconciled twice"));
+        }
+        let Some(stated) = rec["ledger_total"].as_str() else {
+            problems.push(format!("{name} states no ledger total"));
+            continue;
+        };
+        let proven = line_by_key(body, line)
+            .filter(|l| l["status"].as_str() == Some("proved"))
+            .and_then(|l| number(&l["figure"]["value"]))
+            .map(plain);
+        match proven {
+            None => problems.push(format!("{name}: its line {line} is not proved")),
+            Some(p) if p != stated => problems.push(format!(
+                "{name}: the ledger's total is not its line's proven figure"
+            )),
+            Some(_) => {}
         }
         match rec["receipt"].as_str().map(|p| file(files, p)) {
             Some(Ok(receipt))
                 if Some(file_digest(receipt).as_str()) == rec["receipt_digest"].as_str() => {}
-            Some(Ok(_)) => rec_problems.push(format!(
+            Some(Ok(_)) => problems.push(format!(
                 "{name}: the receipt is not the one the file records"
             )),
-            Some(Err(error)) => rec_problems.push(format!("{name}: {}", error.0)),
-            None => rec_problems.push(format!("{name}: no receipt is named")),
+            Some(Err(error)) => problems.push(format!("{name}: {}", error.0)),
+            None => problems.push(format!("{name}: no receipt is named")),
         }
         if !same(&reconcile(rec), &rec["result"]) {
-            rec_problems.push(format!(
+            problems.push(format!(
                 "{name}: the unreconciled difference is not what its totals give ({})",
                 money(amount(&reconcile(rec)["unreconciled"]))
             ));
         }
-        recs += 1;
     }
     if recs == 0 {
         checks.skip("reconciliations", "no reconciliation was made");
     } else {
-        let ok = rec_problems.is_empty();
+        let ok = problems.is_empty();
         checks.add(
             "reconciliations",
             ok,
@@ -973,10 +1291,62 @@ pub fn verify(
                      the one recorded and each difference is what the totals give"
                 )
             } else {
-                rec_problems.join("; ")
+                problems.join("; ")
             },
         );
     }
+}
+
+/// The third party's report on an audit file, as JSON: its text, each file it names (`{path:
+/// text}`), each proof's audit report by its path, the key it must be signed by, the seed the
+/// reader holds for the draw, and whether an unsigned file is checked at all.
+pub fn verify(
+    text: &str,
+    files: &Map<String, Json>,
+    audits: &Map<String, Json>,
+    expected: Option<&str>,
+    seed: Option<&[u8]>,
+    allow_unsigned: bool,
+) -> Json {
+    let (mut checks, body) = identity_checks(text, expected, allow_unsigned);
+    let Some(body) = body.filter(|_| checks.list.first().is_some_and(|c| c["status"] == "pass"))
+    else {
+        return finish(checks, None, expected.is_some());
+    };
+    let proofs = Proofs::of(files);
+    let (proved, problems) = proof_problems(&body, &proofs, audits);
+    let ok = problems.is_empty();
+    checks.add(
+        "proofs",
+        ok,
+        if ok {
+            format!("{proved} proof(s) hold, and each figure is the one its proof proves")
+        } else {
+            problems.into_iter().take(12).collect::<Vec<_>>().join("; ")
+        },
+    );
+    let journal = if body["journal"]["result"].is_object() {
+        match journal_checks(&body, files, &mut checks) {
+            Ok(journal) => Some(journal),
+            Err(error) => {
+                checks.add("journal tests", false, error.0);
+                None
+            }
+        }
+    } else {
+        checks.skip("journal tests", "the journal entry tests were not run");
+        None
+    };
+    if body["sampling"].is_object() {
+        if let Err(error) =
+            sample_checks(&body, files, &proofs, journal.as_ref(), seed, &mut checks)
+        {
+            checks.add("sample", false, error.0);
+        }
+    } else {
+        checks.skip("sample", "no sample was drawn");
+    }
+    reconciliation_checks(&body, files, &mut checks);
     let again = opinion(&body);
     let held = same(&again, &body["opinion"]) && same(&findings(&body), &body["findings"]);
     checks.add(
@@ -991,10 +1361,13 @@ pub fn verify(
             )
         },
     );
-    finish(checks, Some(&body))
+    finish(checks, Some(&body), expected.is_some())
 }
 
-fn finish(checks: Checks, body: Option<&Json>) -> Json {
+/// The report: whether every check holds and, when they do, whether the file is pinned to the
+/// auditor (signed, and by the key the reader gave), without which a self-consistent file proves
+/// only that its computations agree with each other.
+fn finish(checks: Checks, body: Option<&Json>, pinned: bool) -> Json {
     let ok = checks.list.iter().all(|c| c["status"] != "fail");
     let failed: Vec<String> = checks
         .list
@@ -1005,25 +1378,69 @@ fn finish(checks: Checks, body: Option<&Json>) -> Json {
     let opinion = body
         .map(|b| b["opinion"]["line"].clone())
         .unwrap_or(Json::Null);
-    let headline = if ok {
-        format!(
-            "Every conclusion holds: {}",
-            opinion.as_str().unwrap_or("the file states no opinion")
-        )
-    } else {
+    let signed = body.is_some_and(|b| b["signature"].is_object());
+    let complete = ok && signed && pinned;
+    let stated = opinion.as_str().unwrap_or("the file states no opinion");
+    let headline = if !ok {
         format!(
             "The audit file does not hold: {} failed.",
             failed.join(", ")
         )
+    } else if complete {
+        format!("Every conclusion holds: {stated}")
+    } else {
+        let why = if signed {
+            "no --public-key was given, so anyone with a key could have made and signed a \
+             self-consistent file"
+        } else {
+            "it is not signed"
+        };
+        format!("The computations hold, but nothing pins who made the file: {why}. {stated}")
     };
     json!({
         "ok": ok,
+        "complete": complete,
         "headline": headline,
         "opinion": opinion,
         "id": body.map(|b| b["id"].clone()),
-        "signed": body.is_some_and(|b| b["signature"].is_object()),
+        "signed": signed,
         "public_key": body.map(|b| b["signature"]["public_key"].clone()),
         "checks": checks.list,
         "failed": failed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn openings(indexes: impl IntoIterator<Item = u64>) -> String {
+        let list: Vec<Json> = indexes.into_iter().map(|i| json!({"index": i})).collect();
+        json!({ "openings": list }).to_string()
+    }
+
+    #[test]
+    fn openings_are_capped_and_a_leaf_opened_twice_is_refused() {
+        assert_eq!(openings_by_index(&openings([3, 1])).unwrap().len(), 2);
+        let twice = openings_by_index(&openings([1, 2, 1])).unwrap_err();
+        assert_eq!(twice.0, "leaf 1 is opened twice");
+        let many = openings_by_index(&openings(0..=open::MAX_OPEN as u64)).unwrap_err();
+        assert!(
+            many.0.contains("more than the 100000 an audit opens"),
+            "{}",
+            many.0
+        );
+    }
+
+    #[test]
+    fn a_confidence_outside_one_half_to_one_is_refused_before_the_signature() {
+        for confidence in [0.3, 1.0, f64::NAN] {
+            let body = json!({"format": FORMAT, "format_version": FORMAT_VERSION,
+                "confidence": confidence, "materiality": "100.00", "lines": [],
+                "reconciliations": []});
+            let (checks, _) = identity_checks(&body.to_string(), None, true);
+            let structure = &checks.list[0];
+            assert_eq!(structure["status"], "fail", "{confidence}: {structure}");
+        }
+    }
 }
