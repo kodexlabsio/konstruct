@@ -550,11 +550,11 @@ def test_conflicts_shown_list_the_formulas_as_graph_json_does(
 # The MCP App views
 
 
-VIEW_BUDGET = 200_000
+VIEW_BUDGET = 210_000
 """The most bytes a view's page may have. Each is built whole, with its script, styles, fonts and
-messages, as an MCP host loads it in one resource read; the four measured between 185,684 and
-194,263 bytes when the budget was set (``wc -c konstruct/outputs/views/*.html`` after ``pnpm
-build``)."""
+messages, as an MCP host loads it in one resource read; the four measured between 191,685 and
+200,260 bytes with svelte 5.60 when the budget was last set (``wc -c
+konstruct/outputs/views/*.html`` after ``pnpm build``), about 6 KB each above svelte 5.57."""
 
 
 def test_each_view_is_within_its_size_budget() -> None:

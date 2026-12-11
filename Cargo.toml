@@ -34,7 +34,7 @@ hyper-util = { version = "0.1.21", features = ["http1", "server", "server-gracef
 # (src/atlas/model.rs); already in the tree through serde_json and the ruff parser.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 # The shortest digits of a float that read back the same, ties to even, as `repr` writes them.
 ryu = "1.0.23"
@@ -80,7 +80,7 @@ libc = "0.2.191"
 # The links, identity and attributes of a seed file on Windows (src/seedfiles/windows.rs), where
 # nothing opens a file relative to a directory. Already in the tree through tokio and mio.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem"] }
 
 [features]
 # The Python extension module, built by maturin. abi3 makes one wheel per platform serve every
