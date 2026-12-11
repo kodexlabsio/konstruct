@@ -236,6 +236,8 @@
  "konstruct assure verify --public-key": "option str",
  "konstruct assure verify --public-key default": "None",
  "konstruct assure verify --quiet": "flag",
+ "konstruct assure verify --seed": "option str",
+ "konstruct assure verify --seed default": "None",
  "konstruct assure verify --trust-config": "flag",
  "konstruct assure verify --verbose": "flag",
  "konstruct assure verify -C": "option str",

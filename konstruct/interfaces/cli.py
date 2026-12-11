@@ -2014,6 +2014,7 @@ def cmd_assure(args: argparse.Namespace, console: Console) -> int:
                 accept=[c for c in (args.accept or '').split(',') if c.strip()],
                 allow_unsigned=args.allow_unsigned,
                 key_file=True,
+                seed=args.seed,
             )
         except AssureError as error:
             console.error(str(error))
@@ -4499,7 +4500,9 @@ def parser() -> argparse.ArgumentParser:
         help='the total the counterparty states it holds (a bank: every receipt of the period)',
     )
     running.add_argument(
-        '--seed', metavar='HEX', help="your own bytes mixed into the sample's seed with the root"
+        '--seed',
+        metavar='HEX',
+        help="your own bytes mixed into the sample's seed with the root: a fresh seed for each run",
     )
     running.add_argument(
         '--sign-key',
@@ -4566,6 +4569,11 @@ def parser() -> argparse.ArgumentParser:
     )
     checking_audit.add_argument(
         '--allow-unsigned', action='store_true', help='check an unsigned audit instead of failing it'
+    )
+    checking_audit.add_argument(
+        '--seed',
+        metavar='HEX',
+        help="the seed you gave the audit's run: fail unless the sample was drawn with it",
     )
     checking_audit.add_argument('--json', action='store_true', help='print JSON instead of text')
     assuring.set_defaults(func=cmd_assure)

@@ -171,24 +171,32 @@ def _text(value: Any) -> str | None:
     return str(value)
 
 
-def _rows(target: Any, sql: str) -> list[tuple[Any, ...]] | None:
-    """The rows of one read-only query, or None when it cannot be run."""
-    try:
-        if isinstance(target, str) and not target.startswith(('postgres://', 'postgresql://')):
-            import duckdb
+def _rows(target: Any, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
+    """The rows of one read-only query, or None and the reason it could not be run.
 
+    Only the errors a warehouse raises for a query it refuses (a missing relation, a type it cannot
+    cast, a connection it cannot open) are caught; anything else is a fault and propagates."""
+    if isinstance(target, str) and not target.startswith(('postgres://', 'postgresql://')):
+        import duckdb
+
+        try:
             connection = duckdb.connect(target, read_only=True)
             try:
-                return [tuple(r) for r in connection.execute(sql).fetchall()]
+                return [tuple(r) for r in connection.execute(sql).fetchall()], None
             finally:
                 connection.close()
-        if isinstance(target, str):
-            from konstruct.inputs.warehouse import PostgresConnector, query
+        except (duckdb.Error, OSError) as error:
+            return None, str(error).splitlines()[0] if str(error) else type(error).__name__
+    if isinstance(target, str):
+        import psycopg
 
-            return [tuple(r) for r in (query(PostgresConnector(target), sql) or [])]
-    except Exception:
-        return None
-    return None
+        from konstruct.inputs.warehouse import PostgresConnector, query
+
+        try:
+            return [tuple(r) for r in (query(PostgresConnector(target), sql) or [])], None
+        except (psycopg.Error, OSError) as error:
+            return None, str(error).splitlines()[0] if str(error) else type(error).__name__
+    return None, 'the warehouse is not one the journal tests can read'
 
 
 def _quoted(relation: str, column: str) -> tuple[str, str]:
@@ -200,15 +208,18 @@ def _quoted(relation: str, column: str) -> tuple[str, str]:
     return '.'.join(f'"{p}"' for p in relation.split('.')), f'"{column}"'
 
 
-def _support(target: Any, sources: Sequence[Sequence[str]]) -> list[str] | None:
+def _support(target: Any, sources: Sequence[Sequence[str]]) -> tuple[list[str] | None, str | None]:
+    """The references that have a cash receipt or a receivable, or None and why they could not be read."""
     found: set[str] = set()
     for relation, column in sources:
         table, name = _quoted(relation, column)
-        rows = _rows(target, f'select distinct cast({name} as varchar) from {table} where {name} is not null')
+        rows, reason = _rows(
+            target, f'select distinct cast({name} as varchar) from {table} where {name} is not null'
+        )
         if rows is None:
-            return None
+            return None, f'{relation}.{column} could not be read: {reason}'
         found.update(str(r[0]) for r in rows)
-    return sorted(found)
+    return sorted(found), None
 
 
 # The results
@@ -404,7 +415,8 @@ def run(
     if (out / AUDIT_FILE).is_file():
         for sub in ('proofs', 'samples', 'confirmations'):
             shutil.rmtree(out / sub, ignore_errors=True)
-    elif out.exists() and any(out.iterdir()):
+    elif out.exists() and any(p.name not in ('proofs', 'samples', 'confirmations') for p in out.iterdir()):
+        # A run that failed before writing assure.json leaves only these, and may be run again.
         raise AssureError(f'{out} is not an earlier audit: write the audit to another directory')
     for sub in ('proofs', 'samples', 'confirmations'):
         (out / sub).mkdir(parents=True, exist_ok=True)
@@ -476,12 +488,14 @@ def run(
 
     # The journal entry tests, over the committed journal.
     manifest_journal: dict[str, Any] | None = None
-    known: set[tuple[str, str]] = set()
+    # Each known misstatement, by entry and line, with the journal row it was flagged on: a sampled
+    # line counts as known only when it is that same row.
+    known: dict[tuple[str, str], Mapping[str, Any]] = {}
     config = dict(journal_config or (request or {}).get('journal') or {})
     if 'journal' in support_proofs and chosen.get('journal', True) is not False:
         began = time.perf_counter()
         sources = config.pop('support', None) or DEFAULT_SUPPORT
-        support = _support(plain, sources)
+        support, unread = _support(plain, sources)
         if isinstance(chosen.get('journal'), Mapping):
             for name, settings in chosen['journal'].items():
                 config[name] = {**(config.get(name) or {}), **settings}
@@ -491,7 +505,17 @@ def run(
             )
         except ValueError as error:
             raise AssureError(f'the journal tests are refused: {error}') from error
-        column = found['config']['columns']['entry']
+        if found['result'].get('ambiguous'):
+            shown = ', '.join(f'entry {e} line {ln}' for e, ln in found['result']['ambiguous'])
+            raise AssureError(
+                f'the journal holds more than one line for {shown}: the tests and the sample tell lines '
+                'apart by entry and line number, so make them unique'
+            )
+        for test in found['result']['tests']:
+            if unread and test.get('note'):
+                test['note'] = f'not run: {unread}'
+        columns_of = found['config']['columns']
+        column = columns_of['entry']
         wanted = {f['entry'] for t in found['result']['tests'] for f in t['flagged']}
         wanted |= {
             f['duplicate_of'] for t in found['result']['tests'] for f in t['flagged'] if 'duplicate_of' in f
@@ -499,7 +523,19 @@ def run(
         opened, _ = _core.assure_open_where(data['journal'], column, sorted(wanted))
         jsonio.write_text(out / 'samples' / 'journal.kopen', opened)
         files['samples/journal.kopen'] = opened
-        known = {(str(e), str(ln)) for e, ln in found['result']['known_lines']}
+        flagged_rows = {
+            (
+                _text(r['values'].get(columns_of['entry'])) or '',
+                _text(r['values'].get(columns_of['line'])) or '',
+            ): r['values']
+            for o in jsonio.loads(opened)['openings']
+            for r in o['leaf']['rows']
+        }
+        known = {
+            (str(e), str(ln)): flagged_rows[(str(e), str(ln))]
+            for e, ln in found['result']['known_lines']
+            if (str(e), str(ln)) in flagged_rows
+        }
         manifest_journal = {
             'proof': support_proofs['journal'],
             'openings': 'samples/journal.kopen',
@@ -569,7 +605,7 @@ def run(
                     'customer': customer,
                     'reference': reference,
                     'evidence_index': at.get(customer) if supported and customer else None,
-                    'known': (entry_id, line_no) in known,
+                    'known': known.get((entry_id, line_no)) == row,
                     'reason': reason,
                 }
             )
@@ -600,7 +636,8 @@ def run(
         from konstruct.analysis import handshake
 
         try:
-            result = handshake.finish(confirmation.receipt, state=confirmation.state)
+            # The state is kept until the audit is written: a run that fails later can be run again.
+            result = handshake.finish(confirmation.receipt, state=confirmation.state, keep_state=True)
         except handshake.HandshakeError as error:
             raise AssureError(f'the confirmation of {key} cannot be read: {error}') from error
         if result.role != 'answerer':
@@ -632,7 +669,7 @@ def run(
         'expected': expect,
         'confidence': confidence,
         'request': {
-            'source': request_name or 'the standard statement lines',
+            'source': request_name or ('a request' if request else _core.ASSURE_STANDARD_REQUEST),
             'lines': [e['key'] for e in entries],
         },
         'code': {**state, 'konstruct': project.graph.meta.get('konstruct_version')},
@@ -660,6 +697,17 @@ def run(
     )
     assured._out, assured._manifest, assured._files, assured._key = out, manifest, files, sign_key
     assemble(assured, narrative)
+    if confirmations:
+        from konstruct.analysis import handshake
+
+        for confirmation in confirmations.values():
+            # Erased only now the audit holds what the states confirmed; each secret is used once.
+            try:
+                handshake.discard(confirmation.state)
+            except handshake.HandshakeError as error:
+                raise AssureError(
+                    f'the audit is written, but {confirmation.state} cannot be erased: {error}'
+                ) from error
     assured.seconds = time.perf_counter() - started
     return assured
 
@@ -737,9 +785,9 @@ def answer_confirmation(
     _, value = _quoted(table, amount)
     target = project._seeded(warehouse)
     plain = project._target(warehouse) if not isinstance(target, str) else target
-    rows = _rows(plain, f'select cast({column} as varchar), sum({value}) from {relation} group by 1')
+    rows, reason = _rows(plain, f'select cast({column} as varchar), sum({value}) from {relation} group by 1')
     if rows is None:
-        raise AssureError(f'cannot read {table}.{key} and {table}.{amount} from the warehouse')
+        raise AssureError(f'cannot read {table}.{key} and {table}.{amount} from the warehouse: {reason}')
     with tempfile.TemporaryDirectory(prefix='konstruct-assure-') as folder:
         # Parquet, not CSV: a reader that guesses a CSV's delimiter must not split an item.
         file = Path(folder) / 'ledger.parquet'
@@ -797,6 +845,10 @@ class Verified:
     signed: bool = False
     public_key: str | None = None
     seconds: float = 0.0
+    complete: bool = False
+    """Every conclusion holds, the file is signed and the signer is the key the reader pinned. A
+    result that holds without a pinned key shows only that the file is self-consistent: anyone with
+    a key could have made and signed it."""
 
     @property
     def passed(self) -> bool:
@@ -807,6 +859,7 @@ class Verified:
             'format_version': FORMAT_VERSION,
             'audit': self.audit,
             'ok': self.ok,
+            'complete': self.complete,
             'headline': self.headline,
             'opinion': self.opinion,
             'id': self.id,
@@ -856,6 +909,20 @@ def _named(document: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(n for n in names if isinstance(n, str)))
 
 
+VERIFY_MAX_BYTES = 256 << 20
+"""The most an audit's named files may hold together: a file that names more is refused before
+it costs more memory than an honest audit needs."""
+
+
+def _seed(seed: str | bytes | None) -> bytes | None:
+    if seed is None or isinstance(seed, bytes):
+        return seed
+    try:
+        return bytes.fromhex(seed)
+    except ValueError as error:
+        raise AssureError('--seed is the seed you gave the audit, in hex') from error
+
+
 def verify(
     directory: str | Path,
     *,
@@ -863,14 +930,19 @@ def verify(
     accept: Sequence[str] = (),
     allow_unsigned: bool = False,
     allow_key_file: bool = False,
+    seed: str | bytes | None = None,
 ) -> Verified:
     """Check an audit file without the company's data: every proof's audit, the file's id and
     signature, the sample's size and draw (reproduced from the commitment's root), its openings,
     evidence and projection, every journal test flag against the row it opens, each
     reconciliation's receipt and arithmetic, and the opinion.
 
+    Without ``public_key`` the result shows only that the file is self-consistent, and is never
+    ``complete``. With ``seed`` (the auditor's, in hex) the draw is checked to have used it.
+
     Raises:
-        AssureError: The directory holds no ``assure.json``.
+        AssureError: The directory holds no ``assure.json``, or the files it names hold more than
+            :data:`VERIFY_MAX_BYTES` together.
     """
     started = time.perf_counter()
     base = Path(directory)
@@ -881,17 +953,45 @@ def verify(
     except QueryError as error:
         raise AssureError(f'{base} holds no assure.json: {error}') from error
     key = proofs.public_key_text(public_key, allow_file=allow_key_file) if public_key else None
-    try:
-        document = jsonio.loads(text)
-    except ValueError:
-        document = {}
+    held = _seed(seed)
+
+    def verified(report: Mapping[str, Any]) -> Verified:
+        return Verified(
+            audit=str(base),
+            ok=bool(report['ok']),
+            headline=report['headline'],
+            opinion=report.get('opinion'),
+            checks=report['checks'],
+            id=report.get('id'),
+            signed=bool(report.get('signed')),
+            public_key=report.get('public_key'),
+            complete=bool(report.get('complete')),
+            seconds=time.perf_counter() - started,
+        )
+
+    # The structure, id and signature first: a file that fails them is refused before anything it
+    # names is read.
+    identity = jsonio.loads(_core.assure_identity(text, key, allow_unsigned))
+    if not identity['ok']:
+        return verified(identity)
+    document = jsonio.loads(text)
     files: dict[str, str] = {}
     audits: dict[str, Any] = {}
-    for name in _named(document if isinstance(document, dict) else {}):
+    seen: set[Path] = set()
+    remaining = VERIFY_MAX_BYTES
+    for name in _named(document):
         path = _inside(base, name)
-        if path is None or not path.is_file():
+        if path is None or not path.is_file() or path in seen:
             continue
-        files[name] = proofs._read_text(path, proofs.OPENINGS_MAX, 'a file the audit names')
+        seen.add(path)
+        size = path.stat().st_size
+        if size > remaining:
+            raise AssureError(
+                f'the files {AUDIT_FILE} names hold more than {VERIFY_MAX_BYTES >> 20} MiB together, '
+                'more than an audit needs'
+            )
+        files[name] = proofs._read_text(path, min(proofs.OPENINGS_MAX, remaining), 'a file the audit names')
+        remaining -= len(files[name].encode('utf-8'))
         if name.endswith(proofs.PROOF_SUFFIX):
             try:
                 audits[name] = proofs.audit(path, public_key=key, accept=accept).to_dict()
@@ -901,16 +1001,6 @@ def verify(
                     'checks': [{'name': 'audit', 'status': 'fail', 'message': str(error)}],
                 }
     report = jsonio.loads(
-        _core.assure_verify(text, jsonio.dumps(files), jsonio.dumps(audits), key, allow_unsigned)
+        _core.assure_verify(text, jsonio.dumps(files), jsonio.dumps(audits), key, allow_unsigned, held)
     )
-    return Verified(
-        audit=str(base),
-        ok=bool(report['ok']),
-        headline=report['headline'],
-        opinion=report.get('opinion'),
-        checks=report['checks'],
-        id=report.get('id'),
-        signed=bool(report.get('signed')),
-        public_key=report.get('public_key'),
-        seconds=time.perf_counter() - started,
-    )
+    return verified(report)

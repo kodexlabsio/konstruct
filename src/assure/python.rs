@@ -144,7 +144,7 @@ pub(crate) fn assure_assemble(
 
 /// The third party's report on an audit file, as JSON.
 #[pyfunction]
-#[pyo3(signature = (text, files, audits, expected_key=None, allow_unsigned=false))]
+#[pyo3(signature = (text, files, audits, expected_key=None, allow_unsigned=false, seed=None))]
 pub(crate) fn assure_verify(
     py: Python<'_>,
     text: &str,
@@ -152,6 +152,7 @@ pub(crate) fn assure_verify(
     audits: &str,
     expected_key: Option<&str>,
     allow_unsigned: bool,
+    seed: Option<Vec<u8>>,
 ) -> PyResult<String> {
     py.detach(|| {
         guarded(|| {
@@ -160,6 +161,7 @@ pub(crate) fn assure_verify(
                 &object(files, "the files")?,
                 &object(audits, "the audits")?,
                 expected_key,
+                seed.as_deref(),
                 allow_unsigned,
             )
             .to_string())
@@ -168,8 +170,27 @@ pub(crate) fn assure_verify(
     .map_err(failed)
 }
 
+/// The checks of an audit file's structure, id and signature alone, as JSON, so a reader can
+/// refuse a file before reading anything it names.
+#[pyfunction]
+#[pyo3(signature = (text, expected_key=None, allow_unsigned=false))]
+pub(crate) fn assure_identity(
+    py: Python<'_>,
+    text: &str,
+    expected_key: Option<&str>,
+    allow_unsigned: bool,
+) -> PyResult<String> {
+    py.detach(|| guarded(|| Ok(report::identity(text, expected_key, allow_unsigned).to_string())))
+        .map_err(failed)
+}
+
 /// The digest an audit file records of a file it names.
 #[pyfunction]
 pub(crate) fn assure_digest(text: &str) -> String {
     report::file_digest(text)
+}
+
+/// The constants the Python side names: the request source that means the standard lines.
+pub(crate) fn add_constants(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("ASSURE_STANDARD_REQUEST", report::STANDARD_REQUEST)
 }

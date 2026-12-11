@@ -957,8 +957,10 @@ def build_server(root: Path, *, plugins: bool = True, prompts: bool = True) -> M
         signature reported as skipped), the sample's size and draw reproduced from the
         commitment's root, its openings, evidence and projection, each journal test flag against
         the row it opens, each reconciliation's receipt and arithmetic, and the opinion. Returns a
-        `headline` and each conclusion with whether it holds. Reads the files, and writes
-        nothing."""
+        `headline` and each conclusion with whether it holds, and `complete`, which is true only
+        when every conclusion holds and the file is signed by `public_key`: without it the result
+        shows that the file is self-consistent, not who made it, and the headline says so. Reads
+        the files, and writes nothing."""
         try:
             result = document(
                 project.assure_verify(audit, public_key=public_key, allow_unsigned=public_key is None)

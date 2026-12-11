@@ -879,15 +879,27 @@ def _decimal(total: int, scale: int) -> str:
     return f'{Decimal(total).scaleb(-scale):.{scale}f}' if scale else str(total)
 
 
+def discard(state: str | Path = DEFAULT_STATE) -> None:
+    """Erase a state file that :func:`finish` kept.
+
+    Raises:
+        HandshakeError: The state cannot be erased.
+    """
+    _core_call(_core.handshake_discard, str(state))
+
+
 def finish(
     file: str | Path,
     *,
     state: str | Path = DEFAULT_STATE,
     receipt: str | Path | None = None,
     deadline: int = DEFAULT_DEADLINE,
+    keep_state: bool = False,
 ) -> HandshakeResult:
     """Finish with an answer (the side that made the offer) or a receipt (the side that answered),
-    and delete the state file.
+    and delete the state file, unless ``keep_state``: a caller that has more to check before the
+    result counts (as `konstruct assure` does) keeps it and erases it with :func:`discard` once the
+    result is used.
 
     With an answer, ``receipt`` names a file to write that tells the other side the size of the
     overlap and carries the encrypted total they asked for; without it nothing is sent.
@@ -909,7 +921,8 @@ def finish(
         # The receipt is written before the state is destroyed, so a failed write loses nothing.
         _write(str(receipt), found['receipt'])
         written = str(receipt)
-    _core_call(_core.handshake_discard, str(state))
+    if not keep_state:
+        _core_call(_core.handshake_discard, str(state))
     if found['role'] == 'starter':
         return HandshakeResult(
             role='starter',
