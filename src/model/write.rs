@@ -5,7 +5,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
-use super::encode::Encoder;
+use crate::write::encode::Encoder;
 use crate::write::unsigned;
 
 use super::graph::Graph;
@@ -63,7 +63,7 @@ fn sorted<'py>(py: Python<'py>, origins: &Bound<'py, PyAny>) -> PyResult<Bound<'
 }
 
 pub(super) fn graph_json(py: Python<'_>, graph: &Graph) -> PyResult<Vec<u8>> {
-    let mut out = Encoder::new();
+    let mut out = Encoder::indented();
     let (meta, warnings) = graph.meta_and_warnings(py);
     out.out.push(b'{');
     out.line(1);

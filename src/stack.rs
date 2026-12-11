@@ -13,3 +13,16 @@ const SEGMENT: usize = 256 * 1024;
 pub fn deeper<T>(work: impl FnOnce() -> T) -> T {
     stacker::maybe_grow(RED_ZONE, SEGMENT, work)
 }
+
+/// Runs `work`, `level` deep in a descent, with room to descend. The stack is looked at every
+/// [`EVERY`] levels rather than at each, as a few levels take far less than the red zone.
+pub fn deeper_at<T>(level: usize, work: impl FnOnce() -> T) -> T {
+    if level.is_multiple_of(EVERY) {
+        deeper(work)
+    } else {
+        work()
+    }
+}
+
+/// How many levels apart [`deeper_at`] looks at the stack.
+const EVERY: usize = 8;

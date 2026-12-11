@@ -13,8 +13,7 @@ import signal
 import sys
 from typing import Any
 
-import orjson
-
+from konstruct.core import jsonio
 from konstruct.core.sql import analyse
 
 
@@ -41,7 +40,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     for line in sys.stdin.buffer:
         if line.strip():
-            sys.stdout.buffer.write(orjson.dumps([run(job) for job in orjson.loads(line)]) + b'\n')
+            sys.stdout.buffer.write(jsonio.dumps([run(job) for job in jsonio.loads(line)]).encode() + b'\n')
             sys.stdout.buffer.flush()
 
 

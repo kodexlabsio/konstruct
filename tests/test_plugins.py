@@ -2000,7 +2000,7 @@ def test_counts_whose_joined_names_clash_keep_the_first(
     ]
 
 
-# Values orjson writes but graph.json cannot hold as given: each is refused, in nodes and edges.
+# Values the JSON encoder writes but graph.json cannot hold as given: each is refused, in nodes and edges.
 
 
 @dataclasses.dataclass

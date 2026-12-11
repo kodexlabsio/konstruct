@@ -501,7 +501,7 @@ def _names_relation(key: str) -> bool:
 
 def _attrs_problems(where: str, attrs: Any, reserved: frozenset[str]) -> list[str]:
     """What is wrong with a node's or edge's attributes before they are encoded: their shape, the
-    names Konstruct reserves, and what JSON cannot hold that orjson would write anyway."""
+    names Konstruct reserves, and what JSON cannot hold that the encoder would write anyway."""
     if not isinstance(attrs, dict) or not all(_text(k) for k in attrs):
         return [f'{where}: attrs must be a dict with string keys']
     taken = sorted(reserved & set(attrs))

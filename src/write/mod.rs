@@ -1,13 +1,17 @@
-//! JSON text for `graph.json` (strings, numbers) and files put on disk whole ([`files`]).
+//! JSON text (strings, numbers, and Python values in [`encode`]) and files put on disk whole
+//! ([`files`]).
 //!
 //! String escaping is hand-written assembly for each architecture Konstruct supports, in
 //! `src/write/`, and so are the digits of an integer, in `src/write/digits/`; both work on a
-//! 64-bit word at a time, except riscv64, which goes a byte at a time. Only the graph writer uses
-//! them (`src/model/write.rs`); every other JSON file goes through orjson. The text is what orjson
-//! wrote, which the golden files and the compatibility corpus pin down: two-space indentation,
-//! non-ASCII text kept as it is, and floats as the shortest digits that read back the same.
+//! 64-bit word at a time, except riscv64, which goes a byte at a time. Every JSON text Konstruct
+//! writes is made of them: `graph.json`, the facts of a world and `konstruct.core.jsonio.dumps`.
+//! The text is what orjson, Konstruct's JSON library before the core wrote JSON, wrote, which the
+//! golden files and the compatibility corpus pin down: non-ASCII text kept as it is, and floats as
+//! the shortest digits that read back the same.
 
 pub mod digits;
+#[cfg(feature = "python")]
+pub(crate) mod encode;
 #[cfg(feature = "python")]
 pub(crate) mod files;
 
@@ -82,12 +86,10 @@ pub fn escape(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 /// Appends `text` as a JSON string, quotes included.
+#[inline]
 pub fn string(out: &mut Vec<u8>, text: &[u8]) {
     if text.len() > CHUNK {
-        out.push(b'"');
-        escape(out, text);
-        out.push(b'"');
-        return;
+        return long_string(out, text);
     }
     // One reservation for the quotes and the worst case, and the routine writes between them.
     out.reserve(text.len() * 6 + 2);
@@ -103,11 +105,35 @@ pub fn string(out: &mut Vec<u8>, text: &[u8]) {
     }
 }
 
+/// A string longer than one chunk, kept out of line so that the short strings nearly every
+/// document is made of are written with no call but the routine's.
+#[cold]
+#[inline(never)]
+fn long_string(out: &mut Vec<u8>, text: &[u8]) {
+    out.push(b'"');
+    escape(out, text);
+    out.push(b'"');
+}
+
 /// Appends an unsigned integer in decimal.
 pub fn unsigned(out: &mut Vec<u8>, value: u64) {
-    let mut buffer = [0u8; 20];
-    let n = digits::of(value, &mut buffer);
-    out.extend_from_slice(&buffer[20 - n..]);
+    // The digits end the first 20 bytes of `buffer`. Twenty bytes are copied from where they
+    // start, a copy of fixed length that needs no call, and only the digits are kept.
+    let mut buffer = [0u8; 40];
+    let (digits, _) = buffer.split_first_chunk_mut::<20>().expect("40 bytes");
+    let n = digits::of(value, digits);
+    out.reserve(20);
+    // SAFETY: `n` is at most 20, so the 20 bytes read from `20 - n` are inside `buffer`, and the
+    // reservation leaves room for the 20 written at the end of `out`, of which the first `n`,
+    // the digits, are kept.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            buffer.as_ptr().add(20 - n),
+            out.as_mut_ptr().add(out.len()),
+            20,
+        );
+        out.set_len(out.len() + n);
+    }
 }
 
 /// Appends a signed integer in decimal.
@@ -143,6 +169,11 @@ pub fn float(out: &mut Vec<u8>, value: f64) {
     // exponent and written as the files have it.
     let mut buffer = ryu::Buffer::new();
     let shown = buffer.format_finite(value).as_bytes();
+    // From 1e-5 up to but not including 1e16 ryu's layout is the files' (`0.00001`, `100.0`).
+    if !shown.contains(&b'e') {
+        out.extend_from_slice(shown);
+        return;
+    }
     let (sign, shown) = match shown.split_first() {
         Some((b'-', rest)) => (&b"-"[..], rest),
         _ => (&b""[..], shown),
@@ -262,7 +293,17 @@ mod tests {
     #[test]
     fn every_byte_alone_and_among_clean_bytes() {
         for byte in 0..=255u8 {
-            for (before, after) in [(0, 0), (3, 9), (8, 0), (0, 8), (16, 16), (7, 1)] {
+            for (before, after) in [
+                (0, 0),
+                (3, 9),
+                (8, 0),
+                (0, 8),
+                (16, 16),
+                (7, 1),
+                (15, 0),
+                (17, 3),
+                (31, 17),
+            ] {
                 let mut input = vec![b'a'; before];
                 input.push(byte);
                 input.resize(input.len() + after, b'z');

@@ -36,6 +36,8 @@
 //! not JSON, which the parse rejects. It also notes the first control character (below 0x20)
 //! inside a string, or outside one that is not whitespace, which JSON does not allow.
 
+#[cfg(feature = "python")]
+pub(crate) mod python;
 pub mod tape;
 
 // The routines take 64-bit pointers and lengths, so a 32-bit ABI on one of these architectures

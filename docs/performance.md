@@ -265,6 +265,30 @@ A build writes `graph.json` once, and every command that changes the graph (`kon
 - `tests/test_scale.py` writes the graph of a 2,000-model project with 15 columns per model (23 MB),
   and fails if that takes more than 0.6 s.
 
+## JSON in and out
+
+Beside `graph.json`, every build and command reads and writes JSON: the dbt manifest and catalogue,
+the build's cache, the viewer's data, plugin data and every `--json` answer. The core reads it with
+the reader of `graph.json` and writes it with the encoder of the graph's values
+(`konstruct.core.jsonio`).
+
+`uv run --with orjson==3.13.0 .kodex/scripts/json_benchmark.py --runs 21` builds the 2,000-model
+project and times each case on its `graph.json` (38.5 MB) and dbt `manifest.json` (3.3 MB), one run of
+each case in turn per round, beside orjson 3.13.0 and Python's `json`; the median of 21 rounds:
+
+| File | Case | Konstruct | orjson 3.13.0 | `json` |
+|---|---|---:|---:|---:|
+| `graph.json` | Read (`loads`) | 176 ms | 233 ms | 251 ms |
+| `graph.json` | Write (`dumps`) | 44 ms | 53 ms | 179 ms |
+| `graph.json` | Write indented | 71 ms | 82 ms | |
+| `graph.json` | Write with sorted keys | 52 ms | 53 ms | |
+| `manifest.json` | Read (`loads`) | 13.4 ms | 12.3 ms | 21.2 ms |
+| `manifest.json` | Write (`dumps`) | 4.2 ms | 5.1 ms | 19.8 ms |
+
+- orjson's writes are timed as `jsonio` made them, bytes decoded to the `str` `jsonio.dumps`
+  returns.
+- `json.dumps` is timed with `ensure_ascii=False`, as Konstruct writes non-ASCII text as it is.
+
 ## Search by meaning
 
 A build makes no index for search by meaning. The first search by meaning makes it, and saves it as

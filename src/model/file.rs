@@ -11,78 +11,17 @@ use std::sync::{Arc, Mutex};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
-use crate::fnv::FnvHashMap;
 use crate::graph;
-use crate::json::tape::{Doc, Kind, Number, Tape};
+use crate::json::python::{Convert, Paused, Shared};
+use crate::json::tape::{Doc, Kind, Tape};
 use crate::load::{NONE, Shape};
 use crate::python::string;
 
 use super::node::{Edge, Node};
 
-/// Strings up to this many bytes are made once per file and shared: kinds, types, origins,
-/// attribute keys and values such as `direct`.
-const SHORT: usize = 24;
-
-/// The short strings already made, by their bytes in the file.
-type Shared = FnvHashMap<Box<[u8]>, Py<PyString>>;
-
-/// Values on the tape as Python objects.
-struct Convert<'py, 'a> {
-    py: Python<'py>,
-    doc: Doc<'a>,
-    shared: &'a mut Shared,
-}
-
 impl<'py> Convert<'py, '_> {
-    fn string(&mut self, value: usize) -> Bound<'py, PyString> {
-        let raw = self.doc.raw(value);
-        if raw.len() > SHORT || self.doc.escaped(value) {
-            return PyString::new(self.py, &self.doc.text(value));
-        }
-        if let Some(made) = self.shared.get(raw) {
-            return made.bind(self.py).clone();
-        }
-        let made = PyString::new(self.py, &self.doc.text(value));
-        self.shared.insert(raw.into(), made.clone().unbind());
-        made
-    }
-
-    fn value(&mut self, value: usize) -> PyResult<Bound<'py, PyAny>> {
-        let py = self.py;
-        Ok(match self.doc.kind(value) {
-            Kind::Object => self.object(value)?.into_any(),
-            Kind::Array => self.list(value)?.into_any(),
-            Kind::String => self.string(value).into_any(),
-            Kind::Number => match self.doc.number(value) {
-                Number::Int(n) => n.into_pyobject(py)?.into_any(),
-                Number::UInt(n) => n.into_pyobject(py)?.into_any(),
-                Number::Float(n) => PyFloat::new(py, n).into_any(),
-            },
-            Kind::True => PyBool::new(py, true).to_owned().into_any(),
-            Kind::False => PyBool::new(py, false).to_owned().into_any(),
-            Kind::Null => py.None().into_bound(py),
-        })
-    }
-
-    fn object(&mut self, object: usize) -> PyResult<Bound<'py, PyDict>> {
-        let dict = PyDict::new(self.py);
-        for (key, value) in self.doc.members(object) {
-            dict.set_item(self.string(key), self.value(value)?)?;
-        }
-        Ok(dict)
-    }
-
-    fn list(&mut self, array: usize) -> PyResult<Bound<'py, PyList>> {
-        let items = self
-            .doc
-            .items(array)
-            .map(|item| self.value(item))
-            .collect::<PyResult<Vec<_>>>()?;
-        PyList::new(self.py, items)
-    }
-
     /// The value of a field, or `absent` when there is none.
     fn field(
         &mut self,
@@ -93,48 +32,6 @@ impl<'py> Convert<'py, '_> {
             Ok(absent(self.py))
         } else {
             self.value(field as usize)
-        }
-    }
-}
-
-/// `json.JSONDecodeError` for `message` at byte `at` of `bytes`: the position is counted in
-/// characters, as the standard library's decoder counts it.
-pub(crate) fn decode_error(py: Python<'_>, bytes: &[u8], message: &str, at: usize) -> PyErr {
-    let text = String::from_utf8_lossy(bytes);
-    let position = String::from_utf8_lossy(&bytes[..at.min(bytes.len())])
-        .chars()
-        .count();
-    let made = py
-        .import("json")
-        .and_then(|json| json.getattr("JSONDecodeError"))
-        .and_then(|class| class.call1((message, text.as_ref(), position)));
-    match made {
-        Ok(error) => PyErr::from_value(error),
-        Err(error) => error,
-    }
-}
-
-/// Python's cyclic garbage collector, paused while the nodes are made: they are new objects
-/// that hold no cycles, and a collection every few thousand of them would walk every object
-/// made so far again.
-struct Paused(bool);
-
-impl Paused {
-    fn new(_py: Python<'_>) -> Self {
-        // SAFETY: called with the interpreter attached (the `Python` token proves it); it only
-        // switches the collector off and reports whether it was on.
-        Self(unsafe { pyo3::ffi::PyGC_Disable() } != 0)
-    }
-}
-
-impl Drop for Paused {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: as in `new`; the value lives only within `File::load`, which holds
-            // the interpreter throughout.
-            unsafe {
-                pyo3::ffi::PyGC_Enable();
-            }
         }
     }
 }

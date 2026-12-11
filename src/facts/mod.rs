@@ -10,8 +10,6 @@
 pub mod text;
 
 #[cfg(feature = "python")]
-mod compact;
-#[cfg(feature = "python")]
 mod diff;
 #[cfg(feature = "python")]
 mod formulas;
