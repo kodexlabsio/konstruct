@@ -1814,6 +1814,7 @@ def test_a_ref_is_not_taken_for_a_source_table_of_the_same_name(tmp_path: Path) 
     assert "ref('orders') where total" not in result.diff
 
 
+@pytest.mark.timing
 def test_the_patch_writer_takes_time_in_proportion_to_the_lines() -> None:
     import time
 

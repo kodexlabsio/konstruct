@@ -156,6 +156,7 @@ markers = [
     "iceberg: uses PyIceberg with a local SQL catalog",
     "browser: drives graph.html in Chromium through Playwright",
     "scale: builds a generated project of hundreds of models",
+    "timing: compares how long work of two sizes takes; run on its own, not beside other tests",
     "realworld: clones and builds a public dbt project (KONSTRUCT_REALWORLD=1)",
     "airflow_parity: compares the static parser with Airflow itself (needs apache-airflow)",
     "dagster_parity: compares the static parser with Dagster itself (needs dagster)",

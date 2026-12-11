@@ -4592,6 +4592,7 @@ def test_a_null_safe_comparison_between_readings_written_the_other_way_round_is_
     assert one_way == other_way
 
 
+@pytest.mark.timing
 def test_a_formula_that_doubles_at_each_cte_stays_small_and_quick() -> None:
     """Each CTE reads the one before twice, so the formula inlined to its source doubles at every
     level: past a size, a part is named by the digest of its canonical text, so 30 levels take

@@ -487,6 +487,43 @@ jobs:
           BASE: origin/${{ github.base_ref }}
         run: python3 .kodex/scripts/prepare_release.py --check --no-fetch --base "$BASE" --title "$TITLE"
 
+  # The tests that compare how long work of two sizes takes, one at a time on a runner of their
+  # own: beside the suite's other workers, a slow spell falls on one size and not the other. It
+  # runs beside the test jobs and takes less time than they do.
+  timing:
+    name: Timing tests
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: maturin
+          save-if: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run the timing tests
+        run: uv run pytest -n 0 -m "timing and not browser"
+
   # Python 3.12, the version the project develops against, with coverage on every pull request;
   # the oldest and newest without it, as the changes job chooses. pytest-xdist runs the suite on
   # every core.
@@ -568,13 +605,14 @@ jobs:
       # The browser tests run once, on the Python version the project develops against, in the
       # Google Chrome that GitHub's runners already have (installing Playwright's Chromium and its
       # system libraries takes many minutes on these images).
+      # The tests marked timing run in the timing job, on their own.
       - name: Run tests with coverage
         if: matrix.python == '3.12'
-        run: uv run pytest -n auto --cov --cov-report=term --cov-report=xml
+        run: uv run pytest -n auto -m "not timing" --cov --cov-report=term --cov-report=xml
 
       - name: Run tests
         if: matrix.python != '3.12'
-        run: uv run pytest -n auto -m "not browser"
+        run: uv run pytest -n auto -m "not timing and not browser"
 
       - name: Upload the coverage report
         if: matrix.python == '3.12'

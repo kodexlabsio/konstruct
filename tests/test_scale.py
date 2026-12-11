@@ -845,6 +845,7 @@ def test_the_manifest_at_a_commit_resolves_dependencies_in_linear_time(tmp_path:
     assert large < 15, f'the manifest at the commit took {large:.1f}s of CPU'
 
 
+@pytest.mark.timing
 def test_composing_every_formula_grows_with_the_project(tmp_path: Path) -> None:
     """Every column's formula composed by one explainer, at two sizes four times apart, in a
     database whose name needs quotes, as .kodex/scripts/benchmark.py composes them. Every model

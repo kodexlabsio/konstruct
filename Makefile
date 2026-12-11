@@ -52,7 +52,8 @@ lint-fix: ## Lint and auto-fix
 
 test: ## Run the Python, Rust and viewer tests
 	@rc=0; \
-	uv run pytest || rc=1; \
+	uv run pytest -m "not timing" || rc=1; \
+	uv run pytest -n 0 -m timing || rc=1; \
 	cargo test || rc=1; \
 	pnpm test || rc=1; \
 	exit $$rc

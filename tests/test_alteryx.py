@@ -217,6 +217,7 @@ def formula_chain(n: int) -> str:
     )
 
 
+@pytest.mark.timing
 def test_a_long_chain_of_formula_fields_builds_in_proportion_to_its_length(tmp_path: Path) -> None:
     import time
 

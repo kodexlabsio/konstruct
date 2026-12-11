@@ -70,7 +70,8 @@ repos:
         stages: [commit-msg]
       - id: pytest
         name: pytest
-        entry: uv run --frozen pytest -q -x
+        # The timing tests run on their own, after the rest (see the timing marker).
+        entry: bash -c 'uv run --frozen pytest -q -x -m "not timing" && uv run --frozen pytest -q -x -n 0 -m timing'
         language: system
         pass_filenames: false
         always_run: true

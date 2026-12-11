@@ -340,6 +340,7 @@ def test_discovery_reads_only_the_formats_it_knows(name: str, text: str, kind: s
     assert kind_of(name, text) == kind
 
 
+@pytest.mark.timing
 def test_discovery_is_linear_in_blank_lines() -> None:
     """A pattern anchored at each line that also matches newlines rescans the rest of the file
     from every line: quadratic, about 6 s here."""
@@ -1296,6 +1297,7 @@ def test_a_debezium_jdbc_sink_placeholder_that_is_not_known(
     ]
 
 
+@pytest.mark.timing
 def test_properties_discovery_is_linear_in_blank_lines() -> None:
     import time
 
@@ -1401,6 +1403,7 @@ def sink_routed(topics: str, regex: str, replacement: str = 'x', transforms: int
     return json.dumps({'name': 'c', 'config': config})
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize(
     'regex',
     [
@@ -1852,6 +1855,7 @@ def test_a_lakeflow_destination_from_a_bundle_variable_is_not_a_name() -> None:
     )
 
 
+@pytest.mark.timing
 def test_dms_patterns_match_in_linear_time() -> None:
     """A selection pattern of many wildcards against a long name would backtrack for hours as a
     regular expression."""
@@ -2076,6 +2080,7 @@ def test_a_dlt_version_that_cannot_be_read(tmp_path: Path, monkeypatch: pytest.M
     ]
 
 
+@pytest.mark.timing
 def test_discovery_over_thousands_of_files_stays_cheap(tmp_path: Path) -> None:
     """Every Python, YAML and JSON file is read once and checked by name and substring; only
     the configuration files are parsed."""

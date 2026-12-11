@@ -644,6 +644,7 @@ needs_main_thread = pytest.mark.skipif(
 )
 
 
+@pytest.mark.timing
 @needs_main_thread
 def test_the_fetch_and_the_build_together_are_bounded_in_time(
     tmp_path: Path,

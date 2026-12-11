@@ -99,7 +99,8 @@ uv run playwright install chromium              # once, for the browser tests
 uv run pytest                                   # the service tests skip without services
 eval "$(.kodex/scripts/services.sh up)"         # start them in Docker and export their addresses
 uv run pytest --cov                             # everything, with branch coverage (fails under 90%)
-uv run pytest -n auto --cov                     # the same on every core, as CI runs it
+uv run pytest -n auto -m "not timing" --cov     # the same on every core, as CI runs it
+uv run pytest -n 0 -m timing                    # the timing tests, on their own
 .kodex/scripts/services.sh down
 ```
 
@@ -546,6 +547,8 @@ Its jobs:
 - The test suite against Postgres, Iceberg REST and BigQuery emulator containers. It runs on every
   core with pytest-xdist; on Python 3.12 it also runs the browser tests in Chromium and fails below
   90% branch coverage.
+- The tests marked `timing`, which compare how long work of two sizes takes, one at a time in a job
+  of their own, so another worker's load cannot fall on one size alone.
 - An end-to-end build of the jaffle_shop example, which fails if it takes a minute or more.
 - The sdist and wheel installed with `uv tool install`, and an install from GitHub exactly as the
   README describes.
