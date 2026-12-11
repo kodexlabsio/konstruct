@@ -1,8 +1,20 @@
 % Written by .kodex/scripts/public_projects.py from public-projects.txt; do not edit by hand.
 
-# Konstruct on Public dbt Projects
+# Konstruct on public dbt projects
 
-Each project below is built at the commit named, in its dbt project's directory, with `konstruct build --no-warehouse --no-dbt`: there is no warehouse and no `dbt deps`, so Konstruct reads the models from their files and renders their Jinja in its sandbox, and nothing from the repository runs. A macro of a package that is not installed becomes a function call that keeps its arguments ([Limitations](inputs.md)), which is why a package whose staging models fill their columns with such a macro has fewer columns with lineage. Each section shows the size of the graph, what the build leads with, the first line of `konstruct conflicts`, the start of BRIEF.md, and the first line of `konstruct review` on merged pull requests, as Konstruct printed them, each read against the project's SQL.
+This page shows what Konstruct finds when it builds large public dbt projects. Each finding below is read against the project's SQL.
+
+Each project is built at the commit named, in its dbt project's directory, with `konstruct build --no-warehouse --no-dbt`. There is no warehouse and no `dbt deps`: Konstruct reads the models from their files and renders their Jinja in its sandbox, and nothing from the repository runs.
+
+A macro of a package that is not installed becomes a function call that keeps its arguments (see [Reading dbt projects](inputs-dbt.md#what-the-sandbox-renders)). A project whose staging models fill their columns with such a macro therefore has fewer columns with lineage.
+
+Each section shows, as Konstruct printed them:
+
+- the size of the graph;
+- what the build leads with;
+- the first line of `konstruct conflicts`;
+- the start of BRIEF.md;
+- the first line of `konstruct review` on merged pull requests.
 
 `uv run .kodex/scripts/public_projects.py --work DIR` fetches each commit and pull request again and rewrites this page. Build times are the wall time of one build with no earlier output, on a machine with 4 CPUs.
 

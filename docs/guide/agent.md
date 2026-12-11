@@ -1,6 +1,12 @@
-# Changes by Claude
+# `konstruct agent`: changes made by Claude
 
-`konstruct agent` makes a change to a data project with Claude, and keeps it only when Konstruct has verified it:
+`konstruct agent` makes a change to a data project with Claude, and gives it to you only when
+Konstruct has verified it. The model edits a private copy of the project. Konstruct then builds the
+copy, runs the gate and `check_sql`, and proves that every governed metric you did not name stays
+the same.
+
+This page is about Konstruct calling Claude itself. To give your own coding agent Konstruct's
+tools, see [Coding agents and MCP](agents.md).
 
 ```text
 $ konstruct agent "Count failed payments in order amount and revenue" \
@@ -41,40 +47,135 @@ Konstruct's checks refused the change:
 - Revenue: broken, the task did not ask to change it, and the change moves it
 ```
 
-It needs the `ai` extra and credentials for the Claude API, as [`konstruct ask`](ask.md) does.
+It needs the `ai` extra and credentials for the Claude API: see [Set up](ask.md#set-up).
 
-## The copy
+## Name the metrics a change may move
 
-The model never edits your files. Konstruct copies the project twice into a private temporary directory, leaving out version control, `konstruct-out`, environments, dbt's `target/`, `dbt_packages/` and `logs/`, and warehouse files (the warehouse is read where it is, read-only): `before`, the project as it is, and `after`, where the model edits, a git repository whose one commit is the project as it was. The copies are removed when the run ends.
+Only you name the metrics a change may move, with `--intend METRIC`. Repeat it for each metric,
+by name or synonym.
 
-The model reads the project with the same tools as `ask` (`define`, `search`, `list`, `describe`, `explain`, `trace`, `impact`, `check_sql`, `read_file`, `run_metric_query`), and changes it with `edit_file`, which replaces a piece of text that occurs exactly once in a file, or creates a file. It edits only what a check of Konstruct covers: SQL, YAML files of models and their properties or of governed definitions (whose top-level keys are dbt's, such as `version`, `models`, `sources`, `seeds`, `metrics` and `semantic_models`, or a definitions file's `terms`), and LookML. It never edits `dbt_project.yml`, `packages.yml`, CI and other tools' configuration, code, Markdown, a data file, a hidden file, a link, a file reached through a link, a file named as one that may hold a credential or an output, and never more than 50 files. The copy is built when the run starts and again after each edit, so the read tools see it as edited. A project larger than 256 MiB, leaving out what the copy leaves out, is not copied.
+- The model cannot add to the list.
+- A name that is not a governed metric stops the run before it starts.
+- Each named metric that moves is **changed**, with its values before and after. The gate's
+  finding that the change alters an approved definition is waived for it, and the result says so.
+- A metric that moves and was not named is **broken**. So is one whose values could not be
+  computed before and after.
+- Without `--intend`, a change that moves any metric fails.
+- The first line of the result, and of the pull request description, says how many approved
+  metrics the change moves, and names them.
+
+## Options and output
+
+| Option | Effect |
+|--------|--------|
+| `--intend METRIC` | A governed metric the change may move; repeat it for each. The change fails if it moves any other |
+| `--patch FILE` | Write the patch of a change that passed to `FILE` |
+| `--apply` | Write a change that passed to the working tree, uncommitted. Refused, writing nothing, when the change did not pass, or when a file it writes changed since the copy was taken |
+| `--json` | Print `agent.json` |
+| `--model`, `--effort`, `--rounds`, `--max-requests`, `--max-tool-calls`, `--max-tokens`, `--timeout`, `--no-fallback` | As for [`konstruct ask`](ask.md#options) |
+
+A change that passed is printed with its checks, its patch, and a pull request description. The
+description says what changed and what Konstruct verified, with the values before and after.
+
+Konstruct also writes, to `konstruct-out/`:
+
+- `agent.json`, readable by its owner alone. It holds the task, the status, every check, each
+  metric with its values before and after, the patch, the description, every tool call, and the
+  tokens used with an estimate of their cost.
+- `agent.patch`, the patch of a change that passed, for `git apply`.
+
+| Exit status | When |
+|-------------|------|
+| 0 | The change passed (and, with `--apply`, was written) |
+| 1 | It did not: it failed, made no edit, the model declined, a limit was reached, or the API failed |
+| 2 | A usage error, or the SDK or credentials are missing |
+
+In Python, `Project.agent(task, intend=[...])` returns the change, and `Change.apply()` writes one
+that passed.
 
 ## The checks
 
 When the model calls `run_gate`, and again when it says it is done, Konstruct checks the copy:
 
-1. **It builds the copy** from its files, without dbt or a warehouse, and runs [the gate](github-action.md#the-gate) against the project as it was, as the GitHub Action does with `gate-only-new` and `gate-name-only-listed`: only what the change brings stops it, and columns that share only a name are listed.
-2. **It checks the SQL** of every relation built from a file the change touches with `check_sql`.
-3. **It proves every governed metric unchanged** that you did not name with `--intend`. A metric whose columns all keep their formula, by the [formula identity test](conflicts.md), joins, filters and grouping included, is **identical**. A metric whose formula changed is computed before and after on the project's data, every relation composed from the project's own SQL in the read-only sandbox `ask` uses: by its definition where it compiles, or else, for each column that holds it, the number of rows, their total and a digest of every value that does not depend on their order. It is **unchanged** when those are equal.
-4. **It shows what the change moves.** Only you name the metrics the change may move, with `--intend METRIC` (repeatable, by name or synonym); the model cannot add to them, and a name that is not a governed metric stops the run before it starts. Each of those that moves is **changed**, with its values before and after, and the gate's finding that the change alters an approved definition is waived for it, and said to be. A metric that moves and was not named is **broken**, and so is one whose values could not be computed before and after, so without `--intend` a change that moves any metric fails. The first line of the result and of the pull request description says how many approved metrics the change moves, and names them.
+1. **It builds the copy** from its files, without dbt or a warehouse.
+2. **It runs [the gate](reviewing-changes.md#check-a-change-before-you-propose-it)** against the project as it was, as the GitHub
+   Action does with `gate-only-new` and `gate-name-only-listed`. Only what the change brings stops
+   it, and columns that share only a name are listed.
+3. **It checks the SQL** of every relation built from a file the change touches with
+   [`check_sql`](check-sql.md).
+4. **It proves every governed metric you did not name unchanged** (see below).
+5. **It shows what the change moves**, for the metrics you named with `--intend`.
 
-`twin_compare` lets the model compute a metric or a SELECT before and after while it works.
+While it works, the model can call `twin_compare` to compute a metric or a SELECT before and after.
 
-A check that cannot run refuses the change, with its reason. A change that fails goes back to the model with every problem, for three rounds (`--rounds`). A change that passes is emitted; one that never passes is not, and `agent` exits with status 1 and prints every check and what failed.
+- A check that cannot run refuses the change, with its reason.
+- A change that fails goes back to the model with every problem, for three rounds (`--rounds`).
+- A change that never passes is not emitted. `agent` exits with status 1 and prints every check and
+  what failed.
 
-What the checks guarantee: the patch is the change the checks ran on; the gate passed on it; each relation it alters passed `check_sql`; and each governed metric you did not name with `--intend` has the same formula or the same values on the data before and after. What they do not: a column bound to no governed metric is covered by the gate alone; "unchanged on the data" holds for the data there is, not every possible data, so the result and the pull request description name each metric that passed only by its values; and the model's description of the change is its own.
+### How a metric is proved unchanged
 
-## Output
+- **Identical**: every column of the metric keeps its formula by the
+  [formula identity test](conflicts.md), joins, filters and grouping included.
+- Otherwise the metric is computed before and after on the project's data. Every relation is
+  composed from the project's own SQL, in the read-only sandbox `ask` uses.
+- It is computed by its definition where that compiles. Otherwise, for each column that holds it,
+  Konstruct computes the number of rows, their total and a digest of every value that does not
+  depend on their order.
+- **Unchanged**: those values are equal before and after.
 
-A change that passed is printed with its checks and patch, and a pull request description that says what changed and what Konstruct verified, with the values before and after. `agent.json`, written to `konstruct-out/` for its owner alone, holds the task, the status, every check, each metric with its values before and after, the patch, the description, every tool call and the tokens used with an estimate of their cost; `agent.patch` holds the patch of a change that passed, for `git apply`. `--json` prints `agent.json`.
+### What the checks guarantee
 
-| Option | |
-|--------|---|
-| `--intend METRIC` | A governed metric the change may move; repeat it for each. The change fails if it moves any other. |
-| `--patch FILE` | Write the patch of a change that passed to `FILE`. |
-| `--apply` | Write a change that passed to the working tree, uncommitted. Refused, writing nothing, when the change did not pass, or a file it writes changed since the copy was taken. |
-| `--model`, `--effort`, `--rounds`, `--max-requests`, `--max-tool-calls`, `--max-tokens`, `--timeout`, `--no-fallback` | As for [`konstruct ask`](ask.md#options). |
+They guarantee:
 
-Exit status: 0 when the change passed (and, with `--apply`, was written), 1 when it did not (failed, no edit, the model declined, a limit was reached, or the API failed), 2 on a usage error or when the SDK or credentials are missing.
+- the patch is the change the checks ran on;
+- the gate passed on it;
+- each relation it alters passed `check_sql`;
+- each governed metric you did not name with `--intend` has the same formula, or the same values on
+  the data, before and after.
 
-In Python, `Project.agent(task, intend=[...])` returns the change, and `Change.apply()` writes one that passed.
+They do not cover:
+
+- a column bound to no governed metric, which the gate alone covers;
+- data other than the data there is. "Unchanged on the data" holds for that data only, so the
+  result and the pull request description name each metric that passed only by its values;
+- the model's description of the change, which is its own.
+
+## The copy
+
+The model never edits your files. Konstruct copies the project twice into a private temporary
+directory:
+
+- `before`: the project as it is;
+- `after`: where the model edits. It is a git repository whose one commit is the project as it was.
+
+The copies are removed when the run ends.
+
+- The copy leaves out version control, `konstruct-out`, environments, dbt's `target/`,
+  `dbt_packages/` and `logs/`, and warehouse files. The warehouse is read where it is, read-only.
+- A project larger than 256 MiB, leaving out what the copy leaves out, is not copied.
+- The copy is built when the run starts and again after each edit, so the read tools see it as
+  edited.
+
+### What the model can read and edit
+
+The model reads the project with the same tools as `ask`: `define`, `search`, `list`, `describe`,
+`explain`, `trace`, `impact`, `check_sql`, `read_file` and `run_metric_query`.
+
+It changes the project with `edit_file`, which replaces a piece of text that occurs exactly once in
+a file, or creates a file. It edits only what a check of Konstruct covers:
+
+- SQL;
+- YAML files of models and their properties, or of governed definitions. Their top-level keys are
+  dbt's (such as `version`, `models`, `sources`, `seeds`, `metrics` and `semantic_models`), or a
+  definitions file's `terms`;
+- LookML.
+
+It never edits:
+
+- `dbt_project.yml` or `packages.yml`;
+- CI and other tools' configuration;
+- code, Markdown or a data file;
+- a hidden file, a link, or a file reached through a link;
+- a file named as one that may hold a credential, or an output;
+- more than 50 files.
