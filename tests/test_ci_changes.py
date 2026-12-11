@@ -158,6 +158,7 @@ FUZZED = {
     'fuzz_jinja',
     'fuzz_manifest',
     'fuzz_datafile',
+    'fuzz_json',
 }
 CODEQL = {'codeql_python', 'codeql_javascript', 'codeql_actions', 'codeql_rust'}
 

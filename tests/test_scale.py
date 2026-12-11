@@ -349,7 +349,7 @@ def test_workers_import_nothing_from_the_project(tmp_path: Path, monkeypatch: py
     monkeypatch.setenv('KONSTRUCT_WORKERS', '2')
     make_project(tmp_path, 40, 4)
     marker = tmp_path / 'ran'
-    for module in ('orjson', 'sqlglot', 'konstruct'):
+    for module in ('json', 'sqlglot', 'konstruct'):
         (tmp_path / f'{module}.py').write_text(f'open({str(marker)!r}, "w").write("{module}")\n')
     monkeypatch.chdir(tmp_path)
     graph = Project(tmp_path).build(warehouses=False, run_dbt=False).graph

@@ -663,6 +663,8 @@ mod core_module {
         sketch_csv,
     };
     #[pymodule_export]
+    use crate::json::python::{json_dumps, json_loads, json_read_lines};
+    #[pymodule_export]
     use crate::keypath::python::shortest_key_path;
     #[pymodule_export]
     use crate::layout::python::{

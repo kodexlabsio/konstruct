@@ -5,10 +5,11 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
+use super::diff;
 use super::text;
-use super::{compact, diff};
 use crate::keys;
 use crate::python::{key, string};
+use crate::write::encode::compact;
 
 pub use super::formulas::Formulas;
 
@@ -115,7 +116,7 @@ pub fn unique_keys<'py>(
             ))
         },
         &|m| {
-            let json = String::from_utf8(compact::dumps(m, true)?)
+            let json = String::from_utf8(compact(m, true)?)
                 .map_err(|_| PyTypeError::new_err("str is not valid UTF-8"))?;
             Ok(format!("{name} {}", keys::from_str(&json)))
         },

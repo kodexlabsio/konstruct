@@ -1535,7 +1535,7 @@ impl Graph {
             // A subclass of the graph, of nodes or of edges may write its own `to_dict`, and
             // graph.json says what `to_dict` says.
             let document = slf.call_method0("to_dict")?;
-            let mut encoder = super::encode::Encoder::new();
+            let mut encoder = crate::write::encode::Encoder::indented();
             encoder.value(&document, 0)?;
             encoder.out.push(b'\n');
             encoder.out
@@ -1954,7 +1954,7 @@ impl Graph {
                 ));
             }
             Err(OpenError::Syntax { message, at }) => {
-                return Err(crate::model::file::decode_error(
+                return Err(crate::json::python::decode_error(
                     py,
                     bytes.as_bytes(),
                     &format!("{source} is not valid JSON: {message}"),

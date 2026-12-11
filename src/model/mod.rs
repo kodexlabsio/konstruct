@@ -5,7 +5,6 @@
 //! `konstruct.core.graph` re-exports them, and `konstruct.Graph`, `konstruct.Node` and
 //! `konstruct.Edge` are its names; the module docstring there says what each kind of edge means.
 
-mod encode;
 pub(crate) mod file;
 mod graph;
 mod node;

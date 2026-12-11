@@ -5,19 +5,26 @@
 //   the address just past the last byte written. A quote becomes \" and a backslash \\; the
 //   control characters below 0x20 become \b, \t, \n, \f and \r, or \u00xx with lower-case hex
 //   for the others; every other byte, DEL and the bytes of non-ASCII characters included, is
-//   copied as it is. The output is the one orjson writes, which graph.json has always been.
+//   copied as it is. The output is the one orjson wrote, which graph.json has always held.
 //   `dst` needs room for 6 * len bytes. The bytes are UTF-8 text, but the routine looks at one
 //   byte at a time and changes only ASCII, so it does not need them to be.
 //   Konstruct writes every string of graph.json and of its other JSON files with it
 //   (src/write/mod.rs).
 //
 // How
-//   Eight bytes at a time, as a 64-bit word. A word with no byte below 0x20 and none equal to
+//   Sixteen bytes at a time with SSE2, which every x86_64 processor has: a byte needs an
+//   escape when its minimum with 0x1f is itself or it equals 0x22 or 0x5c, and the mask of
+//   those bytes gives the first, by bsf, so the clean bytes before it are kept from one store
+//   of all sixteen. Fewer than sixteen bytes are taken eight at a time, as a 64-bit word. A word with no byte below 0x20 and none equal to
 //   0x22 or 0x5c is stored whole. "Some byte of w is below 0x20" is
 //   (w - 0x2020...20) & ~w & 0x8080...80, and "some byte of w is equal to c" is the same test
 //   (x - 0x0101...01) & ~x & 0x8080...80 on x = w ^ (c in every byte); both are exact for the
-//   question whether there is any such byte. If there is one, or fewer than eight bytes are
-//   left, one byte is looked at on its own and then the word test is made again from the next.
+//   question whether there is any such byte. If there is one, one byte is looked at on its own
+//   and then the word test is made again from the next. When fewer than eight bytes are left,
+//   four to seven are tested as one word made of their first four and their last four, which
+//   overlap, and two or three as one made of their first two and last two, twice over, and are
+//   stored the same way when they are clean; a single byte, or bytes that are not clean, are
+//   looked at one at a time.
 //
 // Calling convention
 //   System V AMD64, declared extern "sysv64" in Rust, so one routine serves Windows as well.
@@ -25,13 +32,15 @@
 //     rsi  len  number of bytes
 //     rdx  dst  where the output goes, 6 * len bytes of room
 //     rax       the address after the last byte written (returned)
-//   Clobbers rax, rcx, rdx, rsi, rdi, r8 to r11 and the flags, all of which the convention
-//   lets a callee change. It does not use the stack.
+//   Clobbers rax, rcx, rdx, rsi, rdi, r8 to r11, xmm0 to xmm5 and the flags, all of which the
+//   convention lets a callee change. It does not use the stack.
 //
 // Why it is safe
-//   It reads only src[0] to src[len - 1]: a word load is made only while eight or more bytes
-//   are left, and the rest is read a byte at a time. It writes only dst[0] to dst[6 * len - 1]:
-//   a word store replaces the eight bytes it read, and no byte writes more than six.
+//   It reads only src[0] to src[len - 1]: a vector load is made only while sixteen or more
+//   bytes are left and a word load only while eight or more are, the loads of the last seven or fewer are of bytes that are left, and the rest is
+//   read a byte at a time. It writes only dst[0] to dst[6 * len - 1]: a store copies bytes it
+//   read to where they go, and no byte writes more than six; the store of sixteen bytes before
+//   an escape is made while sixteen or more are left to read, and so 96 or more bytes of room.
 //   It keeps no state between calls, so it is reentrant and thread safe.
 //
 // Symbol, section and alignment
@@ -46,43 +55,119 @@
     .globl konstruct_json_escape
     .p2align 4
 konstruct_json_escape:
-    movabs  r9, 0x8080808080808080
-    movabs  r10, 0x0101010101010101
+    movdqa  xmm2, xmmword ptr [rip + 20f]
+    movdqa  xmm3, xmmword ptr [rip + 21f]
+    movdqa  xmm4, xmmword ptr [rip + 22f]
 2:
+    cmp     rsi, 16
+    jb      3f
+    movdqu  xmm0, xmmword ptr [rdi]
+    movdqa  xmm1, xmm0
+    pminub  xmm1, xmm2
+    pcmpeqb xmm1, xmm0                  // the bytes below 0x20
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm3                  // the quotes
+    por     xmm1, xmm5
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm4                  // the backslashes
+    por     xmm1, xmm5
+    pmovmskb eax, xmm1
+    // All sixteen are stored; when one needs an escape, only those before it are kept, and
+    // the byte path writes over the rest.
+    movdqu  xmmword ptr [rdx], xmm0
+    test    eax, eax
+    jnz     4f
+    add     rdx, 16
+    add     rdi, 16
+    sub     rsi, 16
+    jmp     2b
+4:
+    bsf     eax, eax                    // the first byte that needs an escape
+    add     rdx, rax
+    add     rdi, rax
+    sub     rsi, rax
+    jmp     12f
+3:
     cmp     rsi, 8
     jb      5f
+    // Eight to fifteen bytes: the first eight and the last eight, which overlap.
+    movq    xmm0, qword ptr [rdi]
+    movq    xmm1, qword ptr [rdi + rsi - 8]
+    punpcklqdq xmm0, xmm1
+    movdqa  xmm1, xmm0
+    pminub  xmm1, xmm2
+    pcmpeqb xmm1, xmm0                  // the bytes below 0x20
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm3                  // the quotes
+    por     xmm1, xmm5
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm4                  // the backslashes
+    por     xmm1, xmm5
+    pmovmskb eax, xmm1
+    test    eax, eax
+    jnz     12f
     mov     rax, qword ptr [rdi]
-    mov     rcx, rax
-    mov     r8, r10
-    shl     r8, 5                       // 0x2020202020202020
-    sub     rcx, r8
-    mov     r8, rax
-    not     r8
-    and     rcx, r8                     // some byte is below 0x20
-    imul    r8, r10, 0x22
-    xor     r8, rax
-    mov     r11, r8
-    sub     r11, r10
-    not     r8
-    and     r11, r8
-    or      rcx, r11                    // or equal to a quote
-    imul    r8, r10, 0x5c
-    xor     r8, rax
-    mov     r11, r8
-    sub     r11, r10
-    not     r8
-    and     r11, r8
-    or      rcx, r11                    // or equal to a backslash
-    test    rcx, r9
-    jnz     5f
-    mov     qword ptr [rdx], rax        // the eight bytes are clean
-    add     rdx, 8
-    add     rdi, 8
-    sub     rsi, 8
-    jmp     2b
+    mov     rcx, qword ptr [rdi + rsi - 8]
+    mov     qword ptr [rdx], rax
+    mov     qword ptr [rdx + rsi - 8], rcx
+    add     rdx, rsi
+    jmp     9f
 5:
+    cmp     rsi, 4
+    jb      13f
+    // Four to seven bytes: the first four and the last four, in the low eight lanes.
+    movd    xmm0, dword ptr [rdi]
+    movd    xmm1, dword ptr [rdi + rsi - 4]
+    punpckldq xmm0, xmm1
+    movdqa  xmm1, xmm0
+    pminub  xmm1, xmm2
+    pcmpeqb xmm1, xmm0                  // the bytes below 0x20
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm3                  // the quotes
+    por     xmm1, xmm5
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm4                  // the backslashes
+    por     xmm1, xmm5
+    pmovmskb eax, xmm1
+    test    eax, 0xff                   // the high lanes are zero, and not the text's
+    jnz     12f
+    mov     eax, dword ptr [rdi]
+    mov     ecx, dword ptr [rdi + rsi - 4]
+    mov     dword ptr [rdx], eax
+    mov     dword ptr [rdx + rsi - 4], ecx
+    add     rdx, rsi
+    jmp     9f
+13:
+    cmp     rsi, 2
+    jb      14f
+    // Two or three bytes: the first two and the last two, in the low four lanes.
+    movzx   eax, word ptr [rdi]
+    movzx   ecx, word ptr [rdi + rsi - 2]
+    shl     ecx, 16
+    or      eax, ecx
+    movd    xmm0, eax
+    movdqa  xmm1, xmm0
+    pminub  xmm1, xmm2
+    pcmpeqb xmm1, xmm0                  // the bytes below 0x20
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm3                  // the quotes
+    por     xmm1, xmm5
+    movdqa  xmm5, xmm0
+    pcmpeqb xmm5, xmm4                  // the backslashes
+    por     xmm1, xmm5
+    pmovmskb eax, xmm1
+    test    eax, 0xf
+    jnz     12f
+    movzx   eax, word ptr [rdi]
+    movzx   ecx, word ptr [rdi + rsi - 2]
+    mov     word ptr [rdx], ax
+    mov     word ptr [rdx + rsi - 2], cx
+    add     rdx, rsi
+    jmp     9f
+14:
     test    rsi, rsi
     jz      9f
+12:
     movzx   eax, byte ptr [rdi]
     inc     rdi
     dec     rsi
@@ -139,3 +224,12 @@ konstruct_json_escape:
 9:
     mov     rax, rdx
     ret
+
+    // The byte each test compares with, in every lane.
+    .p2align 4
+20:
+    .fill   16, 1, 0x1f
+21:
+    .fill   16, 1, 0x22
+22:
+    .fill   16, 1, 0x5c

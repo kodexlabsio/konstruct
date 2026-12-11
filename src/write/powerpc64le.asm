@@ -5,7 +5,7 @@
 //   the address just past the last byte written. A quote becomes \" and a backslash \\; the
 //   control characters below 0x20 become \b, \t, \n, \f and \r, or \u00xx with lower-case hex
 //   for the others; every other byte, DEL and the bytes of non-ASCII characters included, is
-//   copied as it is. The output is the one orjson writes, which graph.json has always been.
+//   copied as it is. The output is the one orjson wrote, which graph.json has always held.
 //   `dst` needs room for 6 * len bytes. The bytes are UTF-8 text, but the routine looks at one
 //   byte at a time and changes only ASCII, so it does not need them to be.
 //   Konstruct writes every string of graph.json and of its other JSON files with it

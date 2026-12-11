@@ -43,10 +43,9 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import orjson
 import yaml
 
-from konstruct.core import yamlio
+from konstruct.core import jsonio, yamlio
 from konstruct.semantics import definitions
 
 if TYPE_CHECKING:
@@ -215,7 +214,7 @@ def read_index() -> list[dict[str, Any]]:
     """The packs in the index, as ``build_index`` gives them; compressed, as the index of a few
     hundred packs is over a megabyte of JSON. A build reads only the index, never the YAML files
     it is made from."""
-    data: list[dict[str, Any]] = orjson.loads(gzip.decompress(INDEX.read_bytes()))
+    data: list[dict[str, Any]] = jsonio.loads(gzip.decompress(INDEX.read_bytes()))
     return data
 
 
