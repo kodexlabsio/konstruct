@@ -22,6 +22,9 @@ These commands need the `ai` extra and Claude API credentials (see [Set up](ask.
   you only when it passes the gate and leaves every metric you did not name unchanged.
 - [`konstruct crew`](crew.md): runs a team of agents whose claims an Auditor checks, with a memory
   that marks itself stale when the facts change.
+- [`konstruct attest`](attest.md): gathers a period's runs of these commands into one signed ledger
+  of the numbers they stated, traced and refused, which anyone checks, and samples with the numbers
+  of the runs drawn opened.
 
 ## Extend Konstruct
 
@@ -36,5 +39,6 @@ check-sql
 ask
 agent
 crew
+attest
 plugins
 ```

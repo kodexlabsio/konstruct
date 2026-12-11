@@ -112,6 +112,7 @@ konstruct gate --help                # one command's options, ending with exampl
 | `konstruct receipts issue <name> ...` | Record what an answer rests on, and check later whether it still holds | [Answer receipts](../guide/receipts.md) |
 | `konstruct handshake start`, `answer`, `finish` | Learn how many customers two organisations share, without either showing a list | [Private data handshake](../guide/handshake.md) |
 | `konstruct pledge check`, `offer`, `answer`, `finish`, `verify` | Learn whether two lenders hold the same collateral, and how much each advanced, without either showing its schedule | [Collateral pledge check](../guide/pledge.md) |
+| `konstruct attest build`, `verify`, `sample` | A signed ledger of a period's agent runs, anyone's check of it, and a sample that opens the numbers of the runs drawn | [`konstruct attest`: a signed ledger of agent runs](../guide/attest.md) |
 
 ## Naming tables and columns
 
@@ -1197,6 +1198,34 @@ Exit statuses:
   finds a refused or repeated key, or `verify` finds a check that fails.
 - 2 for a wrong or out-of-range option, a missing column, an unknown kind of key and an amount that is
   not a number.
+
+### attest
+
+`konstruct attest` gathers a period's runs of `ask`, `crew` and `agent` into one ledger signed with
+ed25519, from the run record each wrote to `konstruct-out/runs/` (see
+[`konstruct attest`: a signed ledger of agent runs](../guide/attest.md)).
+
+| Action | What it does |
+|--------|--------------|
+| `build --from DAY --to DAY` | Measures each run of the period: the numbers stated, traced and refused, the claims passed and struck, the definitions cited and the money at stake, with the totals and rates, every file left out with its code, and the runs resting on a definition changed since. With `--sign-key FILE` it signs and writes the ledger (`-o`, default `konstruct-out/attest/ledger.json`); without, it writes nothing |
+| `verify FILE` | Checks a ledger's form, counts, totals, Merkle root, time of making, drift, id and signature, or a sample's draw and each run's measured part and path to the root. `--public-key KEY` pins the signer; `--receipts DIR` checks every run against its record, every file found and each file left out, and finds a record missing from the ledger; for a sample, `--seed TEXT` and `--ledger FILE` check the seed and the ledger it was drawn from |
+| `sample LEDGER --size N --seed TEXT` | Draws `N` points of the money at stake (`--by value`, the default, which never draws a run with no stake) or `N` runs (`--by uniform`) from the root and a seed of 16 to 256 bytes the relying party chooses after it receives the ledger, and writes each run with its measured part and path (`-o`, default `konstruct-out/attest/sample.json`); `--full` adds each whole record |
+
+| Option | Effect |
+|--------|--------|
+| `--receipts DIR` | A directory of run records, or one record (default `konstruct-out/runs/`); repeat for several |
+| `--sign-key FILE` | With `build`: an ed25519 key (64 hexadecimal digits, PKCS#8 PEM or 32 raw bytes). Konstruct never generates or stores one |
+| `--allow-unpinned` | With `verify`: exit 0 when every check holds but no key is pinned |
+| `--deadline SECONDS`, `--json` | The most time reading the files may take (default 3600), and structured output |
+
+Exit statuses:
+
+- 0 when the ledger or sample was written, the build measured without a key, or `verify` found every
+  check holds with the signer pinned.
+- 1 when a check fails, a path named is a link, or a file cannot be read or written.
+- 2 for a usage error: a day that is not one, a period that ends before it begins, a key that cannot
+  be read, or no run records.
+- 3 when `verify` finds every check holds but no `--public-key` pins the signer.
 
 ### serve
 

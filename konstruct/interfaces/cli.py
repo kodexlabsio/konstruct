@@ -699,6 +699,59 @@ def cmd_pledge(args: argparse.Namespace, console: Console) -> int:
     return status
 
 
+def cmd_attest(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis import attest
+
+    project = _project(args)
+    try:
+        if args.action == 'build':
+            result: Any = attest.build(
+                project,
+                args.start,
+                args.end,
+                receipts=args.receipts,
+                sign_key=args.sign_key,
+                output=args.output,
+                deadline=args.deadline,
+            )
+        elif args.action == 'verify':
+            result = attest.verify(
+                args.file,
+                public_key=args.public_key,
+                receipts=args.receipts,
+                project=project,
+                allow_key_file=True,
+                seed=args.seed,
+                ledger=args.ledger,
+                deadline=args.deadline,
+            )
+            _emit(console, result, args.json)
+            # A ledger that holds but is not pinned to a key may be anyone's: a script that reads
+            # only the exit status must not take it for a checked one.
+            if not result.ok:
+                return 1
+            return 0 if result.trusted or args.allow_unpinned else 3
+        else:
+            result = attest.sample(
+                args.ledger,
+                size=args.size,
+                selection=args.by,
+                seed=args.seed,
+                full=args.full,
+                receipts=args.receipts,
+                project=project,
+                output=args.output,
+                deadline=args.deadline,
+            )
+    except attest.AttestError as error:
+        console.error(str(error))
+        # A usage or input error is 2; a ledger that does not hold, or a file that cannot be read
+        # or written, is 1.
+        return 2 if error.code == 'input' else 1
+    _emit(console, result, args.json)
+    return 0
+
+
 def _found(console: Console, question: Any) -> Any:
     """``question()``'s answer, or None after saying what it did not find: like ``define``, a
     name that matches nothing exits with status 3."""
@@ -2373,7 +2426,7 @@ GROUPS = (
     ('Sensitive data', ('sensitivity', 'erasure')),
     ('Test data', ('twin', 'simulate', 'heal')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
-    ('Proofs', ('assure', 'diligence', 'prove', 'audit')),
+    ('Proofs', ('assure', 'diligence', 'prove', 'audit', 'attest')),
     ('Agents', ('ask', 'agent', 'crew', 'install', 'mcp', 'receipts', 'hook')),
     ('Partners', ('handshake', 'pledge')),
     ('Plugins', ('plugins',)),
@@ -2793,6 +2846,40 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct handshake start --entity customer --key email -o offer.kh', 'make an offer to send'),
         ('konstruct handshake answer offer.kh -o answer.kh', 'answer an offer you received'),
         ('konstruct handshake finish answer.kh', 'learn how many customers are shared'),
+    ),
+    'attest': (
+        (
+            'konstruct attest build --from 2026-10-01 --to 2026-12-31 --sign-key ledger.key',
+            "sign a quarter's agent runs into one ledger",
+        ),
+        ('konstruct attest verify ledger.json --public-key KEY', 'anyone: check the ledger without the data'),
+        (
+            'konstruct attest sample ledger.json --size 25 --seed "committee 2027-01"',
+            'draw runs by money at stake, each with its record and path',
+        ),
+        ('konstruct attest verify sample.json --public-key KEY', 'anyone: check a sample alone'),
+    ),
+    'attest build': (
+        (
+            'konstruct attest build --from 2026-10-01 --to 2026-12-31 --sign-key ledger.key',
+            'the runs in konstruct-out/runs/, signed',
+        ),
+        (
+            'konstruct attest build --from 2026-10-01 --to 2026-12-31 --receipts archive/runs/ --json',
+            'measure another directory of records; nothing is written without --sign-key',
+        ),
+    ),
+    'attest verify': (
+        ('konstruct attest verify ledger.json --public-key KEY', 'the form, counts, totals, root and signer'),
+        (
+            'konstruct attest verify ledger.json --public-key KEY --receipts konstruct-out/runs/',
+            'and every leaf and measure again from the records',
+        ),
+        ('konstruct attest verify sample.json --public-key KEY', 'a sample, with nothing else'),
+    ),
+    'attest sample': (
+        ('konstruct attest sample ledger.json --size 25 --seed "my own words"', 'by money at stake'),
+        ('konstruct attest sample ledger.json --size 10 --by uniform --seed 7f3a', 'runs drawn uniformly'),
     ),
     'pledge': (
         (
@@ -5351,6 +5438,138 @@ def parser() -> argparse.ArgumentParser:
     )
     schedule_reading(pledge_verifying)
     pledging.set_defaults(func=cmd_pledge)
+
+    attesting = add(
+        'attest',
+        "a period of Konstruct's agent runs in one signed ledger: measured, verified and sampled by anyone",
+    )
+    attest_actions = attesting.add_subparsers(
+        dest='action', metavar='<action>', title='actions', parser_class=_Parser, required=True
+    )
+
+    def attest_action(name: str, help_text: str) -> argparse.ArgumentParser:
+        key = f'attest {name}'
+        command = attest_actions.add_parser(
+            name,
+            help=help_text,
+            description=help_text[:1].upper() + help_text[1:] + '.',
+            epilog=_examples(key) if key in EXAMPLES else None,
+            formatter_class=_Help,
+            parents=[common],
+        )
+        command.add_argument('--json', action='store_true', help='print JSON instead of text')
+        command.add_argument(
+            '--deadline',
+            type=_whole(1),
+            metavar='SECONDS',
+            default=3600,
+            help='most the reading may take (default: 3600)',
+        )
+        return command
+
+    def run_records(command: argparse.ArgumentParser, help_text: str) -> None:
+        command.add_argument('--receipts', action='append', metavar='DIR', help=help_text)
+
+    attest_building = attest_action(
+        'build',
+        "measure a period's run records into a ledger, and sign and write it with --sign-key",
+    )
+    attest_building.add_argument(
+        '--from', dest='start', required=True, metavar='DAY', help='the first day of the period, YYYY-MM-DD'
+    )
+    attest_building.add_argument(
+        '--to', dest='end', required=True, metavar='DAY', help='the last day of the period, YYYY-MM-DD'
+    )
+    run_records(
+        attest_building,
+        'a directory of run records, or one record (default: konstruct-out/runs/); repeat for several',
+    )
+    attest_building.add_argument(
+        '--sign-key',
+        metavar='FILE',
+        help='sign with the ed25519 key in FILE (64 hexadecimal digits, a PKCS#8 PEM or 32 raw bytes) '
+        'and write the ledger; no key is generated or kept. Without it nothing is written',
+    )
+    attest_building.add_argument(
+        '-o',
+        '--output',
+        metavar='FILE',
+        help='where to write the signed ledger (default: konstruct-out/attest/ledger.json)',
+    )
+    attest_verifying = attest_action(
+        'verify',
+        'anyone: check a ledger or a sample without the run records (exits 1 when a check fails, 3 when all '
+        'hold but no --public-key pins the signer)',
+    )
+    attest_verifying.add_argument('file', metavar='FILE', help='the ledger or the sample')
+    attest_verifying.add_argument(
+        '--public-key',
+        metavar='KEY',
+        help='fail unless signed by this ed25519 public key (64 hexadecimal digits or a PEM file)',
+    )
+    run_records(
+        attest_verifying,
+        "a ledger's run records: recompute every leaf and measure, and find any record of the period "
+        'missing from it; repeat for several',
+    )
+    attest_verifying.add_argument(
+        '--seed',
+        metavar='TEXT',
+        help='for a sample: fail unless it was drawn with this seed, the one you chose',
+    )
+    attest_verifying.add_argument(
+        '--ledger',
+        metavar='FILE',
+        help='for a sample: fail unless it was drawn from this ledger, the one you received (one '
+        'key may sign several ledgers of a period)',
+    )
+    attest_verifying.add_argument(
+        '--allow-unpinned',
+        action='store_true',
+        help='exit 0 when every check holds though no --public-key pins the signer (exit 3 otherwise)',
+    )
+    attest_sampling = attest_action(
+        'sample',
+        "draw runs from a ledger with a seed of your own, and write each with its record's measured "
+        'part and its path',
+    )
+    attest_sampling.add_argument('ledger', metavar='LEDGER', help='the signed ledger')
+    attest_sampling.add_argument(
+        '--size',
+        type=_whole(1),
+        required=True,
+        metavar='N',
+        help='points of the money at stake to draw (--by value), or runs (--by uniform); at most 1000',
+    )
+    attest_sampling.add_argument(
+        '--by',
+        choices=('value', 'uniform'),
+        default='value',
+        help='value: monetary unit sampling by money at stake, which never draws a run with none, '
+        'such as an agent run; uniform: runs alike (default: value)',
+    )
+    attest_sampling.add_argument(
+        '--seed',
+        required=True,
+        metavar='TEXT',
+        help='at least 16 bytes of your own text, chosen after you received the signed ledger, or a '
+        "public beacon published after it was signed: the draw is the root's and this text's, so "
+        "the ledger's maker cannot choose it",
+    )
+    attest_sampling.add_argument(
+        '--full',
+        action='store_true',
+        help="write each run's whole record (its rows, SQL, question and patch), not only the "
+        'numbers it stated and the cells they were computed from',
+    )
+    run_records(attest_sampling, 'the run records (default: konstruct-out/runs/); repeat for several')
+    attest_sampling.add_argument(
+        '-o',
+        '--output',
+        metavar='FILE',
+        help='where to write the sample (default: konstruct-out/attest/sample.json)',
+    )
+    attesting.set_defaults(func=cmd_attest)
 
     mcp = add('mcp', 'run the MCP server on stdio (for agent configuration, not interactive use)')
     mcp.add_argument(

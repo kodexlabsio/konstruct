@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from konstruct.analysis import guard
 from konstruct.analysis.answers import Result, Runner, write_private
+from konstruct.analysis.attest import record_run
 from konstruct.analysis.query import QueryError
 from konstruct.core import jsonio
 from konstruct.core.formats import document
@@ -583,6 +584,7 @@ def ask(
     target = out if out is not None else project.graph_path.parent
     if target.is_dir():
         write_private(target / 'ask.json', jsonio.dumps(answer.to_dict(), indent=True).encode())
+    record_run(target, 'ask', answer.to_dict())
     return answer
 
 

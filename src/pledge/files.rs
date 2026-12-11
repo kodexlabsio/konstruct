@@ -1,9 +1,9 @@
-//! The files a pledge check reads: a schedule, an offer, an answer or a receipt, each opened without
-//! following a link and without waiting on a pipe, checked to be a regular file no larger than its
-//! cap, and read in pieces against the step's deadline. A path an agent names can then not make a
-//! step read a device, hang on a named pipe or read past what the step allows.
+//! The files a pledge check reads: a schedule, an offer, an answer or a receipt, each looked at and
+//! opened without following a link and never opened when it is a pipe or a device, checked once
+//! open to be the regular file looked at, no larger than its cap, and read in pieces against the
+//! step's deadline. A path an agent names can then not make a step read a device, hang on a named
+//! pipe, read a file swapped in after it was looked at, or read past what the step allows.
 
-use std::io::Read as _;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -14,72 +14,16 @@ use crate::handshake::group::Deadline;
 /// The largest schedule read.
 pub const MAX_SCHEDULE_BYTES: u64 = 1 << 30;
 
-const PIECE: usize = 1 << 20;
-
-fn open(path: &Path) -> Result<std::fs::File, Error> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        // O_NONBLOCK so that a named pipe opens at once and the type check refuses it; a regular
-        // file reads the same either way.
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    options.open(path).map_err(|e| {
-        #[cfg(unix)]
-        if e.raw_os_error() == Some(libc::ELOOP) {
-            return Error::Io(format!(
-                "{} is a link; name the file it points to",
-                path.display()
-            ));
-        }
-        Error::Io(format!("cannot read {}: {e}", path.display()))
-    })
-}
-
-/// The bytes of the regular file at `path`, at most `cap` of them, read before `deadline`.
+/// The bytes of the regular file at `path`, at most `cap` of them, read before `deadline`: looked
+/// at without following a link, opened from its directory without following one, and checked once
+/// open to be the file looked at, as `konstruct attest` reads a record.
 ///
 /// # Errors
 ///
-/// [`Error::Io`] for a link, a device, a pipe or a file that cannot be read,
-/// [`Error::TooLarge`] for one past `cap`, and [`Error::Deadline`] when the time is up.
+/// [`Error::Io`] for a link, a file with another name, a device, a pipe or a file that cannot be
+/// read, [`Error::TooLarge`] for one past `cap`, and [`Error::Deadline`] when the time is up.
 pub fn read(path: &Path, cap: u64, deadline: &Deadline) -> Result<Vec<u8>, Error> {
-    let io = |e: std::io::Error| Error::Io(format!("cannot read {}: {e}", path.display()));
-    let file = open(path)?;
-    let meta = file.metadata().map_err(io)?;
-    if !meta.is_file() {
-        return Err(Error::Io(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    if meta.len() > cap {
-        return Err(Error::TooLarge(format!(
-            "{} is {} bytes; at most {cap} are read",
-            path.display(),
-            meta.len()
-        )));
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    // The file may grow after the check: read one byte past the cap and refuse it.
-    let mut file = file.take(cap + 1);
-    let mut piece = vec![0u8; PIECE];
-    loop {
-        deadline.check()?;
-        let n = file.read(&mut piece).map_err(io)?;
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&piece[..n]);
-    }
-    if bytes.len() as u64 > cap {
-        return Err(Error::TooLarge(format!(
-            "{} is larger than the {cap} bytes allowed",
-            path.display()
-        )));
-    }
-    Ok(bytes)
+    crate::attest::files::read(path, cap, deadline)
 }
 
 /// A schedule's bytes and their SHA-256, so that the bytes committed to are the bytes read.
@@ -147,6 +91,13 @@ mod tests {
         assert!(matches!(
             read(&link, 1 << 20, &deadline),
             Err(Error::Io(m)) if m.contains("link")
+        ));
+        // A second name for a file is refused too: it may be a file the step was not given.
+        let hard = dir.join("hard.csv");
+        std::fs::hard_link(&target, &hard).unwrap();
+        assert!(matches!(
+            read(&hard, 1 << 20, &deadline),
+            Err(Error::Io(m)) if m.contains("another name")
         ));
         std::fs::remove_dir_all(dir).unwrap();
     }

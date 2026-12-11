@@ -354,6 +354,29 @@ These apply to `verify --effect --synthesise`:
 - A lender that chooses what it sends can learn whether the other holds one asset it names (see the
   [threat model](../guide/pledge.md#threat-model)).
 
+## Attest ledgers
+
+- A ledger attests Konstruct's own runs: the runs of `ask`, `crew` and `agent` that wrote a run
+  record. A run made outside Konstruct leaves no receipt, and a record deleted before the build
+  leaves no trace in the ledger.
+- A run record carries digests and no signature. Whoever can write to `konstruct-out/runs/` can add
+  a record that reads as a run, or delete one before the build; the ledger's signature attests what
+  the signer gathered.
+- Without the records, `attest verify` checks the ledger's form, totals, root, time of making, drift
+  and signature, not that the ledger holds every run. Only with `--receipts` does it check each
+  run's measures against its record and find a record of the period, in the folders given, missing
+  from the ledger.
+- The money at stake counts the traced numbers that read a result whose definition is in a currency,
+  and leaves out those the guard formats as a percentage. A number the answer guard refused has no
+  stake.
+- A sample by value never draws a run with no money at stake, such as a run of `konstruct agent` or
+  one whose numbers the guard all refused; a uniform sample reaches every run.
+- A sample is only as unpredictable as its seed: one the signer knew before signing lets it choose
+  the runs drawn. The relying party chooses the seed after it receives the ledger.
+- Drift compares each definition a run cited with the project's definition now, by its text and
+  attributes. A change to the SQL beneath an unchanged definition is not reported as drift.
+- A record is read up to 16 MiB, and a ledger up to 1 GiB.
+
 ## File sizes
 
 - `graph.json` is read only up to 2 GiB. A larger file is refused with an error that says so. A

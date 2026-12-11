@@ -23,6 +23,7 @@ Every figure comes with the command that reproduces it, so you can measure it on
 | A synthetic twin of 10,000,000 rows, no target | 6.3 s | `uv run .kodex/scripts/twin_benchmark.py 10000000` |
 | Handshake answer for 1,000,000 identifiers per side, count only | 37.9 s | `KONSTRUCT_HANDSHAKE_THREADS=2 uv run .kodex/scripts/handshake_benchmark.py 100000 1000000` |
 | Pledge check of two books of 70,000 vehicles, every step | 5.14 s | `uv run .kodex/scripts/pledge_benchmark.py 1000 10000 70000` |
+| `konstruct attest build` of 100,000 run records, signed, and its verify without them | 9.50 s, and 1.49 s | `uv run .kodex/scripts/attest_benchmark.py 1000 10000 100000` |
 
 Each section below says what was measured, on what machine, and how.
 
@@ -1219,3 +1220,31 @@ release build on shared cores of a 2.3 GHz Xeon:
   private key block, long runs of key-like characters, `password =` and `token:` with no value, and a
   URL with an empty password.
 - The redaction runs in one pass of a linear-time engine.
+
+## Attest ledgers
+
+`uv run .kodex/scripts/attest_benchmark.py 1000 10000 100000` writes 1,000, 10,000 and 100,000
+synthetic run records issued over one quarter, two in three of them asks and one in three crew runs,
+each stating a few numbers. Then, through the Rust core as the CLI calls it, it:
+
+- builds and signs the ledger over the records;
+- verifies it without the records (form, counts, totals, root, time of making, drift, id and
+  signature);
+- verifies it with them, reading and measuring every record again;
+- draws a sample of 100 points by money at stake and verifies it against its seed and ledger;
+- checks the ledger's totals against a plain computation over the records it wrote.
+
+One run of each size, a release build on 4 shared cores of a 2.3 GHz Xeon:
+
+| Runs | Build and sign | Verify alone | Verify with records | Sample 100 and verify | Ledger |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 0.08 s | 0.01 s | 0.08 s | 0.05 s | 0.5 MB |
+| 10,000 | 0.84 s | 0.14 s | 1.04 s | 0.49 s | 4.7 MB |
+| 100,000 | 9.50 s | 1.49 s | 10.35 s | 4.63 s | 46.7 MB |
+
+- The build and the verify with records open and read one file per run, and parse each run's
+  receipt to check that it gives the measured part its record seals.
+- The verify alone reads one file, so its time grows with the ledger alone.
+- A sample reads the ledger and every record, to find those of the runs drawn by digest, and opens in
+  full only the records of the runs drawn. Its own verify reads only the sample file and the ledger
+  given with `--ledger`.

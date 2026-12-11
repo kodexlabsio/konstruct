@@ -755,6 +755,7 @@ class Runner:
         return self.ledger.add(result)
 
     def _definitions(self, terms: Sequence[str], tree: exp.Expr) -> list[dict[str, Any]]:
+        from konstruct.analysis.memory import _term_digest, _term_node
         from konstruct.core.formats import document
 
         names = list(dict.fromkeys(terms))
@@ -790,6 +791,12 @@ class Runner:
                         if term.get(k) not in (None, [], '')
                     }
                 )
+                # What the definition said and required when the result was computed, pinned as the
+                # crew's memory pins it, so a ledger of runs can tell later that it has changed.
+                node = _term_node(graph, str(term.get('name') or ''))
+                if node is not None:
+                    found[-1]['fact'] = f'term:{node.id}'
+                    found[-1]['digest'] = _term_digest(node)
         return found
 
     def _relations(self, tree: exp.Expr) -> list[Any]:
