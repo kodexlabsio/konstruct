@@ -40,6 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from konstruct.analysis.answers import Result, Runner, write_private
+from konstruct.analysis.attest import record_run
 from konstruct.analysis.query import QueryError
 from konstruct.core import jsonio
 from konstruct.core.formats import document
@@ -1078,4 +1079,5 @@ def agent(
         write_private(target / 'agent.json', jsonio.dumps(change.to_dict(), indent=True).encode())
         if change.passed:
             write_private(target / 'agent.patch', change.patch.encode())
+    record_run(target, 'agent', change.to_dict())
     return change

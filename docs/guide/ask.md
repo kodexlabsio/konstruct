@@ -218,6 +218,7 @@ It does not check:
 - The answer and its receipt are printed. `--no-receipt` prints the answer alone.
 - `ask.json` is written to `konstruct-out/`, readable by its owner alone. `--json` prints the same
   document.
+- A run record of the answer is added to `konstruct-out/runs/`, for [`konstruct attest`](attest.md).
 
 `ask.json` holds:
 

@@ -1914,6 +1914,8 @@ def test_tool_listings_a_plugin_gets_wrong_leave_the_rest_served(
         'diligence_verify',
         'pledge_check',
         'pledge_verify',
+        'attest_build',
+        'attest_verify',
         'contract_check',
         'a_b_c',
         'list_terms',

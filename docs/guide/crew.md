@@ -243,6 +243,9 @@ which bound it reached.
 | `crew.json` (`format_version` 1) | The request, every claim with its verdict and reasons, every result, the change, the memory caught stale, the messages, the tool calls, the budget and what was spent, and every turn the model returned |
 | `change.patch`, `pr.md` | A change that passed |
 
+Each run also adds a run record to `konstruct-out/runs/`: `crew.json` without the turns, for
+[`konstruct attest`](attest.md).
+
 | Option | Effect |
 |--------|--------|
 | `--json` | Print `crew.json` |

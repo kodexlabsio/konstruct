@@ -39,6 +39,8 @@ It checks the lineage against the data, checks each change before it merges, and
 
 **Works with Claude.** `konstruct ask` answers questions and refuses any number Konstruct did not compute. `konstruct agent` makes changes that must build and pass the gate before you see them. `konstruct crew` runs a team of agents whose claims an Auditor checks.
 
+**Attests the agents' runs.** `konstruct attest` gathers a period's runs of `ask`, `crew` and `agent` into one signed ledger: the numbers each stated, how many Konstruct traced to a query it computed, how many the answer guard refused, and the claims the Auditor passed and struck. Anyone checks it with `konstruct attest verify`, and draws a sample of runs whose numbers and the cells they read are opened against the signed ledger.
+
 **Scales.** 2,000 models and 52,000 column edges build in 37 seconds on a four-core cloud machine and update in 7. Queries answer in milliseconds. See [Performance](performance.md).
 
 ## Further reading

@@ -408,6 +408,32 @@ These tools run SQL read-only on the warehouse or the project's data.
   change, without its numbers. `text` keeps the items that best match it, and `status` the items of
   the statuses listed.
 
+### The attest ledger
+
+| Tool | Arguments | What it returns |
+|------|-----------|-----------------|
+| `attest_build` | `start`, `end`, `receipts=None` | A period's agent runs measured, unsigned. Same as `konstruct attest build --json` without `--sign-key` (see [`konstruct attest`: a signed ledger of agent runs](../guide/attest.md)) |
+| `attest_verify` | `file`, `public_key=None`, `receipts=None` | An attest ledger or sample checked. Same as `konstruct attest verify --json` |
+
+- **`attest_build`** reads the run records that `ask`, `crew` and `agent` write to
+  the project's `konstruct-out/runs/`, or those in the directories `receipts` names.
+  - `start` and `end` are days written `YYYY-MM-DD`, both included.
+  - It returns each run's measures, the period's totals and rates, every file found, outside the
+    period or left out with its code, and the runs resting on a definition changed since.
+  - It reads the files, and writes and signs nothing. A signed ledger is
+    `konstruct attest build --sign-key`, run by a person.
+- **`attest_verify`** checks a ledger or a sample (a file inside the project): its form, counts,
+  totals, Merkle root, time of making, drift, id and signature, and for a sample the draw and each
+  run's measured part and path to the root.
+  - `public_key` is 64 hexadecimal digits, given literally; with it, `trusted` says every check holds
+    and the key pinned signed it.
+  - With `receipts`, it checks every run against its record, and finds a record of the period missing
+    from the ledger.
+  - It reads only the files.
+- A path that leads out of the project, through a link or otherwise, is refused, the folder of runs
+  `attest_build` reads by default included, and the result names files relative to the project.
+- Each tool stops reading after two minutes.
+
 ## What each tool may change
 
 Every tool declares the four MCP tool annotations, so a host can show what a call does before it
@@ -421,7 +447,7 @@ runs. No tool is destructive.
 | `conform`, `verify_answer`, `check_history`, `mutation_test`, `why`, `why_moved`, `definition_effect`, `laws` | yes | yes | yes | Read the warehouse the project names, running the models' SQL (or the queries given) read-only, or reading its query history, and write nothing |
 | `prove_metric`, `diligence_pack` | no | no | yes | Run SQL read-only on the warehouse, and write a new proof and its data file into `konstruct-out/` with every call |
 | `assure_run` | no | no | yes | Runs SQL read-only on the warehouse, and writes the audit, its proofs and the committed rows into `konstruct-out/assure/` with every call |
-| `crew_ask` | no | no | yes | Calls the Claude API, runs queries read-only on the warehouse, and writes a new run into `konstruct-out/crew/` and its memory into `konstruct-out/memory/` |
+| `crew_ask` | no | no | yes | Calls the Claude API, runs queries read-only on the warehouse, and writes a new run into `konstruct-out/crew/`, its run record into `konstruct-out/runs/` and its memory into `konstruct-out/memory/` |
 | A plugin's tools | no | no | yes | The specification's cautious defaults, stated explicitly: not read-only, destructive, not idempotent and open-world |
 
 More on side effects:

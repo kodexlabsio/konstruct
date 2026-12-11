@@ -623,6 +623,10 @@ mod core_module {
     #[pymodule_export]
     use crate::atlas::python::{atlas_benchmark, atlas_key};
     #[pymodule_export]
+    use crate::attest::python::{
+        attest_build, attest_record, attest_sample, attest_seal, attest_verify,
+    };
+    #[pymodule_export]
     use crate::crew::python::crew_redact;
     #[pymodule_export]
     use crate::diligence::python::{
@@ -749,6 +753,7 @@ mod core_module {
         crate::dagster::python::add_tables(module)?;
         crate::handshake::python::add_constants(module)?;
         crate::pledge::python::add_constants(module)?;
+        crate::attest::python::add_constants(module)?;
         crate::hcl::python::install(module)?;
         crate::glossary::python::add_constants(module)?;
         crate::seedfiles::python::add_constants(module)?;

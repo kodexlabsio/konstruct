@@ -2110,6 +2110,65 @@ def pledge_opens(commitment: str, opening: str, role: str, offer: str, digest: s
     """Whether ``opening`` makes ``commitment``, made by ``role`` in the check of ``offer``, of the
     schedule whose bytes have ``digest``, read as ``binding`` says."""
 
+# The attest ledger of agent runs (src/attest/).
+
+ATTEST_FORMAT_VERSION: int
+"""The version of the ledger and sample files this reads and writes."""
+ATTEST_MAX_RECORD_BYTES: int
+"""The largest run record read."""
+ATTEST_MAX_SAMPLE: int
+"""The most points or runs a sample may ask for."""
+ATTEST_MIN_SEED: int
+"""The fewest bytes a sampler's seed may have."""
+
+def attest_seal(kind: str, issued: str, body: str) -> str:
+    """A run record of a run of ``kind`` issued at ``issued`` (UTC, six digits of the second),
+    around ``body``, the receipt's JSON, with every secret in its text taken out, its measured part
+    and its digest."""
+
+def attest_record(out_dir: str, kind: str, body: str) -> str:
+    """Seal ``body``, the receipt of a run of ``kind`` issued now, into a new record in
+    ``out_dir/runs/`` (neither a link), readable by its owner alone, and return its path."""
+
+def attest_build(
+    paths: list[str],
+    start: str,
+    end: str,
+    *,
+    seed: bytes | None = None,
+    facts: dict[str, str] | None = None,
+    deadline: int = 3600,
+) -> dict[str, Any]:
+    """The ledger of ``start`` to ``end`` over the run records in ``paths``, made now: its head and
+    runs and, with ``seed``, its signed text, id and public key."""
+
+def attest_verify(
+    path: str,
+    *,
+    public_key: str | None = None,
+    receipts: list[str] | None = None,
+    facts: dict[str, str] | None = None,
+    seed: bytes | None = None,
+    ledger: str | None = None,
+    deadline: int = 3600,
+) -> dict[str, Any]:
+    """The checks of a ledger or a sample, what it holds, and with ``facts`` the drift now; for a
+    sample, with ``seed`` and ``ledger`` (a ledger file), that it was drawn with that seed from
+    that ledger."""
+
+def attest_sample(
+    path: str,
+    receipts: list[str],
+    *,
+    selection: str,
+    size: int,
+    seed: bytes,
+    full: bool = False,
+    deadline: int = 3600,
+) -> dict[str, Any]:
+    """A sample of the ledger at ``path``: its text and the runs drawn, each with its record's
+    measured part and, with ``full``, the whole record."""
+
 # The crew's memory (src/memory/).
 
 class MemoryStore:

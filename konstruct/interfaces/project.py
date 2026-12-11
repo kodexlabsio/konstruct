@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from konstruct.analysis.assure import Assured
     from konstruct.analysis.assure import Verified as AssureVerified
     from konstruct.analysis.atlas import Benchmark
+    from konstruct.analysis.attest import AttestLedger, AttestSample, AttestVerification
     from konstruct.analysis.checksql import HistoryCheck, SqlCheck
     from konstruct.analysis.compile import Compiled
     from konstruct.analysis.conflict_data import ConflictsOnData
@@ -1440,6 +1441,92 @@ class Project:
 
         return pledge.verify(
             receipt, starter_key=starter_key, answerer_key=answerer_key, schedule=schedule, opening=opening
+        )
+
+    def attest_build(
+        self,
+        start: str,
+        end: str,
+        *,
+        receipts: Sequence[str | Path] | None = None,
+        sign_key: str | Path | None = None,
+        output: str | Path | None = None,
+    ) -> AttestLedger:
+        """The ledger of Konstruct's agent runs issued from ``start`` to ``end`` (days, YYYY-MM-DD,
+        inclusive): each run's measures, read from its record in ``receipts`` (``konstruct-out/runs/``
+        by default), a Merkle sum tree over them, the period's totals and rates, every file found and
+        every file left out with the reason, and the definitions changed since a run cited them.
+        With ``sign_key`` (an ed25519 key file the user supplies) it is signed and written to
+        ``output`` (``konstruct-out/attest/ledger.json`` by default); without, nothing is written.
+
+        Raises:
+            konstruct.analysis.attest.AttestError: The period, the key or a directory cannot be
+                read, or the ledger cannot be written.
+        """
+        from konstruct.analysis import attest
+
+        return attest.build(self, start, end, receipts=receipts, sign_key=sign_key, output=output)
+
+    def attest_verify(
+        self,
+        file: str | Path,
+        *,
+        public_key: str | None = None,
+        receipts: Sequence[str | Path] | None = None,
+        seed: str | None = None,
+        ledger: str | Path | None = None,
+    ) -> AttestVerification:
+        """Check an attest ledger or sample without the run records: its form, counts, totals, root, time
+        of making, drift, id and signature (``public_key``, 64 hexadecimal digits, pins the
+        signer); with ``receipts``, every run's record and measures again and every file found;
+        for a sample, the draw and each run's measured part and path to the signed root, and with
+        ``seed`` and ``ledger`` that it was drawn with that seed from that ledger. With a graph,
+        also the definitions the runs cited that have changed since.
+
+        Raises:
+            konstruct.analysis.attest.AttestError: The public key, the ledger or a directory of
+                records cannot be read.
+        """
+        from konstruct.analysis import attest
+
+        return attest.verify(
+            file, public_key=public_key, receipts=receipts, project=self, seed=seed, ledger=ledger
+        )
+
+    def attest_sample(
+        self,
+        ledger: str | Path,
+        size: int,
+        *,
+        seed: str,
+        selection: str = 'value',
+        full: bool = False,
+        receipts: Sequence[str | Path] | None = None,
+        output: str | Path | None = None,
+    ) -> AttestSample:
+        """A sample of a ledger's runs: ``size`` points of the money at stake (``selection``
+        ``value``, monetary unit sampling, which never draws a run with none at stake) or ``size``
+        runs (``uniform``), drawn from the ledger's root and ``seed``, at least 16 bytes of the
+        sampler's own text chosen after it received the signed ledger, each run written with its
+        record's measured part (the numbers it stated and the cells they were computed from) and
+        its path to the root to ``output`` (``konstruct-out/attest/sample.json`` by default); with
+        ``full``, its whole record too.
+
+        Raises:
+            konstruct.analysis.attest.AttestError: The seed is too short, the ledger does not hold,
+                or a drawn run's record is not among the records.
+        """
+        from konstruct.analysis import attest
+
+        return attest.sample(
+            ledger,
+            size=size,
+            selection=selection,
+            seed=seed,
+            full=full,
+            receipts=receipts,
+            project=self,
+            output=output,
         )
 
     def brief(self, question: str, hide: Sequence[str] = ()) -> Brief:

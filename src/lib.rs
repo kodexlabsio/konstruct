@@ -30,6 +30,7 @@ pub mod alteryx;
 pub mod answers;
 pub mod assure;
 pub mod atlas;
+pub mod attest;
 pub mod brief;
 pub mod conform;
 pub mod crew;

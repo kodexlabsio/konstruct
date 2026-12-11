@@ -416,7 +416,7 @@ MCP tools, and whether each runs; \cmd{konstruct ask} answers a question about t
 language model, every number of the answer computed by Konstruct, and \cmd{konstruct agent} has a
 model make a change in a copy of the project and keeps it only when Konstruct has verified it
 (Section~\ref{sec:model-answers}), \cmd{konstruct crew} runs a team of model agents whose every
-claim is audited and whose memory marks itself stale when a fact it rests on changes; and \cmd{konstruct install}, \cmd{konstruct mcp} and
+claim is audited and whose memory marks itself stale when a fact it rests on changes, \cmd{konstruct attest} signs a ledger of those runs that anyone checks and samples; and \cmd{konstruct install}, \cmd{konstruct mcp} and
 \cmd{konstruct hook} connect coding agents. The Python API, \cmd{konstruct.Project}, returns
 typed results for each question, and \cmd{graph.html} is one offline file with the lineage,
 formulas, terms, verification results and usage. \cmd{konstruct serve} sends the same viewer from
@@ -431,7 +431,7 @@ with the question.
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
 \cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
 \cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{heal\_plan}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{verify\_answer}, \cmd{crew\_ask}, \cmd{crew\_memory}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
-\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric}, \cmd{audit\_proof}, \cmd{assure\_run}, \cmd{assure\_verify}, \cmd{diligence\_pack}, \cmd{diligence\_verify}, \cmd{pledge\_check} and \cmd{pledge\_verify}. Answers are the same structured results the Python API returns, so an
+\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric}, \cmd{audit\_proof}, \cmd{assure\_run}, \cmd{assure\_verify}, \cmd{diligence\_pack}, \cmd{diligence\_verify}, \cmd{pledge\_check}, \cmd{pledge\_verify}, \cmd{attest\_build} and \cmd{attest\_verify}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved
 definition of the business term it holds, its owner and the entities it touches, before it writes
 a query that joins or aggregates. The server rereads the graph whenever it changes, and
@@ -524,3 +524,20 @@ whose facts changed is marked stale with the change; a stale item is shown to th
 its numbers, never as a fact. \cmd{konstruct crew watch} compares the same facts between looks and
 wakes the Lead on a commit, a changed formula or definition, or a governed metric outside the
 band of its earlier values. The MCP tools \cmd{crew\_ask} and \cmd{crew\_memory} offer the same.
+
+\cmd{konstruct attest} gathers the runs of \cmd{ask}, \cmd{crew} and \cmd{agent} over a period
+into one ledger. Each run writes a record of its receipt with secrets redacted, the time it was
+issued, the part of the receipt its measures are computed from and digests that seal both, and the
+ledger measures each run from its record alone: the numbers it stated, those
+traced to a result Konstruct computed, those the guard refused, the claims the Auditor passed and
+struck, the definitions it cited with their digests then, and the amount at stake in its traced
+numbers. The runs are the leaves of a Merkle sum tree whose nodes carry these counts and amounts,
+so the root commits to the totals as well as the runs, and the ledger is signed with ed25519 over a
+domain of its own. A record that does not parse, does not match its digest, or is a link or not a
+regular file is left out with a code, and a run whose definition has changed since is listed,
+as the memory marks an item stale. \cmd{konstruct attest verify} repeats the counts, totals, root,
+time of making and signature without the records, and with them every measure, every file found
+and each file left out, which is opened and measured again; \cmd{konstruct attest sample}
+draws runs by monetary unit on the tree, or uniformly, from the root and a seed the relying party
+chooses after it receives the ledger, each with its measured part and its path to the root. The MCP tools \cmd{attest\_build} and
+\cmd{attest\_verify} measure a period without signing and check a ledger or sample.
