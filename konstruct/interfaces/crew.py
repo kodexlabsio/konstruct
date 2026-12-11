@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from konstruct.analysis import guard
 from konstruct.analysis.answers import Runner, write_private
+from konstruct.analysis.attest import record_run
 from konstruct.analysis.memory import Memory, MemoryItem, no_link
 from konstruct.analysis.query import QueryError
 from konstruct.core import jsonio
@@ -1286,6 +1287,12 @@ def _write(crew: Crew, run: CrewRun, target: Path) -> None:
         )
         write_private(target / name, data.encode())
         crew.spend.files += 1
+    # The run's record for a ledger of runs, as the run is shared: without the model's turns and
+    # tool calls. It is Konstruct's own record, so the run's budget of files does not bound it. It
+    # goes beside the run's outputs: konstruct-out/runs/ by default, or into the folder given.
+    home = crew.project.out_dir
+    folder = home if target == home / 'crew' else target
+    record_run(folder, 'crew', run.to_dict(transcript=False), scrub=crew.scrub)
 
 
 def crew_ask(

@@ -245,6 +245,32 @@ project.crew_memory(statuses=['stale'])['items']  # what went stale, with the ch
 .. automethod:: konstruct.Project.crew_memory
 ```
 
+## Attest agent runs
+
+- {meth}`~konstruct.Project.attest_build` measures a period's runs of `ask`, `crew` and `agent` from
+  their run records, and with `sign_key` signs and writes the ledger (see
+  [`konstruct attest`: a signed ledger of agent runs](../guide/attest.md)).
+- {meth}`~konstruct.Project.attest_verify` checks a ledger or a sample; its `trusted` is true when
+  every check holds and the signer is the key pinned.
+- {meth}`~konstruct.Project.attest_sample` draws runs from a ledger with a seed of 16 bytes or more
+  that the relying party chooses after it receives the ledger.
+
+```python
+ledger = project.attest_build('2026-10-01', '2026-12-31', sign_key='ledger.key')
+print(ledger.head['totals'], ledger.head['rates'])  # stated, traced, refused, passed and struck
+checked = project.attest_verify(ledger.file, public_key=ledger.public_key, receipts=['konstruct-out/runs'])
+print(checked.complete, [c['name'] for c in checked.checks if not c['ok']])
+seed = 'audit committee, January 2027'
+drawn = project.attest_sample(ledger.file, 25, seed=seed)  # by money at stake
+print(project.attest_verify(drawn.file, public_key=ledger.public_key, seed=seed, ledger=ledger.file).trusted)
+```
+
+```{eval-rst}
+.. automethod:: konstruct.Project.attest_build
+.. automethod:: konstruct.Project.attest_verify
+.. automethod:: konstruct.Project.attest_sample
+```
+
 ## Check semantic layers
 
 ```python
@@ -891,6 +917,21 @@ tables, skipped = load_seeds(con, project.root, seeds)  # into a DuckDB connecti
    :members:
 
 .. autoclass:: konstruct.analysis.pledge.PledgeError
+```
+
+### Attest ledgers
+
+```{eval-rst}
+.. autoclass:: konstruct.analysis.attest.AttestLedger
+   :members:
+
+.. autoclass:: konstruct.analysis.attest.AttestVerification
+   :members:
+
+.. autoclass:: konstruct.analysis.attest.AttestSample
+   :members:
+
+.. autoclass:: konstruct.analysis.attest.AttestError
 ```
 
 ### The lineage lockfile

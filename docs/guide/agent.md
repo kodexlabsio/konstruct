@@ -83,6 +83,7 @@ Konstruct also writes, to `konstruct-out/`:
   metric with its values before and after, the patch, the description, every tool call, and the
   tokens used with an estimate of their cost.
 - `agent.patch`, the patch of a change that passed, for `git apply`.
+- A run record in `konstruct-out/runs/`, for [`konstruct attest`](attest.md).
 
 | Exit status | When |
 |-------------|------|
