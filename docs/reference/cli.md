@@ -107,6 +107,7 @@ konstruct gate --help                # one command's options, ending with exampl
 |---------|--------------|-------|
 | `konstruct prove METRIC [--where col=value] [--as-of DATE]` | Prove that a metric was computed by its formula over specific rows | [Prove a metric to an auditor](../guide/proofs.md) |
 | `konstruct audit PROOF` | Check a proof of a metric, without the warehouse | [Prove a metric to an auditor](../guide/proofs.md) |
+| `konstruct assure run`, `confirm`, `verify` | An audit of financial statement lines, and anyone's check of it without the data | [Audit financial statements](../guide/assure.md) |
 | `konstruct diligence pack`, `open`, `verify`, `match` | A pack of KPIs proven from the company's code, and the counterparty's check of it | [Diligence packs](../guide/diligence.md) |
 | `konstruct receipts issue <name> ...` | Record what an answer rests on, and check later whether it still holds | [Answer receipts](../guide/receipts.md) |
 | `konstruct handshake start`, `answer`, `finish` | Learn how many customers two organisations share, without either showing a list | [Private data handshake](../guide/handshake.md) |
@@ -1009,6 +1010,55 @@ the metric in the read-only sandbox and writes:
 - It prints what the sample is worth: the chance that N leaves miss k bad ones, the chance that N
   points miss an inflated share of the amount, and the mass beside the result.
 - Exit status 1 when a check fails.
+
+### assure
+
+`konstruct assure run`, `confirm` and `verify` audit a company's financial statement lines, and let
+anyone check the audit without the data (see [Audit financial statements](../guide/assure.md)). It is
+not a statutory audit by a licensed firm.
+
+**`run`** writes the audit:
+
+- It maps each statement line to the company's governed definition with a crew of Claude agents, or by
+  its names with `--no-model`, and proves it for `--period PERIOD` on the warehouse, read only.
+- The default lines are revenue, trade receivables, deferred revenue, cash receipts and cost of sales.
+  `--request FILE`, JSON or YAML, lists others under `lines`.
+- It samples revenue by monetary unit for `--materiality AMOUNT`, `--confidence C` (default 0.95) and
+  `--expected AMOUNT` (default 0), with the draw seeded from the commitment's root and `--seed HEX`.
+- It tests the journal (`--journal FILE` sets the tests over the defaults), and reconciles cash
+  receipts and receivables to each counterparty's confirmation: `--confirm LINE=RECEIPT`,
+  `--confirm-state LINE=STATE` and `--counterparty-total LINE=AMOUNT`, each repeatable.
+- It writes the audit to `-o DIR` (default `konstruct-out/assure/audit`). The committed rows are kept in
+  `--private DIR` (default `<audit>-private`), never in the audit.
+- `--sign-key FILE` signs the proofs and the audit. It also takes `--period-end DATE`, `--warehouse`,
+  and the model and limit options of `ask`.
+- Exit status 1 when the model's conversation fails, and 2 when an option, the request, a confirmation
+  or the output directory is refused, or the SDK or credentials are missing (use `--no-model`).
+
+**`confirm OFFER`** is the auditor's answer to a counterparty's offer, made with
+`konstruct diligence match offer`:
+
+- `--table RELATION`, `--key COLUMN` and `--amount COLUMN` name the ledger, its item and its amount.
+- `--state FILE` (default `konstruct-handshake.state`) keeps the secret until `run` reads the receipt,
+  and `run` erases it once the audit is written.
+- `-o FILE` (default `answer.kh`), `--min-overlap N` (default 10), `--warehouse` and `--json`.
+- The offer must ask for a sum. Exit status 2 when the ledger cannot be read or the offer is refused.
+
+**`verify AUDIT`** checks an audit directory, or its `assure.json`, without the data:
+
+- its structure, its id and its signature (`--public-key KEY`, 64 hexadecimal digits or a PEM file).
+  An unsigned audit fails unless `--allow-unsigned` is given;
+- each line's proof and its audit, the journal tests on every flagged line, the sample's size, draw,
+  openings, vouching and projection, each reconciliation, and the opinion from these figures.
+- `--seed HEX` fails the audit unless its sample was drawn with that seed. `--accept CATEGORIES` works
+  as `audit` has it.
+
+| Status | When |
+|--------|------|
+| 0 | Every check holds and `--public-key` pins the signer, or `--allow-unpinned` is given |
+| 1 | A check fails |
+| 2 | The directory holds no audit, `--seed` is not hexadecimal, or the files the audit names hold more than 256 MiB together |
+| 3 | Every check holds, but no `--public-key` pins the signer |
 
 ### diligence
 

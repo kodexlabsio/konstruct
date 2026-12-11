@@ -14,6 +14,8 @@ sharing it. Read them in this order:
   over a committed set of rows, which an auditor checks without the warehouse by sampling the rows.
 - [Diligence packs](diligence.md): a signed pack of a company's KPIs, each proven and compared with a
   standard definition, that a lender, acquirer or board checks without the data.
+- [Audit financial statements](assure.md): prove a company's statement lines, sample revenue, test the
+  journal and reconcile cash and receivables, in a signed audit anyone checks without the data.
 - [Private data handshake](handshake.md): learn how many customers two organisations share, and what
   they are worth, without either side's list leaving its machine.
 - [Synthetic twins and simulated decisions](twin.md): make a synthetic copy of the raw data tuned to
@@ -26,6 +28,7 @@ verify
 receipts
 proofs
 diligence
+assure
 handshake
 twin
 ```
