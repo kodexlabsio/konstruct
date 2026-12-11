@@ -17,6 +17,7 @@ import math
 import os
 import random
 import struct
+import sys
 import threading
 import uuid
 from collections.abc import Callable
@@ -532,9 +533,17 @@ def loads_corpus() -> list[str | bytes]:
 
 def loaded_outcome(text: str | bytes) -> str | None:
     try:
-        return repr(jsonio.loads(text))
+        value = jsonio.loads(text)
     except json.JSONDecodeError:
         return None
+    # Python 3.11's repr counts each level of a nested list against the recursion limit, and the
+    # corpus nests as deep as loads accepts.
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, 10_000))
+    try:
+        return repr(value)
+    finally:
+        sys.setrecursionlimit(limit)
 
 
 @pytest.fixture(scope='module')
