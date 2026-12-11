@@ -63,8 +63,6 @@ FORMAT_VERSION = 1
 """The version of ``assure.json`` and of the ``--json`` documents of ``konstruct assure``."""
 AUDIT_FILE = 'assure.json'
 REQUEST_MAX = 1 << 20
-DEFAULT_SUPPORT = (('raw.cash_receipts', 'invoice_id'), ('raw.ar_ledger', 'invoice_id'))
-"""Where the references with a cash receipt or a receivable are read, for the journal tests."""
 RECONCILED = {'cash_receipts': 'Cash receipts', 'receivables': 'Trade receivables'}
 
 
@@ -197,6 +195,16 @@ def _rows(target: Any, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | No
         except (psycopg.Error, OSError) as error:
             return None, str(error).splitlines()[0] if str(error) else type(error).__name__
     return None, 'the warehouse is not one the journal tests can read'
+
+
+def _known(flagged: Mapping[str, Any] | None, row: Mapping[str, Any], book: str, amount: str) -> bool:
+    """Whether a sampled row is the journal line a misstatement test flagged: the same values, by
+    the canonical equality ``assure verify`` uses (so ``true`` is not ``1``), at the same amount
+    as its book value."""
+    if flagged is None or flagged.get(amount) is None:
+        return False
+    same = _core.assure_canonical(jsonio.dumps(flagged)) == _core.assure_canonical(jsonio.dumps(row))
+    return same and _plain(flagged.get(amount)) == book
 
 
 def _quoted(relation: str, column: str) -> tuple[str, str]:
@@ -494,11 +502,16 @@ def run(
     config = dict(journal_config or (request or {}).get('journal') or {})
     if 'journal' in support_proofs and chosen.get('journal', True) is not False:
         began = time.perf_counter()
-        sources = config.pop('support', None) or DEFAULT_SUPPORT
-        support, unread = _support(plain, sources)
         if isinstance(chosen.get('journal'), Mapping):
             for name, settings in chosen['journal'].items():
                 config[name] = {**(config.get(name) or {}), **settings}
+        try:
+            # The relations that support revenue are a setting like the others, so the audit file
+            # records them and a checker sees any that are not the standard ones.
+            merged = jsonio.loads(_core.assure_journal(None, end, jsonio.dumps(config) if config else None))
+        except ValueError as error:
+            raise AssureError(f'the journal tests are refused: {error}') from error
+        support, unread = _support(plain, merged['config']['support'])
         try:
             found = jsonio.loads(
                 _core.assure_journal(data['journal'], end, jsonio.dumps(config) if config else None, support)
@@ -528,8 +541,9 @@ def run(
                 _text(r['values'].get(columns_of['entry'])) or '',
                 _text(r['values'].get(columns_of['line'])) or '',
             ): r['values']
+            # A leaf's first row is its journal line, as the tests and the checker read it.
             for o in jsonio.loads(opened)['openings']
-            for r in o['leaf']['rows']
+            for r in o['leaf']['rows'][:1]
         }
         known = {
             (str(e), str(ln)): flagged_rows[(str(e), str(ln))]
@@ -605,7 +619,7 @@ def run(
                     'customer': customer,
                     'reference': reference,
                     'evidence_index': at.get(customer) if supported and customer else None,
-                    'known': known.get((entry_id, line_no)) == row,
+                    'known': _known(known.get((entry_id, line_no)), row, book, columns['amount']),
                     'reason': reason,
                 }
             )
@@ -979,6 +993,10 @@ def verify(
     audits: dict[str, Any] = {}
     seen: set[Path] = set()
     remaining = VERIFY_MAX_BYTES
+    too_much = (
+        f'the files {AUDIT_FILE} names hold more than {VERIFY_MAX_BYTES >> 20} MiB together, '
+        'more than an audit needs'
+    )
     for name in _named(document):
         path = _inside(base, name)
         if path is None or not path.is_file() or path in seen:
@@ -986,13 +1004,14 @@ def verify(
         seen.add(path)
         size = path.stat().st_size
         if size > remaining:
-            raise AssureError(
-                f'the files {AUDIT_FILE} names hold more than {VERIFY_MAX_BYTES >> 20} MiB together, '
-                'more than an audit needs'
-            )
+            raise AssureError(too_much)
         files[name] = proofs._read_text(path, min(proofs.OPENINGS_MAX, remaining), 'a file the audit names')
         remaining -= len(files[name].encode('utf-8'))
         if name.endswith(proofs.PROOF_SUFFIX):
+            # A proof's audit reads it again, and that read counts too.
+            if path.stat().st_size > remaining:
+                raise AssureError(too_much)
+            remaining -= path.stat().st_size
             try:
                 audits[name] = proofs.audit(path, public_key=key, accept=accept).to_dict()
             except QueryError as error:

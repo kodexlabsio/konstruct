@@ -225,6 +225,7 @@
  "konstruct assure verify": "command",
  "konstruct assure verify --accept": "option str",
  "konstruct assure verify --accept default": "None",
+ "konstruct assure verify --allow-unpinned": "flag",
  "konstruct assure verify --allow-unsigned": "flag",
  "konstruct assure verify --help": "flag",
  "konstruct assure verify --json": "flag",

@@ -2020,7 +2020,11 @@ def cmd_assure(args: argparse.Namespace, console: Console) -> int:
             console.error(str(error))
             return 2
         _emit(console, result, args.json)
-        return 0 if result.passed else 1
+        # A file that holds but is not pinned to the auditor's key may be anyone's: a script that
+        # reads only the exit status must not take it for a checked audit.
+        if not result.passed:
+            return 1
+        return 0 if result.complete or args.allow_unpinned else 3
     if args.action == 'confirm':
         project = (
             _ready(_project(args), args, console, warn_stale=False) if not args.warehouse else _project(args)
@@ -4554,7 +4558,9 @@ def parser() -> argparse.ArgumentParser:
     confirming.add_argument('--json', action='store_true', help='print JSON instead of text')
 
     checking_audit = assure_action(
-        'verify', 'anyone: check every conclusion of an audit without the data (exits 1 unless all hold)'
+        'verify',
+        'anyone: check every conclusion of an audit without the data (exits 1 when one fails, 3 when '
+        'all hold but no --public-key pins the signer)',
     )
     checking_audit.add_argument('audit', metavar='AUDIT', help='the audit directory, or its assure.json')
     checking_audit.add_argument(
@@ -4574,6 +4580,11 @@ def parser() -> argparse.ArgumentParser:
         '--seed',
         metavar='HEX',
         help="the seed you gave the audit's run: fail unless the sample was drawn with it",
+    )
+    checking_audit.add_argument(
+        '--allow-unpinned',
+        action='store_true',
+        help='exit 0 when every check holds though no --public-key pins the signer (exit 3 otherwise)',
     )
     checking_audit.add_argument('--json', action='store_true', help='print JSON instead of text')
     assuring.set_defaults(func=cmd_assure)

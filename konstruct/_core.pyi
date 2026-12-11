@@ -263,6 +263,10 @@ ASSURE_STANDARD_REQUEST: str
 """The request source of an audit of the standard statement lines; a file that states it must
 ask for exactly those lines."""
 
+def assure_canonical(text: str) -> str:
+    """A JSON text in the canonical form `assure verify` compares values by; ValueError for text
+    that is not JSON."""
+
 def assure_digest(text: str) -> str:
     """The digest of a file an audit names, as ``blake2b-256:`` and hexadecimal digits."""
 
