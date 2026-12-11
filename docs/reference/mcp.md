@@ -317,6 +317,8 @@ These tools run SQL read-only on the warehouse or the project's data.
 | `assure_verify` | `audit`, `public_key=None` | An audit checked without the company's data. Same as `konstruct assure verify --json` |
 | `diligence_pack` | `as_of=None`, `periods='monthly'`, `count=None` | A diligence pack of the standard KPIs. Same as `konstruct diligence pack --no-model --json` |
 | `diligence_verify` | `pack`, `public_key=None` | A diligence pack checked without the company's data. Same as `konstruct diligence verify --json` |
+| `pledge_check` | `schedule`, `keys`, `advanced=None`, `kind=None`, `kind_column=None`, `scale=2` | A collateral schedule read as a pledge check would read it. Same as `konstruct pledge check --json` |
+| `pledge_verify` | `receipt`, `starter_key=None`, `answerer_key=None`, `schedule=None`, `opening=None`, `keys=None`, `advanced=None`, `kind=None`, `kind_column=None`, `scale=2` | A pledge receipt checked without either schedule. Same as `konstruct pledge verify --json` |
 
 - **`receipt`** records the columns, relations or business terms in `refs`. For each column it gives
   its formula composed to source, the conditions on its rows, its sources, the terms bound to it
@@ -368,6 +370,25 @@ These tools run SQL read-only on the warehouse or the project's data.
     or `missing`.
   - What a proof cannot recompute is accepted only by a person, with
     `konstruct diligence verify --accept`. It reads only the files.
+- **`pledge_check`** reads a collateral schedule (a `.csv`, `.tsv` or `.parquet` file inside the
+  project) as `konstruct pledge` would (see [Collateral pledge check](../guide/pledge.md)).
+  - A path that leads out of the project, through a link or otherwise, is refused, and the result
+    names the file relative to the project.
+  - `keys` are `vin`, `invoice`, `invoice-number`, `invoice-amount`, `equipment` or `generic`, each with
+    its columns when they are not named as its fields (`vin=vehicle_id`).
+  - It returns the assets, the keys refused with the reason, the VINs with a wrong check digit, the
+    keys two rows name, and `clean`.
+  - It reads the file, and writes and sends nothing.
+- **`pledge_verify`** checks a pledge receipt (a file inside the project): its id, that the two
+  commitments differ, each signature in its role, and that the lender that offered signed with the key
+  its offer named.
+  - `starter_key` and `answerer_key` are 64 hexadecimal digits each, given literally; each must have
+    signed as that role.
+  - With `schedule` and its `opening`, it also checks that the file, read with the `keys`, `advanced`,
+    `kind` or `kind_column` and `scale` it was used with, is the schedule a lender committed to.
+  - It returns each check, `ok`, and what the receipt says. It reads only the files.
+- The offer, answer and finish steps of a pledge check have no tool. They keep a secret and send a file
+  to another organisation, which a person decides to do.
 
 ### The crew
 

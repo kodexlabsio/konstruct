@@ -2016,6 +2016,100 @@ def handshake_finish(
 def handshake_discard(state_path: str) -> None:
     """Overwrites a state file with zeros and removes it."""
 
+# The collateral pledge check (src/pledge/).
+
+PLEDGE_KEY_FIELDS: dict[str, list[str]]
+"""Each kind of key a schedule's asset can be known by, and the fields it is made of, in order."""
+PLEDGE_FORMAT_VERSION: int
+"""The version of the pledge files this reads and writes."""
+PLEDGE_MAX_LISTED: int
+"""The most findings of each kind a schedule's check lists."""
+PLEDGE_MAX_RECEIPT_BYTES: int
+"""The largest receipt read."""
+
+def pledge_read(path: str, *, deadline: int = 3600) -> tuple[bytes, str]:
+    """A schedule file's bytes and their SHA-256 (hexadecimal), read once from a regular file that
+    is not a link, a device or a pipe."""
+
+def pledge_normalise(kind: str, fields: list[str]) -> tuple[str | None, str | None, str | None]:
+    """The key one asset's fields make for ``kind``, as ``(key, problem, warning)``."""
+
+def pledge_check(
+    specs: list[str],
+    fields: list[list[list[str]]],
+    rows: int,
+    *,
+    kind: str | None = None,
+    kinds: list[str] | None = None,
+    advanced: list[int] | None = None,
+) -> dict[str, Any]:
+    """What a schedule holds and what is wrong with it, read locally."""
+
+def pledge_offer(
+    digest: str,
+    binding: str,
+    specs: list[str],
+    fields: list[list[list[str]]],
+    rows: int,
+    *,
+    state_path: str,
+    seed: bytes,
+    kind: str | None = None,
+    kinds: list[str] | None = None,
+    advanced: list[int] | None = None,
+    borrower: str | None = None,
+    facility: str | None = None,
+    sum: bool = True,
+    reveal: bool = False,
+    scale: int = 2,
+    pad: int = 100,
+    min_overlap: int = 1,
+    valid_for: int = 604_800,
+    deadline: int = 3600,
+) -> dict[str, Any]:
+    """The offer's text and the facts of it; the state file is created new with mode 0600."""
+
+def pledge_peek(path: str, *, deadline: int = 3600) -> dict[str, Any]:
+    """What a pledge offer says, read before it is answered."""
+
+def pledge_kind(path: str, *, deadline: int = 3600) -> str:
+    """``offer``, ``answer`` or ``receipt``."""
+
+def pledge_answer(
+    offer_path: str,
+    digest: str,
+    binding: str,
+    specs: list[str],
+    fields: list[list[list[str]]],
+    rows: int,
+    *,
+    state_path: str,
+    kind: str | None = None,
+    kinds: list[str] | None = None,
+    advanced: list[int] | None = None,
+    facility: str | None = None,
+    reveal: bool = False,
+    scale: int | None = None,
+    pad: int = 100,
+    min_overlap: int = 1,
+    deadline: int = 3600,
+) -> dict[str, Any]:
+    """The answer's text and the facts of it; the state file is created new with mode 0600."""
+
+def pledge_finish(
+    path: str, state_path: str, *, seed: bytes | None = None, deadline: int = 3600
+) -> dict[str, Any]:
+    """Finishes with an answer or a receipt; the state file stays until it is discarded."""
+
+def pledge_verify(
+    path: str, *, starter_key: str | None = None, answerer_key: str | None = None
+) -> dict[str, Any]:
+    """A receipt's checks, and what it says."""
+
+def pledge_opens(commitment: str, opening: str, role: str, offer: str, digest: str, binding: str) -> bool:
+    """Whether ``opening`` makes ``commitment``, made by ``role`` in the check of ``offer``, of the
+    schedule whose bytes have ``digest``, read as ``binding`` says."""
+
 # The crew's memory (src/memory/).
 
 class MemoryStore:

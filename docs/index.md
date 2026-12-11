@@ -35,6 +35,8 @@ It checks the lineage against the data, checks each change before it merges, and
 
 **Proves figures without sharing the data.** `konstruct assure` audits a company's financial statement lines from its own code and warehouse, and writes a signed audit that a regulator, an investor or a board checks with `konstruct assure verify`, without the data. It is not a statutory audit by a licensed firm. `konstruct prove` writes a signed proof of a metric that `konstruct audit` checks without the warehouse. `konstruct diligence` builds a pack of KPIs that a lender, acquirer or board checks the same way.
 
+**Finds collateral pledged twice.** `konstruct pledge` tells two lenders to one borrower how many of their pledged vehicles, invoices or equipment are the same, and each its own amount advanced against them, while neither shows the other its collateral schedule. Both lenders run it on their own schedule, and both sign the receipt.
+
 **Works with Claude.** `konstruct ask` answers questions and refuses any number Konstruct did not compute. `konstruct agent` makes changes that must build and pass the gate before you see them. `konstruct crew` runs a team of agents whose claims an Auditor checks.
 
 **Scales.** 2,000 models and 52,000 column edges build in 37 seconds on a four-core cloud machine and update in 7. Queries answer in milliseconds. See [Performance](performance.md).

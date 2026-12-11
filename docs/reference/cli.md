@@ -111,6 +111,7 @@ konstruct gate --help                # one command's options, ending with exampl
 | `konstruct diligence pack`, `open`, `verify`, `match` | A pack of KPIs proven from the company's code, and the counterparty's check of it | [Diligence packs](../guide/diligence.md) |
 | `konstruct receipts issue <name> ...` | Record what an answer rests on, and check later whether it still holds | [Answer receipts](../guide/receipts.md) |
 | `konstruct handshake start`, `answer`, `finish` | Learn how many customers two organisations share, without either showing a list | [Private data handshake](../guide/handshake.md) |
+| `konstruct pledge check`, `offer`, `answer`, `finish`, `verify` | Learn whether two lenders hold the same collateral, and how much each advanced, without either showing its schedule | [Collateral pledge check](../guide/pledge.md) |
 
 ## Naming tables and columns
 
@@ -1160,6 +1161,42 @@ Exit statuses:
   value over the sum's bound.
 - 1 for a warehouse that cannot be reached, a missing table or file, a file or state that is refused,
   and a total over the bound.
+
+### pledge
+
+`konstruct pledge` tells two lenders to one borrower how many of their pledged assets are the same
+(VINs, invoices, equipment serials or any identifier), and each its own amount advanced against them,
+with neither showing the other its collateral schedule (see
+[Collateral pledge check](../guide/pledge.md)).
+
+| Step | What it does |
+|------|--------------|
+| `check SCHEDULE --key KIND` | Reads a schedule locally: its assets, the keys refused with the reason, the VINs with a wrong check digit and the keys two rows name |
+| `offer SCHEDULE --key KIND --sign-key FILE` | Writes an offer (`-o`, default `offer.kp`) naming the public key of `--sign-key`, which must sign the receipt. With `--counterparty NAME` (repeated) and `--round DIR`, one offer for each lender |
+| `answer OFFER SCHEDULE --key KIND` | Answers an offer (`-o`, default `answer.kp`) |
+| `finish FILE` | Reads an answer, or a receipt. `--sign-key FILE` and `-o FILE` write the receipt signed with the key the offer named, or the receipt received countersigned; a receipt not signed by that key is refused. `--round DIR` finishes every answer of a round and summarises it |
+| `verify RECEIPT` | Checks a receipt's form, id, commitments and signatures, and with `--starter-key KEY` and `--answerer-key KEY` the key each role signed with |
+
+| Option | Effect |
+|--------|--------|
+| `--key KIND[=COLUMNS]` | `vin`, `invoice`, `invoice-number`, `invoice-amount`, `equipment` or `generic`, with its columns; repeat for several |
+| `--advanced COLUMN`, `--scale N` | The amount advanced against each asset, and its decimal places (default 2) |
+| `--kind KIND`, `--kind-column COLUMN` | The kind of asset: `vehicle`, `invoice`, `equipment` or `other` |
+| `--borrower NAME`, `--facility NAME` | Written into the receipt |
+| `--reveal-matches` | Given by both lenders, the lender that offered learns which of its own assets are shared |
+| `--no-sum` | Ask for no amounts, or send none |
+| `--pad N`, `--min-overlap N`, `--valid-for 7d` | Padding (default 100; an answer takes the offer's, from 100 to 10,000), the smallest count shown (default 1), how long the offer is valid |
+| `--schedule FILE`, `--opening HEX` | With `verify`: check a schedule, read with the `--key`, `--advanced`, `--kind` or `--kind-column` and `--scale` it was used with, against its commitment in the receipt |
+| `--state FILE` | The secret (default `konstruct-pledge.state`), mode 0600, deleted on finish |
+| `--deadline SECONDS`, `--json` | |
+
+Exit statuses:
+
+- 0 when the step ran, `check` found no refused or repeated key and `verify` found every check holds.
+- 1 when a file or state is refused, expired or for another check, a total is over the bound, `check`
+  finds a refused or repeated key, or `verify` finds a check that fails.
+- 2 for a wrong or out-of-range option, a missing column, an unknown kind of key and an amount that is
+  not a number.
 
 ### serve
 

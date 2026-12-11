@@ -374,6 +374,7 @@ a lockfile, what each upstream column a project reads means and fails when that 
 what an answer rests on (each column's composed formula, row conditions, sources, bound terms and
 verification state) and later reports the answers whose basis has changed;
 \cmd{konstruct handshake} lets a pair of organisations learn how many customers they share, what those customers are worth to one of them and whether their definitions agree, by private set intersection on ristretto255 over files, without either showing the other a customer list;
+\cmd{konstruct pledge} applies the same intersection to the collateral schedules of a pair of lenders to one borrower, with each asset known by several normalised keys (a VIN with its check digit, an invoice fingerprint, a manufacturer and serial) and counted once, each lender's amount advanced summed under additive ElGamal for that lender alone, the matched rows revealed only when both lenders consent, and a receipt both sign with ed25519 that commits to each schedule;
 \cmd{konstruct define},
 \cmd{konstruct brief} gathers what one question needs, the terms it names or means with what each is built from, the tables and columns that hold them and how they join, and can hide a term and the formula of every term built from it,
 \cmd{konstruct ontology}, \cmd{konstruct entity}, \cmd{konstruct metric}, \cmd{konstruct relate}
@@ -430,7 +431,7 @@ with the question.
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
 \cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
 \cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{heal\_plan}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{verify\_answer}, \cmd{crew\_ask}, \cmd{crew\_memory}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
-\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric}, \cmd{audit\_proof}, \cmd{assure\_run}, \cmd{assure\_verify}, \cmd{diligence\_pack} and \cmd{diligence\_verify}. Answers are the same structured results the Python API returns, so an
+\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric}, \cmd{audit\_proof}, \cmd{assure\_run}, \cmd{assure\_verify}, \cmd{diligence\_pack}, \cmd{diligence\_verify}, \cmd{pledge\_check} and \cmd{pledge\_verify}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved
 definition of the business term it holds, its owner and the entities it touches, before it writes
 a query that joins or aggregates. The server rereads the graph whenever it changes, and

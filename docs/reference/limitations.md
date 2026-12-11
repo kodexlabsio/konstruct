@@ -328,6 +328,32 @@ These apply to `verify --effect --synthesise`:
 - `--no-model` maps a KPI only by its names, and a model's period column only by its name.
 - A monthly model's flow KPI is missing from a quarterly pack.
 
+## Collateral pledge checks
+
+- A pledge check compares the keys two lenders give it. An asset written with different keys in the
+  two schedules (a VIN in one, only an asset tag in the other) is not found.
+- A VIN's check digit is tested only for VINs made for North America (starting 1 to 5). A wrong check
+  digit is reported and the VIN matched as written.
+- Invoice dates must be written year first, and amounts as decimals with at most commas between
+  thousands.
+- A receipt shows what both lenders signed, and its commitments let each lender show later which
+  schedule file it used and how it read it. It does not show that a schedule held every pledged
+  asset, and a lender that runs modified code can commit to any file.
+- The count and the answerer's encrypted total rest on the lender that offered: the answerer checks
+  them against what it sent (no more shared assets than it sent, the threshold, the counts by kind) but
+  cannot compute them itself.
+- Consent to reveal matches binds a lender that offers as the protocol says. One that blinds each key
+  with a different secret learns which of its own rows are shared without it.
+- In a small book, the answerer's total and the count can single out which of its assets are shared,
+  since few subsets of its amounts give both. A larger `--min-overlap` makes it harder; only an offer
+  made with `--no-sum` rules it out.
+- The rows revealed with `--reveal-matches` rest on the other lender answering as the protocol says.
+  The count does not.
+- A total is at most 2^40 - 1 in minor units; a schedule whose amounts add up to more is answered with
+  `--no-sum` or a lower `--scale`.
+- A lender that chooses what it sends can learn whether the other holds one asset it names (see the
+  [threat model](../guide/pledge.md#threat-model)).
+
 ## File sizes
 
 - `graph.json` is read only up to 2 GiB. A larger file is refused with an error that says so. A

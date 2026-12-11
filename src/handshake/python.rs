@@ -25,12 +25,15 @@ pyo3::create_exception!(
     "A handshake step that was refused. The arguments are the kind and what to do about it."
 );
 
-fn fail(error: &Error) -> PyErr {
+pub(crate) fn fail(error: &Error) -> PyErr {
     HandshakeFailure::new_err((error.code(), error.to_string()))
 }
 
 /// Runs `work` with the interpreter's lock released, turning a panic into a failure.
-fn guarded<T: Send>(py: Python<'_>, work: impl FnOnce() -> Result<T, Error> + Send) -> PyResult<T> {
+pub(crate) fn guarded<T: Send>(
+    py: Python<'_>,
+    work: impl FnOnce() -> Result<T, Error> + Send,
+) -> PyResult<T> {
     py.detach(|| catch_unwind(AssertUnwindSafe(work)))
         .map_err(|_| {
             HandshakeFailure::new_err((
