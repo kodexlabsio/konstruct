@@ -811,6 +811,13 @@ def test_a_formula_too_long_to_keep_is_a_warning() -> None:
     assert any('too long' in w for w in warnings_of(plan))
 
 
+# Sixteen times the size costs about 25 times as much on a quiet machine and has cost 96 times as
+# much on a busy runner, where each run of the large size takes thousands of page faults for memory
+# the allocator handed back after the last run and the small size takes almost none. Work that grew
+# with the square of the size would cost 256 times as much, so the bound sits halfway to it.
+IN_STEP = 128
+
+
 def best_of_both(
     small: Callable[[], object], large: Callable[[], object], runs: int = 7
 ) -> tuple[float, float]:
@@ -846,7 +853,7 @@ def test_long_chains_and_many_constraints_cost_in_step_with_their_size() -> None
     t_small, t_large = best_of_both(
         lambda: ssis_plan({'p.dtsx': small}), lambda: ssis_plan({'p.dtsx': large})
     )
-    assert t_large / t_small < 64, (t_small, t_large)
+    assert t_large / t_small < IN_STEP, (t_small, t_large)
 
     def constraints(n: int) -> str:
         executables = ''.join(
@@ -866,7 +873,7 @@ def test_long_chains_and_many_constraints_cost_in_step_with_their_size() -> None
     t_small, t_large = best_of_both(
         lambda: ssis_plan({'p.dtsx': small}), lambda: ssis_plan({'p.dtsx': large})
     )
-    assert t_large / t_small < 64, (t_small, t_large)
+    assert t_large / t_small < IN_STEP, (t_small, t_large)
 
 
 # The components with a rule of their own
