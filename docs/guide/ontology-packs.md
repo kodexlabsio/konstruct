@@ -1,6 +1,6 @@
-# Ontology Pack List
+# Ontology pack list
 
-Every ontology pack Konstruct ships, with the entities, measures, other terms and relationships it binds when a schema it recognises is in the graph, and where its tables come from. See [Ontology packs](ontology.md#ontology-packs) for how a pack is matched and bound.
+Every ontology pack Konstruct ships: the entities, measures, other terms and relationships it binds when a schema it recognises is in the graph, and where its tables come from. See [Ontology packs](ontology.md#ontology-packs) for what a pack is and how it is matched and bound.
 
 274 packs.
 

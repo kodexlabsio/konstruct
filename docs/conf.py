@@ -45,7 +45,7 @@ html_show_sourcelink = False
 html_theme_options = {
     'style_nav_header_background': '#1F2A2E',
     'collapse_navigation': False,
-    'navigation_depth': 3,
+    'navigation_depth': 2,
     'prev_next_buttons_location': 'bottom',
 }
 html_context = {
