@@ -184,6 +184,15 @@ pub(crate) fn assure_identity(
         .map_err(failed)
 }
 
+/// A JSON text in the canonical form the checker compares values by: keys in byte order, one
+/// line, so the run decides what it records by the same equality the checker uses.
+#[pyfunction]
+pub(crate) fn assure_canonical(text: &str) -> PyResult<String> {
+    parse(text, "the value")
+        .map(|value| crate::proof::canonical(&value))
+        .map_err(failed)
+}
+
 /// The digest an audit file records of a file it names.
 #[pyfunction]
 pub(crate) fn assure_digest(text: &str) -> String {

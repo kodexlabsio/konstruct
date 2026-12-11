@@ -289,6 +289,42 @@ fn journal_scope(result: &Json) -> Vec<String> {
     scope
 }
 
+/// The journal's settings that are not the standard ones: a test run with another setting makes
+/// the audit incomplete (the first list); the columns, revenue accounts and support relations a
+/// company names for its own journal are stated in the opinion (the second).
+fn journal_settings(config: &Json) -> (Vec<String>, Vec<String>) {
+    let shown = |value: &Json| {
+        if value.is_null() {
+            "unset".to_string()
+        } else {
+            canonical(value)
+        }
+    };
+    let mut scope = Vec::new();
+    let mut stated = Vec::new();
+    for (path, test, value, standard) in journal::departures(config) {
+        let change = format!(
+            "{path} = {}, not the standard {}",
+            shown(&value),
+            shown(&standard)
+        );
+        match test {
+            Some(test) => scope.push(format!("the journal test {test} was run with {change}")),
+            None => stated.push(change),
+        }
+    }
+    (scope, stated)
+}
+
+/// `items` as prose: `a`, `a and b`, `a, b and c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The opinion: unmodified when every required procedure was done and the misstatement the
 /// statements may hold (the sample's upper limit, the known misstatements and the unreconciled
 /// differences, added) is within materiality; otherwise qualified, with each reason.
@@ -297,6 +333,21 @@ fn opinion(body: &Json) -> Json {
     let confidence = body["confidence"].as_f64().unwrap_or(0.95);
     let mut components = Vec::new();
     let mut scope = Vec::new();
+    let mut settings = Vec::new();
+    // The lines the opinion covers, named in its first line, so a request that left a line out
+    // shows there.
+    let covered: Vec<String> = body["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l["status"].as_str() == Some("proved"))
+        .filter_map(|l| l["title"].as_str().map(str::to_string))
+        .collect();
+    let on = if covered.is_empty() {
+        "on no statement line proved".to_string()
+    } else {
+        format!("on the statement lines {}", listed(&covered))
+    };
     for line in body["lines"].as_array().into_iter().flatten() {
         if line["status"].as_str() != Some("proved") {
             scope.push(format!(
@@ -327,6 +378,9 @@ fn opinion(body: &Json) -> Json {
                 "text": format!("known misstatements of {} the journal tests found", money(known))}));
         }
         scope.extend(journal_scope(&body["journal"]["result"]));
+        let (changed, named) = journal_settings(&body["journal"]["config"]);
+        scope.extend(changed);
+        settings = named;
     } else {
         scope.push("the journal entry tests were not run".to_string());
     }
@@ -365,11 +419,11 @@ fn opinion(body: &Json) -> Json {
         .filter_map(|c| c["text"].as_str().map(str::to_string))
         .chain(scope.iter().cloned())
         .collect();
-    let (kind, line) = if !over && scope.is_empty() {
+    let (kind, mut line) = if !over && scope.is_empty() && !covered.is_empty() {
         (
             "unmodified",
             format!(
-                "Opinion: unmodified. The statement lines are proved over their rows, and the \
+                "Opinion: unmodified, {on}. They are proved over their rows, and the \
                  misstatement they may hold, at most {} at {percent} confidence, is within \
                  materiality of {}.",
                 money(total),
@@ -380,8 +434,8 @@ fn opinion(body: &Json) -> Json {
         (
             "qualified",
             format!(
-                "Opinion: qualified. The statements may be misstated by up to {} at {percent} \
-                 confidence, above materiality of {}: {}.",
+                "Opinion: qualified, {on}. The statements may be misstated by up to {} at \
+                 {percent} confidence, above materiality of {}: {}.",
                 money(total),
                 money(materiality),
                 reasons.join("; ")
@@ -391,14 +445,20 @@ fn opinion(body: &Json) -> Json {
         (
             "qualified",
             format!(
-                "Opinion: qualified. The misstatement found, at most {} at {percent} confidence, \
-                 is within materiality of {}, but the audit is incomplete: {}.",
+                "Opinion: qualified, {on}. The misstatement found, at most {} at {percent} \
+                 confidence, is within materiality of {}, but the audit is incomplete: {}.",
                 money(total),
                 money(materiality),
                 scope.join("; ")
             ),
         )
     };
+    if !settings.is_empty() {
+        line.push_str(&format!(
+            " The journal was read with {}.",
+            settings.join("; ")
+        ));
+    }
     json!({
         "kind": kind,
         "line": line,
@@ -407,6 +467,7 @@ fn opinion(body: &Json) -> Json {
         "components": components,
         "scope": scope,
         "reasons": reasons,
+        "settings": settings,
     })
 }
 
@@ -574,6 +635,19 @@ struct Journal {
     known: BTreeSet<(String, String)>,
 }
 
+impl Journal {
+    /// Whether a sampled row is a known misstatement: the journal tests flag this very row, the
+    /// same entry and line opened from the journal's commitment with the same values.
+    /// The sampled line's book value must also be the flagged line's amount, so a row counted as
+    /// known adds to the known misstatement exactly what the sample leaves out.
+    fn is_known(&self, key: &(String, String), row: &Json, book: &str, amount: &str) -> bool {
+        self.known.contains(key)
+            && self.rows.get(key).is_some_and(|flagged| {
+                same(flagged, row) && number(&flagged[amount]).map(plain).as_deref() == Some(book)
+            })
+    }
+}
+
 fn journal_rows(
     body: &Json,
     files: &Map<String, Json>,
@@ -587,21 +661,25 @@ fn journal_rows(
     let mut rows: BTreeMap<(String, String), Json> = BTreeMap::new();
     for (index, opening) in &openings {
         match open::checked(&proof, opening, None) {
+            // A leaf's first row is its journal line, as the tests read it; the rows after it
+            // are what the line was joined to.
             Ok((found, _)) => {
-                for row in found {
-                    let key = (
-                        text(&row[col("entry")]).unwrap_or_default(),
-                        text(&row[col("line")]).unwrap_or_default(),
-                    );
-                    if rows.contains_key(&key) {
-                        problems.push(format!(
-                            "entry {} line {} is opened twice, so its lines cannot be told apart",
-                            key.0, key.1
-                        ));
-                        continue;
-                    }
-                    rows.insert(key, row);
+                let Some(row) = found.into_iter().next() else {
+                    problems.push(format!("leaf {index}: it holds no row"));
+                    continue;
+                };
+                let key = (
+                    text(&row[col("entry")]).unwrap_or_default(),
+                    text(&row[col("line")]).unwrap_or_default(),
+                );
+                if rows.contains_key(&key) {
+                    problems.push(format!(
+                        "entry {} line {} is opened twice, so its lines cannot be told apart",
+                        key.0, key.1
+                    ));
+                    continue;
                 }
+                rows.insert(key, row);
             }
             Err(error) => problems.push(format!("leaf {index}: {}", error.0)),
         }
@@ -628,6 +706,13 @@ fn journal_checks(
         });
     }
     let mut problems = Vec::new();
+    let tested_to = journal["config"]["period_end"].as_str().unwrap_or("");
+    let audited_to = body["period_end"].as_str().unwrap_or("");
+    if tested_to != audited_to {
+        problems.push(format!(
+            "the journal tests' period end {tested_to} is not the audit's {audited_to}"
+        ));
+    }
     let rows = journal_rows(body, files, &mut problems)?;
     let mut by_entry: HashMap<&str, Vec<&Json>> = HashMap::new();
     for ((entry, _), row) in &rows {
@@ -966,7 +1051,12 @@ fn sample_checks(
         // from the journal's commitment with the same values.
         let key = (entry, line);
         let is_known = journal.is_some_and(|j| {
-            j.known.contains(&key) && j.rows.get(&key).is_some_and(|flagged| same(flagged, &row))
+            j.is_known(
+                &key,
+                &row,
+                item["book"].as_str().unwrap_or(""),
+                &col("amount"),
+            )
         });
         if item["known"].as_bool().unwrap_or(false) != is_known {
             problems.push(format!(
@@ -1112,8 +1202,8 @@ pub fn identity(text: &str, expected: Option<&str>, allow_unsigned: bool) -> Jso
     finish(checks, body.as_ref(), expected.is_some())
 }
 
-fn proof_problems(
-    body: &Json,
+fn proof_problems<'a>(
+    body: &'a Json,
     proofs: &Proofs,
     audits: &Map<String, Json>,
 ) -> (usize, Vec<String>) {
@@ -1172,6 +1262,16 @@ fn proof_problems(
             ));
         }
     }
+    // Each proof stands for one line or evidence population: two that share one would prove the
+    // same rows twice and leave a line unproved behind another's figure.
+    let mut owners: HashMap<&str, String> = HashMap::new();
+    let mut owned = |path: &'a str, owner: String, problems: &mut Vec<String>| {
+        if let Some(earlier) = owners.get(path) {
+            problems.push(format!("{owner} and {earlier} name the same proof {path}"));
+        } else {
+            owners.insert(path, owner);
+        }
+    };
     for line in &lines {
         let title = line["title"].as_str().unwrap_or("");
         let proved_status = line["status"].as_str() == Some("proved");
@@ -1181,6 +1281,7 @@ fn proof_problems(
             }
             continue;
         };
+        owned(path, title.to_string(), &mut problems);
         if !proved_status {
             continue;
         }
@@ -1207,6 +1308,7 @@ fn proof_problems(
             continue;
         }
         let path = item["proof"].as_str().unwrap_or("");
+        owned(path, format!("the {key}"), &mut problems);
         match proofs.get(path) {
             Ok(proof) => {
                 if !same(&facts(proof), &item["figure"]) {
@@ -1246,6 +1348,14 @@ fn reconciliation_checks(body: &Json, files: &Map<String, Json>, checks: &mut Ch
         };
         if !lines.insert(line) {
             problems.push(format!("{line} is reconciled twice"));
+        }
+        // A total that is stated must be a number: one that is not would read as no total, and
+        // drop what the counterparty holds from the difference.
+        if !rec["counterparty_total"].is_null() && number(&rec["counterparty_total"]).is_none() {
+            problems.push(format!(
+                "{name} states a counterparty total that is not a number: {}",
+                rec["counterparty_total"]
+            ));
         }
         let Some(stated) = rec["ledger_total"].as_str() else {
             problems.push(format!("{name} states no ledger total"));
@@ -1313,6 +1423,10 @@ pub fn verify(
     else {
         return finish(checks, None, expected.is_some());
     };
+    // A file whose id or signature fails is refused before anything it names is parsed.
+    if checks.list.iter().any(|c| c["status"] == "fail") {
+        return finish(checks, Some(&body), expected.is_some());
+    }
     let proofs = Proofs::of(files);
     let (proved, problems) = proof_problems(&body, &proofs, audits);
     let ok = problems.is_empty();
@@ -1417,6 +1531,46 @@ mod tests {
     fn openings(indexes: impl IntoIterator<Item = u64>) -> String {
         let list: Vec<Json> = indexes.into_iter().map(|i| json!({"index": i})).collect();
         json!({ "openings": list }).to_string()
+    }
+
+    #[test]
+    fn a_sampled_row_is_known_only_at_the_amount_the_journal_flagged() {
+        let key = ("E1".to_string(), "1".to_string());
+        let row = json!({"entry_id": "E1", "line_no": 1, "amount": {"t": "dec", "v": "500.00"}});
+        let journal = Journal {
+            rows: BTreeMap::from([(key.clone(), row.clone())]),
+            known: BTreeSet::from([key.clone()]),
+        };
+        assert!(journal.is_known(&key, &row, "500.00", "amount"));
+        assert!(!journal.is_known(&key, &row, "900.00", "amount"));
+    }
+
+    #[test]
+    fn a_journal_leaf_is_keyed_by_its_first_row_as_the_tests_read_it() {
+        use crate::proof::commit::commit;
+        let body = crate::assure::open::tests::body().replace(r#""value":60"#, r#""value":30"#);
+        let leaves = json!([
+            {"rows": [{"relation": "raw.t", "values": {"id": "a", "line": 1, "amount": 10}},
+                      {"relation": "raw.u", "values": {"note": "x"}}], "shares": [10]},
+            {"rows": [{"relation": "raw.t", "values": {"id": "b", "line": 1, "amount": 20}},
+                      {"relation": "raw.u", "values": {"note": "y"}}], "shares": [20]}
+        ])
+        .to_string();
+        let (text, data) = commit(&body, leaves.as_bytes(), None, &[9u8; 32]).unwrap();
+        let wanted: HashSet<String> = ["a".to_string(), "b".to_string()].into();
+        let (openings, _) = open::open_where(&data, "id", &wanted).unwrap();
+        let mut files = Map::new();
+        files.insert("p".into(), json!(text));
+        files.insert(
+            "o".into(),
+            json!(json!({ "openings": openings }).to_string()),
+        );
+        let audit = json!({"journal": {"proof": "p", "openings": "o",
+            "config": {"columns": {"entry": "id", "line": "line"}}}});
+        let mut problems = Vec::new();
+        let rows = journal_rows(&audit, &files, &mut problems).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]

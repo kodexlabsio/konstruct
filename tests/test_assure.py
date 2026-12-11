@@ -9,6 +9,7 @@ the computed figures, and each change to the audit file must fail ``assure verif
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import shutil
@@ -209,7 +210,9 @@ def test_the_unrecorded_receipt_and_the_unconfirmed_receivable_are_unreconciled(
 
 def test_the_opinion_is_qualified_when_the_misstatement_exceeds_materiality(audited: assure.Assured) -> None:
     opinion = audited.opinion
-    assert opinion['kind'] == 'qualified' and opinion['line'].startswith('Opinion: qualified.')
+    assert opinion['kind'] == 'qualified' and opinion['line'].startswith(
+        'Opinion: qualified, on the statement lines Revenue,'
+    )
     assert not opinion['scope']
     parts = {c['name']: float(c['amount']) for c in opinion['components']}
     assert sum(parts.values()) == pytest.approx(float(opinion['total']))
@@ -222,11 +225,11 @@ def test_the_report_leads_with_the_opinion_and_links_each_finding(
     directory = planted[0] / audited.directory
     markdown = (directory / 'report.md').read_text()
     first = next(line for line in markdown.splitlines() if line.strip() and not line.startswith('#'))
-    assert first.lstrip('*').startswith('Opinion: qualified.')
+    assert first.lstrip('*').startswith('Opinion: qualified, on')
     assert 'proofs/revenue.kproof' in markdown and 'samples/revenue.kopen' in markdown
     assert 'not a statutory audit opinion' in markdown
     page = (directory / 'report.html').read_text()
-    assert 'Opinion: qualified.' in page and '<script src=' not in page
+    assert 'Opinion: qualified, on' in page and '<script src=' not in page
 
 
 @pytest.fixture(scope='module')
@@ -255,7 +258,7 @@ def test_a_clean_company_with_exact_confirmations_gets_an_unmodified_opinion(
 ) -> None:
     directory, audit = clean
     assert audit.opinion['kind'] == 'unmodified', audit.opinion['line']
-    assert audit.opinion['line'].startswith('Opinion: unmodified.')
+    assert audit.opinion['line'].startswith('Opinion: unmodified, on the statement lines')
     assert all(r['result']['unreconciled'] == '0.00' for r in audit.reconciliations)
     checked = assure.verify(directory, public_key=audit.public_key)
     assert checked.ok, failed(checked)
@@ -389,12 +392,24 @@ def test_a_changed_sample_seed_fails(received: Path) -> None:
     assert found == {'sample openings': 'the openings answer another request than the one issued'}
 
 
-def test_a_changed_projection_fails(received: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Assembling recomputes the projection, so this edit cannot be signed again; the checks behind
-    # the id are reached by passing the identity checks by hand.
-    edit(received / 'assure.json', lambda d: d['sampling']['evaluation'].update(upper_limit='1000.00'))
-    monkeypatch.setattr(_core, 'assure_identity', lambda *_: json.dumps({'ok': True}))
-    found = failed(assure.verify(received))
+def unsigned_edit(path: Path, change: Callable[[Any], None]) -> None:
+    """An edit kept with a fresh id and no signature, as a file nobody signed: the checks behind
+    the id are reached without recomputing what assembling derives."""
+    document = json.loads(path.read_text())
+    change(document)
+    document.pop('signature', None)
+    bare = {k: v for k, v in document.items() if k != 'id'}
+    canonical = _core.assure_canonical(json.dumps(bare)).encode()
+    document['id'] = hashlib.blake2b(b'konstruct-assure-id\0' + canonical, digest_size=32).hexdigest()
+    path.write_text(json.dumps(document))
+
+
+def test_a_changed_projection_fails(received: Path) -> None:
+    # Assembling recomputes the projection, so this edit is kept unsigned instead.
+    unsigned_edit(
+        received / 'assure.json', lambda d: d['sampling']['evaluation'].update(upper_limit='1000.00')
+    )
+    found = failed(assure.verify(received, allow_unsigned=True))
     assert 'the projection is not what the sample' in found['projection']
     assert 'opinion' in found
 
@@ -624,6 +639,10 @@ def test_a_disabled_or_reclassified_journal_test_makes_the_audit_incomplete(rece
                 test['kind'] = 'exception'
         result['known_misstatement'] = '74900.00'
         result['known_lines'] = [k for k in result['known_lines'] if k[0] != 'JE-INV-0100-D']
+        # The draw follows the commitment's salted root, so the duplicate is sampled in some runs.
+        for item in document['sampling']['items']:
+            if item['entry'] == 'JE-INV-0100-D':
+                item['known'] = False
 
     forge(received, change)
     result = pinned(received)
@@ -660,7 +679,126 @@ def test_the_seed_the_auditor_holds_is_checked(received: Path) -> None:
     assert 'is not the seed you hold' in found['seed']
 
 
+# Journal settings, lines and reconciliations a re-signed file may change
+
+
+def drop_flags(document: Any, name: str) -> None:
+    test = next(t for t in document['journal']['result']['tests'] if t['name'] == name)
+    test.update(flagged=[], count=0, revenue_amount='0.00')
+
+
+def test_a_neutered_test_setting_is_named_in_the_opinion(received: Path) -> None:
+    def change(document: Any) -> None:
+        document['journal']['config']['under_threshold']['thresholds'] = []
+        drop_flags(document, 'under_threshold')
+
+    forge(received, change)
+    result = pinned(received)
+    assert result.ok, failed(result)
+    assert 'the journal test under_threshold was run with thresholds = [], not the standard' in (
+        result.opinion or ''
+    )
+
+
+def test_a_changed_revenue_account_is_named_in_the_opinion(received: Path) -> None:
+    def change(document: Any) -> None:
+        journal = document['journal']
+        journal['config']['revenue_accounts'] = ['none']
+        drop_flags(document, 'unsupported_revenue')
+        for test in journal['result']['tests']:
+            test['revenue_amount'] = '0.00'
+        journal['result'].update(known_misstatement='0.00', known_lines=[])
+        for item in document['sampling']['items']:
+            item['known'] = False
+
+    forge(received, change)
+    result = pinned(received)
+    assert result.ok, failed(result)
+    assert 'The journal was read with revenue_accounts = ["none"], not the standard ["revenue"]' in (
+        result.opinion or ''
+    )
+
+
+def test_a_journal_tested_to_another_period_end_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        document['journal']['config']['period_end'] = '2027-06-30'
+        drop_flags(document, 'after_period_end')
+
+    forge(received, change)
+    found = failed(pinned(received))
+    assert "the journal tests' period end 2027-06-30 is not the audit's 2026-12-31" in found['journal tests']
+
+
+def test_the_opinion_names_the_lines_it_covers(received: Path) -> None:
+    def change(document: Any) -> None:
+        document['lines'] = [x for x in document['lines'] if x['key'] != 'deferred_revenue']
+        document['request'] = {'source': 'a request', 'lines': [x['key'] for x in document['lines']]}
+
+    forge(received, change)
+    result = pinned(received)
+    assert result.ok, failed(result)
+    line = result.opinion or ''
+    assert 'on the statement lines Revenue, Trade receivables, Cash receipts and Cost of sales.' in line
+    assert 'Deferred revenue' not in line
+
+
+def test_two_lines_that_share_a_proof_fail(received: Path) -> None:
+    def change(document: Any) -> None:
+        line = next(x for x in document['lines'] if x['key'] == 'deferred_revenue')
+        line['proof'] = 'proofs/revenue.kproof'
+
+    forge(received, change)
+    assert 'Deferred revenue and Revenue name the same proof' in failed(pinned(received))['proofs']
+
+
+def test_a_counterparty_total_that_is_not_a_number_fails(received: Path) -> None:
+    def change(document: Any) -> None:
+        document['reconciliations'][0]['counterparty_total'] = 'NaN'
+
+    forge(received, change)
+    assert 'a counterparty total that is not a number' in failed(pinned(received))['reconciliations']
+
+
+def test_the_core_stops_after_a_failed_id_as_after_a_failed_structure(received: Path) -> None:
+    edit(received / 'assure.json', lambda d: d['sampling'].update(auditor_seed='ff'))
+    text = (received / 'assure.json').read_text()
+    report = json.loads(_core.assure_verify(text, '{}', '{}'))
+    assert [c['name'] for c in report['checks']] == ['structure', 'id', 'signature']
+
+
+def test_each_proof_s_audit_counts_against_what_verify_may_read(
+    received: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    named = sum(
+        p.stat().st_size for d in ('proofs', 'samples', 'confirmations') for p in (received / d).iterdir()
+    )
+    proofs_size = sum(p.stat().st_size for p in (received / 'proofs').iterdir())
+    # Enough for every file once, not for the proofs read again by their audits.
+    monkeypatch.setattr(assure, 'VERIFY_MAX_BYTES', named + proofs_size // 2)
+    with pytest.raises(assure.AssureError, match='hold more than'):
+        pinned(received)
+
+
+def test_verify_exits_0_only_when_the_signer_is_pinned(
+    received: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    public = json.loads((received / 'assure.json').read_text())['signature']['public_key']
+    assert main(['assure', 'verify', str(received), '--public-key', public]) == 0
+    assert main(['assure', 'verify', str(received)]) == 3
+    assert main(['assure', 'verify', str(received), '--allow-unpinned']) == 0
+    capsys.readouterr()
+
+
 # What verify reads, and what a run refuses
+
+
+def test_the_run_counts_a_row_as_known_by_the_checker_s_equality() -> None:
+    flagged = {'entry_id': 'E1', 'posted': True, 'amount': {'t': 'dec', 'v': '500.00'}}
+    # Python's == takes true for 1 and 1 for 1.0; the checker compares canonical JSON, which does not.
+    assert {**flagged, 'posted': 1} == flagged
+    assert not assure._known(flagged, {**flagged, 'posted': 1}, '500.00', 'amount')
+    assert assure._known(flagged, dict(flagged), '500.00', 'amount')
+    assert not assure._known(flagged, dict(flagged), '900.00', 'amount')
 
 
 def test_a_file_named_twice_is_read_once(received: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -668,8 +806,7 @@ def test_a_file_named_twice_is_read_once(received: Path, monkeypatch: pytest.Mon
         line = next(x for x in document['lines'] if x['key'] == 'cost_of_sales')
         line['proof'] = 'proofs/../proofs/revenue.kproof'
 
-    edit(received / 'assure.json', change)
-    monkeypatch.setattr(_core, 'assure_identity', lambda *_: json.dumps({'ok': True}))
+    unsigned_edit(received / 'assure.json', change)
     read: list[Path] = []
     reader = proofs._read_text
 
@@ -679,7 +816,7 @@ def test_a_file_named_twice_is_read_once(received: Path, monkeypatch: pytest.Mon
         return reader(path, limit, what)
 
     monkeypatch.setattr(proofs, '_read_text', counted)
-    found = failed(assure.verify(received))
+    found = failed(assure.verify(received, allow_unsigned=True))
     assert len(read) == len(set(read))
     assert 'the file proofs/../proofs/revenue.kproof was not given' in found['proofs']
 
@@ -787,10 +924,10 @@ def test_the_command_line(
     )
     assert code == 0
     printed = capsys.readouterr().out
-    assert printed.startswith('Opinion: qualified.')
-    assert main(['assure', 'verify', str(out), '--json']) == 0
+    assert printed.startswith('Opinion: qualified, on')
+    assert main(['assure', 'verify', str(out), '--json']) == 3
     checked = json.loads(capsys.readouterr().out)
-    assert checked['ok'] and checked['format_version'] == 1
+    assert checked['ok'] and not checked['complete'] and checked['format_version'] == 1
     edit(out / 'assure.json', lambda d: d['opinion'].update(kind='unmodified'))
     assert main(['assure', 'verify', str(out)]) == 1
     assert 'The audit file does not hold' in capsys.readouterr().out

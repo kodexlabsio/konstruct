@@ -59,6 +59,7 @@ pub fn defaults() -> Json {
             "reference": "reference", "customer": "customer_id"
         },
         "revenue_accounts": ["revenue"],
+        "support": [["raw.cash_receipts", "invoice_id"], ["raw.ar_ledger", "invoice_id"]],
         "after_period_end": {"enabled": true, "kind": "exception", "grace_days": 0},
         "weekend": {"enabled": true, "kind": "exception", "days": [6, 7]},
         "rare_user": {"enabled": true, "kind": "exception", "max_entries": 3},
@@ -69,6 +70,70 @@ pub fn defaults() -> Json {
         "duplicate": {"enabled": true, "kind": "misstatement",
                       "keys": ["account", "amount", "date", "reference"]}
     })
+}
+
+/// Each setting of `config` that is not the standard one, as its path (`columns.account`,
+/// `duplicate.keys`), the test it belongs to if any, its value and the standard value (null for a
+/// setting the standard has not). Whether a test is on and its kind are left to the caller, which
+/// reports them as such, and so is the period end, which is the audit's.
+pub fn departures(config: &Json) -> Vec<(String, Option<&'static str>, Json, Json)> {
+    fn walk(
+        path: &str,
+        test: Option<&'static str>,
+        given: &Json,
+        standard: &Json,
+        out: &mut Vec<(String, Option<&'static str>, Json, Json)>,
+    ) {
+        match (given, standard) {
+            (Json::Object(given), Json::Object(standard)) => {
+                let keys: BTreeSet<&String> = given.keys().chain(standard.keys()).collect();
+                for key in keys {
+                    if test.is_some() && path.is_empty() && (key == "enabled" || key == "kind") {
+                        continue;
+                    }
+                    let below = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    walk(
+                        &below,
+                        test,
+                        given.get(key).unwrap_or(&Json::Null),
+                        standard.get(key).unwrap_or(&Json::Null),
+                        out,
+                    );
+                }
+            }
+            _ if given == standard => {}
+            _ => out.push((path.to_string(), test, given.clone(), standard.clone())),
+        }
+    }
+    let standard = defaults();
+    let mut out = Vec::new();
+    let empty = Map::new();
+    let given = config.as_object().unwrap_or(&empty);
+    let keys: BTreeSet<&String> = given
+        .keys()
+        .chain(standard.as_object().into_iter().flatten().map(|(k, _)| k))
+        .collect();
+    for key in keys {
+        if key == "period_end" {
+            continue;
+        }
+        let test = TESTS.iter().copied().find(|t| t == key);
+        let (path, given_value, standard_value) = (
+            if test.is_some() {
+                String::new()
+            } else {
+                key.clone()
+            },
+            given.get(key).unwrap_or(&Json::Null),
+            &standard[key.as_str()],
+        );
+        walk(&path, test, given_value, standard_value, &mut out);
+    }
+    out
 }
 
 fn merge(base: &mut Json, over: &Json) {
@@ -627,6 +692,27 @@ mod tests {
         assert!(recheck("after_period_end", late, &changed, &config).is_err());
         assert!(recheck_pair(&rows[22], &rows[1], &config).is_ok());
         assert!(recheck_pair(&rows[22], &rows[2], &config).is_err());
+    }
+
+    #[test]
+    fn every_setting_that_is_not_the_standard_one_is_named_by_its_path() {
+        let standard = config(None, "2026-12-31").unwrap();
+        assert!(departures(&standard).is_empty());
+        let given = json!({"columns": {"account": "gl"}, "duplicate": {"keys": ["entry_id"],
+            "kind": "exception"}, "rare_user": {"enabled": false}, "extra": 1});
+        let changed = departures(&config(Some(&given), "2026-12-31").unwrap());
+        let paths: Vec<(&str, Option<&str>)> = changed
+            .iter()
+            .map(|(p, t, _, _)| (p.as_str(), *t))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ("columns.account", None),
+                ("keys", Some("duplicate")),
+                ("extra", None)
+            ]
+        );
     }
 
     #[test]
