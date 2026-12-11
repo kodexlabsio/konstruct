@@ -110,6 +110,9 @@ exclude = [
 # uv reinstalls the project when these change, so an editable install rebuilds the extension
 # after a change to the Rust sources.
 [tool.uv]
+# trino asks for orjson, which has advisories without a fixed release; trino reads JSON with the
+# standard library when orjson is absent, so it is never installed (see Dependencies and Pins).
+override-dependencies = ["orjson; sys_platform == 'never'"]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "Cargo.toml" },

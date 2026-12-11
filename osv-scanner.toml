@@ -8,3 +8,39 @@ reason = """\
 deepmerge is a build-time dependency of @sveltejs/vite-plugin-svelte, which merges the viewer's \
 own Svelte configuration with it; nothing from a graph or a user reaches it, and the built page \
 does not include it. No fixed version of deepmerge exists."""
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+# Revisit then, or as soon as orjson has a fixed release.
+ignoreUntil = 2027-05-01T00:00:00Z
+reason = """\
+orjson stays in uv.lock only because trino lists it; pyproject.toml overrides it with a marker that \
+never holds, so it is never installed, and Konstruct reads and writes JSON in its own core. trino \
+reads JSON with the standard library when orjson is absent. No fixed version of orjson exists."""
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+# Revisit then, or as soon as orjson has a fixed release.
+ignoreUntil = 2027-05-01T00:00:00Z
+reason = """\
+orjson stays in uv.lock only because trino lists it; pyproject.toml overrides it with a marker that \
+never holds, so it is never installed, and Konstruct reads and writes JSON in its own core. trino \
+reads JSON with the standard library when orjson is absent. No fixed version of orjson exists."""
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+# Revisit then, or as soon as orjson has a fixed release.
+ignoreUntil = 2027-05-01T00:00:00Z
+reason = """\
+orjson stays in uv.lock only because trino lists it; pyproject.toml overrides it with a marker that \
+never holds, so it is never installed, and Konstruct reads and writes JSON in its own core. trino \
+reads JSON with the standard library when orjson is absent. No fixed version of orjson exists."""
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+# Revisit then, or as soon as orjson has a fixed release.
+ignoreUntil = 2027-05-01T00:00:00Z
+reason = """\
+orjson stays in uv.lock only because trino lists it; pyproject.toml overrides it with a marker that \
+never holds, so it is never installed, and Konstruct reads and writes JSON in its own core. trino \
+reads JSON with the standard library when orjson is absent. No fixed version of orjson exists."""
