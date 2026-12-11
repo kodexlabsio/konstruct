@@ -156,7 +156,10 @@ SHOP = Path(__file__).parent / 'fixtures' / 'ask_shop'
 def git_commit_all(root: Path, message: str = 'the project') -> None:
     """Commit everything in ``root`` to a new repository, with no hooks and no signing."""
     environment = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+    # No background maintenance: git runs it detached after a commit, and its lock file appears and
+    # vanishes while a test copies the repository.
     base = ['git', '-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false']
+    base += ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0']
     for args in (['init', '--quiet'], ['add', '--all'], ['commit', '--quiet', '-m', message]):
         subprocess.run([*base, *args], cwd=root, env=environment, check=True, capture_output=True)
 

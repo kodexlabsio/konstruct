@@ -536,12 +536,13 @@ def loaded_outcome(text: str | bytes) -> str | None:
         value = jsonio.loads(text)
     except json.JSONDecodeError:
         return None
-    # Python 3.11's repr counts each level of a nested list against the recursion limit, and the
-    # corpus nests as deep as loads accepts.
+    # ascii, not repr: which characters repr prints as themselves follows the Unicode tables of the
+    # running Python. Python 3.11 counts each level of a nested list against the recursion limit,
+    # and the corpus nests as deep as loads accepts.
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(limit, 10_000))
     try:
-        return repr(value)
+        return ascii(value)
     finally:
         sys.setrecursionlimit(limit)
 
