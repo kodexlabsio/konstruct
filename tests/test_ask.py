@@ -731,5 +731,9 @@ def test_marking_the_refused_numbers_takes_time_linear_in_the_answer(monkeypatch
         monkeypatch.undo()
         return elapsed
 
-    small, large = min(seconds(10_000) for _ in range(3)), min(seconds(40_000) for _ in range(3))
+    # The fastest of seven runs of each size, taken in turn, so that a slow spell on a shared runner
+    # falls on both sizes alike rather than on whichever was being timed when it came.
+    small = large = float('inf')
+    for _ in range(7):
+        small, large = min(small, seconds(10_000)), min(large, seconds(40_000))
     assert large < small * 8, (small, large)
