@@ -47,16 +47,17 @@ pub fn encrypt_all(
 ) -> Result<Ciphertexts, Error> {
     let half = halve();
     let pairs = par_chunks(values.len(), limits, |range| {
-        let mut randomness = vec![0u8; range.len() * 64];
+        // The randomness opens every ciphertext it made, so each copy of it is cleared once used.
+        let mut randomness = Zeroizing::new(vec![0u8; range.len() * 64]);
         random::fill(&mut randomness)?;
         let mut first = Vec::with_capacity(range.len());
         let mut second = Vec::with_capacity(range.len());
+        let mut wide = Zeroizing::new([0u8; 64]);
         for (slot, i) in range.enumerate() {
-            let mut wide = [0u8; 64];
             wide.copy_from_slice(&randomness[slot * 64..slot * 64 + 64]);
-            let r = Scalar::from_bytes_mod_order_wide(&wide);
-            first.push(RISTRETTO_BASEPOINT_TABLE * &r);
-            let mut mask = r * public;
+            let r = Zeroizing::new(Scalar::from_bytes_mod_order_wide(&wide));
+            first.push(RISTRETTO_BASEPOINT_TABLE * &*r);
+            let mut mask = *r * public;
             if values[i] != 0 {
                 mask += RISTRETTO_BASEPOINT_TABLE * &(Scalar::from(values[i]) * half);
             }

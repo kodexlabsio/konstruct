@@ -82,6 +82,48 @@ pub fn kind_of(bytes: &[u8]) -> Result<String, Error> {
     Ok(doc.text("kind")?.to_owned())
 }
 
+/// The format characters (Unicode category Cf) that change how the text around them is shown or
+/// hide that they are there: bidirectional marks, overrides and isolates, zero-width characters,
+/// the soft hyphen, invisible operators, tags and the like, as ranges of code points.
+const FORMAT_CHARACTERS: &[(u32, u32)] = &[
+    (0x00ad, 0x00ad),
+    (0x0600, 0x0605),
+    (0x061c, 0x061c),
+    (0x06dd, 0x06dd),
+    (0x070f, 0x070f),
+    (0x0890, 0x0891),
+    (0x08e2, 0x08e2),
+    (0x180e, 0x180e),
+    (0x200b, 0x200f),
+    (0x202a, 0x202e),
+    (0x2060, 0x2064),
+    (0x2066, 0x206f),
+    (0xfeff, 0xfeff),
+    (0xfff9, 0xfffb),
+    (0x110bd, 0x110bd),
+    (0x110cd, 0x110cd),
+    (0x13430, 0x1343f),
+    (0x1bca0, 0x1bca3),
+    (0x1d173, 0x1d17a),
+    (0xe0001, 0xe0001),
+    (0xe0020, 0xe007f),
+];
+
+/// Whether text shows as it is written: no control character, no format character (Cf) and no
+/// line or paragraph separator (Zl, Zp), any of which could reorder, hide or break what a terminal
+/// or a page prints of a label another party chose.
+pub(crate) fn shown_as_written(text: &str) -> bool {
+    text.chars().all(|c| {
+        let code = u32::from(c);
+        !c.is_control()
+            && code != 0x2028
+            && code != 0x2029
+            && !FORMAT_CHARACTERS
+                .iter()
+                .any(|&(low, high)| (low..=high).contains(&code))
+    })
+}
+
 /// A file's bytes, refusing one past [`MAX_FILE_BYTES`] before reading it.
 pub fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, Error> {
     let io = |e: std::io::Error| Error::Io(format!("cannot read {}: {e}", path.display()));
@@ -460,7 +502,7 @@ impl Doc {
     /// Text that may be shown in a terminal: short and free of control characters.
     pub(crate) fn text(&self, name: &str) -> Result<&str, Error> {
         let text = self.raw_text(name)?;
-        if text.is_empty() || text.len() > MAX_TEXT || text.chars().any(char::is_control) {
+        if text.is_empty() || text.len() > MAX_TEXT || !shown_as_written(text) {
             return Err(Error::Malformed(format!(
                 "\"{name}\" is empty, longer than {MAX_TEXT} bytes or holds control characters"
             )));
@@ -736,6 +778,33 @@ mod tests {
         for (name, bytes) in cases {
             assert!(Offer::parse(&bytes).is_err(), "{name} was accepted");
         }
+    }
+
+    #[test]
+    fn text_that_could_reorder_or_hide_what_a_terminal_shows_is_refused() {
+        for bad in [
+            "line\u{202e}A",
+            "zero\u{200b}width",
+            "mark\u{200e}",
+            "isolate\u{2066}x",
+            "bom\u{feff}",
+            "tag\u{e0041}",
+            "lines\u{2028}apart",
+            "paras\u{2029}apart",
+            "soft\u{ad}hyphen",
+        ] {
+            let text = edited(|m| {
+                m.insert("entity".into(), bad.into());
+            });
+            assert!(
+                matches!(Offer::parse(&text), Err(Error::Malformed(_))),
+                "{bad:?} was read"
+            );
+        }
+        let fine = edited(|m| {
+            m.insert("entity".into(), "Kunde \u{e9}t\u{e9} \u{4e2d}".into());
+        });
+        assert!(Offer::parse(&fine).is_ok());
     }
 
     #[test]
