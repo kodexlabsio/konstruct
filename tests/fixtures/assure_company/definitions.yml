@@ -1,0 +1,69 @@
+# The company's governed definitions of its financial statement lines.
+version: 1
+terms:
+  - name: Revenue
+    synonyms: [turnover, sales]
+    definition: Every journal line posted to the revenue account in the fiscal period.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per fiscal period
+    columns: [fs_revenue.revenue]
+    unit: currency
+    currency: GBP
+
+  - name: Trade receivables
+    synonyms: [accounts receivable, debtors]
+    definition: The open items of the receivables subledger at the end of the fiscal period.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per fiscal period
+    columns: [fs_receivables.receivables]
+    unit: currency
+    currency: GBP
+
+  - name: Deferred revenue
+    synonyms: [unearned revenue, contract liabilities]
+    definition: Amounts billed for service not yet given, at the end of the fiscal period.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per fiscal period
+    columns: [fs_deferred_revenue.deferred_revenue]
+    unit: currency
+    currency: GBP
+
+  - name: Cash receipts
+    synonyms: [cash received]
+    definition: Cash received from customers in the fiscal period, as the cash book records it.
+    owner: {name: Treasury, role: Finance}
+    status: approved
+    grain: one row per fiscal period
+    columns: [fs_cash_receipts.cash_receipts]
+    unit: currency
+    currency: GBP
+
+  - name: Cost of sales
+    synonyms: [cost of revenue, COGS]
+    definition: Every journal line posted to the cost of sales account in the fiscal period.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per fiscal period
+    columns: [fs_cost_of_sales.cost_of_sales]
+    unit: currency
+    currency: GBP
+
+  - name: Customer master
+    definition: Every customer the company has approved.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    columns: [fs_customers.customers]
+    unit: count
+
+  - name: Journal
+    synonyms: [general ledger]
+    definition: Every line of the journal in the fiscal period, totalled.
+    owner: {name: Finance, role: Finance}
+    status: approved
+    grain: one row per fiscal period
+    columns: [fs_journal.journal_total]
+    unit: currency
+    currency: GBP

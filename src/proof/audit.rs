@@ -957,9 +957,20 @@ pub fn requested(request: &Json) -> Result<Wanted, Error> {
     let mass = text(request, "mass")?
         .parse::<u128>()
         .map_err(|_| Error::new("the request's mass is not a whole number"))?;
+    // A request names how its points are drawn: independently (the default, and every request
+    // `konstruct audit` writes) or at a fixed interval, as monetary unit sampling draws them.
+    let points = match request.get("selection").and_then(Json::as_str) {
+        None | Some("random") => sample::points(&seed, &root, mass, unit_sample),
+        Some("systematic") => sample::systematic(&seed, &root, mass, unit_sample),
+        Some(other) => {
+            return Err(Error::new(format!(
+                "the request draws its points by '{other}', which is not a selection this reads"
+            )));
+        }
+    };
     Ok(Wanted {
         leaves: sample::indices(&seed, &root, leaves, leaf_sample),
-        points: sample::points(&seed, &root, mass, unit_sample),
+        points,
     })
 }
 
@@ -1143,7 +1154,12 @@ fn openings(
 
 /// The leaf an opening holds, if its path leads to the commitment and, for a point of the
 /// total, if it is the leaf that covers the point.
-fn open_one(proof: &Proof, index: u64, entry: &Json, point: Option<u128>) -> Result<Leaf, Error> {
+pub fn open_one(
+    proof: &Proof,
+    index: u64,
+    entry: &Json,
+    point: Option<u128>,
+) -> Result<Leaf, Error> {
     let leaf = Leaf::from_json(field(entry, "leaf")?)?;
     if leaf.salt.len() != SALT_LEN {
         return Err(Error::new(

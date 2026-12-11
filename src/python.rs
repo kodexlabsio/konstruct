@@ -615,6 +615,11 @@ mod core_module {
     #[pymodule_export]
     use crate::answers::python::{answers_origins, answers_refusal, answers_yaml_refusal};
     #[pymodule_export]
+    use crate::assure::python::{
+        assure_assemble, assure_digest, assure_journal, assure_lines, assure_open_where,
+        assure_plan, assure_population, assure_request, assure_verify,
+    };
+    #[pymodule_export]
     use crate::atlas::python::{atlas_benchmark, atlas_key};
     #[pymodule_export]
     use crate::crew::python::crew_redact;
