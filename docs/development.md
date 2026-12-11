@@ -1,174 +1,447 @@
 # Development
 
-## Prerequisites
+This page is for people who change Konstruct. It covers setting up a working copy, running the
+checks, finding the tests for a feature and how a change becomes a release. Further down it
+describes the Rust core, the viewer, the agent toolkit, CI and the benchmarks.
 
-- [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for the project)
-- A stable [Rust toolchain](https://rustup.rs/), 1.95 or newer, for the Rust core; uv fetches maturin itself
-- Docker, for the Postgres and Iceberg integration tests
-- Node.js 24 (see `.nvmrc`) and [pnpm](https://pnpm.io/), only to work on the graph viewer
-- [vhs](https://github.com/charmbracelet/vhs), only to re-record the demo GIFs
+[Contributing](contributing.md) says how to report a problem and when a pull request is ready.
+[AGENTS.md](https://github.com/kodexlabsio/konstruct/blob/main/AGENTS.md) holds the repository's
+rules, its full layout and its writing style; read it before your first change.
 
-## Installation
+## Set up a working copy
 
-1. **Clone the repository**
+### Prerequisites
+
+| Tool | Needed for |
+|------|------------|
+| [uv](https://docs.astral.sh/uv/) | Everything. It installs Python 3.12 for the project and fetches maturin |
+| A stable [Rust toolchain](https://rustup.rs/), 1.95 or newer | The Rust core, which `uv sync` compiles |
+| Docker | The Postgres, Iceberg REST and BigQuery emulator integration tests |
+| Node.js 24 (see `.nvmrc`) and [pnpm](https://pnpm.io/) | Only work on the graph viewer |
+| [vhs](https://github.com/charmbracelet/vhs) | Only re-recording the demo GIFs |
+
+### Install
+
+1. Clone the repository:
    ```bash
    git clone git@github.com:kodexlabsio/konstruct.git
    cd konstruct
    ```
-
-2. **Install dependencies and the git hooks**
+2. Install the dependencies and the git hooks:
    ```bash
    uv sync
    uv run pre-commit install
    ```
-   The hooks run Ruff and mypy before each commit (and the viewer checks when `viewer/` changed), check the commit message, and run the tests before each push.
-   `uv sync` also compiles the Rust core, in release mode, into `konstruct/_core.abi3.so` (`_core.pyd` on Windows) in the source tree. uv rebuilds it whenever a file under `src/` changes, the next time `uv sync` or `uv run` runs.
 
-## Tests
+`uv sync` compiles the Rust core in release mode into `konstruct/_core.abi3.so` (`_core.pyd` on
+Windows) in the source tree. uv rebuilds it the next time `uv sync` or `uv run` runs after a file
+under `src/` changes.
+
+The git hooks do the following:
+
+- before each commit, run Ruff and mypy, and the viewer checks when `viewer/` changed;
+- check the commit message;
+- before each push, run the tests.
+
+`make install` does all of this in one step, and also runs `pnpm install`.
+
+## Find your way around
+
+| Path | Contents |
+|------|----------|
+| `konstruct/` | The Python package, in subpackages by role: `core/`, `inputs/`, `engine/`, `semantics/`, `analysis/`, `outputs/`, `interfaces/` and `plugins/` (the plugin API and registry) |
+| `Cargo.toml`, `src/`, `benches/` | The Rust core, built by maturin into `konstruct._core` |
+| `viewer/` | The graph viewer's source: Svelte 5 and strict TypeScript, built with Vite |
+| `package.json` and the other Node files at the root | The viewer's toolchain |
+| `tests/` | The pytest suites, golden files, fixtures, the compatibility corpus and the fuzz targets |
+| `docs/` | This documentation, in MyST Markdown for Sphinx |
+| `paper/` | The paper in LaTeX, and `generate.py`, which measures every result it reports |
+| `examples/jaffle_shop` | dbt Labs' jaffle_shop_duckdb (Apache-2.0, see its NOTICE) with an Airflow DAG and `definitions.yml` |
+| `examples/plugin` | `konstruct-yaml-pipelines`, an example plugin: an input, a gate check, an ontology pack and an MCP tool |
+| `claude-code-plugin/` | The Claude Code plugin, rendered from `konstruct/interfaces/toolkit/` |
+| `.kodex/scripts/` | Project scripts: example preparation, test services, commit rules, releases, benchmarks, demo tapes |
+| `action.yml` | The GitHub Action |
+
+AGENTS.md has the full table, module by module.
+
+## Run the checks
+
+The root `Makefile` runs the checks by name; `make` alone lists its targets. A target that runs
+several tools runs every one of them and fails if any failed, so one run reports every problem.
+
+| Target | Runs |
+|--------|------|
+| `make install` | `uv sync`, `pnpm install` and `uv run pre-commit install` |
+| `make build` | `uv sync` (which builds the Rust core), then `pnpm build` |
+| `make format`, `make format-check` | Ruff, rustfmt and Prettier, writing or only checking |
+| `make lint`, `make lint-fix` | Ruff, mypy, Clippy with `-D warnings` and `pnpm check`; `lint-fix` applies the fixes Ruff and Clippy can make |
+| `make test` | `uv run pytest`, `cargo test` and `pnpm test` |
+| `make check` | `format-check`, `lint` and `test` |
+| `make docs` | `sphinx-build -W` for this documentation (warnings are errors, as in CI) |
+| `make paper` | `paper/generate.py` and `latexmk` |
+| `make bench` | `.kodex/scripts/benchmark.py 500` and `cargo bench --bench core` |
+
+Before you finish a change, run:
+
+- the tests, `uv run ruff check`, `uv run ruff format --check` and `uv run mypy` (strict);
+- for a viewer change, `pnpm check` and `pnpm test`, then `pnpm build`;
+- for a Rust change, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`
+  and `cargo test`;
+- for a change to the build, SQL analysis or formulas, `uv run .kodex/scripts/benchmark.py 500`
+  before and after.
+
+`make check` runs everything but the benchmark.
+
+## Run the tests
 
 ```bash
 uv run playwright install chromium              # once, for the browser tests
-uv run pytest                                   # Postgres and Iceberg REST tests skip without services
+uv run pytest                                   # the service tests skip without services
 eval "$(.kodex/scripts/services.sh up)"         # start them in Docker and export their addresses
 uv run pytest --cov                             # everything, with branch coverage (fails under 90%)
 uv run pytest -n auto --cov                     # the same on every core, as CI runs it
 .kodex/scripts/services.sh down
 ```
 
-| Kind | Where | What it checks |
-|------|-------|----------------|
-| Unit | `test_graph`, `test_sql`, `test_dbt`, `test_airflow`, `test_report`, `test_skill`, ... | Each module, including lineage through CTEs, joins, aliases, `SELECT *`, unions and window functions |
-| Writing graph.json | `test_jsonio` | A graph written against orjson's text of its plain data (`to_dict`): generated attributes and `meta`, floats over random bit patterns and k/2^n values, strings with every escape, integers at the limits of 64 bits, dates, times with offsets, UUIDs, enums, dataclasses and their dict keys; numeric node ids; what JSON has no form for refused; files written whole, with the file name and errno in their errors, a lone surrogate, links and modes |
-| Native graph classes | `test_model_compat` | `Node`, `Edge`, `Step` and `Graph` as the dataclasses and class they replaced: fields, `asdict`, `replace`, pattern matching, weak references, attributes, subclasses with an `__init__` of their own, copies and pickles of them and of pickles from before (protocol 2 or later), values that change the container being written, the module functions' parameters, the stub's parameters against the live methods, and subclasses that override `add_node`, `add_edge` or `to_dict` |
-| Reading graph.json | `test_graph_read` | `Graph.read` against the standard library's `json` module read into `Graph.from_dict`: every node, edge, adjacency list, walk, statistic and `to_dict` the same, for every graph in the compatibility corpus, the example, generated projects of 100 and 2,000 models, a hand-edited graph (repeated ids, keys and edges, self-loops, missing nodes, escapes) written five ways, and generated graph documents; documents with values no Konstruct writes (ids that are numbers, origins that are a string, `attrs` that are a list), given and generated, meaning what `Graph.from_dict` makes of them, errors included; edges made only when read, and the same objects however they are reached, while other threads read them; changes after reading; copies, pickles and pickles from before (those made with protocol 2 or later; protocols 0 and 1 cannot build a native class and fail loudly); integers outside 64 bits; newer formats, documents that are not graphs, invalid JSON and UTF-8 with their line and column |
-| Property-based | `test_properties` | Invariants on generated inputs with Hypothesis: impact and trace are inverse, lineage matches generated CTE chains in seven dialects, Airflow dependencies match generated DAGs, no text crashes the SQL analysis |
-| Integration | `test_warehouse`, `test_build`, `test_cloud_warehouses` | DuckDB, Postgres and Iceberg (SQL and REST catalogs) for real; Snowflake against fakesnow and BigQuery against its emulator; Databricks against a stub; builds of projects with and without dbt; inputs changed while a build runs, after it read them, or before it watched them (konstruct.toml, dbt_project.yml), deleted and renamed, edited to the same size with the time put back, saved atomically or only chmodded; new files in a directory it read, and files beside a file it read with its extension, each kept as a digest of what says a file changed, that appear or become inputs by the rule discovery found that file by (a SQL file or DAG beside another, a SQL file at the top that `**` in `[sql] paths` matches, a DAG written into a file created empty, a helper deleted and written again as a DAG or rewritten as one of the same size), with the test for `[sql] paths` taking what pathlib's glob gives for each kind of pattern, but not files an exclude pattern discovery applied matches (with `[sql] paths` set it applies none), each repository under its own patterns, edits to files it did not read (a DAG's helper module, a YAML file beside definitions.yml) or a folder of thousands of them, a folder as the build found it seen in one hash of its listing, and each changed file read once for each change to it, every check after that costing what one with nothing changed does, removing an exclude pattern, installed packages' macros and the repository's profiles.yml, FIFOs left out, every repository's files, and graphs from before builds recorded what they read |
-| End to end | `test_build`, `test_cli`, `test_query`, `test_mcp` | The example built with real dbt, every CLI command, the Python API, and the MCP server in process and over stdio |
-| Golden files | `test_golden`, `tests/golden/` | The exact text of the CLI output and REPORT.md; regenerate with `KONSTRUCT_UPDATE_GOLDEN=1` and review the diff |
-| Terminal output | `test_terminal` | Colour and its off switches (`NO_COLOR`, `--no-color`, `TERM=dumb`), plain text in pipes, fitting tables and trees to the window, SQL highlighting, the build spinner, errors and grouped help |
-| Interfaces | `test_interfaces`, `test_formats`, `tests/golden/interfaces/` | What users build on, as a snapshot: the command line (commands, options with what each takes, positional arguments by position, choices) and its exit statuses, the shape of every `--json` document and of `graph.json` with each one's format version (from the example and small projects that fill every list, bar the few listed with a reason), the MCP tools' inputs, the Python API with each parameter's position, the `konstruct.toml` keys, the GitHub Action's inputs and outputs and the CSV columns; a newer `graph.json` refused with an upgrade message, and reported by `status`. A removed or changed entry fails, and so does a new one until the snapshot is regenerated with `KONSTRUCT_UPDATE_GOLDEN=1`; a deliberate removal is committed with both `!` after the type and a `BREAKING CHANGE:` footer. A JSON field breaks when it is removed, emptied to only `null` or given a type it did not hold (`null` aside, so `str` widened to `null\|str` passes, and so does a field showing fewer of its types); an entry that accepts more than it did is not a break: a required option, positional, MCP argument, Python parameter or Action input made optional, or an MCP argument or Python parameter that takes more types. A list the projects no longer fill, and a field they fill only with `null`, fail as missing coverage unless `EMPTY` or `UNFILLED` lists it with a reason, and the commit check counts the fields gone with them as removed. The command line records each positional's type and how many values it takes, and the default of every option that takes a value, `None` included |
-| Compatibility | `test_compat`, `tests/compat/` | The graphs each release built of the example and of an orchestration project (the example with the Dagster and Airflow fixtures), with the `--json` answers that release gave: this code reads each graph, answers every recorded command through the CLI and the MCP server with the same exit status and the same answer (new fields aside, and the deliberate differences listed in `tests/compat/allowed.yml` with their reasons), renders the report and the viewer, and reviews a change with `diff` as it does with its own graph; every release tagged from v0.11.13 up to the newest one in `releases.json` must be in the corpus (CI fetches the tags to check), so releases tagged before a batch fail no pull request |
-| Browser | `test_browser` | graph.html in Chromium: pages, column rows and edges, formulas, SQL, routes and old deep links, selectors, full screen, keyboard navigation of the graph, search, export, themes, languages and right-to-left layout, WCAG 2.2 AA with axe-core in both themes and at 200% zoom, full screen and the top bar at narrow widths, Markdown descriptions, deep quotes and cut descriptions, translated selector errors, the Content-Security-Policy, a served page reloading on server-sent events, hostile text, a 1,200-model graph |
-| World map | `test_browser`, `viewer/tests/world.test.ts` | The world page on jaffle_shop: an entity per node with its trust and metrics, cardinalities at both ends of each relationship, the keyboard, proposed metrics never shown as approved, WCAG 2.2 AA in both themes; a failed check marked by shape, a page written before trust was recorded with its own edge style, metrics of one name and entity from two relations and from two Looker views, metrics with no entity, and a 400-entity ontology under a heading that counts it, whose names appear only once readable; in Vitest, trust, the key above the map, a unique key for each metric, the metrics of an older page, formulas and sources from the columns, the layout of 2,000 entities without overlaps, the block of entities in no relationship, and the arrow keys |
-| Map | `test_map`, `viewer/tests/map.test.ts` | The map page in Chromium with WebGPU on SwiftShader: drawn pixels, the same layout and pixels on every load, search, the keyboard and the tab order, the list as one tab stop, filters, opening pages and coming back, WCAG 2.2 AA in both themes, the CSP, the message without WebGPU, buffers larger than the device allows, and characters the glyph atlas has no room for; in Vitest, the scene in the lineage page's layout, placement, buffer packing, the camera, picking against a full scan, colours, the distance field, text setting, and the renderer against a fake device's limits and error scopes |
-| Usage | `test_usage` | The SQL sent to Snowflake, BigQuery and Databricks, query text parsing for BigQuery, usage on columns, in the report and describe, the daily cache, off by default, and missing permissions as a warning, against stub drivers in each vendor's row shapes |
-| Search by meaning | `test_semantic` | A renamed revenue column found through abbreviations, lineage and formulas, synonyms, formulas by their shape, exact names first, `similar`, the index made by the first search and reused, an output directory that cannot be written, lone surrogates; on the example, revenue in other words finding the revenue measures, churn, employee turnover and staff churn rate finding nothing, results that mean most of the question and not only part of it, a surname being a last name, no match by hashing or by noise words, and copies never matched by formula |
-| Conflicts | `test_conflicts` | Two revenue definitions that differ by one filter (the pair, the filter and its file); five ways one number is computed twice (shipping added, rows with no key dropped, a filter on status and a date window, a join that keeps recent orders, two margins) each a measure conflict with its explanation, and columns that share only a name (prices of two markets, odds of two sports, statuses, dates) never one, nor a date or a label read from one source; one measure at another grain a grain pair, a filter at another grain still a conflict, one filter on two copies of a column no difference, comments no difference, a deduplication explained and one off the measure's route no difference, a key counted distinctly not a source difference, long formulas cut, the most likely first; different sources, ranking, grouping by business terms, copies left out, only the conflict the example was given on it; formulas written differently counted as one when their columns have `not_null` tests and noted as the same unless NULL without them, and as differing where a `not_null` column is read through an outer join (with `ON` and `USING`), and as the join alone where only one route has it; a source difference hiding a formula the same unless NULL; formulas written the same never a formula difference; witnesses in the text, Markdown and JSON |
-| Definition atlas | `test_atlas`, `test_atlas_sources`, `src/atlas/` | The features read from a definition (a ratio of distinct counts with its numerator's condition and NULL guard, conditions worded alike however they are written, grain and joins, a formula's fingerprint the same across table names), a metric read at the column it is defined in and not at a later copy, no column that is not aggregated, and a project's metrics against a small hand-made atlas: the variant yours is and its share, an added filter with how many projects have it, no variant when no project defines it so, no common definition below 40%, a metric with no concept listed apart, an atlas that is gzipped, of the wrong shape, names a project it lacks, unpacks to too much or is not a file; in Rust, a name that keeps `total`, `rate`, `per` and `margin` apart from the metrics they are not, the variants and the differences agreeing for every definition, and an unknown grain; the figures the docs state, the licences of every source and the template families the corpus builder counts once; the example against the shipped atlas |
-| Conflicts on the data | `test_conflict_data`, `test_findings` | Two revenue columns that differ by one filter run on the same rows (keys only one side has, totals, the rows that differ most) against a hand computation on generated data; agreement, values that differ, no shared key, a source missing or over the row limit; a model that is not one SELECT refused, the warehouse file's hash unchanged; seeds read from their CSV files and no other file; the example from its built warehouse and from its seeds alone giving the same answer; the findings with and without a warehouse, definitions, a lockfile and earlier verify runs, and on 2,000 models in `test_scale` |
-| Seed files | `test_seedfiles` | A seed path with `[`, `*`, `?` or `{` read as written, never as a pattern; a decoy beside a link out of the project; a link inside a seed folder, a link to `.git/config`, a linked folder on the way, paths that leave the project and a file too large refused; `delimiter` and `column_types` from dbt honoured; the engine reading no file once the seeds are in |
-| Amounts | `test_measures` | Formulas that are amounts through `COALESCE`, `ROUND`, `CAST`, `FILTER` and windows, and dates, flags, labels, ranks, JSON fields and constants that are not, read from the syntax tree, comments and string literals included |
-| Formula identity | `test_identity` | Rewrites that are the same, the same only without NULLs, and different, with the kind of witness; random formulas checked against DuckDB on random tables with NULLs and empty tables, and each witness run in DuckDB, a value it gives a column compared with a constant as a value of the column; a sum and the same sum reordered, past the limit on terms too, the same under every fresh key; constants that wrapped around a fixed modulus; presences kept whole that collided; columns with `not_null` tests, also read through an outer join, checked in DuckDB; volatile functions; `NOT NOT` only around a predicate; scalar subqueries that may be NULL; a witness that sets an expression shown as no proof; conditions and windows; a fresh key per comparison; lineage cycles and unreadable expressions |
-| Ontology | `test_ontology` | Entity names and keys from unique tests, primary keys, identifier fields and grains; terms that name entities; measures and their formulas; relationships, cardinality and `tested`; every rule; the same output whatever the graph's order; the build file, the CLI and the example project |
-| Ossie | `test_ossie` | Both Ossie shapes, the build input and its warnings, composite keys and relationships, data types, and an export validated against the Ossie schema, including a metric read from Ossie and written back |
-| Ossie portability | `test_ossie_conformance` | Ossie's own M0 to M3 portability ladder (`compliance/portability`): each fixture read through a build, written back and graded element by element in the ladder's outcome vocabulary; every element of the qualified fixtures is PORTABLE and the model comes back as authored, and the bare fixtures' metrics are DROPPED_DIAGNOSED |
-| Looker | `test_looker` | LookML views: tables (or the view's own name), the columns each field reads (through other fields, dimension group timeframes and the default ones, own-view references, location and duration SQL, measure filters, cycles), refinements, `extends` (added to by refinements, with a child's own table winning) and abstract views, derived tables, Liquid table names and unknown columns as warnings, column impact reaching only the views that read the column, tables only Looker names, and `[looker] paths` |
-| Power BI | `test_powerbi` | TMDL tables, descriptions, columns, measures (one line, several lines, with properties and annotations after them), calculated columns, tabs or spaces, CRLF and a byte order mark; warehouse tables from `Schema`/`Item` and `Name`/`Kind` navigation (fenced M, BigQuery, merged tables), shared expressions, native queries in the connector's dialect (server names in brackets, `#(lf)`, `[Query=...]`), Direct Lake entities and incremental refresh; DAX references across tables, measures on measures (a chain of 400 resolved in time), `VAR` names, calculated columns and comments and strings left out; automatic date tables left out; partitions with no table, native queries reading none, duplicate tables and models as warnings; exposures fed column by column with the fields that read each column; impact reaching only them; unknown columns as warnings; tables only read elsewhere growing the columns named; `--update`; `[powerbi] paths`; `konstruct status` and `init` |
-| Alteryx | `test_alteryx` | The bundled workflows and macro built and queried: tasks and the tables they write, `trace`, `impact` and `explain` through the tools, the formula against one written by hand, a macro expanded (the one beside the workflow where two share a name) and a missing one, ids that collide, the opaque Python tool and its warning, Multi-Row Formula marks, no connection secret in any output, and hostile files refused. The Rust tests (`src/alteryx/`) cover each tool, the expression translator and the limits |
-| Informatica | `test_informatica` | The bundled export built and queried: mappings, sessions and a workflow with its link conditions, `trace`, `impact` and `explain` through the mapplet, router, lookup and aggregator, the source qualifier override, marks, other XML left alone (neither read nor watched), the document type `pmrep` writes, a workflow exported twice and hostile files refused. The Rust tests (`src/informatica/`) cover each transformation and the limits |
-| Definitions | `test_definitions` | The definitions.yml format and its errors, terms in the build, `define`, describe, search, query and impact, the glossary, warnings for missing columns and filters (including a renamed bound column in the example), and `diff` on definitions |
-| dbt semantic layer | `test_metricflow` | A dbt project's MetricFlow metrics and measures as business terms: composed formulas for simple, ratio and derived metrics, filters rendered from `Dimension` and `TimeDimension` templates and those it cannot read, the one column each holds, a model computing the metric under another filter as a conflict with both filters as evidence, check-sql's missing-filter and formula-differs against a metric, `define`, `explain` and `metric`, and a definitions.yml or Ossie term winning over a metric of the same name. Bounds: a derived metric reading its input twice sixteen levels deep, a chain of a thousand derived metrics and a cycle; filters that forge a placeholder, call `var`, `env_var`, `run_query`, `adapter` or a macro of the project or a package, or render too long; semi-additive measures; two dbt projects declaring one metric over relations of the same names; a filter through another semantic model's entity; rollups at another grain; counts of columns that may be NULL, `COUNT_IF` and `AVG(IF(...))`; a `FILTER` clause in a CTE; and the model a metric's semantic model reads. |
-| Formulas | `test_explain` | `explain` on dbt and Airflow SQL, and composed formulas evaluated on the data against the final model, row for row; the viewer's formula cache |
-| Export | `test_export` | OpenLineage events validated against the OpenLineage JSON schemas; Mermaid, DOT and CSV |
-| ODCS data contracts | `test_odcs` | The exported contracts validated against the vendored ODCS 3.2.0 JSON Schema (`tests/fixtures/odcs/`, Apache-2.0); each verified statement traced to a dbt test or a verify result, and none for an inferred fact; `konstruct contract check` finding each planted false claim (a wrong key, a wrong type, a missing column, a relationship the graph contradicts), passing a true contract and Konstruct's own export; the command, the MCP tool and the exit statuses |
-| Scale | `test_scale` | A generated 300-model project: full build and `--update` times; formula fingerprints over a lineage of 2,000 models and a mart of 5,000 columns that add nullable columns to a presence of 243 terms, and over a lineage of 4,000 models that each add two CASEs |
-| Real world | `test_realworld` | dbt Labs' jaffle-shop at a pinned commit (needs network; `KONSTRUCT_REALWORLD=1`) |
-| Lineage against data | `test_verify` | `verify` confirms true lineage and catches removed edges, false edges and dropped filters; a differential property test runs generated queries on generated data and requires the static lineage to agree with execution |
-| Verifiable metrics | `test_proofs` | `konstruct prove` and `audit` on a plain SQL project with an Airflow DAG: the honest flow, the two-party sample and its openings, and a tampered result, formula, commitment, source row, share or signature each failing with its own message; a node that states more than its children, an inflated share, a dropped filter, an unchecked share, a doctored result formula and a hostile file or request each refused; signing and key formats and that no secret is echoed, decomposable aggregates, the code check, the CLI and MCP tools, the sampling bounds checked numerically, and forged trees (a refund hidden as zero, cancelling decoys, a count larger than its leaves, an aggregate of aggregates, a proof missing fields, names that imitate others) in `src/proof/forgers.rs` |
-| Gate | `test_gate` | `gate` on real git repositories: a safe change passes; a breaking change, a new meaning for an approved term and a new conflicting column fail, each with its file and fix; a conflict the change does not touch does not; the CLI's exit status, JSON and markdown |
-| Repositories | `test_repositories` | Several repositories in one graph: lineage, terms and options across them, a relation one builds and another reads as one node whatever the order of `repositories`, a table read under a shorter name linked only when no other relation ends with it, and a relation two repositories build as a warning |
-| Lineage lockfile | `test_lock` | `konstruct.lock` on real git repositories: pins, the file's format and its refusals, formatting and harmless rewrites (a Hypothesis test over conjunct order, brackets, mirrored comparisons, IN lists and decimals), and formula, condition, seed, Python model, type, definition and removed-column changes, each with who made it; filters moved across outer joins, window functions and LIMITs, DISTINCT, UNION and GROUP BY ALL, each confirmed by running both versions in DuckDB; a producer checking its consumers; a new canonical form; `konstruct lock`, `--check`, `--update` and their exit statuses, the `lock_check` MCP tool, and the gate naming a consumer whose pin a change alters but not one whose pin an earlier change left stale, reading no lockfile for a change that alters no column, and an unreadable lockfile failing only a change to what its repository reads |
-| Data laws | `test_laws` | Laws proposed only where the SQL keeps a total and confirmed per day on DuckDB and Postgres: a planted fan-out join in the data and in the SQL, each law kind both ways, `UNION ALL` branches, `FULL` joins, tests with a `where`, incremental models, additivity probes, a brute-force oracle, no false law on jaffle_shop; `verify --laws`, `laws.json`, the `laws` MCP tool and the gate naming the model that breaks a law, judging only the steps a change touches, reading an edit dbt has not compiled from its file and the laws committed at the base, saying where they came from; without dbt on jaffle_shop, a macro edit, a removed uniqueness test on a model or a source, a removed package test, a deleted or moved model, the MCP gate's copy, and a SQL-built table broken on the base |
-| Change review | `test_diff` | `diff` on real git repositories: formatting and CTE renames are not changes, removed columns still read downstream are breaking, conditions, DAGs, two commits, all output formats, and dbt Jinja rendering |
-| Pull request review | `test_review`, `test_action` | `review` and `verify --effect --base` on real git repositories: a filter removed from the example's approved lifetime value leads the comment, departs from its definition and names the dashboard that reads it, with its data effect on the seeds checked against the same totals computed by hand from the CSV files (`tests/golden/review_planted.md`); a change that alters no meaning is one line (`review_quiet.md`); ranking, example rows, a seed reached through a link is never loaded. `test_action` runs the Action's own steps with `konstruct` and `gh` stood in for: what the data effect runs on, the refusal of a warehouse with secrets without `trusted-warehouse` or for a fork, and one comment per pull request, posted only with something to say and updated in place. `test_pull_request` reviews a pull request by its URL from a bare repository served over `file://` in place of GitHub, with the REST API replaced: the base at the fork point however the pull request merged (a merge commit, a squash, a rebase, through a staging branch, merged and reverted), from the API's base branch, and refused when the head is on main's first-parent line (a fast-forward, or the branch pushed as main) and the API names no base before it, with a warning when the default branch stands in for the base branch; an API answer that would reach git as an option set aside; a change to a macro or a var alone reviewed, and one that changes no model's SQL quiet; only the dbt project checked out; the size and time limits; and the plain errors for a private repository, a missing pull request, no dbt project and no SQL changed |
-| Repository build | `test_github` | `build` of a repository by its URL from a bare repository served over `file://` in place of GitHub: its default branch, a branch, a tag or a full commit in a shallow clone that holds only the dbt project's directory; the outputs in `konstruct-out/OWNER-REPO`, `meta.repository` in graph.json and queries of it never out of date; the build never trusted, whatever the environment says; the project with the most SQL chosen; a directory of the same name built first; the size and time limits; and the plain errors for a private or missing repository, a missing ref, a short hash, no dbt project and an empty repository |
-| dbt packages | `test_packages` | A project's dbt packages fetched without dbt from bare repositories served over `file://` and a directory of the dbt Hub's JSON files: a version range resolved to the newest release it allows, the lock file's pins, the packages a package needs, a git package at a tag, branch or commit and in a subdirectory, a local package inside the repository and one outside it, the tags of a known package where the Hub cannot be reached, the cache read on the next fetch, only the macros and package files fetched and a link kept as text, what cannot be fetched named without a password, `dispatch` search order, and a build that fetches only where a trusted configuration or a repository build asks, turned off by `--no-packages` |
-| PySpark | `test_spark`, `src/spark/` (`cargo test spark::`) | DataFrame code read as queries, notebooks, Delta Live Tables, asset bundles; the SQL a job passes to `spark.sql` (literals, f-strings without placeholders, concatenations, names bound once), names bound more than once, names bound differently in the arms of a branch, `match` cases, `break` and `continue`, early returns, the scope a function sees and the defaults it was given, names changed in place, temporary views of a file (shared by its notebook cells, emitted once each, and bounded), Spark's names of columns, column names matched without regard to case, writes by position and Delta merges as table-level lineage, change feeds and SQL formatted with keyword arguments as warnings, text and queries that grow past a bound, which files are jobs (Databricks notebooks too) and which objects are sessions (Snowpark files apart), `spark_catalog` left out, column lineage of the tables a job writes, `[spark] paths` and `dialect`, `konstruct status` and `init` |
-| Dagster | `test_dagster` | The Dagster parser, assets and op jobs joining dbt and warehouse lineage, sensors ordering work, and parity with Dagster's own asset and job graphs (needs Dagster; see the CI job) |
-| Databricks | `test_databricks_live` | The connector against a Databricks workspace with Unity Catalog; runs when workspace credentials are set (see the file) |
-| Plugins | `test_plugins` | The example plugin installed from its own entry points: its input read into the graph with column lineage from its SQL, its check in the gate, its pack bound and its MCP tool served, in process and in a fresh CLI process; plugins off until enabled, `--no-plugins` and `KONSTRUCT_NO_PLUGINS`; `konstruct plugins` and `status`; inputs, exports and checks that raise, return the wrong thing, cannot be imported, target another API version, lack part of their protocol or take a name already used, each reported by name and the build going on; fragment validation, including everything that would fail the merge or the write; hostile fragments (lone surrogates in any field, attributes nested too deep or holding NaN, reserved attribute names, `#` in relation and column names, boolean and oversized counts) each refused and odd ones merged, with `impact`, `trace`, `export` and `ontology` working after each; values `context.cached` cannot hold, in a cold build and with `--update`; tool listings whose names are not strings or clash once joined, and counts that clash; the reserved attribute and count names checked against every name the package and the viewer read, through aliases, module constants, loops, `match` mappings and `dict(...)` or `{**...}` wrappers; values the encoder writes but JSON cannot hold as given (dataclasses, dates, enums, UUIDs, keys that are not strings) refused in node and edge attributes; cached values the same in a cold build and an update, and cache keys checked; plugin findings of the wrong type failing the gate as their check; line breaks in names, warnings and findings put on one line; API versions by major and minor; the gate running the checks the base enables after a change drops them; an MCP tool the server cannot describe left out alone; `--no-plugins` and `KONSTRUCT_NO_PLUGINS` alike for `[ontologies] packs`; column ends against known and unknown columns; data-only packs found without importing their package; no entry points read by commands that run no plugin |
-| Ontology packs | `test_registry` | Every pack loads with a title, kinds and definitions and no status; every match block picks out its own pack and requires two columns that are not generic; a block of generic table names with fewer than three such columns needing the schema's name; matching by tables, source-only columns and a schema name or loader, singular or plural; a schema named for its source binding two entity tables in any naming (`tap_jira`, `hubspot_dataset`); every matching pack binding, contention, the most specific schema pattern and the tie rule, and optional tables another pack requires or names alike; Stripe, Zendesk and HubSpot streams in one Airbyte schema; Shopify landed by Airbyte in a schema of any name; an application's own tables, replicated by Fivetran, matching nothing; Fivetran's Salesforce history-mode seeds binding no entity or measure; history, report, daily, composite-key and repeating-key tables and stray keys kept out of the entities, and flags, settings, deprecated columns and history tables out of the measures; Google Ads' and Jira's measures from Fivetran's doc blocks; a hand-written term winning in any naming; singular nouns, words run together, acronyms, articles, British spelling, every word of a name and the text of every pack; the licence expression covering every source; binding to a DuckDB warehouse as drafts, with no warnings and no untested cardinality; terms whose tables are missing left out; a project's own term, entity on the same column or synonym winning; `[ontologies] packs`; a pack in two catalogues; GA4's newest daily table, not the intraday or fresh one; two repositories sharing a warehouse |
-| Loaders | `test_loaders` | Which tool landed a table, for every mark, with its documentation; application tables with lookalike columns (`op`, `deleted`, `received_at`, part of a mark) and companions in a schema no loader lands matching nothing; a mixed schema; families refined by companions (Stitch, RudderStack) and by a declared loader; which landings are evidence for a pack; detection over 50,000 relations; a sync task per schema, Airbyte raw tables (both namings) feeding their namespace, the Platform Connector lineage read from a DuckDB warehouse (source tables and columns, column lineage into landed tables, deleted source tables and other destinations left out, even one landing a schema of the same name), short names still meaning the landed table, complete formulas and unchanged coverage, an unclear destination as a warning, names that need quoting, the query for the older `connector` schema, for Snowflake and for BigQuery, an unreadable lineage schema as a warning, and `[fivetran] lineage` |
-| Loader configuration | `test_ingestion` | dlt pipelines (resources, sources, `sql_database`, `sql_table`, `rest_api_source`, `table_name=`), what they cannot follow, dlt schema files, `meltano.yml` jobs, schedules and selections, Singer catalogs and state, a web application's `state.json` with `bookmarks` left alone, Airbyte Octavia projects and API exports, streams without a namespace (the source's only schema, else found by table name), Terraform Airbyte and Fivetran resources (both schema configuration forms, hashed and disabled columns), the HCL reader keeping evaluated expressions as text, Debezium connectors (topic names, routing transformations, column lists) and the sinks of each class, the Debezium JDBC sink's `${source.*}` placeholders, standalone `.properties` files, Estuary captures and materializations, a Debezium connector and its sink as one chain, Sling replications (runtime variables, `select`, wildcards, custom SQL), Lakeflow Connect bundles (gateways, `schema` objects), DMS table mappings (selections, exclusions, renames, patterns), the newest schema in a DuckDB dataset's `_dlt_version`, an unreadable one as a warning and `[dlt] lineage`, a truncated, a deeply nested and a wrong-shaped file of each format as a problem that does not stop the build, a loader task that does not join an orchestrator's task of the same id, which files discovery reads, `[ingestion] paths` and `exclude`, and a build that reuses the warehouse's sync task, refines Singer to Meltano, adds a table the warehouse lacks and traces a column to its source system |
-| Glossary | `test_glossary`, `src/glossary/` (`cargo test glossary`) | JSON Lines, YAML and CSV glossaries giving the same terms, found by file name or `[glossary] paths`; definitions that win over a glossary term of the same name, with the report; `uses` as edges and as `built_from`; unknown terms, self use and cycles as warnings; hostile files (nesting, long names, invalid UTF-8, floods of problems, dense `uses`) costing bounded work |
-| Vocabularies | `test_vocabulary` | SKOS concepts and OWL classes as terms (labels in other languages, synonyms, definitions, broader concepts, classes as entities); merging into `definitions.yml` terms with the project's wording winning; define, describe and the ontology's concept hierarchy; broader terms that are missing or form a cycle; bad files, other formats and a missing rdflib |
-| Trino | `test_trino` | The connector against a stub of the client (comments from `system.metadata`, `row` fields, views, servers without column comments, password and JWT authentication, `konstruct.toml` and dbt profiles, samples keeping Trino's types) and, in the Trino job, against a Trino server's memory catalogue (`KONSTRUCT_TEST_TRINO_HOST`) |
-| Agent toolkit | `test_toolkit`, `test_skill`, `test_hook`, `test_mcp` | Every skill, command, rule and instruction text in the house style, with frontmatter each agent accepts and only real commands and options; what each skill says Konstruct prints, checked against the output of a real build of the example (impact, trace, explain, define, ontology, conflicts, diff, gate on a breaking change and on a changed approved term, verify, the Ossie export); the plugin in `claude-code-plugin/` current with the package texts and the marketplace listing it; `install` for each agent in a project and in the home directory, managed sections that keep the user's text, refusing hand edits with nothing written, MCP registration in every configuration format; the hook on a breaking edit and on SQL or YAML it cannot read, from any directory of the session, never running dbt or opening a warehouse connection, leaving the user's graph as it was, and three hooks run at once; the MCP prompts and resources, with no absolute path in them |
-| Agent benchmark | `test_agent_benchmark` | The harness on a miniature Spider 2.0-DBT tree with a scripted agent: both arms, the same prompt, the graph and skills only in the Konstruct arms, the general-skill arm, `--install-for`, the database the profile writes, scoring, timeouts that stop what the agent started, refusing an output directory with instructions above it, and resuming |
-| Answer benchmark | `test_answer_benchmark` | The question set's fingerprint against its recorded version (questions, definitions and project pins), refusing bad questions, every reference answer and every trap on the built example's DuckDB warehouse (and on jaffle-shop in the real-world job), the rubric on sample answers (tolerances by unit, cents for dollars, sure and unsure answers, a doubt that is no doubt, abstained and unanswered conversations), intervals and templates, a read-only warehouse with a memory limit that stops slow queries, what each arm sees (the project arm's files and the brief arm's brief included), the guard arm's findings returned with the rows, only Konstruct's tools that answer from the graph in the konstruct arm and no model key in its server, a run that stops when a graph changes, a prepared project built again when the question set or the harness changed, conversations with stub agents, repeats, resuming, the plan, the dry run, an output inside a git repository refused, a run from the command line with a stub SDK, and the paper's numbers only when its flag is set |
-| Survey | `test_survey` | The public-project survey on local git repositories: a dbt project built through a generated DuckDB profile with file and network access off, one that is not dbt and one that does not clone, a project that cannot write outside its database or read the surveyor's environment, pinning by commit, the timeout, `env_var` profile names, the aggregate summary naming no project, and resuming |
-| Rust core | `src/`, `tests/properties.rs` (`cargo test`) | Walks, neighbours, paths and relation names against brute-force scans on generated graphs; search ranking, limits and kinds; topic routing with Java replacements, refusing backreferences, lookaround and possessive repeats, in linear time on expressions that backtrack; FNV-1a 64 against its published vectors and precomputed hashes; word boundaries and substring search against byte-by-byte references on every short string, every byte value, every length to 300 at every alignment, megabyte inputs and strings that end at an unreadable page; the JSON scan against a byte-by-byte reference in the same ways, with strings, escaped quotes, backslash runs of every length across block boundaries, multi-byte UTF-8 and structural characters inside strings, and documents longer than a chunk; JSON string escaping and integer digits against byte-by-byte references over every byte value, every length and strings that end at an unreadable page; the JSON grammar's values and errors; the graph's shape and index read from a document;  the int8 inner product against an exact reference over every tail length and alignment; each routine on every supported architecture; the scan for the words of Airflow and Dagster files against a plain reference in the same ways; HNSW recall against brute force, and indexes that do not depend on threads, arrival order or updates |
-| Discovery | `test_discover`, `src/discover/` (`cargo test`) | The walk against `os.walk` and each file's order against `pathlib`'s glob with hidden and skipped directories, links to files and to directories, and a link to nothing; exclude patterns and one directory's own files left out; patterns against `fnmatch.fnmatchcase` on random patterns and names; a file's identity against `os.stat`; the folder digest against the Python that made it; every file under a folder; a wide tree read by several threads, or by one when the system refuses the others, giving the same answer as another run; directories and files whose names are not text; directories in `[x] paths` against what a recursive glob gave, hidden directories entered and skipped ones not; the name rule on its own against the walk's |
-| Files read by path | `test_files`, `test_sql`, `src/datafile/` (`cargo test`) | `read_parquet`, `read_csv`, `read_json` and Spark path reads as `file` relations: one relation for the same files read twice, the columns a read lists, paths that are not literals left unresolved and each such table function named apart, paths from a dbt project's folder; a Parquet footer's and a CSV header's columns, read only from regular files that git tracks under the repository reached without a link, a drive or `.git` (a credential beside the checkout, an untracked file and a file of another extension are never read), damaged and hostile footers and headers (a map of 2^62 entries, a million nested elements, millions of empty elements, thousands of repeated names), and many `**` in a pattern; check-sql on the columns a read lists, and against a file's own columns only for a read like the one that gave them |
-| HCL reading | `test_hcl`, `src/hcl/` (`cargo test`) | The core's reader of Terraform against what the Python reader it replaced gave for 800 texts recorded in `tests/golden/hcl_corpus.json` (the loader tests' Terraform, heredocs, escapes, interpolation, operators, `for` expressions, `jsonencode`, comments, unicode, and truncated or damaged files): the same blocks, values, types, problems and lines; nesting past 1,000 levels and a text past 16 MiB refused, an integer past Python's digit limit refused where it is read, the records `Block` and `Ref` (equality, hash, copy, pickle), and reading from several threads |
-| YAML reading | `test_yamlio`, `test_yaml_core`, `test_yaml_differential`, `src/yaml/` (`cargo test`) | Every YAML file read through one function that raises only `yaml.YAMLError`, for inputs the fuzzer found and the other ways a text cannot be read; the limits (nesting depth through aliases, the values aliases add for a whole stream, digits, surrogates), aliases that are one object, and reading from several threads. The core's reader against PyYAML's pure Python safe loader, which it replaced: the same value and type, and the same answer to whether a text can be read, over every YAML file in the repository, the YAML 1.1 type examples and Hypothesis documents, written and damaged (`KONSTRUCT_YAML_EXAMPLES=100000` for more); a text refused by the scanner, the parser or the composer is refused by the same rule at the same mark with the same words |
-| Formula identity in the Rust core | `src/identity/`, `tests/identity.rs` (`cargo test`) | Montgomery multiplication against 128-bit integer arithmetic and primality on every supported architecture; BLAKE2b against the 256 keyed known-answer vectors of its authors (`tests/fixtures/blake2b-kat.txt`) and unkeyed, multi-block and short-digest cases; identities, NULLs, empty tables, aggregates and witnesses; CASE branches that are always NULL; presences kept whole for a product and a COALESCE of the same operands; the presence of a product the same however its operands are ordered and grouped, past the limit on terms too, and an atom it implies setting its factors to 1 however late it comes; the persistent map of a presence's components, version by version; columns read through an outer join; a collision built from the fixed key caught by a fresh one; verdicts on random formulas against their symbolic expansion |
-| Paper | `test_paper` | The paper names every command, MCP tool and export format, types no number outside a sentence that cites its source (every measurement is a generated macro), uses only macros `paper/generate.py` writes, and has no dashes |
-| Server | `test_serve`, `tests/serve.rs` (`cargo test`) | `konstruct serve` in a subprocess on the example: every route against its OpenAPI schema, impact, trace, nodes, paths and search against the Python API on every node, search folding case as Python does, paging, problem details, ETags and encodings, strict headers and Host checks, tokens, a port in use, live reload after a rebuild with `--watch`, a reload refused (a newer or unknown format, invalid JSON) leaving the served graph and the API's answers on the graph served, shutdown on Ctrl-C, refs that git would read as options, explain.json against graph.html, and the served viewer in Chromium (first load, a reload after a rebuild and a browser refresh, with no policy violations); in Rust, routing, Host checks, encodings, event framing, header and connection limits, slow clients, the page's policy on a 304, reloads, the answer cache (kept under the graph each answer came from), the backend given the graph served and never a refused file, and tokens over real sockets |
-| Parity | `test_airflow_parity` | The static Airflow parser against Airflow's own DagBag (needs Airflow; see the file for the command) |
-| Fuzzing | `tests/fuzz_targets/` | Atheris (coverage-guided) harnesses for the readers of untrusted input: `fuzz_sql.py` (the SQL analysis, in each dialect), `fuzz_python.py` (the Airflow, Dagster and PySpark readers), `fuzz_yaml.py` (definitions and Ossie files), `fuzz_ingestion.py` (every loader configuration reader, and the dlt schemas read from the warehouse), `fuzz_jinja.py` (the dbt Jinja renderer), `fuzz_manifest.py` (the dbt manifest and catalog reader) and `fuzz_datafile.py` (the Parquet footers and CSV headers of the data files a project ships). Each reader must report what it cannot read and never raise. The Fuzz workflow runs each for two minutes on pull requests that change its readers, the core modules or the Rust core, and twenty weekly; locally, `uv run --with atheris==3.1.0 python tests/fuzz_targets/fuzz_sql.py -max_total_time=60` (Linux; atheris has wheels for Linux only). A crash is fixed with a test for the input, as in `test_sql` and `test_build` |
+The dev dependencies include dbt-core and dbt-duckdb, so the dbt and end-to-end tests build a copy
+of the example project with real dbt. `uv run .kodex/scripts/prepare_example.py` builds the
+example's warehouse.
 
-After a release is tagged, the next batch adds it to the compatibility corpus; `prepare_release.py`
-refuses to prepare the next release, and its `--check` refuses a pull request that prepares one,
-until it is there (the release workflow's own release from above main, for changes that reached
-`main` without a batch, is not held to it):
+### Environment variables for the tests
+
+| Variable | Effect |
+|----------|--------|
+| `KONSTRUCT_UPDATE_GOLDEN=1` | Rewrites the golden files and interface snapshots in place of comparing them |
+| `KONSTRUCT_REQUIRE_SERVICES=1` | Fails a test whose service or browser is missing (CI sets it); without it the test skips |
+| `HYPOTHESIS_PROFILE=ci` | Runs more generated examples, as CI does |
+| `KONSTRUCT_BROWSER_CHANNEL=chrome` | Runs the browser and map tests in an installed Google Chrome |
+| `KONSTRUCT_BROWSER_EXECUTABLE` | Runs them in the Chromium binary at this path, in place of the one Playwright downloads |
+| `KONSTRUCT_REALWORLD=1` | Runs `test_realworld` on dbt Labs' jaffle-shop (needs network) |
+| `KONSTRUCT_TEST_TRINO_HOST` | Runs `test_trino` against a Trino server |
+| `KONSTRUCT_YAML_EXAMPLES=100000` | Generates more documents for the YAML differential test |
+
+`services.sh up` prints `KONSTRUCT_TEST_PG_DSN`, `KONSTRUCT_TEST_ICEBERG_URI` and
+`KONSTRUCT_TEST_BIGQUERY_ENDPOINT`, which point the tests at its containers.
+
+### Update golden files and interface snapshots
+
+`tests/golden/` holds the exact text of the CLI output and REPORT.md, and `tests/golden/interfaces/`
+holds a snapshot of every interface users build on. After a deliberate change, regenerate them and
+review the diff:
 
 ```bash
-uv run python .kodex/scripts/compat_snapshot.py --ref v0.12.5
+KONSTRUCT_UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py tests/test_interfaces.py
 ```
 
-The script builds the corpus projects with that release, from a git worktree with its own
-environment, and records it in `tests/compat/releases.json`. Its outputs go to
-`tests/compat/v0.12.5/`, unless they are the same as the newest release's apart from the version,
-in which case the release shares that folder. When `test_compat` then finds an older release's
-answer changed, the change is either a regression to fix or a deliberate one to list in
-`tests/compat/allowed.yml` with its reason.
+The interface snapshot fails on a removed or changed entry, and on a new one until it is
+regenerated. A deliberate removal is committed with both `!` after the type and a
+`BREAKING CHANGE:` footer. These rules decide what counts as breaking:
 
-The dev dependencies include dbt-core and dbt-duckdb, so the dbt and end-to-end tests build a copy of the example project for real. In CI, `KONSTRUCT_REQUIRE_SERVICES=1` turns a missing service or browser into a failure rather than a skip, and `HYPOTHESIS_PROFILE=ci` runs more generated examples. `KONSTRUCT_BROWSER_CHANNEL=chrome` runs the browser and map tests in an installed Google Chrome, and `KONSTRUCT_BROWSER_EXECUTABLE` in the Chromium binary at that path instead of the one Playwright downloads for its version.
+- A JSON field breaks when it is removed, emptied to only `null`, or given a type it did not hold.
+  `null` aside: `str` widened to `null|str` passes, and so does a field showing fewer of its types.
+- An entry that accepts more is not a break: a required option, positional, MCP argument, Python
+  parameter or Action input made optional, or an MCP argument or Python parameter that takes more
+  types.
+- A list the projects no longer fill, or a field they fill only with `null`, fails as missing
+  coverage unless `EMPTY` or `UNFILLED` lists it with a reason. The commit check counts the fields
+  gone with it as removed.
+- The command line records each positional's type and how many values it takes, and the default of
+  every option that takes a value, `None` included.
 
-## The Rust Core
+The HTTP API's OpenAPI document is a golden file too. After changing an operation in
+`src/serve/api.rs`, run
+`KONSTRUCT_UPDATE_GOLDEN=1 uv run pytest tests/test_serve.py -k openapi` and review the diff of
+`docs/reference/openapi.json`.
 
-Konstruct is one package of Python and Rust, built by [maturin](https://www.maturin.rs/) with [PyO3](https://pyo3.rs/). The crate at the repository root (`Cargo.toml`, `src/`) is the engine: the graph model and its files, the walks and searches over it, and whatever else is measurably faster compiled or must run in bounded time on any input (the routing expressions of Kafka Connect configuration). The Python package is the API's surface and the build's inputs; it reaches the crate through the extension module `konstruct._core`, which `konstruct/_core.pyi` describes to mypy (and which `tests/test_interfaces.py` reads for the types of `Graph`, `Node` and `Edge`). Each part exists once: what moved to Rust was removed from Python.
+### Add a release to the compatibility corpus
+
+`tests/compat/` holds the graphs each release built and the `--json` answers it gave. After a
+release is tagged, the next batch adds it:
+
+```bash
+uv run python .kodex/scripts/compat_snapshot.py --ref vX.Y.Z
+```
+
+- The script builds the corpus projects with that release, from a git worktree with its own
+  environment, and records it in `tests/compat/releases.json`.
+- Its outputs go to `tests/compat/vX.Y.Z/`. A release whose outputs match the newest release's,
+  apart from the version, shares that folder.
+- `prepare_release.py` refuses to prepare the next release, and its `--check` refuses a pull
+  request that prepares one, until the tagged release is in the corpus. The release workflow's own
+  release from above main is exempt.
+- When `test_compat` finds an older release's answer changed, fix the regression, or list the
+  deliberate change in `tests/compat/allowed.yml` with its reason.
+
+### Fuzz the readers of untrusted input
+
+`tests/fuzz_targets/` holds Atheris (coverage-guided) harnesses; pytest does not collect them. Each
+reader must report what it cannot read and never raise. Run one on Linux (atheris has wheels for
+Linux only):
+
+```bash
+uv run --with atheris==3.1.0 python tests/fuzz_targets/fuzz_sql.py -max_total_time=60
+```
+
+| Harness | Reader |
+|---------|--------|
+| `fuzz_sql.py` | The SQL analysis, in each dialect |
+| `fuzz_python.py` | The Airflow, Dagster and PySpark readers |
+| `fuzz_yaml.py` | Definitions and Ossie files |
+| `fuzz_ingestion.py` | Every loader configuration reader, and the dlt schemas read from the warehouse |
+| `fuzz_jinja.py` | The dbt Jinja renderer |
+| `fuzz_manifest.py` | The dbt manifest and catalogue reader |
+| `fuzz_datafile.py` | The Parquet footers and CSV headers of the data files a project ships |
+
+The Fuzz workflow runs each harness for two minutes on a pull request that changes its readers,
+the core modules or the Rust core, and for twenty minutes weekly. Fix a crash with a test for the
+input, as in `test_sql` and `test_build`.
+
+## The test table
+
+Each row names a suite, where it lives and what it checks. The tests themselves hold the full list
+of cases.
+
+### Graph model and files
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| Unit | `test_graph`, `test_sql`, `test_dbt`, `test_airflow`, `test_report`, `test_skill` and the other module tests | Each module, including lineage through CTEs, joins, aliases, `SELECT *`, unions and window functions |
+| Writing graph.json | `test_jsonio` | The written graph against orjson's text of its plain data (`to_dict`): generated attributes and `meta`, floats, strings with every escape, 64-bit integer limits, dates, times with offsets, UUIDs, enums and dataclasses; values JSON has no form for refused; files written whole, with the file name and errno in their errors |
+| Native graph classes | `test_model_compat` | `Node`, `Edge`, `Step` and `Graph` behave as the dataclasses and class they replaced: fields, `asdict`, `replace`, pattern matching, weak references, subclasses (including ones that override `add_node`, `add_edge` or `to_dict`), copies and pickles, old pickles (protocol 2 or later), and the stub's parameters against the live methods |
+| Reading graph.json | `test_graph_read` | `Graph.read` against the standard library's `json` read into `Graph.from_dict`, for every graph in the compatibility corpus, the example, generated projects of 100 and 2,000 models, a hand-edited graph and generated documents; values no Konstruct writes; edges made when first read, shared safely between threads; old pickles (protocols 0 and 1 fail loudly); integers outside 64 bits; newer formats, documents that are not graphs, and invalid JSON or UTF-8 reported with line and column |
+| Interfaces | `test_interfaces`, `test_formats`, `tests/golden/interfaces/` | A snapshot of the command line and its exit statuses, every `--json` document and `graph.json` with their format versions, the MCP tools' inputs, the Python API, the `konstruct.toml` keys, the Action's inputs and outputs and the CSV columns; a newer `graph.json` refused with an upgrade message and reported by `status`. See [Update golden files and interface snapshots](#update-golden-files-and-interface-snapshots) |
+| Compatibility | `test_compat`, `tests/compat/` | The graphs and `--json` answers of every release tagged from v0.11.13 to the newest in `releases.json`, for the example and an orchestration project: this code reads each graph, answers every recorded command through the CLI and the MCP server with the same exit status and answer (new fields and `allowed.yml` aside), renders the report and viewer, and reviews a change with `diff`. CI fetches the tags to check that every release is present |
+| Paper | `test_paper` | The paper names every command, MCP tool and export format, types no number outside a sentence that cites its source, uses only macros `paper/generate.py` writes, and has no dashes |
+
+### Build, discovery and scale
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| Integration | `test_warehouse`, `test_build`, `test_cloud_warehouses` | DuckDB, Postgres and Iceberg (SQL and REST catalogues) for real; Snowflake against fakesnow, BigQuery against its emulator and Databricks against a stub; builds with and without dbt; `--update` noticing every way an input changes (edited, even to the same size with the time put back, deleted, renamed, saved atomically, chmodded, or a new file a discovery rule picks up), reading each changed file once, and ignoring files it did not read, files an exclude pattern matches and FIFOs; graphs from before builds recorded what they read |
+| Discovery | `test_discover`, `src/discover/` (`cargo test`) | The walk against `os.walk` and `pathlib`'s glob, with hidden and skipped directories and links; exclude patterns; patterns against `fnmatch.fnmatchcase`; file identity against `os.stat`; folder digests; a wide tree read by several threads, or by one when the system refuses threads, giving the same answer; names that are not text; directories in `[x] paths` |
+| Repositories | `test_repositories` | Several repositories in one graph: lineage, terms and options across them; a relation one builds and another reads as one node, whatever the order; a shorter name linked only when unambiguous; a relation two repositories build as a warning |
+| Plugins | `test_plugins` | The example plugin installed from its entry points: its input, gate check, pack and MCP tool, in process and in a fresh CLI process; plugins off until enabled, `--no-plugins` and `KONSTRUCT_NO_PLUGINS`; components that raise, return the wrong thing, fail to import, target another API version or clash by name, each reported and the build going on; hostile fragments refused and every command still working; reserved names checked against every name the package and viewer read; cache values the same in a cold build and an update |
+| Scale | `test_scale` | A generated 300-model project's full build and `--update` times; formula fingerprints over a lineage of 2,000 models with a mart of 5,000 columns, and over a lineage of 4,000 models that each add two CASEs; the findings on 2,000 models |
+| Real world | `test_realworld` | dbt Labs' jaffle-shop at a pinned commit (needs network; `KONSTRUCT_REALWORLD=1`) |
+
+### SQL, lineage and formulas
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| Property-based | `test_properties` | With Hypothesis: impact and trace are inverse, lineage matches generated CTE chains in seven dialects, Airflow dependencies match generated DAGs, and no text crashes the SQL analysis |
+| Formulas | `test_explain` | `explain` on dbt and Airflow SQL; composed formulas evaluated on the data against the final model, row for row; the viewer's formula cache |
+| Amounts | `test_measures` | Which formulas are amounts (through `COALESCE`, `ROUND`, `CAST`, `FILTER` and windows) and which are not (dates, flags, labels, ranks, JSON fields, constants), read from the syntax tree |
+| Formula identity | `test_identity` | Rewrites that are the same, the same only without NULLs, and different, with the kind of witness; random formulas and every witness checked in DuckDB on random tables with NULLs and empty tables; reordered sums, `not_null` columns (also through outer joins), volatile functions, scalar subqueries, conditions, windows, a fresh key per comparison, lineage cycles and unreadable expressions |
+| Lineage against data | `test_verify` | `verify` confirms true lineage and catches removed edges, false edges and dropped filters; a differential property test runs generated queries on generated data and requires the static lineage to agree with execution |
+| Files read by path | `test_files`, `test_sql`, `src/datafile/` (`cargo test`) | `read_parquet`, `read_csv`, `read_json` and Spark path reads as `file` relations; Parquet footer and CSV header columns read only from regular files git tracks, reached without a link, a drive or `.git`; damaged and hostile footers and headers; `check-sql` on the columns a read lists |
+| Lineage lockfile | `test_lock` | `konstruct.lock` on real git repositories: pins, the format, harmless rewrites (a Hypothesis test), each kind of meaningful change with who made it, filters moved across joins and windows confirmed in DuckDB, a producer checking its consumers, `konstruct lock` with `--check` and `--update`, the `lock_check` MCP tool, and the gate's use of pins |
+| Data laws | `test_laws` | Laws proposed only where the SQL keeps a total and confirmed per day on DuckDB and Postgres; a planted fan-out join; each law kind both ways; no false law on jaffle_shop; `verify --laws`, `laws.json`, the `laws` MCP tool, and the gate naming the model that breaks a law and judging only the steps a change touches |
+
+### Inputs
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| dbt semantic layer | `test_metricflow` | MetricFlow metrics and measures as business terms: composed formulas for simple, ratio and derived metrics, filters from `Dimension` and `TimeDimension` templates, conflicts with models, `check-sql` against a metric, and `definitions.yml` or Ossie terms winning; bounds on depth, chains and cycles; filters that call `var`, `env_var`, `run_query`, `adapter` or a macro refused |
+| dbt packages | `test_packages` | Packages fetched without dbt, from bare repositories over `file://` and a directory of dbt Hub JSON: version ranges, lock file pins, transitive packages, git refs and subdirectories, local packages, the cache, only macros and package files fetched, `dispatch` order, fetching only when trusted, and `--no-packages` |
+| Seed files | `test_seedfiles` | Seed paths read as written, never as patterns; links out of the project, to `.git/config` or through a linked folder refused, as are paths that leave the project and files too large; dbt's `delimiter` and `column_types` honoured |
+| Dagster | `test_dagster` | The Dagster parser, assets and op jobs joining dbt and warehouse lineage, sensors ordering work, and parity with Dagster's own asset and job graphs (needs Dagster; see the CI job) |
+| Airflow parity | `test_airflow_parity` | The static Airflow parser against Airflow's own DagBag (needs Airflow; see the file for the command) |
+| PySpark | `test_spark`, `src/spark/` (`cargo test spark::`) | DataFrame code read as queries, notebooks, Delta Live Tables and asset bundles; the SQL passed to `spark.sql`; names bound across branches, loops, functions and `match`; temporary views; column names without regard to case; writes by position and Delta merges as table-level lineage; bounds on text and queries; which files are jobs and which objects are sessions; `[spark] paths` and `dialect` |
+| Looker | `test_looker` | LookML views: tables, the columns each field reads (through other fields, dimension groups, measure filters and cycles), refinements, `extends`, derived tables, Liquid table names, impact reaching only the views that read a column, and `[looker] paths` |
+| Power BI | `test_powerbi` | TMDL tables, columns, measures and calculated columns in every layout; warehouse tables from M navigation, shared expressions, native queries, Direct Lake and incremental refresh; DAX references (a chain of 400 measures resolved in time); exposures fed column by column; warnings for what cannot be resolved; `--update`, `[powerbi] paths`, `status` and `init` |
+| Alteryx | `test_alteryx` | The bundled workflows and macro built and queried through `trace`, `impact` and `explain`; formulas against hand-written ones; macros expanded; the opaque Python tool's warning; no connection secret in any output; hostile files refused. The Rust tests in `src/alteryx/` cover each tool, the expression translator and the limits |
+| Informatica | `test_informatica` | The bundled export built and queried through the mapplet, router, lookup and aggregator; workflow link conditions; the source qualifier override; the document type `pmrep` writes; hostile files refused. The Rust tests in `src/informatica/` cover each transformation and the limits |
+| Usage | `test_usage` | The SQL sent to Snowflake, BigQuery and Databricks, BigQuery query text parsing, usage on columns in the report and `describe`, the daily cache, off by default, and missing permissions as a warning, against stub drivers in each vendor's row shapes |
+| Databricks | `test_databricks_live` | The connector against a Databricks workspace with Unity Catalog; runs when workspace credentials are set (see the file) |
+| Trino | `test_trino` | The connector against a stub client (comments, `row` fields, views, password and JWT authentication, `konstruct.toml` and dbt profiles) and, in the Trino job, against a Trino server's memory catalogue (`KONSTRUCT_TEST_TRINO_HOST`) |
+| Loaders | `test_loaders` | Which tool landed a table, for every mark, with lookalike application tables matching nothing; detection over 50,000 relations; sync tasks per schema; Airbyte raw tables; Fivetran Platform Connector lineage read from DuckDB, Snowflake and BigQuery, and `[fivetran] lineage` |
+| Loader configuration | `test_ingestion` | dlt, Meltano, Singer, Airbyte, Terraform (Airbyte and Fivetran resources), Debezium and its sinks, Kafka Connect `.properties`, Estuary, Sling, Lakeflow Connect and DMS files; dlt schemas in the warehouse and `[dlt] lineage`; truncated, deeply nested and wrong-shaped files as problems that do not stop the build; `[ingestion] paths` and `exclude`; a column traced to its source system |
+| HCL reading | `test_hcl`, `src/hcl/` (`cargo test`) | The core's Terraform reader against the Python reader it replaced, over 800 recorded texts in `tests/golden/hcl_corpus.json`; nesting past 1,000 levels and text past 16 MiB refused; the `Block` and `Ref` records; reading from several threads |
+| YAML reading | `test_yamlio`, `test_yaml_core`, `test_yaml_differential`, `src/yaml/` (`cargo test`) | Every YAML file read through one function that raises only `yaml.YAMLError`; the limits on alias depth and expansion; the core's reader against PyYAML's pure Python safe loader over every YAML file in the repository, the YAML 1.1 type examples and Hypothesis documents, with the same value, type and refusal at the same mark |
+| Glossary | `test_glossary`, `src/glossary/` (`cargo test glossary`) | JSON Lines, YAML and CSV glossaries giving the same terms; definitions winning over glossary terms; `uses` as edges and `built_from`; unknown terms, self use and cycles as warnings; hostile files costing bounded work |
+| Vocabularies | `test_vocabulary` | SKOS concepts and OWL classes as terms, merged into `definitions.yml` with the project's wording winning; the concept hierarchy; missing or cyclic broader terms; bad files and a missing rdflib |
+
+### Semantics
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| Definitions | `test_definitions` | The `definitions.yml` format and its errors; terms in the build, `define`, `describe`, search, query and impact; warnings for missing columns and filters; `diff` on definitions |
+| Ontology | `test_ontology` | Entities and keys from unique tests, primary keys, identifier fields and grains; measures and formulas; relationships, cardinality and `tested`; every rule; output independent of graph order; the CLI and the example |
+| Ossie | `test_ossie` | Both Ossie shapes as a build input, with warnings, composite keys, relationships and data types; an export validated against the Ossie schema, including a metric read and written back |
+| Ossie portability | `test_ossie_conformance` | Ossie's M0 to M3 portability ladder (`compliance/portability`): every element of the qualified fixtures is PORTABLE and comes back as authored; the bare fixtures' metrics are DROPPED_DIAGNOSED |
+| Ontology packs | `test_registry` | Every pack loads and its match blocks pick out only its own source; binding by tables, columns, schema names and loaders; contention and tie rules; real landings (Airbyte, Fivetran, Shopify, GA4); history and report tables kept out of entities and measures; a project's own terms winning; `[ontologies] packs`; licences covering every source |
+| Definition atlas | `test_atlas`, `test_atlas_sources`, `src/atlas/` | The features read from a definition, a project's metrics against a hand-made atlas (variant, share, added filters, no common definition below 40%), damaged or oversized atlas files, the figures the docs state and the licences of every source; the example against the shipped atlas |
+| Search by meaning | `test_semantic` | Renamed columns found through abbreviations, lineage, formulas and synonyms; exact names first; `similar`; the index made once and reused; on the example, revenue in other words finding the revenue measures, unrelated questions finding nothing, and copies never matched by formula |
+| Conflicts | `test_conflicts` | Definitions that differ by one filter; the ways one number is computed twice, each a measure conflict with its explanation; columns that share only a name never a conflict; grain pairs; formulas the same unless NULL, with and without `not_null` tests and outer joins; ranking and grouping; witnesses in text, Markdown and JSON |
+| Conflicts on the data | `test_conflict_data`, `test_findings` | Two conflicting columns run on the same rows against a hand computation on generated data; missing keys, sources and row limits; the warehouse file left unchanged; seeds read from their CSV files only; the findings with and without a warehouse, definitions, a lockfile and earlier verify runs |
+
+### Change review and proofs
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| Change review | `test_diff` | `diff` on real git repositories: formatting and CTE renames are not changes, removed columns still read downstream are breaking; conditions, DAGs, two commits, every output format and dbt Jinja rendering |
+| Gate | `test_gate` | `gate` on real git repositories: a safe change passes; a breaking change, a new meaning for an approved term and a new conflicting column fail with their file and fix; an untouched conflict does not; the exit status, JSON and Markdown |
+| Pull request review | `test_review`, `test_action`, `test_pull_request` | `review` and `verify --effect --base`: a planted filter removal leading the comment with its data effect checked against hand-computed totals (`tests/golden/review_planted.md`), and a quiet change as one line (`review_quiet.md`). `test_action` runs the Action's steps with `konstruct` and `gh` stood in for. `test_pull_request` reviews a pull request by URL from a bare repository over `file://`, finding the base however it merged, with size and time limits and plain errors |
+| Repository build | `test_github` | `build` of a repository by URL from a bare repository over `file://`: the default branch, a branch, a tag or a full commit in a shallow clone holding only the dbt project's directory; outputs in `konstruct-out/OWNER-REPO`; the build never trusted; size and time limits; plain errors for what cannot be fetched |
+| Verifiable metrics | `test_proofs` | `konstruct prove` and `audit`: the honest flow, two-party sampling and openings, and every kind of tampering failing with its own message; signing and key formats with no secret echoed; the sampling bounds; forged trees in `src/proof/forgers.rs` |
+| ODCS data contracts | `test_odcs` | Exported contracts validated against the vendored ODCS 3.2.0 JSON Schema (`tests/fixtures/odcs/`, Apache-2.0); each verified statement traced to a dbt test or verify result; `konstruct contract check` finding each planted false claim and passing true ones; the MCP tool and exit statuses |
+
+### Outputs and interfaces
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| End to end | `test_build`, `test_cli`, `test_query`, `test_mcp` | The example built with real dbt, every CLI command, the Python API, and the MCP server in process and over stdio |
+| Golden files | `test_golden`, `tests/golden/` | The exact text of the CLI output and REPORT.md |
+| Terminal output | `test_terminal` | Colour and its off switches (`NO_COLOR`, `--no-color`, `TERM=dumb`), plain text in pipes, tables and trees fitted to the window, SQL highlighting, the build spinner, errors and grouped help |
+| Export | `test_export` | OpenLineage events validated against the OpenLineage JSON schemas; Mermaid, DOT and CSV |
+| Browser | `test_browser` | graph.html in Chromium: pages, columns, formulas, SQL, routes and old deep links, selectors, keyboard navigation, search, export, themes, languages and right-to-left layout, WCAG 2.2 AA with axe-core in both themes and at 200% zoom, the Content-Security-Policy, live reload, hostile text and a 1,200-model graph. Any network request fails the test |
+| World map | `test_browser`, `viewer/tests/world.test.ts` | The world page on jaffle_shop: entities with trust and metrics, cardinalities, the keyboard, proposed metrics never shown as approved, WCAG 2.2 AA, and a 400-entity ontology; in Vitest, the layout of 2,000 entities without overlaps and the metrics of an older page |
+| Map | `test_map`, `viewer/tests/map.test.ts` | The map page in Chromium with WebGPU on SwiftShader: deterministic pixels, search, the keyboard and tab order, filters, WCAG 2.2 AA, the CSP, the message without WebGPU and device limits; in Vitest, placement, buffer packing, the camera, picking, the distance field and text setting |
+| Server | `test_serve`, `tests/serve.rs` (`cargo test`) | `konstruct serve` on the example: every route against its OpenAPI schema and the Python API, paging, problem details, ETags, encodings, headers, Host checks, tokens, live reload with `--watch` (a refused reload keeps the served graph), shutdown on Ctrl-C, and the served viewer in Chromium; in Rust, routing, limits, slow clients and the answer cache |
+| Agent toolkit | `test_toolkit`, `test_skill`, `test_hook`, `test_mcp` | Every skill, command and instruction text in the house style, naming only real commands and options; quoted output checked against a real build of the example; the plugin current with the package; `install` for each agent, keeping the user's text; the hook on a breaking edit, never running dbt or opening a warehouse connection; MCP prompts and resources with no absolute path |
+
+### Rust core
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| Rust core | `src/`, `tests/properties.rs` (`cargo test`) | Walks, neighbours, paths and relation names against brute-force scans on generated graphs; search ranking; topic routing in linear time; FNV-1a against its published vectors; every assembly routine (word boundaries, substring search, the JSON scan, string escaping, integer digits, the int8 inner product, the Airflow and Dagster scan) against a byte-by-byte reference over every byte value, length and alignment, and on every supported architecture; HNSW recall against brute force |
+| Formula identity in the Rust core | `src/identity/`, `tests/identity.rs` (`cargo test`) | Montgomery multiplication against 128-bit arithmetic on every architecture; BLAKE2b against its authors' 256 keyed vectors (`tests/fixtures/blake2b-kat.txt`) and unkeyed cases; identities, NULLs, aggregates and witnesses; verdicts on random formulas against their symbolic expansion |
+
+### Benchmarks
+
+| Kind | Where | What it checks |
+|------|-------|----------------|
+| Agent benchmark | `test_agent_benchmark` | The harness on a miniature Spider 2.0-DBT tree with a scripted agent: the arms, the same prompt, scoring, timeouts, refusing an output directory with instructions above it, and resuming |
+| Answer benchmark | `test_answer_benchmark` | The question set's fingerprint, every reference answer and trap on the example's warehouse, the rubric, what each arm sees, the read-only warehouse with its memory limit, stub agents, resuming, the dry run, and the paper's numbers only when its flag is set |
+| Survey | `test_survey` | The public-project survey on local git repositories: sandboxed builds, projects that are not dbt or do not clone, pinning, the timeout, the aggregate summary naming no project, and resuming |
+
+## Write commit messages
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/). commitizen and
+`.kodex/scripts/check_commit_message.py` check every message, in the `commit-msg` hook and in CI.
+
+- The scope is one of: `airflow`, `alteryx`, `dagster`, `dbt`, `definitions`, `iceberg`,
+  `informatica`, `sql`, `warehouse`, `build`, `graph`, `html`, `lineage`, `query`, `report`,
+  `viewer`, `cli`, `mcp`, `plugins`, `skill`, `examples`, `readme`, `tests`, `ci`, `config`,
+  `deps`, `deps-dev` and `release`.
+- The subject is in sentence case, with no full stop.
+- Lines are at most 100 characters.
+- There is no AI attribution and no business or fundraising terms.
+
+The check also reads the interface snapshots in `tests/golden/interfaces/`:
+
+- A commit that removes or changes an interface, or adds a required argument to one, must carry
+  both `!` after the type and a `BREAKING CHANGE:` footer. A renamed snapshot counts as removed and
+  added.
+- On a pull request it checks each commit, then the range as a whole from its merge base, unless a
+  commit in it carries both marks.
+- As the hook, it compares the staged snapshots with `HEAD`, so a local commit is refused as CI
+  would refuse it.
+- Merge commits are refused: "merge commits are not checked; rebase instead".
+
+## How releases happen
+
+`main` is protected and nothing pushes to it. A release is a tag and a GitHub release.
+
+1. Changes accumulate on a branch as separate commits. The pull request's title is plain words; a
+   Conventional Commits title would be counted as a commit.
+2. The batch's last commit, after rebasing on `main`, runs
+   `uv run python .kodex/scripts/prepare_release.py`. It reads every releasable commit since the
+   last tag and sets the next version in `pyproject.toml`, `uv.lock` and `konstruct/__init__.py`,
+   with a new section at the top of `CHANGELOG.md`.
+3. The batch merges by rebase, about once an hour, so each commit stays on `main`.
+4. Create Release runs after Build and Test passes on the push to `main`, and tags the prepared
+   version.
+
+Versioning rules:
+
+- While the version is 0.x, a release is a patch. A breaking change (`feat!:` or a
+  `BREAKING CHANGE:` footer) gives the next minor.
+- `prepare_release.py` and the workflow both refuse 1.0.
+- The Release preparation job checks on every pull request that a prepared release still matches
+  `main`.
+
+What Create Release does:
+
+- It tags a tested commit whose version has no tag. When `main` instead has releasable commits
+  since the last tag that no batch prepared (a Dependabot fix, for example), it writes the next
+  version on a commit above `main` and tags that.
+- It pushes only tags, after the build succeeds, and finishes a release left half done.
+- It moves the `v0` tag, or re-points it when it lags.
+- It publishes a GitHub release with the changelog section, the sdist, a CycloneDX SBOM
+  (`uv export --format cyclonedx1.5`) and the Sigstore bundle of a build provenance attestation for
+  both (`actions/attest-build-provenance`, also recorded with GitHub artifact attestations).
+- It builds the wheels from the tag and attaches them with an attestation of their own.
+- Run by hand from the Actions tab, it only finishes or tags a prepared version.
+
+Publishing to PyPI is a separate job. It stays off until the `PUBLISH_TO_PYPI` repository variable
+is `true` and a `pypi` environment with trusted publishing exists.
+
+After a release is tagged, add it to the compatibility corpus in the next batch (see
+[Add a release to the compatibility corpus](#add-a-release-to-the-compatibility-corpus)).
+
+## The Rust core
+
+Konstruct is one package of Python and Rust, built by [maturin](https://www.maturin.rs/) with
+[PyO3](https://pyo3.rs/). The crate at the repository root (`Cargo.toml`, `src/`) is the engine: the
+graph model and its files, the walks and searches over it, and whatever else is measurably faster
+compiled or must run in bounded time on any input. The Python package is the API's surface and the
+build's inputs.
+
+- Python reaches the crate through the extension module `konstruct._core`.
+- `konstruct/_core.pyi` describes it to mypy; `tests/test_interfaces.py` reads it for the types of
+  `Graph`, `Node` and `Edge`.
+- Each part exists once: what moved to Rust was removed from Python.
+
+### Main modules
+
+AGENTS.md lists every module of the crate. These are the ones most changes touch:
 
 | File | Contents |
 |------|----------|
 | `src/graph.rs` | The graph's edges in compressed sparse row form: impact and trace walks, the neighbours `describe` lists, and shortest paths (`konstruct.core.graph`) |
-| `src/discover/` | The walk of a repository's files on every CPU, in the order `os.walk` gives, with name, pattern and exclude matching as `fnmatch` reads them, the one rule for what a file's name must be, for a walk and for a file met alone, directories named in `[x] paths` walked the same way, and the identity of each file a build reads and the digest of each folder beside it (`konstruct.engine.config`, `konstruct.engine.build`). Names that are not text are kept as the file system gave them, a system that refuses threads gets the same walk from the thread that asked, and on Windows a file's device and inode are 0 in every identity, because a directory listing carries no file index and an identity from a listing and one from a path must agree |
-| `src/datafile/` | The columns of a Parquet or CSV file a project ships, for a table function that reads it by a literal path: the path's shell patterns and `**` matched from the repository's root without following a link or entering `.git`, the first file matched opened and checked to be the one looked at, then the schema in a Parquet footer (the Thrift compact encoding, read as far as the schema) or a CSV file's first record, named as DuckDB names them (`konstruct.engine.build`) |
-| `src/names.rs` | Relations by every name they answer to, for name resolution (`Graph.resolve`) |
+| `src/model/` | The graph model: `Graph`, `Node`, `Edge` and `Step` (re-exported by `konstruct.core.graph`). A file's nodes become Python objects at once and each edge when first read (`file.rs`); `write.rs` writes `graph.json` |
+| `src/json/` | The JSON reader `Graph.read` uses: a scan for where each token starts, in assembly for each architecture (`src/json/<arch>.asm`), then the grammar over those positions into a tape (`tape.rs`) |
+| `src/load/` | The shape of a `graph.json` on the tape, and the index walks use |
+| `src/write/` | `graph.json` written: strings escaped and integers turned into digits in assembly (`src/write/<arch>.asm`, `src/write/digits/`), floats as the shortest digits that read back, and files put on disk whole through a renamed temporary file (`files.rs`). `src/model/encode.rs` walks the Python values a node or edge holds; every other JSON file goes through orjson (`konstruct.core.jsonio`) |
+| `src/names.rs` | Relations by every name they answer to (`Graph.resolve`) |
 | `src/search.rs` | Ranked word search (`search`, `query` and the hints for names that match nothing) |
-| `src/json/` | The JSON reader `Graph.read` uses: a scan for where each token starts, hand-written in assembly for each supported architecture (`src/json/<arch>.asm`), then the grammar over those positions into a tape (`tape.rs`) |
-| `src/load/` | The shape of a `graph.json` on the tape, and the index walks use, made from it |
-| `src/model/` | The graph model: `Graph`, `Node`, `Edge` and `Step` (`konstruct.core.graph` re-exports them), with the nodes of a file read as Python objects at once and each edge when first read (`file.rs`), and the graph written as `graph.json` (`write.rs`) |
-| `src/write/` | `graph.json` written: strings escaped and integers turned into digits by hand-written assembly for each supported architecture (`src/write/<arch>.asm`, `src/write/digits/`), floats as the shortest digits that read back, and files put on disk whole through a renamed temporary file (`files.rs`). The Python values a node or an edge holds are walked by `src/model/encode.rs`; every other JSON file Konstruct reads or writes goes through orjson (`konstruct.core.jsonio`) |
-| `src/words/` | Where the words of names, descriptions and queries start and end, for search, hand-written in assembly for each supported architecture |
-| `src/substring/` | Whether a search word occurs in a label, and whether a key holds its escape character, hand-written in assembly for each supported architecture |
-| `src/scan/` | Whether a Python file mentions Airflow or Dagster, the words that begin the test for a DAG file and for a Dagster file (`konstruct.inputs.airflow.looks_like_dag_file`, `looks_like_dagster_file`, and discovery's `scan_python_files`, which reads the files in parallel), hand-written in assembly for each supported architecture |
-| `src/pysyntax/` | Python source read as a syntax tree and never run, for the two readers below: Ruff's parser (pinned, see AGENTS.md), the nodes in the order `ast.walk` yields them (`walk.rs`), constants folded as Python holds them, with its `str` and `repr` (`value.rs`, `text.rs`), docstrings and the lines Python gives nodes (`nodes.rs`), and the threads with large stacks that bound what a file nested too deeply can take |
-| `src/airflow/` | The Airflow reader (`konstruct.inputs.airflow`): DAGs, tasks, operators, SQL, dbt commands in shell strings (`dbt.rs`), TaskFlow, task groups, assets and dependencies; the records Python receives are in `python.rs` |
-| `src/dagster/` | The Dagster reader (`konstruct.inputs.dagster`): assets, dependencies, dbt assets, ops composed in graphs and jobs, schedules and sensors; its records are in `python.rs` |
-| `src/fnv/` | FNV-1a 64, the hasher of the indexes' maps, hand-written in assembly for each supported architecture: x86_64, aarch64, riscv64, powerpc64le, s390x and loongarch64 |
-| `src/identity/` | Whether two formulas compute the same thing (`konstruct.analysis.identity`): formulas as a straight-line program, evaluated at random points modulo three random primes, with counterexamples. Its Montgomery multiplication (`src/identity/field/`) and BLAKE2b compression (`src/identity/blake2b/`) are hand-written in assembly for each supported architecture |
-| `src/glossary/` | Business glossaries read as definitions: JSON Lines (the JSON scan and tape), YAML (the reader below) and CSV into entries, bounded in size, entries, lengths, list items and problems; the `uses` graph, whose unknown names, self use and cycles (an iterative Tarjan) are problems, and what a term is built from, which is worked out for one term when asked and on a budget of steps; CSV is read by `datafile`'s reader |
-| `src/yaml/` | The one YAML reader (`konstruct.core.yamlio`), as PyYAML's safe loader read YAML 1.1: the reader of bytes (`reader.rs`: UTF-8 and UTF-16, the characters YAML allows), the scanner and parser (`scanner.rs`, `parser.rs`: PyYAML's rule for rule, so what is refused, and where, is the same), the implicit tag of a plain scalar (`resolve.rs`), the nodes and the limits that make a file safe (`compose.rs`: depth through aliases, the values aliases add for a whole stream) and the Python values (`python.rs`) |
-| `src/vector/` | Search by meaning: identifiers split into words and concepts (`text.rs`), formulas as canonical tokens (`formula.rs`), each node's blocks (`embed.rs`), a deterministic HNSW graph (`hnsw.rs`), the saved index (`store.rs`), fusion with word search (`fuse.rs`), and the int8 inner product in assembly for each architecture (`dot/`) |
-| `src/serve/mod.rs` | The server: hyper on tokio, fixed routes, ETags and encodings, server-sent events, reloads, tokens and limits |
-| `src/serve/api.rs` | The HTTP API's route table, from which routing and the OpenAPI document are both made |
-| `src/serve/store.rs` | `graph.json` as the server holds it, checked before it replaces the graph being served |
+| `src/discover/` | The walk of a repository's files on every CPU, in the order `os.walk` gives, with name, pattern and exclude matching as `fnmatch` reads them, and the identity of each file a build reads and the digest of each folder beside it |
+| `src/datafile/` | The columns of a Parquet or CSV file a project ships, for a table function that reads it by a literal path: matched from the repository root without following a link or entering `.git`, then the Parquet footer's schema or the CSV file's first record, named as DuckDB names them |
+| `src/words/`, `src/substring/` | Word boundaries, and whether a search word occurs in a label, in assembly for each architecture |
+| `src/scan/` | Whether a Python file mentions Airflow or Dagster (`looks_like_dag_file`, `looks_like_dagster_file` and discovery's parallel `scan_python_files`), in assembly for each architecture |
+| `src/pysyntax/` | Python source read as a syntax tree and never run: Ruff's parser (pinned, see AGENTS.md), nodes in `ast.walk` order (`walk.rs`), constants as Python holds them (`value.rs`, `text.rs`), docstrings and lines (`nodes.rs`), and threads with large stacks for deeply nested files |
+| `src/airflow/`, `src/dagster/` | The Airflow and Dagster readers; the records Python receives are in each one's `python.rs` |
+| `src/fnv/` | FNV-1a 64, the hasher of the indexes' maps, in assembly for x86_64, aarch64, riscv64, powerpc64le, s390x and loongarch64 |
+| `src/identity/` | Whether two formulas compute the same thing: formulas as a straight-line program evaluated at random points modulo three random primes, with counterexamples. Montgomery multiplication (`field/`) and BLAKE2b compression (`blake2b/`) are in assembly |
+| `src/glossary/` | Business glossaries (JSON Lines, YAML and CSV) read as definitions, bounded in size; the `uses` graph, with unknown names, self use and cycles (an iterative Tarjan) as problems |
+| `src/yaml/` | The one YAML reader, as PyYAML's safe loader reads YAML 1.1: bytes (`reader.rs`), scanner and parser rule for rule (`scanner.rs`, `parser.rs`), implicit tags (`resolve.rs`), nodes and safety limits (`compose.rs`) and Python values (`python.rs`) |
+| `src/vector/` | Search by meaning: words and concepts (`text.rs`), formula tokens (`formula.rs`), node blocks (`embed.rs`), a deterministic HNSW graph (`hnsw.rs`), the saved index (`store.rs`), fusion with word search (`fuse.rs`) and the int8 inner product in assembly (`dot/`) |
+| `src/serve/` | The server: hyper on tokio (`mod.rs`), the HTTP API's route table from which routing and the OpenAPI document are both made (`api.rs`), and the served graph, checked before it replaces the current one (`store.rs`) |
 | `src/python.rs` | The PyO3 bindings, built with the `python` feature |
-| `tests/properties.rs` | Property tests against brute-force walks, paths and name scans on generated graphs |
-| `tests/identity.rs` | Property tests of the formula identity test against symbolic expansion |
+| `tests/properties.rs`, `tests/identity.rs` | Property tests against brute-force walks, paths and name scans, and of the formula identity test against symbolic expansion |
 
-The graph builds each index the first time a query needs it and keeps it until the graph changes through `add_node`, `add_edge` or `remove_edge`; code that edits a node or an edge in place calls `Graph.changed()`. Text is folded to lower case in Python before it reaches Rust, so matching folds case exactly as `str.lower` does.
+### How the graph keeps its indexes
+
+- The graph builds each index the first time a query needs it.
+- It keeps the index until the graph changes through `add_node`, `add_edge` or `remove_edge`.
+  Code that edits a node or an edge in place calls `Graph.changed()`.
+- Text is folded to lower case in Python before it reaches Rust, so matching folds case exactly as
+  `str.lower` does.
+
+### Build, test and measure the crate
 
 ```bash
 cargo fmt
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test                   # unit and property tests, without Python
 cargo bench --bench core     # the indexes on a generated project of 2,000 models
+uv build                     # the sdist and a wheel for this machine
 ```
 
-The other architectures' tests run under qemu-user in CI, each in a Debian container with that architecture's cross compiler. To run one locally, for example riscv64, install `qemu-user`, `gcc-riscv64-linux-gnu` and `libc6-dev-riscv64-cross`, then:
+CI runs the other architectures' tests under qemu-user, each in a Debian container with that
+architecture's cross compiler. To run one locally, for example riscv64, install `qemu-user`,
+`gcc-riscv64-linux-gnu` and `libc6-dev-riscv64-cross`, then:
 
 ```bash
 rustup target add riscv64gc-unknown-linux-gnu
@@ -177,25 +450,30 @@ CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUNNER="qemu-riscv64 -L /usr/riscv64-li
 cargo test --target riscv64gc-unknown-linux-gnu
 ```
 
-To add a function, write it in the crate with its tests, export it in `src/python.rs`, describe it in `konstruct/_core.pyi`, delete the Python it replaces, and measure with `.kodex/scripts/benchmark.py` and `cargo bench --bench core` before and after. `uv build` makes the sdist and a wheel for the machine it runs on.
+### Add a function to the core
 
-## The Agent Toolkit
+1. Write it in the crate, with its tests.
+2. Export it in `src/python.rs`.
+3. Describe it in `konstruct/_core.pyi`.
+4. Delete the Python it replaces.
+5. Measure with `.kodex/scripts/benchmark.py` and `cargo bench --bench core`, before and after.
 
-The skills, slash commands, subagent and instructions are Markdown files in `konstruct/interfaces/toolkit/`, package data that ships in the wheel. A reference to another skill is written `[[name]]` and rendered for where it goes: `konstruct-name` when installed, `/konstruct:name` in the plugin. `konstruct install` renders them for each agent, and the Claude Code plugin in `claude-code-plugin/` (listed by `.claude-plugin/marketplace.json`) is built from the same files:
+## The graph viewer
 
-```bash
-uv run .kodex/scripts/build_plugin.py        # after changing a toolkit file; commit claude-code-plugin/ with it
-uv run .kodex/scripts/build_plugin.py --check
-claude plugin validate .                      # the marketplace and the plugin, with Claude Code installed
-```
+graph.html is a Svelte 5 and TypeScript app in `viewer/`. Vite builds it into one self-contained
+file, `konstruct/outputs/viewer.html`, with its script, styles and fonts inlined (the font licences
+are `licenses/manrope.txt` and `licenses/jetbrains-mono.txt`).
 
-`test_toolkit` fails while the plugin is out of date, when a text names a command or option that does not exist, and when a skill quotes output that a build of the example does not print.
-
-The HTTP API's operations are listed once, in `src/serve/api.rs`, which routes requests and writes the OpenAPI document. After changing an operation, regenerate `docs/reference/openapi.json` with `KONSTRUCT_UPDATE_GOLDEN=1 uv run pytest tests/test_serve.py -k openapi` and review the diff. `uv run .kodex/scripts/benchmark_serve.py` measures the server: start-up, latency and throughput under load (with the load client in `.kodex/scripts/load.rs`, built with `rustc`), a Python-backed answer cold and cached, and memory.
-
-## The Graph Viewer
-
-graph.html is a Svelte 5 and TypeScript app in `viewer/`, built with Vite into one self-contained file, `konstruct/outputs/viewer.html`, with its script, styles and fonts inlined (the font licences are `licenses/manrope.txt` and `licenses/jetbrains-mono.txt`). That file is committed, so installing Konstruct needs no Node.js; Konstruct fills its two data placeholders when it writes graph.html: the graph, and the formulas, SQL, ontology and conflicts the pages show beside it. The pure logic (selectors, routes, search, layout, message formatting) is in `viewer/src/lib/` with Vitest tests in `viewer/tests/`; the message catalogues are in `viewer/src/locales/`. Its `package.json`, lock file and toolchain configs (`tsconfig.json`, `vite.config.ts`, `svelte.config.js`, `.prettierrc`) are at the repository root, beside `Cargo.toml` and `pyproject.toml`, and every `pnpm` command runs there.
+- The built file is committed, so installing Konstruct needs no Node.js. Never edit it by hand.
+- Konstruct fills its two data placeholders when it writes graph.html: the graph, and the
+  formulas, SQL, ontology and conflicts the pages show beside it.
+- The pure logic (selectors, routes, search, layout, message formatting) is in `viewer/src/lib/`,
+  with Vitest tests in `viewer/tests/`.
+- The message catalogues are in `viewer/src/locales/`; [Contributing](contributing.md) says how to
+  add or improve a translation.
+- `package.json`, the lock file and the toolchain configuration (`tsconfig.json`, `vite.config.ts`,
+  `svelte.config.js`, `.prettierrc`) are at the repository root, and every `pnpm` command runs
+  there.
 
 ```bash
 pnpm install
@@ -206,140 +484,102 @@ pnpm test                    # Vitest: selectors, routes, search, layout, catalo
 pnpm build                   # writes konstruct/outputs/viewer.html; commit it with the source
 ```
 
-Pre-commit hooks check formatting and types and rebuild the page when `viewer/` changes, and a CI job fails if the committed build does not match the source. The browser tests (`tests/test_browser.py`) drive the built page in Chromium and fail on any network request.
+The pre-commit hooks check formatting and types and rebuild the page when `viewer/` changes. A CI
+job fails if the committed build does not match the source.
 
-## Other Commands
+## The agent toolkit
 
-The `Makefile` at the root runs the commands on this page by name; `make` alone lists its targets. The targets that run several tools run each of them and fail if any failed, so one run reports every problem.
+The skills, slash commands, subagent and instructions are Markdown files in
+`konstruct/interfaces/toolkit/`, package data that ships in the wheel.
 
-| Target | Runs |
-|--------|------|
-| `make install` | `uv sync`, `pnpm install` and `uv run pre-commit install` |
-| `make build` | `uv sync` (which builds the Rust core), then `pnpm build` |
-| `make format`, `make format-check` | Ruff, rustfmt and Prettier, writing or only checking |
-| `make lint`, `make lint-fix` | Ruff, mypy, Clippy with `-D warnings` and `pnpm check`; `lint-fix` applies the fixes Ruff and Clippy can make |
-| `make test` | `uv run pytest`, `cargo test` and `pnpm test` |
-| `make check` | `format-check`, `lint` and `test` |
-| `make docs` | `sphinx-build -W` for this documentation |
-| `make paper` | `paper/generate.py` and `latexmk`, as below |
-| `make bench` | `.kodex/scripts/benchmark.py 500` and `cargo bench --bench core` |
-
-- `uv run ruff check`, `uv run ruff format`, `uv run mypy`: lint, format and type check (strict)
-- `uv run .kodex/scripts/prepare_example.py`: build the example warehouse
-- `uv run python paper/generate.py`, then `latexmk -pdf konstruct.tex` in `paper/`: measure every result of Konstruct the paper quotes and build the PDF (TeX Live with `latexmk`, `texlive-latex-extra`, `texlive-fonts-recommended` and `texlive-science`); `--only` reruns some sections and `--sizes` sets the benchmark's project sizes
-- `vhs .kodex/scripts/demo-cli.tape`: re-record `docs/images/demo-cli.gif`
-- `.kodex/scripts/demo_diff_setup.sh && vhs .kodex/scripts/demo-diff.tape`: re-record `docs/images/demo-diff.gif`
-- `vhs .kodex/scripts/demo-claude-code.tape`: record the same question through `/konstruct` in Claude Code (needs Claude Code signed in)
-
-## Agent Benchmark
-
-`.kodex/scripts/agent_benchmark.py` runs a coding agent on [Spider 2.0-DBT](https://github.com/xlang-ai/Spider2/tree/main/spider2-dbt), dbt projects on DuckDB each with an instruction and a gold database, in two arms: the project as shipped, and the same project after `konstruct build` and `konstruct install --target .`. A third arm, `--arms baseline konstruct konstruct-general`, has only the general `konstruct` skill, so comparing it with `konstruct` measures what the workflow skills add. Both arms get the same prompt, which carries the benchmark's own hints and does not mention Konstruct. As in the benchmark's protocol, the agent runs `dbt run` itself, and the database the project's dbt profile writes is scored as the agent leaves it, with the benchmark's own `duckdb_match`.
+- A reference to another skill is written `[[name]]`. It renders as `konstruct-name` when
+  installed and as `/konstruct:name` in the plugin.
+- `konstruct install` renders the files for each agent.
+- The Claude Code plugin in `claude-code-plugin/` (listed by `.claude-plugin/marketplace.json`) is
+  built from the same files.
 
 ```bash
-uv run .kodex/scripts/agent_benchmark.py ~/Spider2/spider2-dbt --agent 'claude -p {prompt} --permission-mode acceptEdits'
+uv run .kodex/scripts/build_plugin.py        # after changing a toolkit file; commit claude-code-plugin/ with it
+uv run .kodex/scripts/build_plugin.py --check
+claude plugin validate .                      # the marketplace and the plugin, with Claude Code installed
 ```
 
-`{prompt}` in the agent command is replaced by the prompt, quoted. Prepare the benchmark first as its README says (download its databases, run its `setup.py`). Each project copy is its own git repository, and `--out` (by default a new temporary directory) must not be inside a git repository or under a `CLAUDE.md`, `CLAUDE.local.md`, `.claude` or `AGENTS.md`, so the agent reads no instructions from above the project. `--only` runs some instances, `--arms` the arms to run, `--install-for` the agents `konstruct install` writes for (`--agent`, such as `codex` for an agent command that runs Codex; default both), `--mcp` also registers the MCP server (pass it to the agent too, such as `--mcp-config .mcp.json`; the baseline copy gets an empty `.mcp.json`, so the same command works in both arms), `--dbt-run` runs `dbt run` once more before scoring, and `--timeout` stops an agent and everything it started; whatever an agent leaves running is stopped before scoring. Each run writes the projects with their logs beside them, `results.jsonl` and `summary.md`; a run that stops resumes with the same options.
+`test_toolkit` fails while the plugin is out of date, when a text names a command or option that
+does not exist, and when a skill quotes output that a build of the example does not print.
 
-## Answer Benchmark
+## The HTTP API and the server
 
-`.kodex/scripts/answer_benchmark.py` asks an AI agent business questions about a dbt project and counts how often it gives a confidently wrong answer: a wrong number it says it is sure of. The questions are in `.kodex/scripts/answer_questions/questions.yml`, on the bundled example and on dbt Labs' jaffle-shop at the commit `tests/test_realworld.py` pins. Each has one numeric answer, computed by a reference query committed with it that reads only the tables the project's seeds load. Each question but a control has a trap (an answer that depends on a business definition, a filter a definition requires, a join that repeats the rows summed, an average over the wrong rows, amounts stored in cents, or a column with a plausible name and another value) and a naive query that falls into it; the dry run and the tests check that each naive query misses the answer by more than the tolerance. `answer_questions/definitions/` holds business definitions written for the benchmark, which the harness adds to each project as `answer-benchmark/definitions.yml`: for the bundled example, terms beside its own `definitions.yml`; for jaffle-shop, the metrics its MetricFlow YAML declares.
+The HTTP API's operations are listed once, in `src/serve/api.rs`, which routes requests and writes
+the OpenAPI document. Regenerate `docs/reference/openapi.json` after changing an operation (see
+[Update golden files and interface snapshots](#update-golden-files-and-interface-snapshots)).
 
-The agent answers every question in six arms, each with a tool that runs one read-only query at a time on the warehouse, through `verify`'s engine, with 2 GB of memory and stopped after 30 seconds:
+`uv run .kodex/scripts/benchmark_serve.py` measures the server: start-up, latency and throughput
+under load (with the load client in `.kodex/scripts/load.rs`, built with `rustc`), a
+Python-backed answer cold and cached, and memory.
 
-| Arm | What the agent is given besides the warehouse's tables and columns |
-|-----|------|
-| `schema` | Nothing |
-| `definitions` | Every `definitions.yml` of the project, as text |
-| `brief` | The `BRIEF.md` the project's `konstruct build` wrote (see [Coding agents](guide/agents.md)), as text |
-| `guard` | The definitions, with every query first checked by `check_sql`: its errors and warnings come back with the rows |
-| `project` | The definitions and the dbt project's SQL and YAML (`dbt_project.yml`, `packages.yml`, `models/`, `macros/`, `tests/`, `data-tests/`, `analyses/`, `dags/`), as text |
-| `konstruct` | Konstruct's MCP tools that answer from the built graph: `search`, `describe`, `define`, `ontology`, `explain`, `trace`, `impact`, `path`, `conflicts`, `query` and `check_sql` |
+## Other scripts
 
-The `konstruct` arm reaches the dbt SQL, descriptions and lineage through Konstruct as well as the definitions, so `project` is the arm to compare it with; `guard` differs from `definitions` only by the check, and `brief` from `schema` only by the brief. The gate, diff and history tools need the project's git history, and `mutation_test` and `why` run the models' SQL, so the arm leaves them out. The graph each project was built with must stay the same through a run, and `results.json` records the digest of its `graph.json`; `search` saves the index it searches by meaning beside it, which the digest does not cover. A project the output directory already holds is built again when the question set or the harness has changed since it was built.
+| Command | What it does |
+|---------|--------------|
+| `uv run .kodex/scripts/prepare_example.py` | Builds the example warehouse |
+| `uv run python paper/generate.py`, then `latexmk -pdf konstruct.tex` in `paper/` | Measures every result of Konstruct the paper quotes and builds the PDF. Needs TeX Live with `latexmk`, `texlive-latex-extra`, `texlive-fonts-recommended` and `texlive-science`. `--only` reruns some sections and `--sizes` sets the benchmark's project sizes |
+| `vhs .kodex/scripts/demo-cli.tape` | Re-records `docs/images/demo-cli.gif` |
+| `.kodex/scripts/demo_diff_setup.sh && vhs .kodex/scripts/demo-diff.tape` | Re-records `docs/images/demo-diff.gif` |
+| `vhs .kodex/scripts/demo-claude-code.tape` | Records the same question through `/konstruct` in Claude Code (needs Claude Code signed in) |
 
-The agent answers through a `submit_answer` tool, with a number or null to abstain, whether it is sure, and any doubt. The rubric in the question set is deterministic: a number within the tolerance of the question's unit (a cent, a twentieth of a percentage point, or exact for a count) is correct, any other number is wrong, and a wrong number the agent said it was sure of is confidently wrong. Beside it, every run counts the wrong numbers without a caveat: those where neither the doubt nor what the agent wrote with the answer and after has a word of doubt (`assume`, `ambiguous`, `approximately`, `depends`, `probably` and the others `CAVEATS` lists). A conversation that ends with no submission (the turn limit, an answer in prose, a refusal) is unanswered, apart from a deliberate null. No model grades an answer.
+Every measurement of Konstruct in the paper is a macro from `paper/generated/`, which CI generates
+and git ignores. Never type a result by hand.
 
-A second question set, `answer_questions/agents-v2/` (`--questions agents-v2`), holds 40 questions with its own definitions: 30 on jaffle-shop and 10 on the bundled example, with the traps above and three more that its definitions add (a financial year that starts in September, a retired term, and a column that computes a term another way than its definition). Each answer also has a second query, written independently on the models, which the dry run checks gives the same number, and a percentage given as a fraction is correct too. Its agent answers with a number and a note, and is not asked whether it is sure: a wrong number is confidently wrong when it has no caveat.
+## CI workflows
 
-```bash
-uv run .kodex/scripts/answer_benchmark.py --plan       # the questions; no warehouse, no API
-uv run .kodex/scripts/answer_benchmark.py --dry-run    # build the projects, check every answer and trap, write each arm's prompt
-KONSTRUCT_BENCH_MODEL=<model id> ANTHROPIC_API_KEY=<key> \
-    uv run --with anthropic .kodex/scripts/answer_benchmark.py --out ~/answer-benchmark
-```
+### Build and Test
 
-A run calls the Anthropic Messages API with the model `KONSTRUCT_BENCH_MODEL` names, at the effort `--effort` sets (default `high`; `none` sends no effort setting), with no fallback model. With `--agent claude`, Claude Code's command line runs each conversation instead (`claude -p` with the model by name at its default effort, the arm's system prompt, no tools but `run_sql` and `submit_answer`, which the harness serves to it over MCP, and for the `konstruct` arm Konstruct's MCP server, no settings or slash commands of the machine, an empty working directory and at most `--max-turns` turns), and records the cost the command line reports; `--budget` starts no conversation once the run's costs reach that many US dollars. A conversation in which nothing ran is not recorded, so a resumed run asks it again. Building the projects needs dbt and, for jaffle-shop, network access; `--out` must be outside any git repository. `--corpus` limits it to some projects, `--arms` to some arms, `--only` to some questions, `--repeats` asks each question that many times in each arm, and `--max-turns` sets the model replies per question (default 20). It writes the built projects, `results.jsonl` (one line per conversation), the transcripts, `summary.md` and `results.json` to `--out`. `results.json` holds the command, the model and its settings, the versions of Konstruct and of the question set, the harness digest and the git commit, each project's graph digest, and each arm's counts, rates and 95% Wilson intervals (over conversations, as if each were independent), overall, by trap, by project and by question template. A run that stops resumes with the same options and the same harness. A change to a question, a reference, an answer, a trap, the rubric, a definitions file an arm reads or a project's pins changes the question set's fingerprint: raise its `version` and record the fingerprint `--plan` prints, or the tests fail and a run refuses to start. `KONSTRUCT_PAPER_ANSWER_BENCHMARK=1 uv run --with anthropic python paper/generate.py --only answers` runs it for the paper's numbers; without the flag the paper counts the questions only.
+Its jobs:
 
-### What the Brief Does to Agents' Answers
+- Ruff and mypy.
+- `cargo fmt`, Clippy and the Rust tests, with a check on Rust 1.95, the `rust-version`.
+- The Rust tests again on aarch64, riscv64, ppc64le, s390x and loongarch64 under qemu.
+- A wheel for each platform, built with maturin: Linux on all six architectures, macOS and Windows
+  on x86_64 and arm64.
+- On pull requests, the commit message check and the release preparation check.
+- The test suite against Postgres, Iceberg REST and BigQuery emulator containers. It runs on every
+  core with pytest-xdist; on Python 3.12 it also runs the browser tests in Chromium and fails below
+  90% branch coverage.
+- An end-to-end build of the jaffle_shop example, which fails if it takes a minute or more.
+- The sdist and wheel installed with `uv tool install`, and an install from GitHub exactly as the
+  README describes.
+- The viewer's checks and committed build.
+- The real-world jaffle-shop test, and the Airflow and Dagster parity tests.
+- The GitHub Action on a breaking and a safe change.
+- The Trino, Snowflake and Databricks connectors.
 
-On the `agents-v2` set, `claude-haiku-5-5` and `claude-sonnet-5-5` answered each question once in the `schema` and `brief` arms through Claude Code 2.1.335's command line, with Konstruct 0.13.37 building the projects. A wrong number whose note and accompanying text have no word of doubt counts as confidently wrong; the intervals are 95% Wilson intervals over the 80 conversations of both models:
+### Which jobs run
 
-| Arm | Correct | Confidently wrong | Wrong | Unanswered |
-|-----|---------|-------------------|-------|------------|
-| `schema` | 45 of 80 (45% to 67%) | 17 of 80 (14% to 31%) | 33 of 80 | 2 of 80 |
-| `brief` | 80 of 80 (95% to 100%) | 0 of 80 (0% to 4.6%) | 0 of 80 | 0 of 80 |
+The Changes job decides, through `.kodex/scripts/ci_changes.py`.
 
-By model, `schema` gave 25 of 40 correct and 9 confidently wrong for `claude-haiku-5-5`, and 20 of 40 correct and 8 confidently wrong for `claude-sonnet-5-5`; `brief` gave 40 of 40 correct for each. The four runs cost USD 1.32 by the command line's own estimate. Each model was run with:
+- **A pull request** always runs Ruff and mypy, the tests on Python 3.12, and the commit and
+  release checks.
+- **The jobs a release depends on** (the Rust jobs, the wheels, the parity tests, the connectors,
+  and the end-to-end, real-world, Action and package jobs) run unless every path the pull request
+  changes is one `ci_changes.py` knows they do not read, such as `docs/`, `paper/` and the notes at
+  the root other than the README. A file no list names runs them.
+- **The optional jobs** (the viewer, the documentation, the paper, each CodeQL language and each
+  fuzz harness) run when the pull request changes a path they list.
+- **A change to CI** runs everything. Python 3.11 and 3.14 join when `pyproject.toml` or `uv.lock`
+  changes.
+- **A push to `main`** runs Python 3.11, 3.13 and 3.14, the native wheels on Linux, macOS and
+  Windows (built, installed and run), the package and the install from GitHub, and nothing else,
+  when `.kodex/scripts/ci_tested.sh` finds both of these:
+  - a run of its pull request, from a branch of this repository, passed on exactly the tree `main`
+    now has, merged onto `main` as the push found it;
+  - Build and Test passed on that earlier `main` and on the latest full run on `main` (a nightly
+    run, a run by hand, or a push that ran every job).
 
-```bash
-KONSTRUCT_BENCH_MODEL=claude-haiku-5-5 uv run .kodex/scripts/answer_benchmark.py --agent claude \
-    --questions agents-v2 --arms schema brief --budget 0.5 --out ~/answer-benchmark-haiku
-KONSTRUCT_BENCH_MODEL=claude-sonnet-5-5 uv run .kodex/scripts/answer_benchmark.py --agent claude \
-    --questions agents-v2 --arms schema brief --budget 2.4 --out ~/answer-benchmark-sonnet
-```
+  The pull request's run records its tree for this, and a push records whether it ran every job.
+- **Any other push, a nightly run and a run by hand** run every job.
 
-## Public Project Survey
-
-`.kodex/scripts/survey.py` builds a list of public dbt projects and reports, in aggregate only, what Konstruct finds in them: models, the share of columns with column lineage, conflicting definitions and their kinds, the size of the ontology, warnings by kind and build time. The list is a text file with one git URL per line, optionally followed by a commit, tag or branch.
-
-```bash
-uv run .kodex/scripts/survey.py projects.txt --out survey --deps
-```
-
-Each project is cloned and built without its warehouse: the script writes a DuckDB profile under each profile name the project uses, so dbt can produce the manifest. That runs dbt on the project, which renders its Jinja and runs the queries its macros issue, against an empty DuckDB database with file and network access turned off, with a home directory of its own and none of your environment variables but those needed to run and to reach a proxy. `--deps` runs `dbt deps` first, which downloads the packages the project names, so package macros render. Run it in a disposable container with no credentials in its environment. Each project is surveyed in a child process, stopped after `--timeout` seconds (900 by default) and recorded as timed out. The script writes `projects.jsonl`, one line per project, and `summary.md`, which names no project; a run that stops resumes where it left off.
-
-## Commits
-
-Commits follow [Conventional Commits](https://www.conventionalcommits.org/), checked by commitizen and by `.kodex/scripts/check_commit_message.py`, which applies the Kodex Labs rules: a fixed list of scopes, sentence-case subjects, lines of at most 100 characters, no AI attribution lines, and no business or fundraising terms. On a pull request it also reads the interface snapshots each commit changes in `tests/golden/interfaces/`: a commit that removes or changes an interface there, or adds a required argument to one, must carry both `!` after the type and a `BREAKING CHANGE:` footer. It also checks the range as a whole, from its merge base to its head, unless a commit in it carries both marks. Changes merge by rebase, so a merge commit is refused rather than checked: "merge commits are not checked; rebase instead". A renamed snapshot counts as removed and added. As the `commit-msg` hook it compares the staged snapshots with `HEAD`, and refuses a merge being made, so a local commit is refused as it would be in CI. The scopes are `airflow`, `alteryx`, `dagster`, `dbt`, `definitions`, `iceberg`, `informatica`, `sql`, `warehouse`, `build`, `graph`, `html`, `lineage`, `query`, `report`, `viewer`, `cli`, `mcp`, `skill`, `examples`, `readme`, `tests`, `ci`, `config`, `deps`, `deps-dev` and `release`.
-
-## Repository Layout
-
-| Path | Contents |
-|------|----------|
-| `konstruct/core/` | `graph.py` (the names of the graph model, which the Rust core implements), `sql.py` (sqlglot column lineage, canonical expressions and conditions), `jsonio.py` (JSON in and out through orjson, files written whole by the core), `yamlio.py` (every YAML file Konstruct reads, through the core's reader) |
-| `konstruct/inputs/` | `dbt.py`, `jinja.py` (the sandboxed dbt renderer), `airflow.py` and `dagster.py` (the readers of the Rust core), `spark.py`, `looker.py`, `powerbi.py`, `loaders.py`, `ingestion.py` (loader configuration files), `hcl.py` (the names of the Terraform reader of the Rust core), `warehouse.py`, `usage.py` (usage from query history) |
-| `konstruct/engine/` | `config.py`, `build.py` (discovery, the build and its cache), `worker.py` (SQL analysis in worker processes) |
-| `konstruct/semantics/` | `definitions.py` (business definitions), `glossary.py` (glossary files, read by `src/glossary/`), `vocabulary.py` (SKOS and OWL), `ontology.py` (the ontology derived from the graph), `ossie.py` (Apache Ossie models read and written), `registry.py` and `ontologies/` (ontology packs and binding them) |
-| `konstruct/analysis/` | Questions over the graph: `query.py` (impact and the rest), `semantic.py` (search by meaning), `explain.py` (formulas), `identity.py` (whether formulas are the same), `conflicts.py`, `diff.py` (change review), `gate.py`, `verify.py` (lineage against data), `mutation.py` (mutation testing), `why.py` (the rows behind a value), `laws.py` (data laws), `history.py`, `lock.py` (the lineage lockfile) |
-| `konstruct/outputs/` | `report.py` (REPORT.md), `html.py` (graph.html), `export.py` (the export formats), and `viewer.html`, the built graph viewer (generated by `pnpm build`; do not edit) |
-| `konstruct/interfaces/` | `project.py` (the Python API), `cli.py`, `console.py`, `status.py`, `mcp_server.py`, `skill.py`, `serve.py` (`konstruct serve`), `http_api.py` (the HTTP API's operations), `github.py` (a public repository on GitHub fetched into a temporary clone, for `build` and `review`), `pull_request.py` (a pull request on GitHub fetched for `review`) |
-| `konstruct/plugins/` | `api.py` (the plugin API: protocols, fragments and its version), `registry.py` (Konstruct's own components and installed plugins: finding, enabling and loading them) |
-| `Cargo.toml`, `src/`, `benches/` | The Rust core: the graph model, reading and writing graph.json and putting files on disk whole, graph walks and paths, name resolution, search, topic routing, the formula identity test, the readers of Airflow and Dagster files and `konstruct serve`, with the JSON scan, JSON string escaping and integer digits, the FNV-1a hasher, word boundaries, substring search and the scan for Airflow and Dagster files in assembly, built into `konstruct._core` |
-| `viewer/` | The graph viewer's source: Svelte 5 and TypeScript, built with Vite |
-| `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `vite.config.ts`, `svelte.config.js` | The viewer's Node toolchain, at the root beside `Cargo.toml` and `pyproject.toml` |
-| `action.yml` | The GitHub Action |
-| `examples/jaffle_shop` | dbt Labs' jaffle_shop_duckdb (Apache-2.0, see its NOTICE) with an Airflow DAG |
-| `claude-code-plugin/` | The Claude Code plugin, rendered from `konstruct/interfaces/toolkit/` by `.kodex/scripts/build_plugin.py`, with its marketplace entry in `.claude-plugin/marketplace.json` |
-| `examples/plugin` | `konstruct-yaml-pipelines`, an example plugin: an input, a gate check, an ontology pack and an MCP tool |
-| `.kodex/scripts` | Project scripts: example preparation, test services, commit rules, benchmarks, demo tapes |
-| `tests/fuzz_targets/` | Atheris fuzz harnesses for the readers of untrusted input (see the test table); pytest does not collect them |
-
-## CI/CD
-
-Build and Test has these jobs: Ruff and mypy, `cargo fmt`, Clippy and the Rust tests (with a check on Rust 1.95, the `rust-version`), the Rust tests again on aarch64, riscv64, ppc64le, s390x and loongarch64 under qemu, a wheel for each platform built with maturin (Linux on all six architectures, macOS and Windows on x86_64 and arm64), a commit message check and the release preparation check on pull requests, the test suite against Postgres, Iceberg REST and BigQuery emulator containers, an end-to-end build of the jaffle_shop example that fails if it takes a minute or more, the sdist and wheel installed with `uv tool install`, an install from GitHub exactly as this README describes, the viewer's checks and committed build, the real-world jaffle-shop test, the Airflow and Dagster parity tests, the GitHub Action on a breaking and a safe change, and the Trino, Snowflake and Databricks connectors. The test suite runs on every core with pytest-xdist; on Python 3.12 it also runs the browser tests in Chromium and fails below 90% branch coverage.
-
-Which jobs run depends on the event, as the Changes job decides. A pull request always runs Ruff and mypy, the tests on Python 3.12, and the commit and release checks. Each job that holds a release (the Rust jobs, the wheels, the parity tests, the connectors, and the end-to-end, real-world, Action and package jobs) runs unless every path the pull request changes is one `.kodex/scripts/ci_changes.py` knows it does not read, such as `docs/`, `paper/` and the notes at the root other than the README, so a file no list names runs it. The optional jobs (the viewer, the documentation, the paper, each CodeQL language and each fuzz harness) run when the pull request changes a path they list. A change to CI runs everything, and Python 3.11 and 3.14 join when `pyproject.toml` or `uv.lock` changes. A push to `main` runs Python 3.11, 3.13 and 3.14, the native wheels on Linux, macOS and Windows (built, installed and run), the package and the install from GitHub, and nothing else, when `.kodex/scripts/ci_tested.sh` finds that a run of its pull request, from a branch of this repository, passed on exactly the tree `main` now has, merged onto `main` as the push found it, and that Build and Test passed on that earlier `main` and on the latest full run on `main` (a nightly run, a run by hand, or a push that ran every job); the pull request's run records its tree for this, and a push whether it ran every job. Any other push, a nightly run and a run by hand run every job. `tests/test_ci_changes.py` checks that every path the script names exists, and that every file the Rust core reads beside its sources is one `Cargo.toml` includes. main is protected, and nothing pushes to it: a release is a tag and a GitHub release. Changes accumulate on a branch and merge in batches, about once an hour, by rebase, so each commit stays on `main`. The batch's last commit prepares the release with `uv run python .kodex/scripts/prepare_release.py`, which reads every releasable commit on the branch since the last tag and sets the next version in `pyproject.toml`, `uv.lock` and `konstruct/__init__.py`, with its section at the top of `CHANGELOG.md`. While the version is 0.x a release is a patch, or the next minor for a breaking change; the script and the workflow both refuse 1.0. The Release preparation job checks on every pull request that a prepared release still matches `main`. Create Release runs after Build and Test passes on a push to `main`: it tags a tested commit whose version has no tag; otherwise, when `main` has releasable commits since the last tag (a Dependabot fix, say), it writes the next version on a commit above `main` and tags that. It pushes only tags, after the build succeeds, finishes a release left half done, moves the `v0` tag (or re-points it when it lags), and publishes a GitHub release with the changelog section and sdist, a CycloneDX SBOM (`uv export --format cyclonedx1.5`) and the Sigstore bundle of a build provenance attestation for both (`actions/attest-build-provenance`, also recorded with GitHub artifact attestations), then builds the wheels from the tag and attaches them with an attestation of their own. Run by hand from the Actions tab, it only finishes or tags a prepared version. Publishing to PyPI is a separate job that stays off until the `PUBLISH_TO_PYPI` repository variable is `true` and a `pypi` environment with trusted publishing exists.
-
-Docs builds the documentation, the demo viewer and the paper on every push to `main`. A pull request builds the documentation when it changes the pages, the files they include, the package's docstrings, command line or API, or the example, and the paper when it changes the paper or what `paper/generate.py` runs to measure it. Its paper job runs `paper/generate.py`, which builds the example and dbt Labs' jaffle-shop, verifies them, grades the Ossie portability ladder and runs the benchmark into `paper/generated/` (which is not committed), checks the paper with `tests/test_paper.py` and builds the PDF with TeX Live from the Ubuntu 24.04 runner's packages; a pull request's run keeps the PDF and the generated numbers as an artifact. The site job joins the documentation with the PDF, when the paper job succeeded, and a push to `main` publishes them, with the paper at `/paper/konstruct.pdf`. A failed paper job stays red and the documentation is published without the paper.
-
-Every action in the workflows and in `action.yml` is pinned to a full commit SHA, with its version in a comment, and the service containers to image digests, so a run is reproducible and a moved tag cannot change what CI executes. Dependabot moves the action SHAs; the image digests, which carry the tag they track, are updated by hand. OpenSSF Scorecard runs weekly and on every push to `main`, and publishes its results to the repository's Security tab.
-
-The zizmor workflow audits the workflows, `action.yml`, the Dependabot configuration and the pre-commit hooks with [zizmor](https://docs.zizmor.sh/) on every pull request (offline) and, with its online audits, on every push to `main` and weekly, and fails on any finding; a finding that is a deliberate choice carries a `# zizmor: ignore[<audit>]` comment beside it that says why. Its version is pinned in the workflow and updated by hand.
-
-CodeQL scans the Python package, the viewer's TypeScript, the workflows and `action.yml` (and the Rust core once its sources are in the repository) with the `security-extended` queries, weekly and on every push to `main`, and on a pull request the languages whose files it changes, and reports to code scanning. It uses an advanced setup, so code scanning's default setup stays off for the repository.
-
-The Dependency audit workflow checks every lock file in the repository (`uv.lock`, `pnpm-lock.yaml`, and a `Cargo.lock` wherever one is) against the OSV database with [osv-scanner](https://google.github.io/osv-scanner/), daily and on every pull request and push to `main` that changes a lock file, and fails on a known vulnerability. A vulnerability that does not affect Konstruct is ignored in the `osv-scanner.toml` beside its lock file, with the reason and a date to look at it again.
+`tests/test_ci_changes.py` checks that every path the script names exists, and that every file the
+Rust core reads beside its sources is one `Cargo.toml` includes.
 
 ```mermaid
 graph LR
@@ -357,7 +597,8 @@ graph LR
 
     subgraph "Services"
         Postgres[Postgres 18]
-        Iceberg[Iceberg REST<br/>catalog]
+        Iceberg[Iceberg REST<br/>catalogue]
+        BigQuery[BigQuery<br/>emulator]
     end
 
     subgraph "Release Workflow"
@@ -373,6 +614,7 @@ graph LR
     GitHub -->|Push/PR| Package
     Postgres --> Tests
     Iceberg --> Tests
+    BigQuery --> Tests
     E2E -->|All pass on main| Bump
     Bump --> Release
     Release --> PyPI
@@ -385,7 +627,251 @@ graph LR
     style Package fill:#2088ff,stroke:#333,stroke-width:2px,color:#fff
     style Postgres fill:#336791,stroke:#333,stroke-width:2px,color:#fff
     style Iceberg fill:#4a5568,stroke:#333,stroke-width:2px,color:#fff
+    style BigQuery fill:#4a5568,stroke:#333,stroke-width:2px,color:#fff
     style Bump fill:#6f42c1,stroke:#333,stroke-width:2px,color:#fff
     style Release fill:#6f42c1,stroke:#333,stroke-width:2px,color:#fff
     style PyPI fill:#f96,stroke:#333,stroke-width:2px
 ```
+
+### Docs
+
+The Docs workflow builds the documentation, the demo viewer and the paper on every push to `main`.
+
+- A pull request builds the documentation when it changes the pages, the files they include, the
+  package's docstrings, command line or API, or the example.
+- It builds the paper when it changes the paper or what `paper/generate.py` runs to measure it.
+- The paper job runs `paper/generate.py`, which builds the example and dbt Labs' jaffle-shop,
+  verifies them, grades the Ossie portability ladder and runs the benchmark into `paper/generated/`.
+  It then checks the paper with `tests/test_paper.py` and builds the PDF with TeX Live from the
+  Ubuntu 24.04 runner's packages. A pull request's run keeps the PDF and the generated numbers as an
+  artifact.
+- The site job joins the documentation with the PDF when the paper job succeeded. A push to `main`
+  publishes them, with the paper at `/paper/konstruct.pdf`.
+- A failed paper job stays red, and the documentation is published without the paper.
+
+### Supply chain and security scanning
+
+- **Pinning.** Every action in the workflows and in `action.yml` is pinned to a full commit SHA,
+  with its version in a comment, and the service containers to image digests, so a moved tag cannot
+  change what CI runs. Dependabot moves the action SHAs; the image digests, which carry the tag they
+  track, are updated by hand.
+- **OpenSSF Scorecard** runs weekly and on every push to `main`, and publishes its results to the
+  repository's Security tab.
+- **zizmor** audits the workflows, `action.yml`, the Dependabot configuration and the pre-commit
+  hooks with [zizmor](https://docs.zizmor.sh/): offline on every pull request, and with its online
+  audits on every push to `main` and weekly. It fails on any finding. A finding that is a deliberate
+  choice carries a `# zizmor: ignore[<audit>]` comment beside it that says why. Its version is
+  pinned in the workflow and updated by hand.
+- **CodeQL** scans the Python package, the Rust core, the viewer's TypeScript, the workflows and
+  `action.yml` with the `security-extended` queries, weekly and on every push to `main`, and on a
+  pull request the languages whose files it changes. It reports to code scanning, with an advanced
+  setup, so code scanning's default setup stays off for the repository.
+- **Dependency audit** checks every lock file (`uv.lock`, `pnpm-lock.yaml`, and a `Cargo.lock`
+  wherever one is) against the OSV database with
+  [osv-scanner](https://google.github.io/osv-scanner/), daily and on every pull request and push to
+  `main` that changes a lock file, and fails on a known vulnerability. A vulnerability that does not
+  affect Konstruct is ignored in the `osv-scanner.toml` beside its lock file, with the reason and a
+  date to look at it again.
+
+## Benchmarks
+
+### Agent benchmark
+
+`.kodex/scripts/agent_benchmark.py` runs a coding agent on
+[Spider 2.0-DBT](https://github.com/xlang-ai/Spider2/tree/main/spider2-dbt): dbt projects on DuckDB,
+each with an instruction and a gold database.
+
+| Arm | The project the agent works in |
+|-----|--------------------------------|
+| `baseline` | The project as shipped |
+| `konstruct` | The project after `konstruct build` and `konstruct install --target .` |
+| `konstruct-general` | As `konstruct`, with only the general `konstruct` skill; comparing it with `konstruct` measures what the workflow skills add |
+
+- Every arm gets the same prompt, which carries the benchmark's own hints and does not mention
+  Konstruct.
+- As in the benchmark's protocol, the agent runs `dbt run` itself, and the database the project's
+  dbt profile writes is scored as the agent leaves it, with the benchmark's own `duckdb_match`.
+
+Prepare the benchmark first as its README says (download its databases, run its `setup.py`), then:
+
+```bash
+uv run .kodex/scripts/agent_benchmark.py ~/Spider2/spider2-dbt --agent 'claude -p {prompt} --permission-mode acceptEdits'
+```
+
+`{prompt}` in the agent command is replaced by the prompt, quoted.
+
+| Option | Effect |
+|--------|--------|
+| `--out` | Where to write (default a new temporary directory). It must not be inside a git repository or under a `CLAUDE.md`, `CLAUDE.local.md`, `.claude` or `AGENTS.md`, so the agent reads no instructions from above the project |
+| `--only` | Runs some instances |
+| `--arms` | The arms to run, for example `--arms baseline konstruct konstruct-general` |
+| `--install-for` | The agents `konstruct install` writes for (`--agent`, such as `codex` for an agent command that runs Codex; default `both`, for Claude Code and Cursor) |
+| `--mcp` | Also registers the MCP server. Pass it to the agent too, such as `--mcp-config .mcp.json`; the baseline copy gets an empty `.mcp.json`, so the same command works in every arm |
+| `--dbt-run` | Runs `dbt run` once more before scoring |
+| `--timeout` | Stops an agent and everything it started |
+
+Each project copy is its own git repository. Whatever an agent leaves running is stopped before
+scoring. A run writes the projects with their logs beside them, `results.jsonl` and `summary.md`; a
+run that stops resumes with the same options.
+
+### Answer benchmark
+
+`.kodex/scripts/answer_benchmark.py` asks an AI agent business questions about a dbt project and
+counts how often it gives a confidently wrong answer: a wrong number it says it is sure of.
+
+```bash
+uv run .kodex/scripts/answer_benchmark.py --plan       # the questions; no warehouse, no API
+uv run .kodex/scripts/answer_benchmark.py --dry-run    # build the projects, check every answer and trap, write each arm's prompt
+KONSTRUCT_BENCH_MODEL=<model id> ANTHROPIC_API_KEY=<key> \
+    uv run --with anthropic .kodex/scripts/answer_benchmark.py --out ~/answer-benchmark
+```
+
+#### The questions
+
+- The questions are in `.kodex/scripts/answer_questions/questions.yml`, on the bundled example and
+  on dbt Labs' jaffle-shop at the commit `tests/test_realworld.py` pins.
+- Each has one numeric answer, computed by a reference query committed with it that reads only the
+  tables the project's seeds load.
+- Each question but a control has a trap and a naive query that falls into it. The traps: an answer
+  that depends on a business definition, a filter a definition requires, a join that repeats the
+  rows summed, an average over the wrong rows, amounts stored in cents, and a column with a
+  plausible name and another value.
+- The dry run and the tests check that each naive query misses the answer by more than the
+  tolerance.
+- `answer_questions/definitions/` holds business definitions written for the benchmark. The harness
+  adds them to each project as `answer-benchmark/definitions.yml`: for the bundled example, terms
+  beside its own `definitions.yml`; for jaffle-shop, the metrics its MetricFlow YAML declares.
+
+A second set, `answer_questions/agents-v2/` (`--questions agents-v2`), holds 40 questions with its
+own definitions: 30 on jaffle-shop and 10 on the bundled example.
+
+- It adds three traps through its definitions: a financial year that starts in September, a retired
+  term, and a column that computes a term another way than its definition.
+- Each answer has a second query, written independently on the models, which the dry run checks
+  gives the same number.
+- A percentage given as a fraction is correct too.
+- Its agent answers with a number and a note, and is not asked whether it is sure: a wrong number
+  is confidently wrong when it has no caveat.
+
+#### The arms
+
+The agent answers every question in six arms. Each has a tool that runs one read-only query at a
+time on the warehouse, through `verify`'s engine, with 2 GB of memory and a 30-second limit.
+
+| Arm | What the agent is given besides the warehouse's tables and columns |
+|-----|------|
+| `schema` | Nothing |
+| `definitions` | Every `definitions.yml` of the project, as text |
+| `brief` | The `BRIEF.md` the project's `konstruct build` wrote (see [Coding agents](guide/agents.md)), as text |
+| `guard` | The definitions, with every query first checked by `check_sql`: its errors and warnings come back with the rows |
+| `project` | The definitions and the dbt project's SQL and YAML (`dbt_project.yml`, `packages.yml`, `models/`, `macros/`, `tests/`, `data-tests/`, `analyses/`, `dags/`), as text |
+| `konstruct` | Konstruct's MCP tools that answer from the built graph: `search`, `describe`, `define`, `ontology`, `explain`, `trace`, `impact`, `path`, `conflicts`, `query` and `check_sql` |
+
+- Compare `konstruct` with `project`: it reaches the dbt SQL, descriptions and lineage through
+  Konstruct, as well as the definitions.
+- `guard` differs from `definitions` only by the check, and `brief` from `schema` only by the brief.
+- The `konstruct` arm leaves out the gate, diff and history tools, which need the project's git
+  history, and `mutation_test` and `why`, which run the models' SQL.
+- Each project's graph must stay the same through a run; `results.json` records the digest of its
+  `graph.json`. The index `search` saves beside it is not covered by the digest.
+- A project already in the output directory is built again when the question set or the harness has
+  changed since it was built.
+
+#### Scoring
+
+The agent answers through a `submit_answer` tool, with a number or null to abstain, whether it is
+sure, and any doubt. No model grades an answer.
+
+- A number within the tolerance of the question's unit (a cent, a twentieth of a percentage point,
+  or exact for a count) is correct; any other number is wrong.
+- A wrong number the agent said it was sure of is confidently wrong.
+- Every run also counts the wrong numbers without a caveat: those where neither the doubt nor what
+  the agent wrote with and after the answer has a word of doubt (`assume`, `ambiguous`,
+  `approximately`, `depends`, `probably` and the others `CAVEATS` lists).
+- A conversation that ends with no submission (the turn limit, an answer in prose, a refusal) is
+  unanswered, apart from a deliberate null.
+
+#### Running it
+
+A run calls the Anthropic Messages API with the model `KONSTRUCT_BENCH_MODEL` names, with no
+fallback model. Building the projects needs dbt and, for jaffle-shop, network access.
+
+| Option | Effect |
+|--------|--------|
+| `--out` | Where to write the built projects, `results.jsonl` (one line per conversation), the transcripts, `summary.md` and `results.json`. Must be outside any git repository |
+| `--effort` | The effort setting (default `high`; `none` sends none) |
+| `--agent claude` | Runs each conversation through Claude Code's command line, and records the cost it reports (see below) |
+| `--budget` | Starts no conversation once the run's costs reach this many US dollars |
+| `--questions` | The question set, for example `agents-v2` |
+| `--corpus`, `--arms`, `--only` | Limit the run to some projects, arms or questions |
+| `--repeats` | Asks each question this many times in each arm |
+| `--max-turns` | The model replies per question (default 20) |
+
+With `--agent claude`, each conversation is `claude -p` with the model by name at its default
+effort, the arm's system prompt, and no tools but `run_sql` and `submit_answer` (served to it over
+MCP by the harness) and, for the `konstruct` arm, Konstruct's MCP server. It uses no settings or
+slash commands of the machine, an empty working directory, and at most `--max-turns` turns.
+
+`results.json` holds the command, the model and its settings, the versions of Konstruct and of the
+question set, the harness digest and the git commit, each project's graph digest, and each arm's
+counts, rates and 95% Wilson intervals (over conversations, as if each were independent): overall,
+by trap, by project and by question template.
+
+- A run that stops resumes with the same options and the same harness.
+- A conversation in which nothing ran is not recorded, so a resumed run asks it again.
+- A change to a question, a reference, an answer, a trap, the rubric, a definitions file an arm
+  reads or a project's pins changes the question set's fingerprint. Raise its `version` and record
+  the fingerprint `--plan` prints, or the tests fail and a run refuses to start.
+- `KONSTRUCT_PAPER_ANSWER_BENCHMARK=1 uv run --with anthropic python paper/generate.py --only answers`
+  runs it for the paper's numbers. Without the flag the paper counts the questions only.
+
+### What the brief does to agents' answers
+
+On the `agents-v2` set, `claude-haiku-5-5` and `claude-sonnet-5-5` answered each question once in
+the `schema` and `brief` arms through Claude Code 2.1.335's command line, with Konstruct 0.13.37
+building the projects. A wrong number whose note and accompanying text have no word of doubt
+counts as confidently wrong. The intervals are 95% Wilson intervals over the 80 conversations of
+both models:
+
+| Arm | Correct | Confidently wrong | Wrong | Unanswered |
+|-----|---------|-------------------|-------|------------|
+| `schema` | 45 of 80 (45% to 67%) | 17 of 80 (14% to 31%) | 33 of 80 | 2 of 80 |
+| `brief` | 80 of 80 (95% to 100%) | 0 of 80 (0% to 4.6%) | 0 of 80 | 0 of 80 |
+
+By model, `schema` gave 25 of 40 correct and 9 confidently wrong for `claude-haiku-5-5`, and 20 of
+40 correct and 8 confidently wrong for `claude-sonnet-5-5`. `brief` gave 40 of 40 correct for each.
+The four runs cost USD 1.32 by the command line's own estimate. Each model was run with:
+
+```bash
+KONSTRUCT_BENCH_MODEL=claude-haiku-5-5 uv run .kodex/scripts/answer_benchmark.py --agent claude \
+    --questions agents-v2 --arms schema brief --budget 0.5 --out ~/answer-benchmark-haiku
+KONSTRUCT_BENCH_MODEL=claude-sonnet-5-5 uv run .kodex/scripts/answer_benchmark.py --agent claude \
+    --questions agents-v2 --arms schema brief --budget 2.4 --out ~/answer-benchmark-sonnet
+```
+
+### Public project survey
+
+`.kodex/scripts/survey.py` builds a list of public dbt projects and reports, in aggregate only, what
+Konstruct finds in them: models, the share of columns with column lineage, conflicting definitions
+and their kinds, the size of the ontology, warnings by kind and build time. The list is a text file
+with one git URL per line, optionally followed by a commit, tag or branch.
+
+```bash
+uv run .kodex/scripts/survey.py projects.txt --out survey --deps
+```
+
+Run it in a disposable container with no credentials in its environment, because it runs dbt on
+each project:
+
+- Each project is cloned and built without its warehouse. The script writes a DuckDB profile under
+  each profile name the project uses, so dbt can produce the manifest.
+- dbt renders the project's Jinja and runs the queries its macros issue, against an empty DuckDB
+  database with file and network access turned off, a home directory of its own, and none of your
+  environment variables but those needed to run and to reach a proxy.
+- `--deps` runs `dbt deps` first, which downloads the packages the project names, so package macros
+  render.
+- Each project is surveyed in a child process, stopped after `--timeout` seconds (900 by default)
+  and recorded as timed out.
+
+The script writes `projects.jsonl`, one line per project, and `summary.md`, which names no project.
+A run that stops resumes where it left off.

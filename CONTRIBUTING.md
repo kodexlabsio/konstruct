@@ -30,7 +30,7 @@ The graph viewer's messages are in `viewer/src/locales/`, one file per locale, w
 
 ## Making a Change
 
-The [Development section of the README](https://kodexlabsio.github.io/konstruct/development.html) covers setting up, the test suite and the commands. You need [uv](https://docs.astral.sh/uv/) and a stable [Rust toolchain](https://rustup.rs/) (1.95 or newer): `uv sync` builds Konstruct's Rust core with maturin. In short:
+The [Development page](https://kodexlabsio.github.io/konstruct/development.html) covers setting up, the test suite and the commands. You need [uv](https://docs.astral.sh/uv/) and a stable [Rust toolchain](https://rustup.rs/) (1.95 or newer): `uv sync` builds Konstruct's Rust core with maturin. In short:
 
 ```bash
 uv sync
@@ -52,7 +52,7 @@ A pull request is ready when:
 
 ## Commits
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org/) with the scopes listed in the README. A hook checks each message. Releases are cut automatically from them: `fix` gives a patch release, `feat` a minor one. Write the subject in sentence case and the body in plain British English, explaining why the change is needed.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/) with the scopes listed on the [Development page](https://kodexlabsio.github.io/konstruct/development.html). A hook checks each message. Releases are cut automatically from them: while the version is 0.x every release is a patch, and only a breaking change (`feat!:` or a `BREAKING CHANGE:` footer) gives the next minor. Write the subject in sentence case and the body in plain British English, explaining why the change is needed.
 
 ## Code Style
 

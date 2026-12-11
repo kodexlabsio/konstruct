@@ -2242,10 +2242,11 @@ def write_index() -> None:
             f'{kinds["term"]} | {len(pack["relationships"])} | {", ".join(words.get(o, o) for o in pack["origins"])} |'
         )
     DOCS.write_text(
-        '# Ontology Pack List\n\n'
-        'Every ontology pack Konstruct ships, with the entities, measures, other terms and relationships '
-        'it binds when a schema it recognises is in the graph, and where its tables come from. See '
-        '[Ontology packs](ontology.md#ontology-packs) for how a pack is matched and bound.\n\n'
+        '# Ontology pack list\n\n'
+        'Every ontology pack Konstruct ships: the entities, measures, other terms and relationships it '
+        'binds when a schema it recognises is in the graph, and where its tables come from. See '
+        '[Ontology packs](ontology.md#ontology-packs) for what a pack is and how it is matched and '
+        'bound.\n\n'
         f'{len(data)} packs.\n\n'
         '| Pack | Source | Entities | Measures | Other terms | Relationships | Tables from |\n'
         '|------|--------|---------:|---------:|------------:|--------------:|-------------|\n'

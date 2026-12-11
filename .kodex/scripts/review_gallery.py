@@ -110,19 +110,16 @@ def page(pulls: list[Pull], reviews: dict[str, str], reviewed: int) -> str:
     lines = [
         '% Written by .kodex/scripts/review_gallery.py from review-gallery.txt; do not edit by hand.',
         '',
-        '# Reviews of Public Pull Requests',
+        '# Reviews of public pull requests',
         '',
-        '`konstruct review` with the URL of a public GitHub pull request fetches the pull request into '
-        'a temporary partial clone, reads its dbt project without running anything from the repository, '
-        'and prints the review ([A Pull Request on GitHub](github-action.md#a-pull-request-on-github)). '
-        'Each review below starts with the line a pull request '
-        'comment opens with, then the list a reviewer sees under it; the part for engineers (the '
-        'column-level changes, the dbt build command and each formula composed down to its sources) '
-        'is left out.',
+        'This page shows what `konstruct review` prints for merged pull requests of public dbt '
+        'projects. To review a pull request yourself, see '
+        '[Review a public pull request](reviewing-changes.md#review-a-public-pull-request).',
         '',
         f'These {len(pulls)} merged pull requests were chosen from {reviewed} reviewed, and each review '
-        'is shown as `konstruct review` prints it. `uv run .kodex/scripts/review_gallery.py` reviews '
-        'them again and rewrites this page.',
+        'is shown as `konstruct review` prints it. Each starts with the line a pull request comment '
+        'opens with, then the list a reviewer sees under it. The part for engineers (the column-level '
+        'changes, the dbt build command and each formula composed down to its sources) is left out.',
         '',
     ]
     if changed:
