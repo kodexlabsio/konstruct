@@ -134,7 +134,11 @@ def duration(text: str) -> int:
 
 
 def _iso(epoch: int) -> str:
-    return dt.datetime.fromtimestamp(epoch, dt.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        return dt.datetime.fromtimestamp(epoch, dt.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+    except (OverflowError, ValueError, OSError):
+        # A time past what a date can show is printed as the number a file gave.
+        return str(epoch)
 
 
 def _scaled(value: Any, scale: int, row: int) -> int:
