@@ -92,6 +92,23 @@ pub fn points(seed: &[u8], root: &Hash, mass: u128, count: u64) -> Vec<u128> {
     (0..count).map(|_| stream.below_wide(mass)).collect()
 }
 
+/// `count` points of `0..mass` at a fixed interval from a start the seed draws: the selection of
+/// monetary unit sampling. The interval is `mass / count` (at least 1), the start is uniform below
+/// it, and point `k` is `start + k * interval`, so every leaf that weighs at least the interval is
+/// covered by a point whatever the start. Empty when the total is 0 or no point is asked for.
+pub fn systematic(seed: &[u8], root: &Hash, mass: u128, count: u64) -> Vec<u128> {
+    if mass == 0 || count == 0 {
+        return Vec::new();
+    }
+    let interval = (mass / u128::from(count)).max(1);
+    let mut stream = Stream::new(b"konstruct-proof-systematic\0", seed, root);
+    let start = stream.below_wide(interval);
+    (0..u128::from(count))
+        .map(|k| start + k * interval)
+        .take_while(|point| *point < mass)
+        .collect()
+}
+
 /// The chance that `draws` independent points of the total all miss a node that states a sum of
 /// at least `fraction` of the total mass, as at most `(1 - fraction)^draws`: a node states a sum
 /// no larger than its mass, so it states a mass of at least the fraction, and a point lands
@@ -206,6 +223,20 @@ mod tests {
             (halves[0] as i32 - halves[1] as i32).abs() < 400,
             "{halves:?}"
         );
+    }
+
+    #[test]
+    fn systematic_points_are_an_interval_apart_and_cover_every_heavy_leaf() {
+        let root = [5u8; 32];
+        let one = systematic(b"0123456789abcdef", &root, 1_000, 10);
+        assert_eq!(one, systematic(b"0123456789abcdef", &root, 1_000, 10));
+        assert_ne!(one, systematic(b"0123456789abcdeg", &root, 1_000, 10));
+        assert_eq!(one.len(), 10);
+        assert!(one[0] < 100 && one.windows(2).all(|w| w[1] - w[0] == 100));
+        assert!(systematic(b"s", &root, 0, 5).is_empty());
+        assert!(systematic(b"s", &root, 5, 0).is_empty());
+        // More points than units: an interval of one, and no point past the total.
+        assert_eq!(systematic(b"s", &root, 3, 9), vec![0, 1, 2]);
     }
 
     #[test]

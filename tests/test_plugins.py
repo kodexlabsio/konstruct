@@ -1908,6 +1908,8 @@ def test_tool_listings_a_plugin_gets_wrong_leave_the_rest_served(
         'lock_check',
         'prove_metric',
         'audit_proof',
+        'assure_run',
+        'assure_verify',
         'diligence_pack',
         'diligence_verify',
         'contract_check',

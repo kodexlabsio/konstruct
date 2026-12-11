@@ -1,4 +1,13 @@
 {
+ "mcp assure_run": "tool",
+ "mcp assure_run confidence": "number = 0.95",
+ "mcp assure_run expected": "string = '0'",
+ "mcp assure_run materiality": "string, required",
+ "mcp assure_run period": "string, required",
+ "mcp assure_run period_end": "null|string = None",
+ "mcp assure_verify": "tool",
+ "mcp assure_verify audit": "string, required",
+ "mcp assure_verify public_key": "null|string = None",
  "mcp audit_proof": "tool",
  "mcp audit_proof code": "boolean|null = None",
  "mcp audit_proof proof": "string, required",

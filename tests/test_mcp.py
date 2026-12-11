@@ -77,6 +77,8 @@ async def _exercise(client: Client) -> None:
         'contract_check',
         'prove_metric',
         'audit_proof',
+        'assure_run',
+        'assure_verify',
         'diligence_pack',
         'diligence_verify',
     }
@@ -95,6 +97,7 @@ async def _exercise(client: Client) -> None:
         'gate',
         'receipt',
         'prove_metric',
+        'assure_run',
         'diligence_pack',
         'simulate',
         'crew_ask',
@@ -104,6 +107,7 @@ async def _exercise(client: Client) -> None:
     assert {n for n, a in annotated.items() if not a.idempotent_hint} == {
         'receipt',
         'prove_metric',
+        'assure_run',
         'diligence_pack',
         'crew_ask',
     }
@@ -120,6 +124,7 @@ async def _exercise(client: Client) -> None:
         'definition_effect',
         'laws',
         'prove_metric',
+        'assure_run',
         'diligence_pack',
         'crew_ask',
     }

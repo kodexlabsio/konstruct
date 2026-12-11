@@ -28,6 +28,7 @@ pub mod adf;
 pub mod airflow;
 pub mod alteryx;
 pub mod answers;
+pub mod assure;
 pub mod atlas;
 pub mod brief;
 pub mod conform;
