@@ -212,6 +212,50 @@ def informatica_read(name: str, text: str) -> str:
     Raises ``ValueError`` for a file that is refused (not an export, a document type declaration,
     too large or too deep)."""
 
+def assure_lines(request: str | None = None) -> str:
+    """The statement lines a request (JSON with ``lines``) asks for, or the standard ones, and the
+    evidence populations, as JSON with ``lines`` and ``evidence``; ValueError for a request that is
+    not one."""
+
+def assure_plan(population: float, materiality: float, expected: float, confidence: float) -> str:
+    """The plan of a monetary unit sample, as JSON: the confidence and expansion factors, the
+    size, the interval and the arithmetic that gives them; ValueError for an amount out of range."""
+
+def assure_population(proof: str) -> float:
+    """The population a proof commits to: the sum of its leaves' mass, in currency units."""
+
+def assure_request(proof: str, size: int, extra: bytes) -> str:
+    """The systematic sample request of ``size`` points over a proof's sum tree, its seed drawn
+    from the commitment's root and ``extra``, as JSON."""
+
+def assure_open_where(data: bytes, column: str, values: list[str]) -> tuple[str, list[str]]:
+    """The openings (JSON) of the leaves of a proof's data file whose ``column`` is one of
+    ``values``, after the tree is rebuilt and its root checked, and the values no leaf has."""
+
+def assure_journal(
+    data: bytes | None, period_end: str, config: str | None = None, support: list[str] | None = None
+) -> str:
+    """The journal entry tests over the first row of each leaf of a proof's data file (none when
+    ``data`` is None), as JSON with the merged ``config`` and the ``result``; ValueError for a
+    configuration or a data file that is not one."""
+
+def assure_assemble(manifest: str, files: str, seed: bytes | None = None) -> str:
+    """The audit file of a manifest and the files it names: its derived figures, findings and
+    opinion, its id, and its signature when ``seed`` is given."""
+
+def assure_verify(
+    text: str,
+    files: str,
+    audits: str,
+    expected_key: str | None = None,
+    allow_unsigned: bool = False,
+) -> str:
+    """The checks of an audit file against the files it names and each proof's audit, as JSON with
+    ``ok``, ``headline``, ``checks`` and ``failed``."""
+
+def assure_digest(text: str) -> str:
+    """The digest of a file an audit names, as ``blake2b-256:`` and hexadecimal digits."""
+
 def atlas_key(name: str) -> str:
     """The key a metric's name is a concept of the definition atlas by: its words as search by
     meaning reads them, each folded to its concept, without the words that only qualify a measure

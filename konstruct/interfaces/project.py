@@ -28,6 +28,8 @@ from konstruct.core.graph import Graph, Node
 
 if TYPE_CHECKING:
     from konstruct.analysis.answers import AnswerCheck
+    from konstruct.analysis.assure import Assured
+    from konstruct.analysis.assure import Verified as AssureVerified
     from konstruct.analysis.atlas import Benchmark
     from konstruct.analysis.checksql import HistoryCheck, SqlCheck
     from konstruct.analysis.compile import Compiled
@@ -2359,6 +2361,175 @@ class Project:
             allow_key_file=key_file,
             graph=self.graph if code else None,
             root=self.root if code else None,
+        )
+
+    def assure_run(
+        self,
+        *,
+        period: str,
+        materiality: str | float,
+        period_end: str | None = None,
+        confidence: float = 0.95,
+        expected: str | float = 0,
+        request: str | Path | Mapping[str, Any] | None = None,
+        journal: Mapping[str, Any] | None = None,
+        confirmations: Mapping[str, Any] | None = None,
+        seed: str | None = None,
+        sign_key: str | Path | None = None,
+        out: str | Path | None = None,
+        private: str | Path | None = None,
+        warehouse: str | Path | None = None,
+        model: bool = False,
+        client: Any = None,
+        claude_model: str | None = None,
+        limits: Any = None,
+    ) -> Assured:
+        """An audit of the company's financial statement lines that anyone can check: each line
+        mapped to its governed definition and proved for the period, revenue sampled by monetary
+        unit on its proof's sum tree and vouched to the committed customer master, the journal
+        tested, cash receipts and receivables reconciled to what a counterparty confirmed through
+        the private data handshake, and an opinion, in one signed directory that
+        :meth:`assure_verify` checks without the data.
+
+        Args:
+            period: The fiscal period, as the models' period column names it (``FY2026``).
+            materiality: The amount above which a misstatement matters.
+            period_end: The period's last day (default: 31 December of the period's year).
+            confidence: The confidence of the sample (default 0.95).
+            expected: The misstatement expected, which enlarges the sample.
+            request: A request file (JSON or YAML with ``lines`` and ``journal``) or its contents.
+            journal: The journal tests' configuration, merged over the defaults.
+            confirmations: Each reconciled line (``cash_receipts``, ``receivables``) to a
+                :class:`konstruct.analysis.assure.Confirmation` or a mapping with ``receipt``,
+                ``state`` and ``total``.
+            seed: Hexadecimal digits the auditor mixes into the sample's seed, with the root.
+            sign_key: The ed25519 key file the proofs and the audit are signed with.
+            out: The audit's directory (default ``konstruct-out/assure/audit``).
+            private: Where the committed rows are kept (default beside the audit, never inside).
+            warehouse: As for :meth:`verify`.
+            model: True to have the crew (a lead, a substantive tester, a controls tester and the
+                Auditor) plan the procedures and write the findings; by default no model is used.
+            client: The Claude client (a :class:`konstruct.interfaces.claude.Replay` in tests).
+            claude_model: The Claude model, when ``model`` is True.
+            limits: The :class:`konstruct.interfaces.claude.Limits` of each agent's run.
+
+        Raises:
+            konstruct.analysis.assure.AssureError: The request, an amount, a confirmation or a
+                directory is refused.
+
+        Example::
+
+            audit = project.assure_run(period='FY2026', materiality=100_000, sign_key='audit.key')
+            audit.opinion['line']
+        """
+        from konstruct.analysis import assure
+
+        name = None
+        if isinstance(request, (str, Path)):
+            name = Path(request).name
+            request = assure.read_request(request)
+        confirmed: dict[str, assure.Confirmation] = {}
+        for key, given in (confirmations or {}).items():
+            if isinstance(given, assure.Confirmation):
+                confirmed[key] = given
+            else:
+                confirmed[key] = assure.Confirmation(
+                    Path(given['receipt']), Path(given['state']), given.get('total')
+                )
+        try:
+            extra = bytes.fromhex(seed) if seed else b''
+        except ValueError as error:
+            raise assure.AssureError('--seed is hexadecimal digits') from error
+        common: dict[str, Any] = {
+            'period': period,
+            'materiality': materiality,
+            'period_end': period_end,
+            'confidence': confidence,
+            'expected': expected,
+            'request': request,
+            'request_name': name,
+            'journal_config': journal,
+            'confirmations': confirmed,
+            'auditor_seed': extra,
+            'sign_key': Path(sign_key) if sign_key else None,
+            'out': Path(out) if out else None,
+            'private': Path(private) if private else None,
+            'warehouse': warehouse,
+        }
+        if model:
+            from konstruct.interfaces import assure as crew
+            from konstruct.interfaces.claude import DEFAULT_MODEL
+
+            return crew.run(self, **common, client=client, model=claude_model or DEFAULT_MODEL, limits=limits)
+        return assure.run(self, **common)
+
+    def assure_confirm(
+        self,
+        offer: str | Path,
+        *,
+        table: str,
+        key: str,
+        amount: str,
+        output: str | Path = 'answer.kh',
+        state: str | Path = 'konstruct-handshake.state',
+        warehouse: str | Path | None = None,
+        min_overlap: int = 10,
+    ) -> HandshakeAnswer:
+        """The auditor's answer to a counterparty's confirmation offer: each ``key`` of ``table``
+        with its total ``amount``, as ``KEY:AMOUNT``, blinded, with the amounts encrypted for the
+        total over what both sides hold alike. The counterparty finishes and sends a receipt,
+        which :meth:`assure_run` reads.
+
+        Raises:
+            konstruct.analysis.assure.AssureError: The rows cannot be read or the offer is refused.
+        """
+        from konstruct.analysis import assure
+
+        return assure.answer_confirmation(  # type: ignore[no-any-return]
+            self,
+            offer,
+            table=table,
+            key=key,
+            amount=amount,
+            output=output,
+            state=state,
+            warehouse=warehouse,
+            min_overlap=min_overlap,
+        )
+
+    def assure_verify(
+        self,
+        audit: str | Path,
+        *,
+        public_key: str | None = None,
+        accept: Sequence[str] = (),
+        allow_unsigned: bool = False,
+        key_file: bool = False,
+    ) -> AssureVerified:
+        """Check an audit without the company's data: every proof, the signature, the sample's
+        size and draw (reproduced from the commitment's root), its openings, evidence and
+        projection, each journal test flag against the row it opens, each reconciliation's
+        receipt and arithmetic, and the opinion; which conclusions hold.
+
+        Args:
+            audit: The audit's directory, or its ``assure.json``.
+            public_key: The key it must be signed by (64 hexadecimal digits, or with ``key_file``
+                a PEM public key file).
+            accept: The categories of what a proof cannot recompute that you accept.
+            allow_unsigned: Check an unsigned audit instead of failing it.
+            key_file: Read ``public_key`` from a file.
+
+        Raises:
+            konstruct.analysis.assure.AssureError: The directory holds no audit.
+        """
+        from konstruct.analysis import assure
+
+        return assure.verify(
+            audit,
+            public_key=public_key,
+            accept=accept,
+            allow_unsigned=allow_unsigned,
+            allow_key_file=key_file,
         )
 
     def diligence_pack(

@@ -1991,6 +1991,104 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
     return 0 if result.passed else 1
 
 
+def _pairs(given: Sequence[str] | None, what: str) -> dict[str, str]:
+    """``LINE=VALUE`` options as a mapping."""
+    found: dict[str, str] = {}
+    for item in given or []:
+        line, sep, value = item.partition('=')
+        if not sep or not line or not value:
+            raise UsageError(f'{what} is LINE=VALUE, as cash_receipts=receipt.kh')
+        found[line.strip()] = value.strip()
+    return found
+
+
+def cmd_assure(args: argparse.Namespace, console: Console) -> int:
+    from konstruct.analysis.assure import AssureError
+    from konstruct.interfaces.claude import ClaudeError, ClaudeUnavailable
+
+    if args.action == 'verify':
+        try:
+            result: Any = _project(args).assure_verify(
+                args.audit,
+                public_key=args.public_key,
+                accept=[c for c in (args.accept or '').split(',') if c.strip()],
+                allow_unsigned=args.allow_unsigned,
+                key_file=True,
+            )
+        except AssureError as error:
+            console.error(str(error))
+            return 2
+        _emit(console, result, args.json)
+        return 0 if result.passed else 1
+    if args.action == 'confirm':
+        project = (
+            _ready(_project(args), args, console, warn_stale=False) if not args.warehouse else _project(args)
+        )
+        try:
+            result = project.assure_confirm(
+                args.offer,
+                table=args.table,
+                key=args.key,
+                amount=args.amount,
+                output=args.output,
+                state=args.state,
+                warehouse=args.warehouse,
+                min_overlap=args.min_overlap,
+            )
+        except AssureError as error:
+            console.error(str(error))
+            return 2
+        _emit(console, result, args.json)
+        return 0
+    receipts = _pairs(args.confirm, '--confirm')
+    states = _pairs(args.confirm_state, '--confirm-state')
+    totals = _pairs(args.counterparty_total, '--counterparty-total')
+    missing = sorted(set(receipts) - set(states))
+    if missing:
+        raise UsageError(f'--confirm-state names no state for {", ".join(missing)}')
+    confirmations = {
+        line: {'receipt': receipt, 'state': states[line], 'total': totals.get(line)}
+        for line, receipt in receipts.items()
+    }
+    journal = None
+    if args.journal:
+        from konstruct.analysis.assure import read_request
+
+        journal = read_request(args.journal)
+    project = _ready(_project(args), args, console)
+    try:
+        with console.progress('Proving the statement lines and running the procedures'):
+            result = project.assure_run(
+                period=args.period,
+                materiality=args.materiality,
+                period_end=args.period_end,
+                confidence=args.confidence,
+                expected=args.expected,
+                request=args.request,
+                journal=journal,
+                confirmations=confirmations,
+                seed=args.seed,
+                sign_key=args.sign_key,
+                out=args.output,
+                private=args.private,
+                warehouse=args.warehouse,
+                model=not args.no_model,
+                claude_model=args.model,
+                limits=_limits(args),
+            )
+    except AssureError as error:
+        console.error(str(error))
+        return 2
+    except ClaudeUnavailable as error:
+        console.error(str(error))
+        return 2
+    except ClaudeError as error:
+        console.error(str(error))
+        return 1
+    _emit(console, result, args.json)
+    return 0
+
+
 def cmd_diligence(args: argparse.Namespace, console: Console) -> int:
     from konstruct.analysis import diligence
     from konstruct.analysis.handshake import HandshakeError, Source
@@ -2179,7 +2277,7 @@ GROUPS = (
     ('Sensitive data', ('sensitivity', 'erasure')),
     ('Test data', ('twin', 'simulate', 'heal')),
     ('Changes', ('diff', 'review', 'gate', 'release-notes', 'timeline', 'whymoved', 'verify', 'lock')),
-    ('Proofs', ('diligence', 'prove', 'audit')),
+    ('Proofs', ('assure', 'diligence', 'prove', 'audit')),
     ('Agents', ('ask', 'agent', 'crew', 'install', 'mcp', 'receipts', 'hook')),
     ('Partners', ('handshake',)),
     ('Plugins', ('plugins',)),
@@ -2511,6 +2609,21 @@ EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ('konstruct lock --check', 'exit 1 when a pinned column means something else, and say what'),
         ('konstruct lock --update main.ltv.total', 'accept a reviewed change to one pinned column'),
         ('konstruct lock --check --format markdown', 'the check for a pull request comment'),
+    ),
+    'assure': (
+        (
+            'konstruct assure run --period FY2026 --materiality 100000 --sign-key audit.key',
+            'the auditor: prove, sample, test and reconcile, then give an opinion',
+        ),
+        (
+            'konstruct assure run --period FY2026 --materiality 100000 --no-model',
+            'the deterministic audit, no model',
+        ),
+        (
+            'konstruct assure confirm offer.kh --table raw.cash_receipts --key bank_ref --amount amount',
+            "the auditor: answer the bank's confirmation offer",
+        ),
+        ('konstruct assure verify audit/ --public-key KEY', 'anyone: check every conclusion'),
     ),
     'diligence': (
         (
@@ -4310,6 +4423,152 @@ def parser() -> argparse.ArgumentParser:
     )
     _query_options(proving)
     proving.set_defaults(func=cmd_prove)
+
+    assuring = add(
+        'assure',
+        "an audit of the financial statement lines, every conclusion proved, and anyone's check of it",
+    )
+    assure_actions = assuring.add_subparsers(
+        dest='action', metavar='<action>', title='actions', parser_class=_Parser, required=True
+    )
+
+    def assure_action(name: str, help_text: str) -> argparse.ArgumentParser:
+        return assure_actions.add_parser(
+            name,
+            help=help_text,
+            description=help_text[:1].upper() + help_text[1:] + '.',
+            formatter_class=_Help,
+            parents=[common],
+        )
+
+    running = assure_action(
+        'run',
+        'prove each statement line, sample revenue, test the journal, reconcile cash receipts and '
+        'receivables, and write the signed audit (a directory)',
+    )
+    running.add_argument(
+        '--period',
+        required=True,
+        metavar='PERIOD',
+        help="the fiscal period, as the models' period column names it",
+    )
+    running.add_argument(
+        '--materiality', required=True, metavar='AMOUNT', help='the amount above which a misstatement matters'
+    )
+    running.add_argument(
+        '--period-end', metavar='DATE', help="the period's last day (default: 31 December of its year)"
+    )
+    running.add_argument(
+        '--confidence',
+        type=float,
+        default=0.95,
+        metavar='C',
+        help='the confidence of the sample (default 0.95)',
+    )
+    running.add_argument(
+        '--expected',
+        default='0',
+        metavar='AMOUNT',
+        help='the misstatement expected, which enlarges the sample',
+    )
+    running.add_argument(
+        '--request',
+        metavar='FILE',
+        help='JSON or YAML listing the statement `lines` (default: revenue, receivables, deferred revenue, '
+        'cash receipts and cost of sales) and the `journal` tests',
+    )
+    running.add_argument(
+        '--journal', metavar='FILE', help="the journal tests' configuration, JSON or YAML, over the defaults"
+    )
+    running.add_argument(
+        '--confirm',
+        action='append',
+        metavar='LINE=RECEIPT',
+        help="a counterparty's handshake receipt for cash_receipts or receivables (repeat for each)",
+    )
+    running.add_argument(
+        '--confirm-state',
+        action='append',
+        metavar='LINE=STATE',
+        help='the state file of your answer to that counterparty',
+    )
+    running.add_argument(
+        '--counterparty-total',
+        action='append',
+        metavar='LINE=AMOUNT',
+        help='the total the counterparty states it holds (a bank: every receipt of the period)',
+    )
+    running.add_argument(
+        '--seed', metavar='HEX', help="your own bytes mixed into the sample's seed with the root"
+    )
+    running.add_argument(
+        '--sign-key',
+        metavar='FILE',
+        help='sign the proofs and the audit with the ed25519 key in FILE; no key is generated or kept',
+    )
+    running.add_argument(
+        '-o', '--output', metavar='DIR', help='the audit directory (default konstruct-out/assure/audit)'
+    )
+    running.add_argument(
+        '--private',
+        metavar='DIR',
+        help='where the committed rows are kept, never inside the audit (default: beside it, <audit>-private)',
+    )
+    running.add_argument(
+        '--warehouse',
+        metavar='WAREHOUSE',
+        help='DuckDB file or postgresql:// URL, read only (default: discovered)',
+    )
+    running.add_argument(
+        '--no-model',
+        action='store_true',
+        help='map each line by its names and run every procedure, with no model: the deterministic audit',
+    )
+    _claude_options(running, 'a finding')
+    _query_options(running)
+
+    confirming = assure_action(
+        'confirm',
+        "the auditor: answer a counterparty's confirmation offer with the ledger's items and amounts",
+    )
+    confirming.add_argument('offer', metavar='OFFER', help="the counterparty's offer file")
+    confirming.add_argument('--table', required=True, metavar='RELATION', help='the ledger relation')
+    confirming.add_argument('--key', required=True, metavar='COLUMN', help='the column that names an item')
+    confirming.add_argument(
+        '--amount', required=True, metavar='COLUMN', help="the column of an item's amount"
+    )
+    confirming.add_argument('--warehouse', metavar='WAREHOUSE', help='DuckDB file or postgresql:// URL')
+    confirming.add_argument(
+        '--state',
+        default='konstruct-handshake.state',
+        metavar='FILE',
+        help='where the secret is kept until run',
+    )
+    confirming.add_argument(
+        '--min-overlap', type=int, default=10, metavar='N', help='the smallest overlap shown (default 10)'
+    )
+    confirming.add_argument('-o', '--output', default='answer.kh', metavar='FILE', help='the answer file')
+    confirming.add_argument('--json', action='store_true', help='print JSON instead of text')
+
+    checking_audit = assure_action(
+        'verify', 'anyone: check every conclusion of an audit without the data (exits 1 unless all hold)'
+    )
+    checking_audit.add_argument('audit', metavar='AUDIT', help='the audit directory, or its assure.json')
+    checking_audit.add_argument(
+        '--public-key',
+        metavar='KEY',
+        help='fail unless signed by this ed25519 public key (64 hexadecimal digits or a PEM file)',
+    )
+    checking_audit.add_argument(
+        '--accept',
+        metavar='CATEGORIES',
+        help='accept these categories of what a proof cannot recompute, comma separated',
+    )
+    checking_audit.add_argument(
+        '--allow-unsigned', action='store_true', help='check an unsigned audit instead of failing it'
+    )
+    checking_audit.add_argument('--json', action='store_true', help='print JSON instead of text')
+    assuring.set_defaults(func=cmd_assure)
 
     diligencing = add(
         'diligence',
