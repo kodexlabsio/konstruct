@@ -306,13 +306,15 @@ These tools run SQL read-only on the warehouse or the project's data.
   - `rows` is at most 5000, `runs` at most 10, and a heal is stopped after 300 seconds.
   - It writes only its own directory in `konstruct-out/`.
 
-### Receipts, proofs and diligence
+### Receipts, proofs, audits and diligence
 
 | Tool | Arguments | What it returns |
 |------|-----------|-----------------|
 | `receipt` | `refs`, `question=None`, `answer=None` | A record of what an answer rests on. Same as `konstruct receipts issue --json` |
 | `prove_metric` | `metric`, `where=None`, `as_of=None` | A proof of a metric's number. Same as `konstruct prove --json` |
 | `audit_proof` | `proof`, `public_key=None`, `code=None` | A proof checked. Same as `konstruct audit --json` |
+| `assure_run` | `period`, `materiality`, `period_end=None`, `confidence=0.95`, `expected='0'` | An audit of the financial statement lines, unsigned. Same as `konstruct assure run --no-model --json` |
+| `assure_verify` | `audit`, `public_key=None` | An audit checked without the company's data. Same as `konstruct assure verify --json` |
 | `diligence_pack` | `as_of=None`, `periods='monthly'`, `count=None` | A diligence pack of the standard KPIs. Same as `konstruct diligence pack --no-model --json` |
 | `diligence_verify` | `pack`, `public_key=None` | A diligence pack checked without the company's data. Same as `konstruct diligence verify --json` |
 
@@ -332,6 +334,24 @@ These tools run SQL read-only on the warehouse or the project's data.
   - A share or filter that cannot be checked fails the audit, and the tool has no way to accept it.
     The person who relies on the proof accepts items with `konstruct audit --accept`.
   - The result gives `unchecked` and `code_compared`. It reads only the proof and the graph.
+- **`assure_run`** audits revenue, trade receivables, deferred revenue, cash receipts and cost of
+  sales for `period` (see [Audit financial statements](../guide/assure.md)).
+  - Each line is mapped by its names to the project's governed definition and proved over its rows on
+    the warehouse, read only.
+  - Revenue is sampled by monetary unit, the journal is tested, and the opinion follows from the
+    figures and `materiality`.
+  - It writes the audit under `konstruct-out/assure/audit` and the committed rows beside it, unsigned.
+    Sign an audit with `konstruct assure run --sign-key`.
+  - Reconciliations need `konstruct assure run --confirm`. Without them the opinion says the audit is
+    incomplete.
+  - It reaches the warehouse, so it declares itself not read-only and open-world. It uses no model.
+- **`assure_verify`** repeats every check of the audit from its files.
+  - `public_key` is 64 hexadecimal digits given literally. Without it, an unsigned audit is checked
+    and its signature skipped.
+  - It returns the `headline`, each check and `complete`, which is true only when every check holds
+    and the audit is signed by `public_key`. Without it the headline says that nothing pins who made
+    the file.
+  - It reads only the files.
 - **`diligence_pack`** covers annual recurring revenue, net and gross revenue retention, logo churn,
   gross margin, revenue and revenue concentration.
   - Each KPI is mapped by its names to the project's governed definition, or reported missing.
@@ -379,6 +399,7 @@ runs. No tool is destructive.
 | `receipt` | no | no | no | Adds a record to `konstruct-out/receipts/` with every call, and changes nothing else |
 | `conform`, `verify_answer`, `check_history`, `mutation_test`, `why`, `why_moved`, `definition_effect`, `laws` | yes | yes | yes | Read the warehouse the project names, running the models' SQL (or the queries given) read-only, or reading its query history, and write nothing |
 | `prove_metric`, `diligence_pack` | no | no | yes | Run SQL read-only on the warehouse, and write a new proof and its data file into `konstruct-out/` with every call |
+| `assure_run` | no | no | yes | Runs SQL read-only on the warehouse, and writes the audit, its proofs and the committed rows into `konstruct-out/assure/` with every call |
 | `crew_ask` | no | no | yes | Calls the Claude API, runs queries read-only on the warehouse, and writes a new run into `konstruct-out/crew/` and its memory into `konstruct-out/memory/` |
 | A plugin's tools | no | no | yes | The specification's cautious defaults, stated explicitly: not read-only, destructive, not idempotent and open-world |
 

@@ -369,6 +369,7 @@ on the project's seeds or a warehouse, and \cmd{konstruct lock} pins, in
 a lockfile, what each upstream column a project reads means and fails when that changes;
 \cmd{konstruct prove} computes a metric in the read-only sandbox and commits to the source rows behind it in a Merkle sum tree, and \cmd{konstruct audit} checks that proof, and a sample of the opened rows, without the warehouse;
 \cmd{konstruct diligence} maps a set of standard KPIs to a project's governed definitions, proves and signs each one per period into a pack, and lets a counterparty check the pack without the data, with each definition's departures from the standard one computed again from the proofs;
+\cmd{konstruct assure} audits a company's financial statement lines, each mapped to its governed definition and proved for the period, with revenue sampled by monetary unit on its proof's Merkle sum tree (the size from the population, materiality and a Poisson confidence factor, the systematic draw seeded from the commitment's root, each sampled line vouched to a committed customer master and the misstatements projected to an upper limit by the cell method), the journal tested with each flagged line opened from its commitment, and cash receipts and receivables reconciled to counterparties' confirmations through the private data handshake; an opinion follows from these figures and materiality by a stated rule, \cmd{konstruct assure verify} repeats every check from the signed audit file without the data, and the result is not a statutory audit opinion;
 \cmd{konstruct receipts} records
 what an answer rests on (each column's composed formula, row conditions, sources, bound terms and
 verification state) and later reports the answers whose basis has changed;
@@ -429,7 +430,7 @@ with the question.
 \mcpTools{} tools: \cmd{impact}, \cmd{trace}, \cmd{path}, \cmd{search}, \cmd{describe},
 \cmd{query}, \cmd{explain}, \cmd{history}, \cmd{define}, \cmd{brief}, \cmd{conflicts}, \cmd{ontology},
 \cmd{entity}, \cmd{metric}, \cmd{relate}, \cmd{joins}, \cmd{compile\_metric}, \cmd{sensitivity}, \cmd{erasure}, \cmd{simulate}, \cmd{heal\_plan}, \cmd{diff}, \cmd{gate}, \cmd{check\_sql}, \cmd{verify\_answer}, \cmd{crew\_ask}, \cmd{crew\_memory}, \cmd{conform}, \cmd{check\_history}, \cmd{release\_notes}, \cmd{timeline},
-\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric}, \cmd{audit\_proof}, \cmd{diligence\_pack} and \cmd{diligence\_verify}. Answers are the same structured results the Python API returns, so an
+\cmd{mutation\_test}, \cmd{why}, \cmd{why\_moved}, \cmd{definition\_effect}, \cmd{receipt}, \cmd{laws}, \cmd{lock\_check}, \cmd{contract\_check}, \cmd{prove\_metric}, \cmd{audit\_proof}, \cmd{assure\_run}, \cmd{assure\_verify}, \cmd{diligence\_pack} and \cmd{diligence\_verify}. Answers are the same structured results the Python API returns, so an
 agent learns a column's formula, its sources, which of its edges the data confirmed, the approved
 definition of the business term it holds, its owner and the entities it touches, before it writes
 a query that joins or aggregates. The server rereads the graph whenever it changes, and
