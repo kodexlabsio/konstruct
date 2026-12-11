@@ -206,6 +206,8 @@ class _Namer:
         self.sqlglot = Dialect.get_or_raise(dialect)
         self.cache: dict[str, Node | None] = {}
         self.texts: dict[str, str] = {}
+        self.refs: dict[tuple[str, str, str, bool], _Ref | None] = {}
+        self.quoted: dict[str, str] = {}
         self.qualified = False
         # The character this dialect quotes names with, where it is no string's.
         start, end = self.sqlglot.IDENTIFIER_START, self.sqlglot.IDENTIFIER_END
@@ -244,6 +246,46 @@ class _Namer:
     def identifier(self, part: str) -> exp.Identifier:
         """One part of a name, quoted where the dialect would not read it back as one name."""
         return exp.to_identifier(part, quoted=needs_quotes(part, self.sqlglot))
+
+    def ref(self, column: exp.Column) -> _Ref | None:
+        """``column`` as a composed formula's text holds it, or None where its relation's name is
+        not one part of its text, or it names no relation, which reading it through another
+        relation would add."""
+        table = column.args.get('table')
+        if not isinstance(table, exp.Identifier):
+            return None
+        text = column.sql(dialect=self.sqlglot)
+        marked = column.copy()
+        marked.set('table', exp.Identifier(this=_MARK, quoted=False))
+        before, mark, after = marked.sql(dialect=self.sqlglot, copy=False).partition(_MARK)
+        if not mark or _MARK in after or before + table.sql(dialect=self.sqlglot) + after != text:
+            return None
+        relation, reading = split_reading(table.name)
+        return _Ref(text, before, after, (column.catalog, column.db, relation), relation, reading)
+
+    def short_ref(self, name: str, relation: Node, reading: str) -> _Ref | None:
+        """:meth:`ref` of :meth:`column`, worked out once per column and reading."""
+        key = (name, relation.id, reading, self.qualified)
+        if key not in self.refs:
+            self.refs[key] = self.ref(self.column(name, relation, reading))
+        return self.refs[key]
+
+    def reread(self, ref: _Ref, path: str) -> _Ref:
+        """``ref`` read through ``path``, as :func:`_read_as` and :meth:`Explainer._read_through`
+        rename a column of a composed tree: its relation's name, quoted, with ``path`` added to
+        its reading."""
+        found = ref.read.get(path)
+        if found is None:
+            reading = ref.reading + path
+            name = reading_key(ref.relation, reading)
+            quoted = self.quoted.get(name)
+            if quoted is None:
+                quoted = self.quoted[name] = exp.to_identifier(name, quoted=True).sql(dialect=self.sqlglot)
+            found = _Ref(
+                ref.before + quoted + ref.after, ref.before, ref.after, ref.key, ref.relation, reading
+            )
+            ref.read[path] = found
+        return found
 
     def path(self, relation: Node, reading: str) -> str:
         """The part of a reading of a relation upstream of ``relation``'s reading ``reading`` that
@@ -623,6 +665,9 @@ def _unparen(tree: exp.Expr) -> exp.Expr:
 
 
 _TOKEN = re.compile(r'KSLOT\d+KSLOT')
+_TOKENS = re.compile(r'(KSLOT\d+KSLOT)')
+# The name a column's relation is given to find where that name stands in the column's text.
+_MARK = 'KRELATIONK'
 # Where an input can be placed as text: every dialect prints these nodes the same whatever their
 # operand is. Elsewhere (MOD in BigQuery, INTERVAL, ANY, boolean operators in T-SQL, string
 # functions in DuckDB) the printer looks at the operand, so the column's tree is composed.
@@ -672,6 +717,34 @@ def _prints_alike(column: exp.Expr) -> bool:
     return parent is None or type(parent) in _TEXT_CONTEXTS
 
 
+class _Ref:
+    """A column in a composed formula's text: how it prints, and the text before and after its
+    relation's name, which is all that reading the formula through another relation renames."""
+
+    __slots__ = ('after', 'before', 'key', 'read', 'reading', 'relation', 'text')
+
+    def __init__(
+        self, text: str, before: str, after: str, key: tuple[str, str, str], relation: str, reading: str
+    ) -> None:
+        self.text = text
+        self.before = before
+        self.after = after
+        self.key = key
+        """The catalog, schema and relation it names, as :meth:`Explainer._read_through` matches."""
+        self.relation = relation
+        self.reading = reading
+        self.read: dict[str, _Ref] = {}
+        """This column read through each path it has been read through, made once."""
+
+
+def _render(fragments: tuple[str, ...] | list[str], refs: tuple[_Ref, ...] | list[_Ref]) -> str:
+    """The text of a formula held as the text between its columns and the columns."""
+    pieces: list[str] = [''] * (2 * len(refs) + 1)
+    pieces[0::2] = fragments
+    pieces[1::2] = [ref.text for ref in refs]
+    return ''.join(pieces)
+
+
 @dataclass
 class _Text:
     """A column's composed formula as text, with what substitution needs to place it in another
@@ -687,6 +760,11 @@ class _Text:
     core: type[exp.Expr] = exp.Column
     deep: bool = False
     """Cut short by :data:`MAX_DEPTH` somewhere below: it holds only at the depth it was composed at."""
+    fragments: tuple[str, ...] | None = None
+    """The text between the columns of the formula, one more than ``refs``: what lets a formula
+    read through another relation be renamed by its columns rather than composed again as a tree.
+    None where some column in it is not a :class:`_Ref`."""
+    refs: tuple[_Ref, ...] = ()
 
     @property
     def atomic(self) -> bool:
@@ -739,6 +817,7 @@ class Explainer:
         self.deep_texts: dict[tuple[str, int], _Text] = {}
         self.shared: dict[str, dict[str, frozenset[str]]] = {}
         self.upstream: dict[str, frozenset[str]] = {}
+        self.named: dict[frozenset[str], frozenset[tuple[str, str, str]]] = {}
 
     def _keep_text(self, node: Node, depth: int, result: _Text) -> _Text:
         if result.deep:
@@ -809,6 +888,20 @@ class Explainer:
         deep = False
         size = len(expression)
         slots: dict[str, _Text] = {}
+        # Each input's formula as fragments and columns, renamed where it is read through another
+        # relation; and each column the formula keeps, in its own place. Both are placeholders in
+        # the printed formula, so its text is the fragments put together.
+        parts: dict[str, tuple[tuple[str, ...] | None, tuple[_Ref, ...]]] = {}
+        leaves: dict[str, _Ref] = {}
+
+        def kept(name: str, relation: Node, reading: str) -> exp.Expr:
+            ref = self.namer.short_ref(name, relation, reading)
+            if ref is None:
+                return self.namer.column(name, relation, reading)
+            token = f'KSLOT{len(slots) + len(leaves)}KSLOT'
+            leaves[token] = ref
+            # Still a column, so whatever prints around it prints as it would around the column.
+            return exp.Column(this=exp.Identifier(this=token, quoted=False))
 
         def substitute(item: exp.Expr) -> exp.Expr:
             nonlocal complete, deep, size, unsafe
@@ -818,32 +911,42 @@ class Explainer:
             if found is None:
                 return item
             relation, name, reading = found
-            if reading or _relation_key(relation) in shared:
-                # A reading of a relation read more than once, or reached another way too, names
-                # its inputs as read through it: compose the tree.
-                unsafe = True
-                return item
-            short = self.namer.column(name, relation)
             target = (
                 by_name.get((relation.id, name.lower()))
                 or (by_relation.get((relation.relation.lower(), name.lower())) if relation.relation else None)
                 or graph.nodes.get(f'{relation.id}#{name}')
             )
             if target is None:
-                return short
+                return kept(name, relation, reading)
             inner = self.compose_text(target, depth + 1)
             sources.update(inner.sources)
             complete = complete and inner.complete
             deep = deep or inner.deep
             if inner.text is None:
-                return short
+                return kept(name, relation, reading)
             if size + inner.size > self.max_composed:
                 complete = False
-                return short
+                return kept(name, relation, reading)
             size += inner.size
             unsafe = unsafe or not _prints_alike(item)
-            token = f'KSLOT{len(slots)}KSLOT'
+            refs = inner.refs
+            through = None if reading else shared.get(_relation_key(relation))
+            if reading or through is not None:
+                # A reading of a relation read more than once, or one reached another way too,
+                # names its inputs as read through it, as _read_as and _read_through do the tree.
+                if inner.fragments is None:
+                    unsafe = True
+                    return item
+                path = self.namer.path(relation, reading)
+                reread = self.namer.reread
+                if through is None:
+                    refs = tuple(reread(ref, path) for ref in refs)
+                else:
+                    named = self._named(through)
+                    refs = tuple(reread(ref, path) if ref.key in named else ref for ref in refs)
+            token = f'KSLOT{len(slots) + len(leaves)}KSLOT'
             slots[token] = inner
+            parts[token] = (inner.fragments, refs)
             return exp.Var(this=token)
 
         original = self.namer.text(expression)
@@ -895,13 +998,57 @@ class Explainer:
                 tree = exp.Paren(this=place)
             else:
                 place.replace(exp.Paren(this=exp.Var(this=place.name)))
+        # A column the formula keeps that is not a placeholder (one of no relation the graph has)
+        # cannot be renamed by its relation, so the text is not kept in fragments.
+        whole = all(c.name in leaves for c in tree.find_all(exp.Column))
         text = tree.sql(dialect=self.namer.sqlglot, copy=False)
         self.writing.discard(node.id)
-        if sorted(_TOKEN.findall(text)) != sorted(slots):
+        if sorted(_TOKEN.findall(text)) != sorted([*slots, *leaves]):
             # A dialect printed a placeholder twice or not at all: compose the tree instead.
             return self._tree_text(node, depth)
-        text = _TOKEN.sub(lambda m: slots[m.group(0)].text or '', text)
-        result = _Text(text, frozenset(sources), complete, size, original, root, core, deep)
+        pieces = _TOKENS.split(text)
+        fragments: list[str] | None = [pieces[0]]
+        refs: list[_Ref] = []
+        if whole and all(held[0] is not None for held in parts.values()):
+            assert fragments is not None
+            for index in range(1, len(pieces), 2):
+                ref = leaves.get(pieces[index])
+                if ref is not None:
+                    refs.append(ref)
+                    fragments.append(pieces[index + 1])
+                    continue
+                inner_fragments, inner_refs = parts[pieces[index]]
+                assert inner_fragments is not None
+                fragments[-1] += inner_fragments[0]
+                fragments.extend(inner_fragments[1:])
+                refs.extend(inner_refs)
+                fragments[-1] += pieces[index + 1]
+            text = _render(fragments, refs)
+        else:
+            fragments = None
+
+            def put(token: str) -> str:
+                ref = leaves.get(token)
+                if ref is not None:
+                    return ref.text
+                held_fragments, held_refs = parts[token]
+                if held_fragments is None:
+                    return slots[token].text or ''
+                return _render(held_fragments, held_refs)
+
+            text = ''.join(put(piece) if index % 2 else piece for index, piece in enumerate(pieces))
+        result = _Text(
+            text,
+            frozenset(sources),
+            complete,
+            size,
+            original,
+            root,
+            core,
+            deep,
+            tuple(fragments) if fragments is not None else None,
+            tuple(refs),
+        )
         return self._keep_text(node, depth, result)
 
     def _tree_text(self, node: Node, depth: int) -> _Text:
@@ -1036,14 +1183,23 @@ class Explainer:
         self.upstream[key] = frozenset(seen)
         return self.upstream[key]
 
+    def _named(self, through: frozenset[str]) -> frozenset[tuple[str, str, str]]:
+        """The catalog, schema and relation each relation in ``through`` is named by in a formula,
+        worked out once for each set: what :meth:`_read_through` renames."""
+        found = self.named.get(through)
+        if found is None:
+            named = set()
+            for key in through:
+                node = self.graph.node_for_relation(key) or self.graph.nodes.get(key)
+                if node is not None:
+                    short = self.namer.column('_', node)
+                    named.add((short.catalog, short.db, split_reading(short.table)[0]))
+            found = self.named[through] = frozenset(named)
+        return found
+
     def _read_through(self, tree: exp.Expr, path: str, through: frozenset[str]) -> exp.Expr:
         """``tree`` with each column of a relation in ``through`` named as read through ``path``."""
-        named = set()
-        for key in through:
-            node = self.graph.node_for_relation(key) or self.graph.nodes.get(key)
-            if node is not None:
-                short = self.namer.column('_', node)
-                named.add((short.catalog, short.db, split_reading(short.table)[0]))
+        named = self._named(through)
         for column in tree.find_all(exp.Column):
             table = column.args.get('table')
             if table is None:

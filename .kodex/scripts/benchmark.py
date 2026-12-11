@@ -694,6 +694,13 @@ def sql_files_project(root: Path, files: int = 400) -> None:
         )
 
 
+def compose_all(graph: Graph, columns: list[Any]) -> list[str | None]:
+    """Every column's formula composed with short qualified names by one explainer, as the
+    graph's outputs compose them."""
+    explainer = Explainer(graph, qualified=True)
+    return [explainer.composed_text(column) for column in columns]
+
+
 def measure_quoted(models: int) -> dict[str, float]:
     """Seconds for a cold build, and CPU seconds (the least of three runs) for composing every
     column's formula and translating and fingerprinting every formula for the identity test, for
@@ -707,11 +714,9 @@ def measure_quoted(models: int) -> dict[str, float]:
             cold, result = timed(Project(root).build, run_dbt=False, warehouses=False)
             graph = result.graph
             columns = [n for n in graph.nodes.values() if n.kind == 'column']
-            # In CPU time, the least of three runs, each with a new explainer, which composes once.
-            composed = least_cpu(
-                lambda g=graph, cs=columns: [Explainer(g, qualified=True).composed_text(c) for c in cs],
-                repeat=3,
-            )
+            # In CPU time, the least of three runs, each with a new explainer, which composes each
+            # column once.
+            composed = least_cpu(lambda g=graph, cs=columns: compose_all(g, cs), repeat=3)
             translated = least_cpu(lambda g=graph: identity(g), repeat=3)
             found |= {
                 f'{label}_cold_build_s': round(cold, 2),
