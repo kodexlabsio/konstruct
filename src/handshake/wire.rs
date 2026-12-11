@@ -158,22 +158,34 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
 
 // ---- writing ----
 
-struct Object {
-    out: String,
+/// A JSON object written field by field, in a fixed order, so the same facts give the same text.
+pub(crate) struct Object {
+    pub(crate) out: String,
 }
 
 impl Object {
     fn new(kind: &str) -> Self {
+        Object::new_as(FORMAT, FORMAT_VERSION, kind)
+    }
+
+    /// An object that begins with the format, the version and the kind of a file of `format`.
+    pub(crate) fn new_as(format: &str, version: u64, kind: &str) -> Self {
         let mut o = Object {
             out: String::from("{\n"),
         };
-        o.text("format", FORMAT);
-        o.number("format_version", FORMAT_VERSION);
+        o.text("format", format);
+        o.number("format_version", version);
         o.text("kind", kind);
         o
     }
 
-    fn key(&mut self, name: &str) {
+    /// A field whose value is JSON text the caller wrote.
+    pub(crate) fn raw(&mut self, name: &str, json: &str) {
+        self.key(name);
+        self.out.push_str(json);
+    }
+
+    pub(crate) fn key(&mut self, name: &str) {
         if !self.out.ends_with("{\n") {
             self.out.push_str(",\n");
         }
@@ -182,31 +194,31 @@ impl Object {
         self.out.push_str(": ");
     }
 
-    fn text(&mut self, name: &str, value: &str) {
+    pub(crate) fn text(&mut self, name: &str, value: &str) {
         self.key(name);
         self.out.push_str(&quoted(value));
     }
 
-    fn number(&mut self, name: &str, value: u64) {
+    pub(crate) fn number(&mut self, name: &str, value: u64) {
         self.key(name);
         self.out.push_str(&value.to_string());
     }
 
-    fn flag(&mut self, name: &str, value: bool) {
+    pub(crate) fn flag(&mut self, name: &str, value: bool) {
         self.key(name);
         self.out.push_str(if value { "true" } else { "false" });
     }
 
-    fn null(&mut self, name: &str) {
+    pub(crate) fn null(&mut self, name: &str) {
         self.key(name);
         self.out.push_str("null");
     }
 
-    fn points(&mut self, name: &str, points: &[[u8; 32]]) {
+    pub(crate) fn points(&mut self, name: &str, points: &[[u8; 32]]) {
         self.text(name, &base64::encode(points.as_flattened()));
     }
 
-    fn map(&mut self, name: &str, map: &BTreeMap<String, String>) {
+    pub(crate) fn map(&mut self, name: &str, map: &BTreeMap<String, String>) {
         self.key(name);
         self.out.push('{');
         for (i, (k, v)) in map.iter().enumerate() {
@@ -220,13 +232,13 @@ impl Object {
         self.out.push('}');
     }
 
-    fn finish(mut self) -> String {
+    pub(crate) fn finish(mut self) -> String {
         self.out.push_str("\n}\n");
         self.out
     }
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
 }
 
@@ -454,28 +466,49 @@ pub(crate) struct Doc {
 
 impl Doc {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        Doc::parse_as(bytes, FORMAT, FORMAT_VERSION, "handshake")
+    }
+
+    /// A file of `format` at `version`; `what` names the file in a refusal (`handshake`, `pledge`).
+    pub(crate) fn parse_as(
+        bytes: &[u8],
+        format: &str,
+        version: u64,
+        what: &str,
+    ) -> Result<Self, Error> {
         let value: Value = serde_json::from_slice(bytes)
-            .map_err(|e| Error::Malformed(format!("not a handshake file: {e}")))?;
+            .map_err(|e| Error::Malformed(format!("not a {what} file: {e}")))?;
         let Value::Object(map) = value else {
-            return Err(Error::Malformed(
-                "not a handshake file: not an object".into(),
-            ));
+            return Err(Error::Malformed(format!(
+                "not a {what} file: not an object"
+            )));
         };
         let doc = Doc { map };
-        if doc.text("format")? != FORMAT {
-            return Err(Error::Malformed("not a konstruct handshake file".into()));
+        if doc.text("format")? != format {
+            return Err(Error::Malformed(format!("not a konstruct {what} file")));
         }
-        let version = doc.number("format_version")?;
-        if version != FORMAT_VERSION {
+        let found = doc.number("format_version")?;
+        if found != version {
             return Err(Error::Malformed(format!(
-                "format version {version}; this Konstruct reads version {FORMAT_VERSION}"
+                "format version {found}; this Konstruct reads version {version}"
             )));
         }
         Ok(doc)
     }
 
     pub(crate) fn expect(bytes: &[u8], kind: &str) -> Result<Self, Error> {
-        let doc = Doc::parse(bytes)?;
+        Doc::expect_as(bytes, FORMAT, FORMAT_VERSION, "handshake", kind)
+    }
+
+    /// A file of `format` that must be of `kind`.
+    pub(crate) fn expect_as(
+        bytes: &[u8],
+        format: &str,
+        version: u64,
+        what: &str,
+        kind: &str,
+    ) -> Result<Self, Error> {
+        let doc = Doc::parse_as(bytes, format, version, what)?;
         let found = doc.text("kind")?;
         if found != kind {
             let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
@@ -484,7 +517,7 @@ impl Doc {
                 "a"
             };
             return Err(Error::Malformed(format!(
-                "this is a handshake {found}, and {article} {kind} is needed here"
+                "this is a {what} {found}, and {article} {kind} is needed here"
             )));
         }
         Ok(doc)

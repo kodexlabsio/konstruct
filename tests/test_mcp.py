@@ -81,6 +81,8 @@ async def _exercise(client: Client) -> None:
         'assure_verify',
         'diligence_pack',
         'diligence_verify',
+        'pledge_check',
+        'pledge_verify',
     }
     assert all(t.description and t.input_schema for t in tools.tools)
     # Every tool states all four hints as booleans, as hosts and directories require.

@@ -36,6 +36,14 @@ pub fn sign_in(domain: &[u8], seed: &[u8], id: &[u8]) -> Result<([u8; 32], [u8; 
     Ok((key.verifying_key().to_bytes(), signature.to_bytes()))
 }
 
+/// The public key of a seed, without signing anything.
+pub fn public_key(seed: &[u8]) -> Result<[u8; 32], Error> {
+    let seed: [u8; 32] = seed
+        .try_into()
+        .map_err(|_| Error::new("a signing key is 32 bytes"))?;
+    Ok(SigningKey::from_bytes(&seed).verifying_key().to_bytes())
+}
+
 /// Whether `signature` is `public`'s signature of `id` in `domain`. Strict: a signature that is
 /// valid only under the looser rules of some implementations is refused, so every verifier agrees.
 pub fn verify_in(domain: &[u8], public: &[u8], id: &[u8], signature: &[u8]) -> Result<(), Error> {
@@ -67,6 +75,8 @@ mod tests {
         bent[0] ^= 1;
         assert!(verify(&public, b"proof id", &bent).is_err());
         assert!(sign(&seed[..31], b"x").is_err());
+        assert_eq!(public_key(&seed).unwrap(), public);
+        assert!(public_key(&seed[..31]).is_err());
     }
 
     #[test]

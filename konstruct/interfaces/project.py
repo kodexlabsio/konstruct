@@ -51,6 +51,14 @@ if TYPE_CHECKING:
     from konstruct.analysis.laws import Laws
     from konstruct.analysis.lock import LockCheck, LockResult
     from konstruct.analysis.mutation import MutationTesting
+    from konstruct.analysis.pledge import (
+        PledgeAnswer,
+        PledgeOffer,
+        PledgeResult,
+        PledgeVerification,
+        Schedule,
+        ScheduleCheck,
+    )
     from konstruct.analysis.proofs import Audited, Opened, Proved
     from konstruct.analysis.question import Brief
     from konstruct.analysis.receipts import Receipt, ReceiptCheck
@@ -1278,6 +1286,161 @@ class Project:
         from konstruct.analysis import handshake
 
         return handshake.finish(file, state=state, receipt=receipt)
+
+    def pledge_check(self, schedule: Schedule) -> ScheduleCheck:
+        """Read a collateral schedule as a pledge check would: its assets, each key refused with the
+        reason (a VIN of the wrong length or with I, O or Q, an invoice date that is not year first),
+        the VINs whose check digit is wrong, and the keys named on more than one row. Nothing is
+        written or sent.
+
+        Raises:
+            konstruct.analysis.pledge.PledgeError: The file or a column cannot be read.
+
+        Example::
+
+            from konstruct.analysis.pledge import Schedule
+
+            project.pledge_check(Schedule('book.csv', ['vin'], advanced='advanced', kind='vehicle'))
+        """
+        from konstruct.analysis import pledge
+
+        return pledge.check(schedule)
+
+    def pledge_offer(
+        self,
+        schedule: Schedule,
+        output: str | Path = 'offer.kp',
+        *,
+        sign_key: str | Path,
+        state: str | Path = 'konstruct-pledge.state',
+        borrower: str | None = None,
+        facility: str | None = None,
+        sum: bool = True,
+        reveal_matches: bool = False,
+        pad: int = 100,
+        min_overlap: int = 1,
+        valid_for: int = 7 * 24 * 3600,
+    ) -> PledgeOffer:
+        """Offer a pledge check to another lender to the same borrower: every key of this lender's
+        collateral schedule, blinded by a secret only it holds, in a file to send. The secret is
+        kept in ``state`` (created new, mode 0600) until :meth:`pledge_finish`. See
+        ``docs/guide/pledge.md`` for what each file reveals.
+
+        Args:
+            schedule: The schedule and the columns of its keys and amounts.
+            output: The offer file to write.
+            sign_key: The file of the ed25519 key the receipt will be signed with. The offer names
+                its public key, and the other lender countersigns only a receipt it signed.
+            state: Where the secret is kept.
+            borrower: The borrower, as both lenders name it; written into the receipt.
+            facility: This lender's facility; written into the receipt.
+            sum: Ask the other lender for its amounts advanced, encrypted so only it reads the total.
+            reveal_matches: Ask to learn which of this lender's own assets the other holds. It
+                takes effect only if the other lender consents with the same option.
+            pad: Round the number of keys up to a multiple of this.
+            min_overlap: The smallest count shown; one is allowed.
+            valid_for: Seconds the offer can be answered for.
+
+        Raises:
+            konstruct.analysis.pledge.PledgeError: The schedule cannot be read or the core refused
+                the request.
+        """
+        from konstruct.analysis import pledge
+
+        return pledge.offer(
+            schedule,
+            sign_key=sign_key,
+            output=output,
+            state=state,
+            borrower=borrower,
+            facility=facility,
+            sum=sum,
+            reveal_matches=reveal_matches,
+            pad=pad,
+            min_overlap=min_overlap,
+            valid_for=valid_for,
+        )
+
+    def pledge_answer(
+        self,
+        offer: str | Path,
+        schedule: Schedule,
+        output: str | Path = 'answer.kp',
+        *,
+        state: str | Path = 'konstruct-pledge.state',
+        facility: str | None = None,
+        no_sum: bool = False,
+        reveal_matches: bool = False,
+        pad: int | None = None,
+        min_overlap: int = 1,
+    ) -> PledgeAnswer:
+        """Answer a pledge offer with this lender's schedule. Its amounts advanced are sent
+        encrypted so that only this lender reads their total over the shared assets;
+        ``reveal_matches`` consents to the other lender learning which of its own assets this
+        lender holds.
+
+        Raises:
+            konstruct.analysis.pledge.PledgeError: The offer is expired, hostile or disagrees with
+                the request, or the schedule cannot be read.
+        """
+        from konstruct.analysis import pledge
+
+        return pledge.answer(
+            offer,
+            schedule,
+            output=output,
+            state=state,
+            facility=facility,
+            no_sum=no_sum,
+            reveal_matches=reveal_matches,
+            pad=pad,
+            min_overlap=min_overlap,
+        )
+
+    def pledge_finish(
+        self,
+        file: str | Path,
+        *,
+        state: str | Path = 'konstruct-pledge.state',
+        receipt: str | Path | None = None,
+        sign_key: str | Path | None = None,
+    ) -> PledgeResult:
+        """Finish a pledge check with an answer (the lender that offered) or a receipt (the lender
+        that answered), and delete the secret. ``receipt`` and ``sign_key`` write the receipt signed
+        with the ed25519 key in that file, or countersign the receipt received.
+
+        Raises:
+            konstruct.analysis.pledge.PledgeError: The file is hostile, altered, expired or for
+                another check, or the state file is missing.
+        """
+        from konstruct.analysis import pledge
+
+        return pledge.finish(file, state=state, receipt=receipt, sign_key=sign_key)
+
+    def pledge_verify(
+        self,
+        receipt: str | Path,
+        *,
+        starter_key: str | None = None,
+        answerer_key: str | None = None,
+        schedule: Schedule | None = None,
+        opening: str | None = None,
+    ) -> PledgeVerification:
+        """Check a pledge receipt without either schedule: its id, each signature in its role, that
+        the starter signed with the key its offer named, that ``starter_key`` and ``answerer_key``
+        (64 hexadecimal digits each) signed as those roles and, with ``schedule`` and its
+        ``opening``, that the schedule file, read with the same keys, columns, kind and scale, is
+        the one a lender committed to.
+
+        Raises:
+            konstruct.analysis.pledge.PledgeError: A public key, the schedule or the opening cannot
+                be read.
+        """
+        from konstruct.analysis import pledge
+
+        return pledge.verify(
+            receipt, starter_key=starter_key, answerer_key=answerer_key, schedule=schedule, opening=opening
+        )
 
     def brief(self, question: str, hide: Sequence[str] = ()) -> Brief:
         """What an answer to one business question needs: the business terms it names (by name,

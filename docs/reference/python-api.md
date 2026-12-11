@@ -344,6 +344,14 @@ print(checked.headline, [(k['key'], k['verdict']) for k in checked.kpis])
 
 audit = project.assure_run(period='FY2026', materiality=100_000, sign_key='audit.key')  # the audit
 print(audit.opinion['line'], project.assure_verify(audit.directory, public_key=audit.public_key).complete)
+
+from konstruct.analysis.pledge import Schedule
+
+book = Schedule('book.csv', ['vin'], advanced='advanced', kind='vehicle')  # a collateral schedule
+print(project.pledge_check(book).refused_total)
+project.pledge_offer(book, 'offer.kp', sign_key='lender.key', borrower='Borrower B-1')  # send offer.kp
+result = project.pledge_finish('answer.kp', receipt='receipt.kp', sign_key='lender.key')
+print(result.count, result.by_kind, project.pledge_verify('receipt.kp').ok)
 ```
 
 ```{eval-rst}
@@ -359,6 +367,11 @@ print(audit.opinion['line'], project.assure_verify(audit.directory, public_key=a
 .. automethod:: konstruct.Project.diligence_pack
 .. automethod:: konstruct.Project.diligence_open
 .. automethod:: konstruct.Project.diligence_verify
+.. automethod:: konstruct.Project.pledge_check
+.. automethod:: konstruct.Project.pledge_offer
+.. automethod:: konstruct.Project.pledge_answer
+.. automethod:: konstruct.Project.pledge_finish
+.. automethod:: konstruct.Project.pledge_verify
 ```
 
 ## Pin what you read, and check contracts
@@ -848,6 +861,36 @@ tables, skipped = load_seeds(con, project.root, seeds)  # into a DuckDB connecti
 
 .. autoclass:: konstruct.analysis.diligence.Matched
    :members:
+```
+
+### Collateral pledge checks
+
+```{eval-rst}
+.. autoclass:: konstruct.analysis.pledge.Schedule
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.ScheduleCheck
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.PledgeOffer
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.PledgeAnswer
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.PledgeResult
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.PledgeVerification
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.PledgeRound
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.PledgeSummary
+   :members:
+
+.. autoclass:: konstruct.analysis.pledge.PledgeError
 ```
 
 ### The lineage lockfile

@@ -18,6 +18,9 @@ sharing it. Read them in this order:
   journal and reconcile cash and receivables, in a signed audit anyone checks without the data.
 - [Private data handshake](handshake.md): learn how many customers two organisations share, and what
   they are worth, without either side's list leaving its machine.
+- [Collateral pledge check](pledge.md): learn whether two lenders to one borrower hold the same
+  vehicles, invoices or equipment, and how much each advanced against them, without either showing
+  its collateral schedule.
 - [Synthetic twins and simulated decisions](twin.md): make a synthetic copy of the raw data tuned to
   the project's numbers, and run a business decision through the project's models before it is made.
 
@@ -30,5 +33,6 @@ proofs
 diligence
 assure
 handshake
+pledge
 twin
 ```

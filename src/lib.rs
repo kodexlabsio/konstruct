@@ -63,6 +63,7 @@ pub(crate) mod model;
 pub mod names;
 pub mod odcs;
 pub mod plan;
+pub mod pledge;
 pub mod proof;
 pub mod pysyntax;
 pub mod redefine;
