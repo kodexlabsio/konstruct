@@ -18,14 +18,14 @@
     "format:check": "prettier --check viewer *.json *.ts *.js"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "prettier-plugin-organize-imports": "^4.3.0",
     "prettier-plugin-svelte": "^4.2.0",
     "svelte": "^5.60.0",
     "svelte-check": "^4.7.9",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vite-plugin-singlefile": "^2.3.4",
     "vitest": "^5.1.2"
