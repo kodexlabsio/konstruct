@@ -166,6 +166,11 @@ def comparable(folder: Path) -> dict[str, object]:
         data = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(data, dict) and isinstance(data.get('meta'), dict):
             data['meta'].pop('konstruct_version', None)
+            # What the build watched records the run's copy of the project on disk (times, inodes,
+            # the size of the database it wrote, digests of directory listings), so two runs of
+            # the same release always differ in it.
+            for key in ('watched_files', 'watched_siblings'):
+                data['meta'].pop(key, None)
         found[str(path.relative_to(folder))] = data
     return found
 
