@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # Written whatever it finds, so that code scanning sees the findings; the next step fails.
       # zizmor refuses an empty GH_TOKEN, so it is set only when there is a token to give it.
