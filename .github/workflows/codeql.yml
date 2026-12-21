@@ -83,7 +83,7 @@ jobs:
       # generated from viewer/src, which is analysed instead; the fixtures and the example project
       # are inputs that Konstruct reads, not code it runs.
       - name: Initialise CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: none
